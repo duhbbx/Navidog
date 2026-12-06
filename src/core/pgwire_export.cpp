@@ -55,23 +55,25 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     const bool yugabyte=p.driver==DatabaseKind::YugabyteDb;
     const bool polar=p.driver==DatabaseKind::PolarDbPostgres;
     const bool ivory=p.driver==DatabaseKind::IvorySql;
-    const bool openGauss=usesGaussJdbc(p.driver);
+    const bool gbase=p.driver==DatabaseKind::GBase8c;
+    const bool gsDump=usesGaussJdbc(p.driver) || gbase;
     const bool mogDb=p.driver==DatabaseKind::MogDb;
     const bool kingbase=p.driver==DatabaseKind::Kingbase;
     const bool uxdb=p.driver==DatabaseKind::UxDb;
     const bool highgo=p.driver==DatabaseKind::HighGo;
     const bool vastbase=p.driver==DatabaseKind::Vastbase;
     const bool coordinator=usesPostgresCoordinator(p.driver);
-    const auto tool=yugabyte ? QString("ysql_dump") : openGauss ? QString("gs_dump") :
+    const auto tool=yugabyte ? QString("ysql_dump") : gsDump ? QString("gs_dump") :
         kingbase ? QString("sys_dump") : uxdb ? QString("ux_dump") : vastbase ? QString("vb_dump") : QString("pg_dump");
     const auto rawVersion=read(db,"SELECT current_setting('server_version_num')::int",task,{},1).rows.value(0).value(0).toInt();
     if (rawVersion<=0) fail("无法识别底层 PostgreSQL 版本。");
     auto executable=QStandardPaths::findExecutable(tool);
-    if (openGauss) {
+    if (gsDump) {
         const auto variable=mogDb ? "NAVIDOG_MOGDB_GS_DUMP" :
+            gbase ? "NAVIDOG_GBASE8C_GS_DUMP" :
             p.driver==DatabaseKind::GaussDb ? "NAVIDOG_GAUSSDB_GS_DUMP" : "NAVIDOG_OPENGAUSS_GS_DUMP";
         const auto configured=qEnvironmentVariable(variable);
-        if (hasGaussDatabaseNode(p.driver) && configured.isEmpty())
+        if ((hasGaussDatabaseNode(p.driver) || gbase) && configured.isEmpty())
             fail("请为 "+databaseKindName(p.driver)+" 配置官方 gs_dump 的绝对路径 "+QString::fromLatin1(variable)+"。");
         if (!configured.isEmpty()) {
             if (!QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() ||
@@ -120,7 +122,7 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     }
 #ifdef Q_OS_MACOS
     const auto installed=QString("/opt/homebrew/opt/postgresql@%1/bin/pg_dump").arg(rawVersion/10000);
-    if (!yugabyte && !polar && !ivory && !openGauss && !kingbase && !uxdb && !highgo && !vastbase && !coordinator && QFileInfo(installed).isExecutable()) executable=installed;
+    if (!yugabyte && !polar && !ivory && !gsDump && !kingbase && !uxdb && !highgo && !vastbase && !coordinator && QFileInfo(installed).isExecutable()) executable=installed;
 #endif
     if (executable.isEmpty()) fail("请在 PATH 中提供与服务器版本兼容的 "+tool+"。");
     auto environment=QProcessEnvironment::systemEnvironment();
@@ -405,23 +407,23 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
     try {
         const bool ysql=profile.driver==DatabaseKind::YugabyteDb;
         const bool ivory=profile.driver==DatabaseKind::IvorySql;
-        const bool openGauss=usesGaussJdbc(profile.driver);
+        const bool gsDump=usesGaussJdbc(profile.driver) || profile.driver==DatabaseKind::GBase8c;
         const bool renamedCatalog=usesRenamedPostgresCatalog(profile.driver);
         const bool vastbase=profile.driver==DatabaseKind::Vastbase;
         const bool coordinator=usesPostgresCoordinator(profile.driver);
-        if ((!ysql && !ivory && !openGauss && !renamedCatalog && !vastbase && !coordinator && profile.driver!=DatabaseKind::HighGo && profile.driver!=DatabaseKind::PolarDbPostgres) ||
+        if ((!ysql && !ivory && !gsDump && !renamedCatalog && !vastbase && !coordinator && profile.driver!=DatabaseKind::HighGo && profile.driver!=DatabaseKind::PolarDbPostgres) ||
             destination.isEmpty() || QFileInfo::exists(destination))
             fail("请选择用户对象及尚未存在的输出文件。");
         auto args=pgwireDumpArguments(profile.driver,scope,withData);
         if (!ysql && profile.driver!=DatabaseKind::GaussDb) args << "--column-inserts";
         auto target=scopeDatabase(profile,scope);
-        if (hasGaussDatabaseNode(target.driver) || renamedCatalog || vastbase || coordinator) target.advanced.initialSql.clear();
+        if (hasGaussDatabaseNode(target.driver) || renamedCatalog || usesGaussWireCatalog(target.driver) || coordinator) target.advanced.initialSql.clear();
         auto db=connectDatabase(target);
-        if (hasGaussDatabaseNode(target.driver) || renamedCatalog || vastbase || coordinator)
+        if (hasGaussDatabaseNode(target.driver) || renamedCatalog || usesGaussWireCatalog(target.driver) || coordinator)
             target.database=requirePostgresJdbcDatabase(*db,scope.database,task.cancel,target.driver);
         if (usesGaussCatalog(profile.driver) && scope.kind!="database") {
-            const QString schemaFilter=vastbase ? "$1" : "?";
-            const QString tableFilter=vastbase ? "$2" : "?";
+            const QString schemaFilter=usesPostgresJdbcBindings(profile.driver) ? "?" : "$1";
+            const QString tableFilter=usesPostgresJdbcBindings(profile.driver) ? "?" : "$2";
             const auto found=scope.kind=="schema" ?
                 read(*db,"SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname="+schemaFilter,task,{scope.schema},2) :
                 read(*db,"SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n "
@@ -445,7 +447,7 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
                 profile.driver==DatabaseKind::UxDb ? QString("uxsql") : vastbase ? QString("vsql") : QString("psql");
             write(("-- Navidog "+databaseKindName(profile.driver)+" logical export. Restore with the matching "+client+
                 " client.\n-- Review cross-schema dependencies before restoring.\n\n").toUtf8());
-        } else if (openGauss) {
+        } else if (gsDump) {
             const auto header = "-- Navidog " + databaseKindName(profile.driver) +
                 " logical export. Restore with the matching gsql client.\n"
                 "-- Review cross-schema dependencies before restoring.\n\n";

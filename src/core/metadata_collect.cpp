@@ -212,7 +212,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
          p.driver==DatabaseKind::OpenTenBase ? " AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_package k WHERE k.pkgcrrspndingns=n.oid)" : "");
     const auto relationFilter=filter+(p.driver==DatabaseKind::Cloudberry
         ? " AND NOT COALESCE((pg_catalog.to_jsonb(c)->>'relisdynamic')::bool,false)" : "");
-    const QString generated=p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::OpenTenBase
+    const auto routineFilter = filter + (usesGaussWireCatalog(p.driver) ? " AND p.propackageid=0" : "");
+    const QString generated=p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::OpenTenBase || usesGaussWireCatalog(p.driver)
         ? "COALESCE(pg_catalog.to_jsonb(a)->>'attgenerated','')" : "a.attgenerated";
     tables = "SELECT n.nspname,c.relname,CASE WHEN c.relkind='m' THEN 'materializedView' WHEN c.relkind='v' THEN "
              "'view' ELSE 'table' END,c.oid::text,"
@@ -255,7 +256,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         count +
         ",CASE WHEN p.provariadic<>0 THEN 1 ELSE 0 END,p.prokind,p.provolatile,CASE WHEN p.proretset THEN 1 ELSE 0 END FROM pg_proc p JOIN "
         "pg_namespace n ON n.oid=p.pronamespace WHERE " +
-        filter +
+        routineFilter +
         " AND has_function_privilege(p.oid,'EXECUTE') ORDER BY "
         "n.nspname,p.proname,p.oid";
     parameters =
@@ -270,13 +271,13 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "n.oid=p.pronamespace CROSS JOIN LATERAL "
         "unnest(COALESCE(p.proallargtypes,p.proargtypes::oid[])) WITH "
         "ORDINALITY a(type,ordinality) WHERE " +
-        filter +
+        routineFilter +
         " AND has_function_privilege(p.oid,'EXECUTE') ORDER BY "
         "p.oid,a.ordinality";
     postgresRoutineColumns =
         "WITH visible AS (SELECT n.nspname,p.oid,p.prorettype,p.proallargtypes,"
         "p.proargmodes,p.proargnames FROM pg_catalog.pg_proc p JOIN "
-        "pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE " + filter +
+        "pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE " + routineFilter +
         " AND p.prokind='f' AND pg_catalog.has_function_privilege(p.oid,'EXECUTE')) "
         "SELECT v.nspname,v.oid::text,a.attnum::bigint,a.attname::text,"
         "pg_catalog.format_type(a.atttypid,a.atttypmod) FROM visible v "
@@ -1024,10 +1025,12 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "HAVING pg_catalog.count(*)=i.indnkeyatts ORDER BY n.nspname,c.relname,i.indexrelid";
     try {
       auto proofSql=QString::fromLatin1(uniqueIndexes);
-      if (p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::OpenTenBase)
+      if (p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::OpenTenBase || usesGaussWireCatalog(p.driver))
         proofSql.replace("a.attgenerated","COALESCE(pg_catalog.to_jsonb(a)->>'attgenerated','')");
       if (p.driver==DatabaseKind::OpenTenBase)
         proofSql.replace("i.indnkeyatts","i.indnatts");
+      if (usesGaussWireCatalog(p.driver))
+        proofSql.replace("i.indnkeyatts","COALESCE((pg_catalog.to_jsonb(i)->>'indnkeyatts')::int,i.indnatts)");
       const auto proofs=query(proofSql,20000);
       for (const auto &row:proofs.rows) {
         if (row.size()!=3) continue;

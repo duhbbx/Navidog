@@ -21,7 +21,7 @@ namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
     return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) ||
-        usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesPostgresCoordinator(kind);
+        usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) || usesPostgresCoordinator(kind);
 }
 bool explicitNullsLast(K kind) {
     return kind == K::DuckDb || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) || usesPostgresJdbcBindings(kind);
@@ -32,7 +32,7 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
     args << value;
     if (k == K::ClickHouse)
         return QString("{ndg_b%1:String}").arg(args.size());
-    if (k == K::SQLServer || k == K::Trino || usesDriverEditTransaction(k))
+    if (k == K::SQLServer || k == K::Trino || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
         return "?";
     return ((usesNativePostgres(k) || k == K::DuckDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
@@ -748,7 +748,7 @@ QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, co
     if (kind == K::YashanDb)
         return queryEditTableIdentity(db, table, cancel, kind).isEmpty()
             ? QString("仅崖山普通持久堆表支持事务编辑") : QString{};
-    if (usesRenamedPostgresCatalog(kind) || kind==K::HighGo || kind==K::Vastbase || usesPostgresCoordinator(kind))
+    if (usesRenamedPostgresCatalog(kind) || kind==K::HighGo || usesGaussWireCatalog(kind) || usesPostgresCoordinator(kind))
         return queryEditTableIdentity(db,table,cancel,kind).isEmpty()
             ? QString(kind==K::Cloudberry ? "仅独立的普通堆表支持事务编辑。" : "仅普通用户表支持事务编辑。") : QString{};
     if (usesGaussJdbc(kind)) {
@@ -1041,7 +1041,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 restriction = sqlServerEditRestriction(*db, tableQualifiedName(p, node), cancel);
             } else if (usesDriverEditTransaction(k) && node.kind == "table") {
                 restriction = driverEditRestriction(*db, k, definition.node, cancel);
-                if ((hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k) || k==K::HighGo || k==K::Vastbase || usesPostgresCoordinator(k)) && restriction.isEmpty()) {
+                if ((hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k) || k==K::HighGo || usesGaussWireCatalog(k) || usesPostgresCoordinator(k)) && restriction.isEmpty()) {
                     const auto identity = queryEditTableIdentity(*db,definition.node,cancel,k);
                     if (identity.isEmpty()) restriction = "无法确认当前表的目录身份";
                     else definition.node.tableProperties["queryEditIdentity"] = identity;
@@ -1242,7 +1242,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         const bool postgresCached = usesPostgresCatalogDdl(p.driver) && !queryEditIdentity.isEmpty();
         if (p.driver == K::SQLServer || isDistributedPostgres(p.driver) || postgresCached ||
             hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) ||
-            p.driver==K::Vastbase || usesPostgresCoordinator(p.driver)) {
+            usesGaussWireCatalog(p.driver) || usesPostgresCoordinator(p.driver)) {
             if (!schema.node.database.isEmpty()) connection.database=schema.node.database;
             connection.advanced.initialSql.clear();
         }
@@ -1274,8 +1274,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 check(*db,"SELECT TOP (1) 1 FROM " + table + " WITH (TABLOCKX,HOLDLOCK)",{},cancel,{1,4096,512});
             check(*db, "CREATE TABLE #navidog_edit_rows (operation_no INT NOT NULL PRIMARY KEY)", {}, cancel);
         } else if (usesDriverEditTransaction(p.driver)) {
-            if (usesPostgresCoordinator(p.driver) && queryEditIdentity.isEmpty())
-                fail("缺少协调节点的表目录身份，请重新加载后提交。");
+            if ((usesPostgresCoordinator(p.driver) || usesGaussWireCatalog(p.driver)) && queryEditIdentity.isEmpty())
+                fail("缺少表目录身份，请重新加载后提交。");
             if (p.driver == K::H2)
                 check(*db, "SET LOCK_TIMEOUT 5000", {}, cancel);
             else if (p.driver == K::Db2)
@@ -1292,7 +1292,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     fail("JDBC 会话连接到了不同的数据库，无法提交修改");
             }
             if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) ||
-                p.driver==K::Vastbase || usesPostgresCoordinator(p.driver))
+                usesGaussWireCatalog(p.driver) || usesPostgresCoordinator(p.driver))
                 check(*db, "LOCK TABLE " + table + (p.driver==K::Cloudberry ?
                     " IN SHARE ROW EXCLUSIVE MODE NOWAIT" : " IN ROW EXCLUSIVE MODE NOWAIT"), {}, cancel);
             const auto restriction = driverEditRestriction(*db, p.driver, schema.node, cancel);
@@ -1329,8 +1329,9 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if (isDistributedPostgres(p.driver))
             check(*db,"SELECT 1 FROM " + table + " LIMIT 0",{},cancel);
         if (postgresCached) {
-            check(*db, "SET LOCAL lock_timeout = '5s'", {}, cancel);
-            if (!usesPostgresCoordinator(p.driver))
+            check(*db, usesGaussWireCatalog(p.driver) ? "SET LOCAL lockwait_timeout = 5000"
+                                                      : "SET LOCAL lock_timeout = '5s'", {}, cancel);
+            if (!usesPostgresCoordinator(p.driver) && !usesGaussWireCatalog(p.driver))
                 check(*db, "LOCK TABLE ONLY " + table + " IN ROW EXCLUSIVE MODE", {}, cancel);
         }
         if (supportsCachedQueryEditing(p.driver) && !queryEditIdentity.isEmpty() &&

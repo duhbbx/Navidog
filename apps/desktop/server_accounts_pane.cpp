@@ -605,7 +605,7 @@ void ServerAccountsPane::principalAction(A action, P kind) {
         QComboBox *dataSpace=nullptr, *indexSpace=nullptr, *quotaMode=nullptr;
         QSpinBox *quotaValue=nullptr;
         const bool yashan = previewProfile_.driver == DatabaseKind::YashanDb;
-        const bool hasPermanentQuota=hasGaussDatabaseNode(previewProfile_.driver) || previewProfile_.driver==DatabaseKind::Vastbase;
+        const bool hasPermanentQuota=hasGaussDatabaseNode(previewProfile_.driver) || usesGaussWireCatalog(previewProfile_.driver);
         const bool roleTablespaces=previewProfile_.driver==DatabaseKind::PolarDbPostgres ||
             previewProfile_.driver==DatabaseKind::IvorySql || previewProfile_.driver==DatabaseKind::HighGo ||
             usesPostgresCoordinator(previewProfile_.driver) || hasPermanentQuota || usesPostgresJdbcBindings(previewProfile_.driver);

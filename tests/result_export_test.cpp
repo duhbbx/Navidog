@@ -1049,9 +1049,16 @@ private slots:
         QVERIFY(supportsPackageMembers(kind));
     }
 
-    void vastbaseKeepsNativeWireBindingsAndGaussObjectSyntax() {
+    void nativeGaussWireBindingsAndObjectSyntax_data() {
+        QTest::addColumn<int>("databaseKind");
+        QTest::newRow("Vastbase") << int(DatabaseKind::Vastbase);
+        QTest::newRow("GBase 8c") << int(DatabaseKind::GBase8c);
+    }
+
+    void nativeGaussWireBindingsAndObjectSyntax() {
+        QFETCH(int,databaseKind);
         ConnectionProfile profile;
-        profile.driver=DatabaseKind::Vastbase;
+        profile.driver=DatabaseKind(databaseKind);
         profile.database="sample";
         const auto driver=profile.driver;
         QVERIFY(usesGaussCatalog(driver));
@@ -1080,7 +1087,28 @@ private slots:
         TablespaceRequest quota;
         quota.action=TablespaceAction::ResizeMaxSize;
         quota.maxSize="8GB";
-        QCOMPARE(tablespaceSql(profile,space,quota),QString(R"(ALTER TABLESPACE "archive" RESIZE MAXSIZE E'8G')"));
+        QCOMPARE(tablespaceSql(profile,space,quota),
+                 driver==DatabaseKind::GBase8c ? QString(R"(ALTER TABLESPACE "archive" RESIZE MAXSIZE E'8GB')")
+                                              : QString(R"(ALTER TABLESPACE "archive" RESIZE MAXSIZE E'8G')"));
+        if (driver==DatabaseKind::GBase8c) {
+            NamespaceDraft draft;
+            draft.name="oracle_app";
+            draft.sqlCompatibility="A";
+            QCOMPARE(namespaceSql(profile,draft),QString(R"(CREATE DATABASE "oracle_app" DBCOMPATIBILITY 'A';)"));
+            draft.sqlCompatibility="invalid";
+            QVERIFY_EXCEPTION_THROWN(namespaceSql(profile,draft),std::runtime_error);
+            CatalogNode folder;
+            folder.kind="tablespaces";
+            TablespaceRequest create;
+            create.action=TablespaceAction::Create;
+            create.name=space.name;
+            create.relative=true;
+            create.location="archive/logs";
+            QCOMPARE(tablespaceSql(profile,folder,create),
+                     QString(R"(CREATE TABLESPACE "archive" RELATIVE LOCATION E'archive/logs')"));
+            QVERIFY(supportsPackageCompile(driver));
+            QVERIFY(!supportsPackageBodyDrop(driver));
+        }
         ServerAccountChange user;
         user.principal.name="reader";
         user.principal.kind=PrincipalKind::User;
@@ -1117,9 +1145,9 @@ private slots:
         QCOMPARE(debugCapabilities(profile.driver).backend,DebugBackend::Postgres);
         NamespaceDraft draft;
         draft.name="ora_app";
-        draft.openTenBaseSqlMode="opentenbase_ora";
+        draft.sqlCompatibility="opentenbase_ora";
         QCOMPARE(namespaceSql(profile,draft),QString(R"(CREATE DATABASE "ora_app" SQL MODE opentenbase_ora;)"));
-        draft.openTenBaseSqlMode="invalid";
+        draft.sqlCompatibility="invalid";
         QVERIFY_EXCEPTION_THROWN(namespaceSql(profile,draft),std::runtime_error);
         CatalogNode node;
         node.kind="database";

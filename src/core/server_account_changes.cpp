@@ -183,7 +183,7 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
         return "ALTER USER "+name+(enable ? " ACCOUNT UNLOCK" : " ACCOUNT LOCK");
     }
     if (action==A::Create && role) {
-        if (p.driver == DatabaseKind::GaussDb || p.driver==DatabaseKind::Vastbase)
+        if (p.driver == DatabaseKind::GaussDb || usesGaussWireCatalog(p.driver))
             return "CREATE ROLE " + name + " NOLOGIN PASSWORD DISABLE";
         return QString("CREATE ")+kind+name+(engine==E::Postgres || engine==E::Cockroach ? " NOLOGIN" : "");
     }
@@ -194,7 +194,7 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
     const auto password=passwordSql(p.driver,change.password,preview);
     if (engine==E::Postgres || engine==E::Cockroach) {
         auto statement=action==A::Create ? "CREATE ROLE "+name+" LOGIN" : "ALTER ROLE "+name;
-        if ((hasGaussDatabaseNode(p.driver) || p.driver==DatabaseKind::Vastbase) && action==A::Create && change.tablespaceQuotaMiB) {
+        if ((hasGaussDatabaseNode(p.driver) || usesGaussWireCatalog(p.driver)) && action==A::Create && change.tablespaceQuotaMiB) {
             const auto quota=*change.tablespaceQuotaMiB;
             if (quota<1 || quota>1048576) fail("用户持久空间配额范围为 1 到 1048576 MiB。");
             statement+=" PERM SPACE '"+QString::number(quota)+"M'";
@@ -279,10 +279,10 @@ bool credentialChange(E engine, const ServerAccountChange &change) {
 }
 
 QStringList pgwireRoleTablespaces(const ConnectionProfile& profile,const ServerAccountChange& change) {
-    if ((profile.driver!=DatabaseKind::PolarDbPostgres && profile.driver!=DatabaseKind::IvorySql && profile.driver!=DatabaseKind::HighGo && profile.driver!=DatabaseKind::Vastbase &&
+    if ((profile.driver!=DatabaseKind::PolarDbPostgres && profile.driver!=DatabaseKind::IvorySql && profile.driver!=DatabaseKind::HighGo && !usesGaussWireCatalog(profile.driver) &&
          !usesPostgresCoordinator(profile.driver) && !usesPostgresJdbcBindings(profile.driver)) || change.action!=A::Create || change.principal.kind!=P::User)
         return {};
-    if ((!hasGaussDatabaseNode(profile.driver) && profile.driver!=DatabaseKind::Vastbase && change.tablespaceQuotaMiB) || !change.defaultIndexTablespace.isEmpty())
+    if ((!hasGaussDatabaseNode(profile.driver) && !usesGaussWireCatalog(profile.driver) && change.tablespaceQuotaMiB) || !change.defaultIndexTablespace.isEmpty())
         fail("此连接的角色支持默认和临时表空间设置。");
     const auto role=principalSql(profile.driver,change.principal);
     QStringList spaces{change.defaultTablespace,change.temporaryTablespace};
@@ -313,7 +313,7 @@ QString previewServerAccountChange(const ConnectionProfile &p, const ServerAccou
 
 AccountTablespaces accountTablespaces(Database& db, const ConnectionProfile& profile, const Cancellation& cancel) {
     if (profile.driver==DatabaseKind::PolarDbPostgres || profile.driver==DatabaseKind::IvorySql ||
-        profile.driver==DatabaseKind::HighGo || profile.driver==DatabaseKind::Vastbase ||
+        profile.driver==DatabaseKind::HighGo || usesGaussWireCatalog(profile.driver) ||
         usesPostgresCoordinator(profile.driver) || usesPostgresJdbcBindings(profile.driver)) {
         const PostgresCatalogNames catalog(profile.driver);
         const auto choices=read(db,"SELECT spcname FROM " + catalog.object("tablespace") +
@@ -383,7 +383,7 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
             fail(exists ? "ACL 用户已经存在。" : "ACL 用户已不存在。请刷新列表。");
     }
     if ((usesSchemaOnlyJdbc(p.driver) || p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::IvorySql ||
-         p.driver==DatabaseKind::HighGo || p.driver==DatabaseKind::Vastbase ||
+         p.driver==DatabaseKind::HighGo || usesGaussWireCatalog(p.driver) ||
          usesPostgresCoordinator(p.driver) || usesPostgresJdbcBindings(p.driver)) &&
         change.action == A::Create && change.principal.kind == P::User &&
         (!change.defaultTablespace.isEmpty() || !change.defaultIndexTablespace.isEmpty() || !change.temporaryTablespace.isEmpty())) {

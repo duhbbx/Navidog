@@ -212,7 +212,7 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
             spaces.nodes << node;
         }
     } else if (family == Family::PostgreSql) {
-        const bool hasQuota = hasGaussDatabaseNode(profile.driver) || profile.driver==DatabaseKind::Vastbase;
+        const bool hasQuota = hasGaussDatabaseNode(profile.driver) || usesGaussWireCatalog(profile.driver);
         const bool kingbase = profile.driver==DatabaseKind::Kingbase;
         const bool uxdb=profile.driver==DatabaseKind::UxDb;
         const PostgresCatalogNames names(profile.driver);
@@ -686,6 +686,7 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
     case DatabaseKind::IvorySql:
     case DatabaseKind::HighGo:
     case DatabaseKind::Vastbase:
+    case DatabaseKind::GBase8c:
     case DatabaseKind::OpenTenBase:
     case DatabaseKind::Cloudberry:
     case DatabaseKind::OpenGauss:
@@ -760,9 +761,9 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
             result << Action::Offline << (node.tableProperties.value("readOnly").toBool() ? Action::ReadWrite : Action::ReadOnly);
         }
         if (profile.driver==DatabaseKind::PolarDbPostgres || profile.driver==DatabaseKind::IvorySql ||
-            profile.driver==DatabaseKind::HighGo || profile.driver==DatabaseKind::Vastbase ||
+            profile.driver==DatabaseKind::HighGo || usesGaussWireCatalog(profile.driver) ||
             usesPostgresCoordinator(profile.driver) || usesPostgresJdbcBindings(profile.driver)) result << Action::SetPlannerCost;
-        if (hasGaussDatabaseNode(profile.driver) || profile.driver==DatabaseKind::Vastbase || profile.driver==DatabaseKind::UxDb ||
+        if (hasGaussDatabaseNode(profile.driver) || usesGaussWireCatalog(profile.driver) || profile.driver==DatabaseKind::UxDb ||
             (profile.driver==DatabaseKind::Kingbase && !node.tableProperties.value("quotaSchema").toString().isEmpty()))
             result << Action::ResizeMaxSize;
         return result << Action::Drop;
@@ -831,8 +832,8 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
 QStringList tablespacePlannerOptions(DatabaseKind driver) {
     QStringList options{"seq_page_cost", "random_page_cost"};
     if (driver==DatabaseKind::Cloudberry) return options;
-    if (!hasGaussDatabaseNode(driver) && driver!=DatabaseKind::Vastbase) options << "effective_io_concurrency";
-    if (!hasGaussDatabaseNode(driver) && !usesRenamedPostgresCatalog(driver) && driver!=DatabaseKind::HighGo && driver!=DatabaseKind::Vastbase && driver!=DatabaseKind::OpenTenBase) options << "maintenance_io_concurrency";
+    if (!hasGaussDatabaseNode(driver) && !usesGaussWireCatalog(driver)) options << "effective_io_concurrency";
+    if (!hasGaussDatabaseNode(driver) && !usesRenamedPostgresCatalog(driver) && driver!=DatabaseKind::HighGo && !usesGaussWireCatalog(driver) && driver!=DatabaseKind::OpenTenBase) options << "maintenance_io_concurrency";
     return options;
 }
 
@@ -1052,7 +1053,7 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
             return "CREATE TABLESPACE "+name+" WITH (replica_placement = "+literal(live,family)+clause+")";
         }
         if (family == Family::PostgreSql) {
-            const bool relative = usesGaussJdbc(profile.driver) && request.relative;
+            const bool relative = (usesGaussJdbc(profile.driver) || profile.driver==DatabaseKind::GBase8c) && request.relative;
             if (relative) {
                 const auto parts = request.location.trimmed().split('/');
                 if (parts.size() > 2 || std::any_of(parts.cbegin(), parts.cend(), [](const auto& part) {
@@ -1060,7 +1061,7 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
                     }))
                     fail("相对目录最多两级，且不能包含上级目录");
             }
-            const auto quota = (hasGaussDatabaseNode(profile.driver) || profile.driver==DatabaseKind::Vastbase) ? maxSize() : QString("UNLIMITED");
+            const auto quota = (hasGaussDatabaseNode(profile.driver) || usesGaussWireCatalog(profile.driver)) ? maxSize() : QString("UNLIMITED");
             QString segmentClause;
             if (profile.driver==DatabaseKind::Cloudberry) {
                 const auto validatePath=[](const QString& path) {
@@ -1731,7 +1732,7 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         result.cancelled = outcome.cancelled || cancel->load();
         result.error = outcome.error;
         result.applied = !outcome.cancelled && outcome.error.isEmpty();
-        if (moveDatabase && (target.driver==DatabaseKind::PolarDbPostgres || target.driver==DatabaseKind::HighGo || target.driver==DatabaseKind::Vastbase ||
+        if (moveDatabase && (target.driver==DatabaseKind::PolarDbPostgres || target.driver==DatabaseKind::HighGo || usesGaussWireCatalog(target.driver) ||
             usesPostgresCoordinator(target.driver)) && result.applied) {
             const auto verified=postgresDatabaseStorage(*db,node,cancel);
             if (verified.value("databaseIdentity").toString()!=request.expectedDatabase ||

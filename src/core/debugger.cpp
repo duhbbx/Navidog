@@ -208,8 +208,9 @@ DebugCapabilities debugCapabilities(K k, const QString &version) {
         c.level = DebugLevel::Limited;
         c.backend = DebugBackend::OpenGauss;
         c.context = true;
-        c.summary = "需 DBE_PLDEBUGGER 和 "
-                    "gs_role_pldebugger；受服务器版本和部署模式限制。";
+        c.summary = k==K::GBase8c
+            ? "需服务端提供 DBE_PLDEBUGGER 及调试权限，受部署模式限制。"
+            : "需 DBE_PLDEBUGGER 和 gs_role_pldebugger；受服务器版本和部署模式限制。";
     } else if (k == K::YashanDb) {
         c.level = DebugLevel::Limited;
         c.backend = DebugBackend::YashanDb;
@@ -438,9 +439,9 @@ DebugCapabilities inspectDebugEnvironment(Database &db,
                 "https://docs.opengauss.org/en/docs/latest/sql_reference/dbe_pldebugger_schema.html");
             auto allowed =
                 scalar(db,
-                       "SELECT rolsuper OR "
-                       "pg_has_role(current_user,'gs_role_pldebugger','MEMBER')"
-                       " FROM pg_roles WHERE rolname=current_user",
+                       "SELECT rolsuper OR EXISTS(SELECT 1 FROM pg_catalog.pg_roles d "
+                       "WHERE d.rolname='gs_role_pldebugger' AND pg_has_role(current_user,d.oid,'MEMBER'))"
+                       " FROM pg_catalog.pg_roles WHERE rolname=current_user",
                        cancel);
             add("调试角色",
                 allowed == "t" || allowed == "true" || allowed == "1",

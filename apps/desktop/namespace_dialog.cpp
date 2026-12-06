@@ -114,14 +114,19 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
     fields->addRow("排序规则", collation_);
   else
     collation_->hide();
-  if (!schema && p.driver==navidog::DatabaseKind::OpenTenBase) {
-    openTenBaseMode_=new navidog::ui::Select(form_);
-    openTenBaseMode_->setObjectName("openTenBaseSqlMode");
-    openTenBaseMode_->addItem("服务器默认",QString{});
-    openTenBaseMode_->addItem("PostgreSQL","postgresql");
-    openTenBaseMode_->addItem("Oracle 兼容","opentenbase_ora");
-    fields->addRow("SQL 兼容模式",openTenBaseMode_);
-    connect(openTenBaseMode_,&QComboBox::currentIndexChanged,this,[this] { updatePreview(); });
+  if (!schema && (p.driver==navidog::DatabaseKind::OpenTenBase || p.driver==navidog::DatabaseKind::GBase8c)) {
+    sqlCompatibility_=new navidog::ui::Select(form_);
+    sqlCompatibility_->setObjectName("namespaceSqlCompatibility");
+    sqlCompatibility_->addItem("服务器默认",QString{});
+    const bool gbase = p.driver==navidog::DatabaseKind::GBase8c;
+    sqlCompatibility_->addItem("PostgreSQL",gbase ? "PG" : "postgresql");
+    sqlCompatibility_->addItem("Oracle 兼容",gbase ? "A" : "opentenbase_ora");
+    if (gbase) {
+      sqlCompatibility_->addItem("MySQL 兼容","B");
+      sqlCompatibility_->addItem("Teradata 兼容","C");
+    }
+    fields->addRow("SQL 兼容模式",sqlCompatibility_);
+    connect(sqlCompatibility_,&QComboBox::currentIndexChanged,this,[this] { updatePreview(); });
   }
   password_ = textInput("namespacePassword");
   password_->setEchoMode(QLineEdit::Password);
@@ -308,7 +313,7 @@ navidog::NamespaceDraft NamespaceDialog::draft() const {
   d.owner = owner_->currentText();
   d.charset = charset_->currentText();
   d.collation = collation_->currentText();
-  if (openTenBaseMode_) d.openTenBaseSqlMode=openTenBaseMode_->currentData().toString();
+  if (sqlCompatibility_) d.sqlCompatibility=sqlCompatibility_->currentData().toString();
   d.filePath = path_->text().trimmed();
   d.password = password_->text();
   d.defaultTablespace = tablespace_->currentText();

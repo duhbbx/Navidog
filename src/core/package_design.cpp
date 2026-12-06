@@ -1080,7 +1080,7 @@ void db2PackageContext(Database &db, const ConnectionProfile &p,
 bool usesOraclePackages(K k) { return oracle(k); }
 bool supportsPackageCompile(K k) {
     return (oracle(k) && k != K::Db2) ||
-           k == K::XuguDb || k == K::Vastbase || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss || k == K::GaussDb || usesRenamedPostgresCatalog(k);
+           k == K::XuguDb || usesGaussWireCatalog(k) || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss || k == K::GaussDb || usesRenamedPostgresCatalog(k);
 }
 bool supportsPackageBodyDrop(K k) {
     return supportsPackages(k) && k != K::XuguDb && k != K::GBase8c && !transwarp(k);
@@ -1284,7 +1284,7 @@ QString packageDropSql(const ConnectionProfile &p, const CatalogNode &n) {
 }
 QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
-    if (p.driver == K::IvorySql || p.driver == K::UxDb)
+    if (p.driver == K::IvorySql || p.driver == K::UxDb || p.driver == K::GBase8c)
         return "-- 通过事务内验证并回滚 " + packageKeyword(n.kind) + " " + qualified(p,n);
     if (p.driver==K::OpenGauss || p.driver==K::GaussDb || p.driver==K::Kingbase)
         return "ALTER PACKAGE "+qualified(p,n)+" COMPILE"+
@@ -1912,7 +1912,7 @@ QString packageScript(Database &db, const ConnectionProfile &p,
 
 void validateStoredPgPackage(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
                             const Cancellation& cancel) {
-    if ((profile.driver!=K::IvorySql && profile.driver!=K::OpenGauss && profile.driver!=K::GaussDb && profile.driver!=K::UxDb) ||
+    if ((profile.driver!=K::IvorySql && profile.driver!=K::OpenGauss && profile.driver!=K::GaussDb && profile.driver!=K::UxDb && profile.driver!=K::GBase8c) ||
         profile.readOnly || profile.http.enabled)
         fail("验证程序包需要可写的直连或 SSH 会话。");
     identity(profile,node);
@@ -1936,7 +1936,7 @@ void validateStoredPgPackage(Database& db, const ConnectionProfile& profile, con
     }
     transactionAction(db,TransactionAction::Begin,cancel);
     try {
-        if (profile.driver==K::OpenGauss)
+        if (usesGaussCatalog(profile.driver))
             execute(db,"SET LOCAL lockwait_timeout = 5000",cancel);
         else execute(db,"SET LOCAL lock_timeout = '5s'",cancel);
         execute(db,"SET LOCAL check_function_bodies = on",cancel);

@@ -135,7 +135,7 @@ bool isSystemSchema(K driver, const QString& schema) {
             (driver == K::HighGo && QStringList{"sys","hg_catalog","hg_security","hg_audit"}.contains(schema.toLower())) ||
             (driver == K::Kingbase && (schema == "sys" || schema == "sys_catalog" ||
                 schema == "plsql_debug" || schema.startsWith("sys_temp_") || schema.startsWith("sys_toast"))) ||
-            ((hasGaussDatabaseNode(driver) || driver==K::Vastbase) && (schema == "db4ai" || schema == "snapshot" || schema == "sys" ||
+            ((hasGaussDatabaseNode(driver) || usesGaussWireCatalog(driver)) && (schema == "db4ai" || schema == "snapshot" || schema == "sys" ||
                 schema == "sqladvisor" || schema == "blockchain" || schema.startsWith("dbe_") ||
                 schema.startsWith("pg_") || schema.startsWith("gs_"))) ||
             (driver == K::PolarDbPostgres && QStringList{"sys","polar_catalog","polar_ivm",

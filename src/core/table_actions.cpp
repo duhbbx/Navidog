@@ -473,7 +473,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         }
         return QString(task.action==A::Check?"CHECK TABLE ":"REPAIR TABLE ")+table+(task.option.isEmpty()?QString{}:" "+task.option);
     }
-    case A::Optimize:if(usesPostgresJdbcBindings(k))return "VACUUM ANALYZE "+table;return mysql(k)?"OPTIMIZE TABLE "+table:usesPostgresCompatibleSql(k)?"VACUUM (ANALYZE) "+table:k==K::SQLServer?"ALTER INDEX ALL ON "+table+" REBUILD":"VACUUM";
+    case A::Optimize:if(usesPostgresJdbcBindings(k) || usesGaussWireCatalog(k))return "VACUUM ANALYZE "+table;return mysql(k)?"OPTIMIZE TABLE "+table:usesPostgresCompatibleSql(k)?"VACUUM (ANALYZE) "+table:k==K::SQLServer?"ALTER INDEX ALL ON "+table+" REBUILD":"VACUUM";
     case A::CopyData:case A::CopyStructure:validName(task.targetName,k);if(task.targetName==task.node.object)fail("目标表名必须不同于原表");return {}; // Must read the original structure first.
     default:return {};
     }
@@ -501,7 +501,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.report="已保存 CockroachDB 表 SQL 脚本。";
             return out;
         }
-        if (a==A::ExportSql && (p.driver==K::YugabyteDb || p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::Vastbase ||
+        if (a==A::ExportSql && (p.driver==K::YugabyteDb || p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || usesGaussWireCatalog(p.driver) ||
             usesPostgresCoordinator(p.driver) || usesPostgresJdbcBindings(p.driver))) {
             const auto error=exportPgwireSql(p,task.node,task.path,{cancel,backgroundProgress},task.withData);
             if (!error.isEmpty()) fail(error);
@@ -553,7 +553,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         }
         db = connectDatabase(connection);
         if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) ||
-            p.driver==K::Vastbase || usesPostgresCoordinator(p.driver))
+            usesGaussWireCatalog(p.driver) || usesPostgresCoordinator(p.driver))
             requirePostgresJdbcDatabase(*db,task.node.database,cancel,p.driver);
         if (p.driver==K::CockroachDb && (a==A::CopyData || a==A::CopyStructure)) {
             out.rows=copyCockroachTable(*db,task.node,task.targetName,{cancel,backgroundProgress},a==A::CopyData);
@@ -679,7 +679,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 fail("仅可复制普通用户表。");
             if(p.driver==K::SQLite || usesPostgresJdbcBindings(p.driver) ||
                (navidog::usesNativePostgres(p.driver) && p.driver!=K::YugabyteDb))begin();
-            if (usesPostgresJdbcBindings(p.driver) || p.driver==K::Vastbase) {
+            if (usesPostgresJdbcBindings(p.driver) || usesGaussWireCatalog(p.driver)) {
                 run("LOCK TABLE "+tableQualifiedName(p,task.node)+" IN ACCESS SHARE MODE");
                 if (queryEditTableIdentity(*db,task.node,cancel,p.driver).isEmpty())
                     fail("仅复制独立的普通用户表。分区或继承结构请使用原生 SQL 转储。");
@@ -964,7 +964,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if(mysql(p.driver) && p.driver != K::Dolt) {auto engine=run("SELECT engine FROM information_schema.tables WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver));if(engine.rows.isEmpty() || engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive))fail("CSV 整批导入目前要求 InnoDB 事务表");}
             if(task.maxRows<1 || task.maxRows>1000000)fail("导入行数上限无效");if (!transaction) begin();
             const auto header = "INSERT INTO "+tableQualifiedName(p,schema.node)+" ("+names.join(", ")+")"+
-                (navidog::usesNativePostgres(p.driver)?" OVERRIDING SYSTEM VALUE":"")+" VALUES (";
+                (navidog::usesNativePostgres(p.driver) && !usesGaussWireCatalog(p.driver)?" OVERRIDING SYSTEM VALUE":"")+" VALUES (";
             QStringList markers;
             if (bound && !typed)
                 for (qsizetype i=0; i<names.size(); ++i) markers << "?";

@@ -780,7 +780,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if (driver == K::Dameng) return kind == "schema" || kind == "view" || kind == "table";
     if (driver == K::SQLServer) return kind == "database" || kind == "table" || kind == "schema";
     if (usesPostgresJdbcBindings(driver)) return QStringList{"schema","table","view","materializedView","function","procedure"}.contains(kind);
-    if (usesTypedPgwireValues(driver) && kind == "database") return driver!=K::HighGo && driver!=K::Vastbase && !usesPostgresCoordinator(driver);
+    if (usesTypedPgwireValues(driver) && kind == "database") return driver!=K::HighGo && !usesGaussWireCatalog(driver) && !usesPostgresCoordinator(driver);
     if (driver == K::H2 || driver == K::DuckDb || driver == K::Db2) return kind == "schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
@@ -1639,14 +1639,14 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         if ((profile.driver == K::SQLServer && (change == Change::Compile || change == Change::DropCascade)) ||
             ((usesPostgresCatalogDdl(profile.driver) || profile.driver==K::YugabyteDb) && change == Change::Compile) ||
             (profile.driver == K::TimescaleDb && node.kind == "materializedView") ||
-            profile.driver==K::PolarDbPostgres || profile.driver==K::IvorySql || profile.driver==K::Vastbase ||
+            profile.driver==K::PolarDbPostgres || profile.driver==K::IvorySql || usesGaussWireCatalog(profile.driver) ||
             usesPostgresCoordinator(profile.driver) || usesPostgresJdbcBindings(profile.driver) || isDistributedPostgres(profile.driver)) {
             targetProfile.advanced.initialSql.clear();
             if (!node.database.isEmpty()) targetProfile.database = node.database;
         }
         auto db = connectDatabase(targetProfile);
         if (hasGaussDatabaseNode(profile.driver) || usesPostgresDatabaseCatalogJdbc(profile.driver) ||
-            profile.driver==K::Vastbase || usesPostgresCoordinator(profile.driver))
+            usesGaussWireCatalog(profile.driver) || usesPostgresCoordinator(profile.driver))
             requirePostgresJdbcDatabase(*db,node.database,cancel,profile.driver);
         if (profile.driver==K::CockroachDb && node.kind=="materializedView")
             readCockroachMaterializedView(*db,targetProfile,node,cancel);
@@ -1700,7 +1700,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             result.applied=true;
             return result;
         }
-        if ((profile.driver==K::IvorySql || profile.driver==K::OpenGauss || profile.driver==K::GaussDb || profile.driver==K::UxDb) && change==Change::Compile &&
+        if ((profile.driver==K::IvorySql || profile.driver==K::OpenGauss || profile.driver==K::GaussDb || profile.driver==K::UxDb || profile.driver==K::GBase8c) && change==Change::Compile &&
             (isPackageObject(node.kind) || isPackageMember(node))) {
             validateStoredPgPackage(*db,targetProfile,isPackageMember(node) ? packageMemberBody(node) : node,cancel);
             result.applied=true;

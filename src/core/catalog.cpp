@@ -994,8 +994,9 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
       return "SELECT datname, " + names.object("get_userbyid") + "(datdba) AS owner, " +
              names.object("encoding_to_char") + "(encoding) AS encoding, datcollate, datctype, "
              "datconnlimit" + QString(p.driver==DatabaseKind::OpenTenBase
-                 ? ", CASE datsqlmode WHEN 'o' THEN 'Oracle' WHEN 'p' THEN 'PostgreSQL' END AS \"SQL 模式\"" : "") +
-             " FROM " + names.object("database") + " WHERE datname = " + name + ";";
+                 ? ", CASE datsqlmode WHEN 'o' THEN 'Oracle' WHEN 'p' THEN 'PostgreSQL' END AS \"SQL 模式\""
+                 : p.driver==DatabaseKind::GBase8c ? ", pg_catalog.to_jsonb(d)->>'datcompatibility' AS \"SQL 兼容模式\"" : "") +
+             " FROM " + names.object("database") + " d WHERE datname = " + name + ";";
     }
     if (p.driver == DatabaseKind::SQLServer)
       return "SELECT name, state_desc, collation_name, recovery_model_desc, "
@@ -1333,7 +1334,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT schema_name FROM information_schema.schemata ORDER BY "
             "schema_name",
             "database");
-    else if (p.driver==DatabaseKind::HighGo || p.driver==DatabaseKind::Vastbase ||
+    else if (p.driver==DatabaseKind::HighGo || usesGaussWireCatalog(p.driver) ||
              usesPostgresCoordinator(p.driver))
       query("SELECT datname, '' AS detail, oid::text FROM pg_catalog.pg_database WHERE datallowconn "
             "AND NOT datistemplate AND pg_catalog.has_database_privilege(datname,'CONNECT') ORDER BY datname", "database");
@@ -1637,7 +1638,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       }
     }
   } else if (usesNativePostgres(p.driver)) {
-    if (p.driver==DatabaseKind::Vastbase && n.kind=="materializedViews") {
+    if (usesGaussWireCatalog(p.driver) && n.kind=="materializedViews") {
       query("SELECT c.relname,CASE WHEN m.ivm THEN '增量刷新' ELSE '全量刷新' END,c.oid::text,"
             "obj_description(c.oid,'pg_class') AS navidog_comment FROM pg_catalog.gs_matview m "
             "JOIN pg_catalog.pg_class c ON c.oid=m.matviewid JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace "

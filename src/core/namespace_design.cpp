@@ -251,7 +251,7 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
     }
     if ((usesPostgresCatalogDdl(profile.driver) || profile.driver==DatabaseKind::YugabyteDb) && kind == NamespaceKind::Database) {
         require(name != "template0" && name != "template1", "内置模板数据库不能通过此入口删除。");
-        if (profile.driver==DatabaseKind::HighGo || profile.driver==DatabaseKind::Vastbase ||
+        if (profile.driver==DatabaseKind::HighGo || usesGaussWireCatalog(profile.driver) ||
             usesPostgresCoordinator(profile.driver))
             require(!cascade && name.compare(profile.driver==DatabaseKind::HighGo ? "highgo" : "postgres",Qt::CaseInsensitive)!=0,"请选择用户数据库并使用普通 DROP DATABASE。");
         return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + ";";
@@ -381,7 +381,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
         }
         auto db=connectDatabase(administration);
         if(cancel->load()){result.cancelled=true;return result;}
-        if (usesPostgresDatabaseCatalogJdbc(profile.driver) || profile.driver==DatabaseKind::HighGo || profile.driver==DatabaseKind::Vastbase ||
+        if (usesPostgresDatabaseCatalogJdbc(profile.driver) || profile.driver==DatabaseKind::HighGo || usesGaussWireCatalog(profile.driver) ||
             usesPostgresCoordinator(profile.driver)) {
             const auto current = requirePostgresJdbcDatabase(*db,kind==NamespaceKind::Schema ? profile.database : QString{},cancel,profile.driver);
             if (kind==NamespaceKind::Database) {
@@ -458,10 +458,13 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
             require(!QStringList{maintenance,"template0","template1"}.contains(name), "此数据库名称由系统保留。");
         }
         if(!d.owner.isEmpty())sql+=" OWNER "+q(d.owner);
-        if (p.driver==DatabaseKind::OpenTenBase && !d.openTenBaseSqlMode.isEmpty()) {
-            require(QStringList{"postgresql","opentenbase_ora"}.contains(d.openTenBaseSqlMode),
+        if (p.driver==DatabaseKind::OpenTenBase && !d.sqlCompatibility.isEmpty()) {
+            require(QStringList{"postgresql","opentenbase_ora"}.contains(d.sqlCompatibility),
                     "请选择 PostgreSQL 或 Oracle 兼容模式。");
-            sql+=" SQL MODE "+d.openTenBaseSqlMode;
+            sql+=" SQL MODE "+d.sqlCompatibility;
+        } else if (p.driver==DatabaseKind::GBase8c && !d.sqlCompatibility.isEmpty()) {
+            require(QStringList{"A","B","C","PG"}.contains(d.sqlCompatibility), "请选择 GBase 8c 的库级兼容模式。");
+            sql+=" DBCOMPATIBILITY '"+d.sqlCompatibility+"'";
         }
     }else if(navidog::isMySqlFamily(p.driver)) {
         require(!d.name.contains('/') && !d.name.contains('\\') && !d.name.contains('.') && !d.name.endsWith(' '),"数据库名称不能包含 /、\\、. 或以空格结尾。");

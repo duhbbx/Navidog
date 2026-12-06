@@ -1202,10 +1202,13 @@ class PackageTest : public QObject {
             QVERIFY(!preparePackageSql(draft, p, renamed, false).isEmpty());
             QCOMPARE(supportsPackageBodyDrop(kind),
                      kind != DatabaseKind::GBase8c);
-            QCOMPARE(supportsPackageCompile(kind), kind == DatabaseKind::OpenGauss);
+            QVERIFY(supportsPackageCompile(kind));
             if (kind == DatabaseKind::OpenGauss) {
                 QVERIFY(packageCompileSql(p,n).endsWith(" COMPILE SPECIFICATION"));
                 QVERIFY(packageCompileSql(p,b).endsWith(" COMPILE BODY"));
+            } else {
+                QVERIFY(packageCompileSql(p,n).contains("事务内验证并回滚"));
+                QVERIFY(packageCompileSql(p,b).contains("事务内验证并回滚"));
             }
         }
     }
@@ -2331,7 +2334,8 @@ class PackageTest : public QObject {
             QVERIFY2(found != snapshot.objects.cend(),qPrintable(databaseKindName(kind)));
             QCOMPARE(found->definition, source);
             QCOMPARE(snapshot.driver, kind);
-            if (kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::OpenTenBase)
+            if (kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c ||
+                kind == DatabaseKind::OpenTenBase)
                 QVERIFY(snapshot.tablesComplete);
             else if (kind != DatabaseKind::GBase8s &&
                 kind != DatabaseKind::Inceptor &&

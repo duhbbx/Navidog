@@ -354,7 +354,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="database" && supportsDatabaseTablespaceMove(driver))a<<A::SetDatabaseTablespace;
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
         if(supportsNamespace(driver,NamespaceKind::Schema))a<<A::NewSchema;
-        if(supportsNamespaceDrop(driver,target) && (kind!="database" || (driver!=DatabaseKind::SQLServer && (!usesTypedPgwireValues(driver) || driver==DatabaseKind::HighGo || driver==DatabaseKind::Vastbase || usesPostgresCoordinator(driver)))))
+        if(supportsNamespaceDrop(driver,target) && (kind!="database" || (driver!=DatabaseKind::SQLServer && (!usesTypedPgwireValues(driver) || driver==DatabaseKind::HighGo || usesGaussWireCatalog(driver) || usesPostgresCoordinator(driver)))))
             a<<A::DropNamespace;
         if(supportsObjectCascade(driver,kind))a<<A::DropCascade;
         a<<A::NamespaceProperties;

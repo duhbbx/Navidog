@@ -47,7 +47,7 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
         return "只能删除空表空间。PostgreSQL 会移除目录中的表空间数据结构。";
     }
     if (action == Action::Create && family == Family::PostgreSql) {
-        if (navidog::usesGaussJdbc(kind)) {
+        if (navidog::usesGaussJdbc(kind) || kind==navidog::DatabaseKind::GBase8c) {
             return relative
                 ? "相对目录位于各节点数据目录的 pg_location 下，最多两级。"
                 : "请填写数据库服务账户可读写的服务器目录。";
@@ -198,7 +198,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         for (const auto& algorithm : algorithms) encryption->addItem(algorithm,algorithm);
         fields->addRow("加密算法", encryption);
     }
-    auto* relative = create && navidog::usesGaussJdbc(target->driver)
+    auto* relative = create && (navidog::usesGaussJdbc(target->driver) || target->driver==navidog::DatabaseKind::GBase8c)
         ? new ui::CheckBox("使用相对目录", form) : nullptr;
     if (relative) {
         relative->setObjectName("tablespaceRelativeLocation");
@@ -286,7 +286,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         comment->setMaximumHeight(105);
         fields->addRow("注释", comment);
     }
-    auto* maxSize = (action == Action::ResizeMaxSize || (create && (navidog::hasGaussDatabaseNode(target->driver) || target->driver==navidog::DatabaseKind::Vastbase)))
+    auto* maxSize = (action == Action::ResizeMaxSize || (create && (navidog::hasGaussDatabaseNode(target->driver) || navidog::usesGaussWireCatalog(target->driver))))
         ? input("容量上限", "tablespaceMaxSize", node.tableProperties.value("maxSize").toString()) : nullptr;
     if (maxSize) maxSize->setPlaceholderText("例如 10GB，留空表示不限");
     if (target->driver==navidog::DatabaseKind::Kingbase && maxSize)

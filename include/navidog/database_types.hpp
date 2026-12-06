@@ -81,9 +81,12 @@ constexpr bool usesUpstreamPostgres(DatabaseKind kind) {
 constexpr bool usesPostgresCoordinator(DatabaseKind kind) {
     return kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::Cloudberry;
 }
+constexpr bool usesGaussWireCatalog(DatabaseKind kind) {
+    return kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c;
+}
 constexpr bool usesPostgresCatalogDdl(DatabaseKind kind) {
     return usesUpstreamPostgres(kind) || kind == DatabaseKind::PolarDbPostgres || kind == DatabaseKind::IvorySql ||
-           kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || usesPostgresCoordinator(kind);
+           kind == DatabaseKind::HighGo || usesGaussWireCatalog(kind) || usesPostgresCoordinator(kind);
 }
 constexpr bool usesTypedPgwireValues(DatabaseKind kind) {
     return usesPostgresCatalogDdl(kind) || isDistributedPostgres(kind);
@@ -92,7 +95,7 @@ constexpr bool usesGaussJdbc(DatabaseKind kind) {
     return kind == DatabaseKind::OpenGauss || kind == DatabaseKind::MogDb || kind == DatabaseKind::GaussDb;
 }
 constexpr bool usesGaussCatalog(DatabaseKind kind) {
-    return usesGaussJdbc(kind) || kind == DatabaseKind::Vastbase;
+    return usesGaussJdbc(kind) || usesGaussWireCatalog(kind);
 }
 constexpr bool hasGaussDatabaseNode(DatabaseKind kind) {
     return kind == DatabaseKind::MogDb || kind == DatabaseKind::GaussDb;

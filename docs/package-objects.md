@@ -42,8 +42,8 @@ Oracle 的现代 `WRAPPED` 定义可以完整读取、保存、编译和导出�
 | IBM Db2 LUW 11.5 Oracle 兼容模式 | `SYSIBMADM.ALL_SOURCE` 完整 CLOB；按 `SCHEMA` 定位并保留编译 Schema / PATH | 保存定义时编译；可单独删除包体 |
 | Firebird 3 / 5 | `RDB$PACKAGES`；保留支持版本中的 `SQL SECURITY` | 保存定义时编译 |
 | openGauss / GaussDB | `GS_PACKAGE`；合并声明与实例初始化块，并保留调用者权限 | 保存定义时编译 |
-| GBase 8c | `GS_PACKAGE`；保留包头、包体、初始化块及 `AUTHID DEFINER / INVOKER` | 保存定义时编译；按厂商当前文档仅提供整包删除 |
-| OpenTenBase 5 Oracle 模式 | `PG_CATALOG.PG_PACKAGE` 的原始包头、包体及创建属性 | 可编译整个包、包头或包体并保留设置；当前仅提供整包删除 |
+| GBase 8c | `GS_PACKAGE`；保留包头、包体、初始化块及 `AUTHID DEFINER / INVOKER` | 保存时编译，也可在回滚事务内重放包头或包体以验证编译；支持整包删除 |
+| OpenTenBase 5 Oracle 模式 | `PG_CATALOG.PG_PACKAGE` 的原始包头、包体及创建属性 | 可编译整个包、包头或包体并保留设置；支持通过安全重建包规范单独删除包体 |
 | KingbaseES | `SYS_PACKAGE` 中的包头、包体与初始化代码 | 保存定义时编译 |
 | YashanDB | `ALL_OBJECTS`；`ALL_SOURCE.TEXT` 每行完整 CLOB，不按不存在的 `LINE` 排序 | 可编译整个包、包头或包体；错误由驱动返回 |
 | 瀚高 HighGo V9.0.5+ Oracle 模式 | `ALL_OBJECTS`、`ALL_SOURCE` | 可编译整个包、包头或包体，保留编译设置 |
@@ -68,7 +68,7 @@ openGauss / GaussDB 的 `PACKAGE DECLARE` 和 `INSTANTIATION` 是系统目录内
 
 openGauss 替换包头也会移除原包体，保存后请核对自动恢复的包体草稿，再重新保存包体。
 
-GBase 8c 使用 A 风格包定义；从 `GS_PACKAGE` 读取声明、实现与初始化代码，并显式保留 `AUTHID DEFINER / INVOKER`。厂商当前 `ALTER PACKAGE` 文档仅提供所属者修改，`DROP PACKAGE` 文档仅提供整包删除，因此不显示独立编译或单独删除包体入口。参考厂商[系统表和系统视图](https://www.gbase.cn/docs/gbase-8c/03%20开发者指南/系统表和系统视图/)及 [SQL 语法](https://www.gbase.cn/docs/gbase-8c/04%20参考手册/02%20SQL参考/SQL语法/)。本次有目录、初始化代码、权限模式、菜单及脚本回归，尚未运行对应服务器实例。
+GBase 8c 使用 A 风格包定义；从 `GS_PACKAGE` 读取声明、实现与初始化代码，并显式保留 `AUTHID DEFINER / INVOKER`。厂商当前 `ALTER PACKAGE` 文档仅提供所属者修改，`DROP PACKAGE` 文档仅提供整包删除，因此独立编译通过重放已保存定义并回滚来验证，包体仅能随整包删除。参考厂商[系统表和系统视图](https://www.gbase.cn/docs/gbase-8c/03%20开发者指南/系统表和系统视图/)及 [SQL 语法](https://www.gbase.cn/docs/gbase-8c/04%20参考手册/02%20SQL参考/SQL语法/)。本次有目录、初始化代码、权限模式、菜单及脚本回归，尚未运行对应服务器实例。
 
 OpenTenBase 需要使用 `template0_ora / template1_ora` 创建的 Oracle 模式数据库。保存前读取服务器 `sql_mode`，不自动切换数据库模式。原始源码使用美元引用生成完整可执行定义，保留初始化代码、`AUTHID`、`EDITIONABLE / NONEDITIONABLE`；仅补齐源码末尾缺少的分号，成员结构导航可定位美元引用中的函数和过程。存在未识别的访问限制、排序规则或运行设置时停止还原，系统包仅支持查看；保存会核对包 OID、拥有者及权限上下文。
 
@@ -91,7 +91,7 @@ MogDB 连接选择厂商 JDBC JAR 并填写 `jdbc:opengauss://host:5432/database
 ## 删除、搜索和导出
 
 - 删除包头或包对象时，服务器同时删除包体及包内子程序。确认窗口会展示此影响及实际 SQL。
-- 支持单独删除包体的数据库中，删除包体只删除实现，保留包头。虚谷、GBase 8c、Inceptor、ArgoDB 和当前 OpenTenBase 适配仅提供整包删除，包体菜单不显示单独删除。存在相关未保存草稿时，删除会被拦截；批量删除也遵循此规则。
+- 支持单独删除包体的数据库中，删除包体只删除实现，保留包头。虚谷、GBase 8c、Inceptor 和 ArgoDB 仅提供整包删除，包体菜单不显示单独删除。存在相关未保存草稿时，删除会被拦截；批量删除也遵循此规则。
 - 数据库搜索可以查找包名及包头、包体内的代码。搜索结果可定位到包目录。
 - 包的属性窗口提供完整 SQL。包对象的 SQL 包含包头和已有包体；包头或包体节点的 SQL 只包含所选部分。
 - 同一目录多选包后，可以批量生成或导出对象定义。脚本使用各数据库所需的结束符，兼容源码末尾的行注释；MariaDB 脚本保留定义的连接排序规则，并在执行后恢复原来的会话 SQL 模式和排序规则。

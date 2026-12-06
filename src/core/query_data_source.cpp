@@ -243,7 +243,7 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
             "AND c.relpersistence IN ('p','u') " +
             QString(driver==DatabaseKind::Cloudberry
                 ? "AND c.relam=(SELECT oid FROM pg_catalog.pg_am WHERE amname='heap' AND amtype='t') " : "") +
-            QString((hasGaussDatabaseNode(driver) || driver==DatabaseKind::Vastbase)
+            QString((hasGaussDatabaseNode(driver) || usesGaussWireCatalog(driver))
                 ? "AND c.parttype='n' AND NOT c.relisshared "
                   "AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(c.reloptions) AS setting(value) "
                   "WHERE setting.value LIKE 'orientation=%' AND setting.value<>'orientation=row') "
