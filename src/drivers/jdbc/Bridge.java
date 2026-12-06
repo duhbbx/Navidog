@@ -282,9 +282,10 @@ public final class Bridge {
         int verification = in.readUnsignedByte();
         String expectedProduct = readText(in);
         boolean accessReadOnly = verification == 2 && driverClass.equals("net.ucanaccess.jdbc.UcanaccessDriver");
+        boolean accessWritable = verification == 6 && driverClass.equals("net.ucanaccess.jdbc.UcanaccessDriver");
         boolean neo4jReadOnly = verification == 3 && driverClass.equals("org.neo4j.jdbc.Neo4jDriver");
         boolean spanner = (verification == 4 || verification == 5) && driverClass.equals("com.google.cloud.spanner.jdbc.JdbcDriver");
-        if (verification != 0 && verification != DamengTls.VERIFY_MODE && !accessReadOnly && !neo4jReadOnly && !spanner)
+        if (verification != 0 && verification != DamengTls.VERIFY_MODE && !accessReadOnly && !accessWritable && !neo4jReadOnly && !spanner)
             throw new IOException("未知 JDBC 传输校验模式");
         LoadedDriver loaded;
         try {
@@ -309,6 +310,8 @@ public final class Bridge {
             if (connection == null) throw new SQLException("JDBC 驱动不支持连接地址");
             if (verification == DamengTls.VERIFY_MODE) DamengTls.verify(connection);
             if (accessReadOnly || neo4jReadOnly) connection.setReadOnly(true);
+            if (accessWritable && connection.isReadOnly())
+                throw new SQLException("当前 Access 文件格式或权限只允许读取。");
             if (!connection.getAutoCommit()) connection.setAutoCommit(true);
             DatabaseMetaData metadata = connection.getMetaData();
             String product = metadata.getDatabaseProductName();
@@ -640,6 +643,7 @@ public final class Bridge {
             case 10 -> metadata.getProcedureColumns(null, schemaPattern, objectPattern, null);
             case 12 -> metadata.getImportedKeys(connection.getCatalog(), schema, object);
             case 13 -> metadata.getIndexInfo(connection.getCatalog(), schema, object, false, false);
+            case 14, 15, 16 -> AccessCatalog.metadata(connection, kind, object, maxRows);
             default -> throw new SQLException("未知 JDBC 元数据请求");
         }) {
             request.statement = rows.getStatement();

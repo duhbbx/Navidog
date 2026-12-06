@@ -753,6 +753,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (isMongoFamily(driver)) return {"mongoCollection","index"};
     if (isCqlFamily(driver)) return {"table","view","column","schema","index"};
     if (driver==K::ManticoreSearch) return {"table","column","index","function","materializedView"};
+    if (driver==K::Access) return {"table","view","accessSavedQuery","column","index"};
     if (isCommandDatabase(driver) || driver == K::Unknown || driver == K::Ssh) return {};
     QStringList kinds{"table", "view", "column"};
     if (scope.database) kinds << "database";
@@ -1230,7 +1231,7 @@ private:
             scope_->setChoices({{"names", "名称"}, {"data", "数据"}}, {"names"});
         } else {
             QList<QPair<QString, QString>> scopes{{"names", "名称"}, {"comments", "注释"}};
-            if (driver==K::ManticoreSearch || std::any_of(supported.cbegin(), supported.cend(), databaseSearchKindHasCode))
+            if (driver==K::ManticoreSearch || driver==K::Access || std::any_of(supported.cbegin(), supported.cend(), databaseSearchKindHasCode))
                 scopes << QPair<QString, QString>{"definitions", "代码"};
             scopes << QPair<QString, QString>{"data", "数据"};
             scope_->setChoices(scopes, {"names", "comments"});

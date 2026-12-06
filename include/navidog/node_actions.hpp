@@ -20,6 +20,7 @@
 #include "cql_table_design.hpp"
 #include "search_index.hpp"
 #include "manticore.hpp"
+#include "access.hpp"
 #include "db2_materialized_query.hpp"
 #include <QUuid>
 namespace navidog {
@@ -96,10 +97,10 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(usesOracleSql(driver) || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss ||
            supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver))a<<A::NewSchema;
         a<<A::NewQuery;
-        if (driver==DatabaseKind::ManticoreSearch) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
+        if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
-        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala || driver==DatabaseKind::Kylin || usesTranswarpWarehouse(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) && !isTrinoFamily(driver) && (!isHiveThrift(driver) || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql) && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Access && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
+        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala || driver==DatabaseKind::Kylin || usesTranswarpWarehouse(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) && !isTrinoFamily(driver) && (!isHiveThrift(driver) || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql) && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
     }
     if (driver==DatabaseKind::ManticoreSearch) {
@@ -204,7 +205,17 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(QStringList{"tables","views","columns","tdStables","tdChildren","hivePartitions","iotdbDevices","iotdbMeasurements"}.contains(kind))return {A::Refresh,A::CopyName};
         return {A::CopyName};
     }
-    if(driver==DatabaseKind::Access || driver==DatabaseKind::Ignite2 || driver==DatabaseKind::Ignite3) {
+    if (driver==DatabaseKind::Access) {
+        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,
+            A::RenameTable,A::DropTable,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,
+            A::Dictionary,A::MaintainTable,A::GenerateTableData,A::TableModel,A::Refresh,A::CopyName};
+        if (kind=="view") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::CopyName};
+        if (kind=="accessSavedQuery") return {A::Definition,A::ObjectProperties,A::CopyName};
+        if (QStringList{"views","columns","primaryKeys","foreignKeys","indexes","checks"}.contains(kind)) return {A::Refresh,A::CopyName};
+        if (QStringList{"column","foreignKey","primaryKey","index","check"}.contains(kind)) return {A::ObjectProperties,A::CopyName};
+    }
+    if(driver==DatabaseKind::Ignite2 || driver==DatabaseKind::Ignite3) {
         if(kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::Refresh,A::CopyName};
         if(kind=="table" || kind=="view") return {A::Preview,A::NewQuery,A::Refresh,A::CopyName};
         if(QStringList{"tables","views","columns"}.contains(kind))return {A::Refresh,A::CopyName};
@@ -504,6 +515,11 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
         return baseNodeActions(n.kind,opened,driver);
     }
     auto actions=nodeActions(n.kind,opened,driver);
+    if (driver==DatabaseKind::Access && n.kind=="table" && !accessLocalTable(n)) {
+        for (auto action : {NodeAction::AlterTable,NodeAction::RenameTable,NodeAction::DropTable,
+                NodeAction::DeleteRows,NodeAction::CopyTable,NodeAction::ImportTable,NodeAction::DumpTable,
+                NodeAction::GenerateTableData,NodeAction::TableModel}) actions.removeAll(action);
+    }
     if (driver==DatabaseKind::ManticoreSearch && n.kind=="table" && !manticoreLocalRt(n)) {
         for (auto action : {NodeAction::AlterTable,NodeAction::RenameTable,NodeAction::DeleteRows,NodeAction::TruncateTable,
                 NodeAction::CopyTable,NodeAction::ImportTable,NodeAction::GenerateTableData}) actions.removeAll(action);

@@ -4,6 +4,7 @@
 #include "navidog/timescale_design.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/manticore.hpp"
+#include "navidog/access.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
@@ -174,6 +175,7 @@ void executeTableDdl(Database& db, const ConnectionProfile& profile, const Catal
 }
 QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     if (p.driver==K::ManticoreSearch) return manticoreTableName(n);
+    if (p.driver==K::Access) return accessTableName(n);
     if (p.driver==K::Kylin) return kylinQualifiedName(n);
     if (usesTranswarpWarehouse(p.driver)) return transwarpQualifiedName(p,n);
     if (p.driver==K::Snowflake) return snowflakeQualifiedName(p,n);
@@ -191,6 +193,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
     if (p.driver==K::ManticoreSearch) return readManticoreTable(db,node,cancel,details);
+    if (p.driver==K::Access) return readAccessTable(db,node,cancel,details);
     if (isCqlFamily(p.driver)) return readCqlDataSchema(db,p,node,cancel);
     if (p.driver==K::Kylin) return readKylinTable(db,p,node,cancel);
     if (usesTranswarpWarehouse(p.driver)) return readTranswarpTable(db,p,node,cancel,details);
@@ -371,6 +374,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
 }
 QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) {
     if (p.driver==K::ManticoreSearch) return manticoreCreateTable(after);
+    if (p.driver==K::Access) return accessTableDdl(after).value(0);
     if (p.driver == K::TdSql) validateTdSqlTableDesign({},after);
     if (p.driver == K::GoldenDb) validateGoldenDbTableDesign({},after);
     int autoCount=0,keyCount=0;for(const auto& c:after.columns){autoCount+=c.autoIncrement;keyCount+=c.primaryKey>0;}if(autoCount>1 && (mysql(p.driver) || p.driver==K::SQLite || p.driver==K::SQLServer || p.driver==K::Dameng))fail("此引擎一张表最多一个自增 / 标识字段");if(p.driver==K::SQLite && autoCount && after.withoutRowid)fail("WITHOUT ROWID 表不能使用 AUTOINCREMENT");if(p.driver==K::SQLite && autoCount && keyCount!=1)fail("SQLite 自增字段必须是唯一的 INTEGER 主键");
@@ -405,6 +409,7 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
 }
 QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& input) {
     if (p.driver==K::ManticoreSearch) return manticoreTableChanges(before,input);
+    if (p.driver==K::Access) return accessTableChanges(before,input);
     auto after=input;
     if(mysql(p.driver) && before.exists){QMap<QString,QString> names;for(const auto& c:after.columns)if(!c.originalName.isEmpty() && c.name!=c.originalName)names[c.originalName]=c.name;
         for(auto& o:after.objects){auto old=std::find_if(before.objects.begin(),before.objects.end(),[&](const auto& a){return a.kind==o.kind && a.name==o.originalName;});if(old==before.objects.end())continue;

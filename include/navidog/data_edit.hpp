@@ -64,6 +64,8 @@ bool cqlDataFilterColumn(const TableDefinition&, const QString&);
 bool cqlDataSortColumn(const TableDefinition&, const QString&);
 bool canModifyCqlDataRow(const TableDefinition&, const QVector<QVariant>&);
 bool cqlDataRowsSharePartition(const TableDefinition&, const QVector<QVector<QVariant>>&);
+QString accessDataPageSql(const TableDefinition&, const DataPageRequest&, QVector<QVariant>&);
+DataCommitResult writeAccessRows(Database&, const TableDefinition&, const QVector<DataRowChange>&, const Cancellation&);
 QString manticoreDataPageSql(const TableDefinition&, const DataPageRequest&);
 DataCommitResult writeManticoreRows(Database&, const TableDefinition&, const QVector<DataRowChange>&, const Cancellation&);
 QString dataWhereExpression(DatabaseKind, const QString&);

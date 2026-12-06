@@ -42,6 +42,7 @@
 #include "navidog/source_design.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/manticore.hpp"
+#include "navidog/access.hpp"
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -769,13 +770,15 @@ QString catalogObjectTypeName(const QString& kind) {
         {"procedure", "存储过程"}, {"column", "字段"}, {"trigger", "触发器"}, {"index", "索引"},
         {"primaryKey", "主键"}, {"foreignKey", "外键"}, {"check", "检查约束"}, {"schema", "Schema"},
         {"database", "数据库"}, {"sequence", "序列"}, {"package", "包"}, {"packageSpec", "包头"}, {"packageBody", "包体"},
-        {"builtin", "函数"}, {"mongoCollection", "集合"},
+        {"builtin", "函数"}, {"mongoCollection", "集合"}, {"accessSavedQuery","保存查询"},
         {"kylinLogicalView","逻辑视图"},{"kylinInternalTable","内部表"},{"kylinAccess","项目权限"},
         {"kylinUser","用户"},{"kylinGroup","用户组"},
     };
     return names.value(kind, kind);
 }
 bool supportsObjectProperties(K driver, const QString& kind) {
+    if (driver==K::Access)
+        return QStringList{"table","view","accessSavedQuery","column","index","primaryKey","foreignKey","check"}.contains(kind);
     if (driver==K::ManticoreSearch)
         return QStringList{"table","column","index","function","materializedView"}.contains(kind);
     if (usesRemoteSqliteDialect(driver) && QStringList{"table","view","index","trigger"}.contains(kind)) return true;
@@ -912,14 +915,15 @@ QString materializedViewSettingKey(Change option) {
 }
 
 bool supportsObjectBatchDrop(K driver, const QString& kind) {
-    if (driver==K::ManticoreSearch) return kind=="table";
+    if (driver==K::ManticoreSearch || driver==K::Access) return kind=="table";
     if (driver==K::OpenTenBase && kind=="packageBody") return false;
     if(kind=="packageBody" && !supportsPackageBodyDrop(driver))return false;
     return supportsSourceDesign(driver,kind) || (kind=="table" &&
         (tableMetadataSupported(driver) || isAnalyticalMySql(driver)));
 }
 bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<StatementTemplate> statement) {
-    if (driver==K::ManticoreSearch) return kind=="table" && (!statement || *statement==StatementTemplate::Select);
+    if (driver==K::ManticoreSearch || driver==K::Access)
+        return kind=="table" && (!statement || *statement==StatementTemplate::Select);
     if (driver==K::Kylin) return statement==StatementTemplate::Select && (kind=="table" || kind=="view");
     if (!statement) return supportsSourceDesign(driver,kind) || (kind=="table" && tableMetadataSupported(driver));
     if (kind=="table" && tableMetadataSupported(driver)) return true;
@@ -927,6 +931,11 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 }
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
+    if (original.driver==K::Access) {
+        if (!original.readOnly && accessLocalTable(node) && change==Change::Drop)
+            return "DROP TABLE "+accessTableName(node);
+        fail("Access 文件连接只批量删除已确认的本地表。");
+    }
     if (original.driver==K::ManticoreSearch) {
         if (!original.readOnly && node.kind=="table" && manticoreLocalRt(node) && change==Change::Drop)
             return "DROP TABLE "+manticoreTableName(node);
@@ -1150,6 +1159,53 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                                               const CatalogNode& node, const Cancellation& cancel) {
     if (node.kind == "tablespace")
         return readTablespaceDetails(db, original, node, cancel);
+    if (original.driver==K::Access) {
+        CatalogObjectDetails details;
+        try {
+            add(details.properties,"名称",node.name.isEmpty() ? node.object : node.name);
+            add(details.properties,"对象类型",catalogObjectTypeName(node.kind));
+            if (node.kind=="view" || node.kind=="accessSavedQuery") {
+                details.sql=accessSavedQuery(db,node,cancel);
+                add(details.properties,"Access 查询类型",node.detail);
+                return details;
+            }
+            auto scope=node;
+            scope.kind="table";
+            if (node.kind!="table") scope.key.clear();
+            const auto table=readAccessTable(db,scope,cancel,true);
+            add(details.properties,"所属表",table.node.object);
+            if (node.kind=="table") {
+                details.sql=table.rawSql;
+                add(details.properties,"表类型",table.node.detail);
+                add(details.properties,"注释",table.comment);
+                add(details.properties,"字段数量",QString::number(table.columns.size()));
+                if (details.sql.isEmpty()) details.warning="此表包含 UCanAccess 无法重建的文件属性或字段类型。";
+            } else if (node.kind=="column" || node.kind=="primaryKey") {
+                for (const auto& column : table.columns) {
+                    if (node.kind=="primaryKey") {
+                        if (column.primaryKey) add(details.properties,QString::number(column.primaryKey),column.name);
+                    } else if (column.name==node.name) {
+                        add(details.properties,"类型",column.type);
+                        add(details.properties,"默认值",column.defaultExpression);
+                        add(details.properties,"注释",column.comment);
+                    }
+                }
+            } else {
+                for (const auto& item : table.objects) {
+                    if (item.name!=node.name || tableObjectKindKey(item.kind)!=node.kind) continue;
+                    add(details.properties,"字段",item.columns.join(", "));
+                    add(details.properties,"引用表",item.referenceTable);
+                    add(details.properties,"引用字段",item.referenceColumns.join(", "));
+                    add(details.properties,"表达式",item.expression);
+                    add(details.properties,"注释",item.comment);
+                }
+            }
+        } catch(const std::exception& error) {
+            details.cancelled=cancel->load();
+            if (!details.cancelled) details.error=QString::fromUtf8(error.what());
+        }
+        return details;
+    }
     if (original.driver==K::ManticoreSearch) {
         CatalogObjectDetails details;
         auto& properties=details.properties;
@@ -2400,7 +2456,7 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
         const bool greatSqlViews = driver == K::GreatSql && nodes.front().kind == "materializedView";
         auto target = profile;
         const bool sqlServerCascade=driver==K::SQLServer && cascade;
-        if (damengCascade || greatSqlViews || sqlServerCascade || driver==K::ManticoreSearch)
+        if (damengCascade || greatSqlViews || sqlServerCascade || driver==K::ManticoreSearch || driver==K::Access)
             target.advanced.initialSql.clear();
         if (driver==K::ManticoreSearch) target.database.clear();
         if (sqlServerCascade && !nodes.front().database.isEmpty()) target.database=nodes.front().database;
@@ -2427,6 +2483,8 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
         }
         if (context.report) context.report({0,nodes.size(),TaskUnit::Items,"正在核对对象"});
         for (const auto& node : nodes) {
+            if (driver==K::Access && !accessLocalTable(readAccessTable(*db,node,context.cancel,false).node))
+                fail("Access 已选对象不是本地表。");
             if (driver==K::ManticoreSearch && !manticoreLocalRt(readManticoreTable(*db,node,context.cancel,false).node))
                 fail("Manticore 已选对象不是本地实时表，请刷新后重试。");
             if (isPackageObject(node.kind) && (driver==K::IvorySql || driver==K::MogDb))

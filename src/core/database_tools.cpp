@@ -11,6 +11,7 @@
 #include "navidog/spark_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
 #include "navidog/manticore.hpp"
+#include "navidog/access.hpp"
 #include "table_design_internal.hpp"
 #include "database_search_internal.hpp"
 
@@ -93,6 +94,7 @@ QVector<TableDefinition> inventory(Database& db, const ConnectionProfile& profil
 
 QString qualified(const CatalogNode& node, K driver) {
     if (driver==K::ManticoreSearch) return manticoreTableName(node);
+    if (driver==K::Access) return accessTableName(node);
     if (driver==K::Kylin) return kylinQualifiedName(node);
     if (usesTranswarpWarehouse(driver)) return transwarpQualifiedName({},node);
     if (driver==K::Snowflake) return snowflakeQualifiedName({},node);
@@ -106,6 +108,7 @@ QString qualified(const CatalogNode& node, K driver) {
 
 bool searchable(const QString& declaredType, K driver) {
     const auto type = declaredType.toUpper();
+    if (driver==K::Access) return !QStringList{"OLE","BLOB","COMPLEX_TYPE","ATTACHMENT","OTHER"}.contains(type.section('(',0,0));
     if (driver==K::ManticoreSearch) return !QStringList{"MULTI","MULTI64","FLOAT_VECTOR"}.contains(type);
     if (driver==K::Snowflake) return !QStringList{"BINARY","VARBINARY","VECTOR"}.contains(type.section('(',0,0));
     if (isCqlFamily(driver) && QStringList{"ASCII","COUNTER","VARINT","TIMEUUID","DURATION"}.contains(type)) return true;
@@ -201,6 +204,7 @@ bool isSystemSchema(K driver, const QString& schema) {
 }
 
 bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
+    if (driver==K::Access) return accessSystemName(node.object.isEmpty() ? node.name : node.object);
     if (driver==K::ManticoreSearch)
         return node.object.startsWith("system.",Qt::CaseInsensitive);
     if (search_detail::isSystemDatabase(driver, node.database) || isSystemSchema(driver, node.schema))
@@ -492,7 +496,9 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool commentsSearch = request.scope.testFlag(DatabaseSearchScope::Comments);
     const bool codeOnly = codeSearch && !namesSearch && !commentsSearch && !dataSearch;
     const bool manticore=profile.driver==K::ManticoreSearch;
+    const bool access=profile.driver==K::Access;
     const auto kindHasCode=[&](const QString& kind) {
+        if (access) return kind=="view" || kind=="accessSavedQuery";
         return manticore ? kind=="materializedView" : databaseSearchKindHasCode(kind);
     };
     if (codeOnly && !request.objectKinds.isEmpty() &&
@@ -524,6 +530,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool cql=isCqlFamily(profile.driver);
     const bool manticoreFields=manticore && (fieldsSearch || dataSearch || (!request.separateFields && namesSearch));
     const bool manticoreIndexes=manticore && (request.objectKinds.isEmpty() || request.objectKinds.contains("index"));
+    const bool accessIndexes=access && (request.objectKinds.isEmpty() || request.objectKinds.contains("index"));
+    const QString accessSuffix=QString("-access-search")+(accessIndexes ? "-indexes" : "")+(codeSearch ? "-code" : "");
     const auto manticoreSearchSuffix=QString("-manticore-search") +
         (manticoreFields ? "-columns" : "") + (manticoreIndexes ? "-indexes" : "") +
         (codeSearch ? "-code" : "") + (dataSearch ? "-data" : "");
@@ -662,6 +670,10 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 if (!includeSystemCatalog) keys << key + "-search-fields";
                 keys << key + "-search-system";
                 if (!includeSystemCatalog) keys << key << key + "-search";
+                if (access) {
+                    keys={key+accessSuffix};
+                    if (!accessIndexes && !codeSearch) keys<<key;
+                }
                 if (manticore) {
                     keys={key+manticoreSearchSuffix};
                     if (!manticoreIndexes && !codeSearch && !dataSearch) keys<<key;
@@ -669,9 +681,9 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 for (const auto& candidate : keys) {
                     auto read = cache->load(candidate);
                     const auto now = QDateTime::currentMSecsSinceEpoch();
-                    if (!read || !read->definitionsRead || read->invalidated || read->refreshedMs > now ||
+                    if (!read || ((!access || codeSearch) && !read->definitionsRead) || read->invalidated || read->refreshedMs > now ||
                         now - read->refreshedMs >= MetadataSnapshot::ttlMs) continue;
-                    if (!manticore && needsSeparateComments && !candidate.endsWith("-fields")) {
+                    if (!manticore && !access && needsSeparateComments && !candidate.endsWith("-fields")) {
                         if (namesSearch && (!namesOnlySnapshot || read->refreshedMs > namesOnlySnapshot->refreshedMs))
                             namesOnlySnapshot = std::move(read);
                         continue;
@@ -688,8 +700,10 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 auto db = connectDatabase(target);
                 auto fresh = spark ? collectSparkMetadata(*db,target,scope.first,scope.second,cancel,true) :
                     manticore ? search_detail::collectManticore(*db,target,cancel,manticoreFields,manticoreIndexes,codeSearch,dataSearch) :
+                    access ? collectAccessMetadata(*db,target,cancel,true,codeSearch,accessIndexes) :
                     search_detail::collect(*db, target, scope.second, cancel, includeSystemCatalog);
                 if (manticore) fresh.key += manticoreSearchSuffix;
+                else if (access) fresh.key += accessSuffix;
                 else {
                     fresh.key += includeSystemCatalog ? "-search-system" : "-search";
                     if (request.separateFields) fresh.key += "-fields";
@@ -753,6 +767,14 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             if (cdcLog) node.tableProperties["scyllaCdcLog"]=true;
             if (manticore && object.kind=="table") node.tableProperties["manticoreType"]=object.type.toLower();
             if (manticore && object.kind=="function") node.tableProperties["library"]=object.packageName;
+            if (access) {
+                node.key=object.packageName;
+                if (object.kind=="table") node.tableProperties["accessLinked"]=object.type=="链接表";
+                if (object.kind=="index") {
+                    node.object=object.packageName;
+                    node.key.clear();
+                }
+            }
             if (manticore && object.kind=="index") {
                 node.key=object.name;
                 node.object=object.packageName;
@@ -828,7 +850,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 try {
                     if (!dataDb) dataDb = connectDatabase(target);
                     QStringList predicates, fields;
-                    const bool matchLocally = manticore || cql || request.mode == DatabaseSearchMode::WholeWord ||
+                    const bool matchLocally = manticore || access || cql || request.mode == DatabaseSearchMode::WholeWord ||
                                               request.mode == DatabaseSearchMode::Regex;
                     const auto viewTarget=manticore && object.kind=="materializedView";
                     auto source=node;
@@ -848,7 +870,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                         }
                     }
                     if (!fields.isEmpty()) {
-                        const auto rows = dataDb->execute("SELECT " + fields.join(", ") + " FROM " +
+                        const auto rows = dataDb->execute(QString(access ? "SELECT TOP 10001 " : "SELECT ") + fields.join(", ") + " FROM " +
                             qualified(source, target.driver) + (manticore ? " LIMIT 10001 OPTION max_matches=10001" :
                             target.driver==K::ScyllaDb ? " BYPASS CACHE" : ""),
                             {10000, 8 * 1024 * 1024, 65536}, cancel);

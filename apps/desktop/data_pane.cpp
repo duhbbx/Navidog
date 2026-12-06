@@ -622,7 +622,8 @@ bool DataGridModel::canUseDefault(const QModelIndex& index) const {
         ((schema.node.tableProperties.value("databricksCatalogCommits").toBool() ||
           schema.node.tableProperties.contains("hivePartitionColumns") ||
           schema.node.tableProperties.value("sparkDeltaRowTracking").toBool() ||
-          schema.node.tableProperties.value("impalaIcebergV2").toBool()) &&
+          schema.node.tableProperties.value("impalaIcebergV2").toBool() ||
+          schema.node.tableProperties.contains("accessLinked")) &&
          !schema.columns[index.column()].defaultExpression.isEmpty()) ||
         (schema.node.tableProperties.contains("manticoreType") && schema.columns[index.column()].name!="id");
 }
@@ -726,7 +727,7 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     QMenu* dataMenu = nullptr;
     QToolButton* resultTools = nullptr;
     const bool toolsInResult = driver_==navidog::DatabaseKind::SQLite || driver_==navidog::DatabaseKind::Kylin ||
-        driver_==navidog::DatabaseKind::Db2 || driver_==navidog::DatabaseKind::ManticoreSearch ||
+        driver_==navidog::DatabaseKind::Db2 || driver_==navidog::DatabaseKind::Access || driver_==navidog::DatabaseKind::ManticoreSearch ||
         navidog::isCqlFamily(driver_) || usesTranswarpWarehouse(driver_) ||
         navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
         navidog::usesTypedPgwireValues(driver_);

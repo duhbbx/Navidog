@@ -195,6 +195,8 @@ void validateConnectionOptions(const ConnectionProfile& p){
             file.absoluteFilePath().contains(';') || file.absoluteFilePath().contains(QChar(0)))
             fail("Access 连接需要本地数据库文件路径");
         if (p.ssh.enabled || p.http.enabled || p.tls) fail("Access 文件连接使用本地 JDBC");
+        if (!p.readOnly && (!file.isWritable() || !QFileInfo(file.absolutePath()).isWritable()))
+            fail("请为 Access 文件及其所在目录提供写入权限，或使用只读连接。");
     }
     if (p.driver == DatabaseKind::BigQuery) {
         const QHostAddress address(p.host);

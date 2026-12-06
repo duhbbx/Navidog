@@ -1,3 +1,4 @@
+#include "navidog/access.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/db2_materialized_query.hpp"
 #include "navidog/snowflake_catalog.hpp"
@@ -127,6 +128,7 @@ void gaussTransaction(Database& db,TransactionAction action,const Cancellation& 
 }
 
 CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, const CatalogNode& parent, const Cancellation& cancel) {
+    if (profile.driver==DatabaseKind::Access) return loadAccessCatalog(db,parent,cancel);
     if (profile.driver==DatabaseKind::Snowflake &&
         QStringList{"connection","database","schema","tables","views","materializedViews"}.contains(parent.kind))
         return loadSnowflakeCatalog(db,profile,parent,cancel);
@@ -166,10 +168,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             return unavailable;
         }
     };
-    if (parent.kind == "connection" && profile.driver == DatabaseKind::Access) {
-        add("tables","表");
-        add("views","视图");
-    } else if (parent.kind == "connection" && usesPostgresDatabaseCatalogJdbc(profile.driver)) {
+    if (parent.kind == "connection" && usesPostgresDatabaseCatalogJdbc(profile.driver)) {
         const PostgresCatalogNames names(profile.driver);
         const auto databases = db.execute("SELECT datname,oid::text FROM "+names.object("database")+
             " WHERE datallowconn AND NOT datistemplate AND "+names.builtin("has_database_privilege")+"(datname,'CONNECT') "

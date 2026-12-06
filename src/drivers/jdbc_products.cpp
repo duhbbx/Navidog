@@ -148,9 +148,12 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
         if (p.password.isEmpty()) spec.properties.remove("password");
         spec.properties.insert("connectionTimeout",QString::number(1000*p.advanced.connectTimeout));
     } else if (p.driver == DatabaseKind::Access) {
-        spec.url = "jdbc:ucanaccess://" + QFileInfo(p.database).absoluteFilePath();
+        const auto path=QFileInfo(p.database).canonicalFilePath();
+        if (path.isEmpty() || path.contains(';') || path.contains(QChar(0)) || path.startsWith("//"))
+            throw std::runtime_error("需选择有效的本地 Access 文件路径。");
+        spec.url = "jdbc:ucanaccess://" + path;
         spec.isolatedProcess = true;
-        spec.verification = JdbcTransportVerification::AccessReadOnly;
+        spec.verification = p.readOnly ? JdbcTransportVerification::AccessReadOnly : JdbcTransportVerification::AccessWritable;
         spec.properties = {{"immediatelyRelease","true"},{"allowRemoteLinks","false"}};
     } else if (isTrinoFamily(p.driver)) {
         spec.url = QString("jdbc:%1://%2").arg(QString::fromLatin1(vendor->protocol),serverEndpoint(p));

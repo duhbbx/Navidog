@@ -1,4 +1,5 @@
 #include "navidog/manticore.hpp"
+#include "navidog/access.hpp"
 #include "navidog/hive_catalog.hpp"
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/spark_catalog.hpp"
@@ -68,6 +69,7 @@ ConnectionProfile targetProfile(const ConnectionProfile& profile, const CatalogN
 }
 QString quote(const CatalogNode& node, K k) {
     if (k==K::ManticoreSearch) return manticoreTableName(node);
+    if (k==K::Access) return accessTableName(node);
     if (k==K::Snowflake) return snowflakeQualifiedName({},node);
     if (k==K::DatabricksSql) return databricksQualifiedName({},node);
     if (usesSparkObjectDialect(k)) return sparkQualifiedName({},node);
@@ -82,6 +84,7 @@ QString quote(const CatalogNode& node, K k) {
     return parts.join('.');
 }
 QString tableKey(const CatalogNode& node, K k) {
+    if (k==K::Access) return node.object.toCaseFolded();
     if (k==K::Impala) return (node.database+QChar(0x1f)+node.object).toCaseFolded();
     if (k==K::Snowflake || k==K::DatabricksSql || usesSparkObjectDialect(k)) return node.database+QChar(0x1f)+node.schema+QChar(0x1f)+node.object;
     if (mysql(k) || k==K::ClickHouse || isCqlFamily(k))
@@ -120,16 +123,17 @@ bool truth(const QVariant& value) {
 QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, CatalogNode scope, const Cancellation& cancel) {
     QVector<CatalogNode> out;
     const auto k=p.driver;
-    if (k==K::ManticoreSearch) {
+    if (k==K::Access || k==K::ManticoreSearch) {
         const auto single=scope.kind=="table";
         auto folder=scope;
         folder.kind="tables";
-        const auto catalog=loadManticoreCatalog(db,folder,cancel);
+        const auto catalog=k==K::Access ? loadAccessCatalog(db,folder,cancel) : loadManticoreCatalog(db,folder,cancel);
         if (cancel->load() || catalog.cancelled) design::fail("操作已停止");
         if (!catalog.error.isEmpty()) design::fail(catalog.error);
-        if (catalog.truncated) design::fail("Manticore 表目录未完整返回。");
+        if (catalog.truncated) design::fail("表目录未完整返回。");
         for (const auto& node : catalog.nodes)
-            if (manticoreLocalRt(node) && (!single || node.object==scope.object)) out<<node;
+            if ((k==K::Access ? accessLocalTable(node) : manticoreLocalRt(node)) &&
+                (!single || (node.object==scope.object && (scope.key.isEmpty() || scope.key==node.key)))) out<<node;
         std::sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.object<b.object;});
         return out;
     }
@@ -357,7 +361,7 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
 }
 
 bool supportsBulkTables(DatabaseKind k,const QString& node) {
-    if (k==K::ManticoreSearch) return node=="tables" || node=="table";
+    if (k==K::ManticoreSearch || k==K::Access) return node=="tables" || node=="table";
     if (isRedisFamily(k)) return false;
     if (isMongoFamily(k)) return node=="database" || node=="mongoCollection";
     if (!sqlTableEngine(k) || (isCommandDatabase(k) && k!=K::Rqlite && k!=K::CloudflareD1 && k!=K::Turso)) return false;
@@ -439,6 +443,10 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
     QVector<const BulkReference*> internal;
     for (const auto& fk:in.references)
         out.dependencyProof<<QStringList{tableKey(fk.child,k),tableKey(fk.parent,k),fk.name,fk.definition,QString::number(fk.deferrable),QString::number(fk.enabled),QString::number(fk.validated)};
+    if (k==K::Access) for (const auto& node : in.tables) {
+        if (!accessLocalTable(node)) out.blockers<<"请选择可核对的 Access 本地表。";
+        out.dependencyProof<<QStringList{node.object,node.key};
+    }
     if (usesTranswarpWarehouse(k))
         for (const auto& node:in.tables)
             out.dependencyProof<<QStringList{tableKey(node,k),node.key,node.detail,node.tableProperties.value("transwarpTransactionType").toString()};
@@ -477,7 +485,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         for (int i=0;i<count;++i) if (incoming[i]>0) order<<i;
     }
 
-    if (h2 && action==A::DeleteRows) out.transaction="JDBC_TX";
+    if ((h2 || k==K::Access) && action==A::DeleteRows) out.transaction="JDBC_TX";
     else if (sqlite) out.transaction="BEGIN IMMEDIATE";
     else if (sqlServer) out.transaction="BEGIN TRANSACTION";
     else if (nativePg || k==K::Doltgres || (k==K::DuckDb && internal.isEmpty())) out.transaction="BEGIN";

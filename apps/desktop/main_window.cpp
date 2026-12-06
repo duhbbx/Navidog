@@ -1040,7 +1040,8 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 status_->setText("请等待当前操作完成");
                 return;
             }
-            if (definition && (p.driver==navidog::DatabaseKind::Kylin || navidog::usesRemoteSqliteDialect(p.driver)) &&
+            if ((definition || node.kind=="accessSavedQuery") &&
+                (p.driver==navidog::DatabaseKind::Access || p.driver==navidog::DatabaseKind::Kylin || navidog::usesRemoteSqliteDialect(p.driver)) &&
                 navidog::supportsObjectProperties(p.driver,node.kind)) {
                 showObjectProperties(id,node);
                 return;

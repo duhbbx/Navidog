@@ -1,4 +1,5 @@
 #include "navidog/manticore.hpp"
+#include "navidog/access.hpp"
 #include "navidog/spark_catalog.hpp"
 #include "navidog/kylin_catalog.hpp"
 #include "navidog/transwarp_catalog.hpp"
@@ -414,6 +415,26 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     project.database = profile.database;
     const auto kind = project.driver;
     if (!supportsReverse(kind)) design::fail("当前数据库没有 ER 逆向读取器");
+    if (kind==K::Access) {
+        project.title=profile.name+" · ER 图";
+        const QSet<QString> selected(options.exactNames.cbegin(),options.exactNames.cend());
+        for (const auto& folder : options.includeViews ? QStringList{"tables","views"} : QStringList{"tables"}) {
+            CatalogNode scope;
+            scope.kind=folder;
+            const auto entries=loadAccessCatalog(db,scope,cancel);
+            if (entries.cancelled || cancel->load()) design::fail("逆向导入已停止。");
+            if (!entries.error.isEmpty()) design::fail(entries.error);
+            if (entries.truncated) throw BatchLimit{};
+            for (const auto& node : entries.nodes) {
+                if ((node.kind!="view" && !accessLocalTable(node)) ||
+                    (!selected.isEmpty() && !selected.contains(node.object)) ||
+                    !node.object.contains(options.nameContains,Qt::CaseInsensitive)) continue;
+                project.add(readAccessTable(db,node,cancel,true));
+                if (progress) progress(project.entities.size());
+            }
+        }
+        return result;
+    }
     if (kind==K::ManticoreSearch) {
         project.database.clear();
         project.title=profile.name+" · ER 图";

@@ -657,7 +657,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::SparkSql, "Apache Spark SQL", "Spark Thrift Server · HiveServer2 JDBC", {}, false, 10000},
         {DatabaseKind::Ignite2, "Apache Ignite 2", "Ignite 2 JDBC Thin", {}, false, 10800},
         {DatabaseKind::Tdengine, "TDengine", "官方 WebSocket C 客户端", {}, false, 6041},
-        {DatabaseKind::Access, "Microsoft Access", "UCanAccess JDBC · 只读", {}, false, 0},
+        {DatabaseKind::Access, "Microsoft Access", "UCanAccess JDBC", {}, false, 0},
         {DatabaseKind::CnosDb, "CnosDB", "CnosDB HTTP SQL API", {}, false, 8902},
         {DatabaseKind::Databend, "Databend", "Databend HTTP Query API", {}, false, 8000},
         {DatabaseKind::Trino, "Trino", "Trino 官方 JDBC", {}, false, 8080},

@@ -34,7 +34,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind) {
         return sql::Dialect::PostgreSQL;
     if (usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::SunDb || kind == DatabaseKind::Oscar || kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::Db2 || kind == DatabaseKind::XuguDb || kind == DatabaseKind::YashanDb || kind == DatabaseKind::SunDb || kind == DatabaseKind::GBase8s || kind == DatabaseKind::Oscar)
         return sql::Dialect::Oracle;
-    if (kind == DatabaseKind::SQLServer)
+    if (kind == DatabaseKind::SQLServer || kind==DatabaseKind::Access)
         return sql::Dialect::SQLServer;
     return sql::Dialect::SQLite;
 }

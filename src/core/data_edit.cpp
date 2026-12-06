@@ -12,6 +12,7 @@
 #include "navidog/spark_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
 #include "navidog/manticore.hpp"
+#include "navidog/access.hpp"
 #include "dolt_catalog.hpp"
 #include "jdbc_catalog.hpp"
 #include "navidog/tdsql_table.hpp"
@@ -42,7 +43,7 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
     args << value;
     if (k == K::ClickHouse)
         return QString("{ndg_b%1:String}").arg(args.size());
-    if (k == K::SQLServer || k == K::Trino || usesTranswarpWarehouse(k) || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
+    if (k == K::SQLServer || k==K::Access || k == K::Trino || usesTranswarpWarehouse(k) || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
         return "?";
     return ((usesNativePostgres(k) || k == K::DuckDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
@@ -109,6 +110,7 @@ QueryResult check(Database& db,const QString& sql,const QVector<QVariant>& args,
     if(cancel->load())fail("操作已停止");auto r=db.executeBound(sql,args,limits,cancel);if(r.cancelled)fail("操作已停止");if(!r.error.isEmpty())fail(r.error);return r;
 }
 QString dataIdentifier(QString name, K kind) {
+    if (kind==K::Access) return accessIdentifier(name);
     if (kind == K::ClickHouse) {
         name.replace("\\", "\\\\").replace("`", "\\`");
         return "`" + name + "`";
@@ -701,6 +703,11 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
             return condition == DataFilter::Contains ? "position(toString(" + column + "), " + text + ") > 0"
                                                      : "startsWith(toString(" + column + "), " + text + ")";
         }
+        if (kind==K::Access) {
+            const auto text=bind(args,value.toString(),kind);
+            return "InStr(1, CStr("+column+"), "+text+", 1)"+
+                (condition==DataFilter::Contains ? " > 0" : " = 1");
+        }
         auto pattern = value.toString();
         pattern.replace("!", "!!").replace("%", "!%").replace("_", "!_");
         if (kind == K::SQLServer)
@@ -935,8 +942,133 @@ QString dataWhereExpression(DatabaseKind kind, const QString& input) {
 }
 
 bool supportsDataEditing(DatabaseKind kind) {
-    return kind == K::SQLite || kind == K::DuckDb || kind==K::ManticoreSearch || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala || usesNativePostgres(kind) ||
+    return kind == K::SQLite || kind == K::DuckDb || kind==K::Access || kind==K::ManticoreSearch || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala || usesNativePostgres(kind) ||
         isMySqlFamily(kind) || kind == K::Oracle || kind == K::SQLServer || usesDriverEditTransaction(kind);
+}
+
+QString accessDataPageSql(const TableDefinition& table,const DataPageRequest& request,QVector<QVariant>& bindings) {
+    if (table.columns.isEmpty() || request.pageSize<1 || request.pageSize>1000 ||
+        request.offset<0 || request.offset>1000000000 || request.filters.size()>maxDataFilterTerms)
+        fail("Access 数据页范围或字段无效。");
+    const auto columns=names(table,K::Access);
+    QStringList predicates, order;
+    const auto apply=[&](int field,DataFilter operation,const QVariant& value) {
+        if (field<0 || field>=columns.size()) fail("Access 筛选字段无效。");
+        if (!accessWritableColumn(table.columns[field]) && operation!=DataFilter::IsNull && operation!=DataFilter::IsNotNull)
+            fail("此 Access 字段不支持条件比较。");
+        return filterPredicate(columns[field],table.columns[field],operation,value,bindings,K::Access);
+    };
+    if (!request.filterExpression.isEmpty()) predicates<<dataWhereExpression(K::Access,request.filterExpression);
+    else if (!request.filters.isEmpty()) {
+        for (const auto& filter : request.filters)
+            predicates<<apply(dataColumn(table,filter.column),filter.operation,filter.value);
+    } else if (request.filter!=DataFilter::None) {
+        predicates<<apply(request.filterColumn,request.filter,request.filterValue);
+    }
+    for (const auto& [index,descending] : resolveOrder(table,request,primaryKeyColumns(table))) {
+        const auto& column=table.columns[index];
+        const auto type=column.type.toUpper();
+        if (!accessWritableColumn(column) || type.contains("BLOB") || type.contains("OLE") || type.contains("MEMO") || type.contains("CLOB"))
+            fail("请选择 Access 可排序的标量字段。");
+        order<<columns[index]+(descending ? " DESC" : " ASC");
+    }
+    QString sql="SELECT "+columns.join(", ")+" FROM "+accessTableName(table.node);
+    if (!predicates.isEmpty()) sql+=" WHERE ("+predicates.join(request.matchAny ? " OR " : " AND ")+")";
+    if (!order.isEmpty()) sql+=" ORDER BY "+order.join(", ");
+    return sql+QString(" OFFSET %1 ROWS FETCH NEXT %2 ROWS ONLY").arg(request.offset).arg(request.pageSize+1);
+}
+
+DataCommitResult writeAccessRows(Database& db,const TableDefinition& snapshot,const QVector<DataRowChange>& changes,
+                                 const Cancellation& cancel) {
+    DataCommitResult result;
+    bool active=false, committing=false;
+    try {
+        if (!accessLocalTable(snapshot.node) || changes.size()>1000 || primaryKeyColumns(snapshot).isEmpty() ||
+            !std::all_of(snapshot.columns.cbegin(),snapshot.columns.cend(),accessWritableColumn))
+            fail("Access 数据编辑需要当前文件的普通表、主键和可写字段。");
+        if (changes.isEmpty()) return result;
+        driverEditTransaction(db,TransactionAction::Begin,cancel);
+        active=true;
+        const auto current=readAccessTable(db,snapshot.node,cancel,false);
+        if (current.columns!=snapshot.columns || !accessLocalTable(current.node))
+            fail("Access 文件或表结构已变化，请刷新数据后重试。");
+        const auto table=accessTableName(current.node);
+        const auto columns=names(current,K::Access);
+        const auto keys=primaryKeyColumns(current);
+        qsizetype batchBytes=0;
+        for (const auto& change : changes) {
+            if (cancel->load()) fail("操作已停止。");
+            if (change.state==DataRowState::Clean) continue;
+            const auto insert=change.state==DataRowState::Inserted;
+            const auto remove=change.state==DataRowState::Deleted;
+            if (change.values.size()!=columns.size() || (!insert && change.original.size()!=columns.size()))
+                fail("Access 数据行的字段不完整。");
+            for (const auto& value : change.values) {
+                const auto size=value.userType()==QMetaType::QByteArray ? value.toByteArray().size() : value.toString().size()*2;
+                batchBytes+=size;
+                if (size>1024*1024 || batchBytes>32*1024*1024) fail("Access 编辑内容超过提交上限。");
+            }
+            QVector<QVariant> bindings;
+            auto touched=change.touched.values();
+            std::sort(touched.begin(),touched.end());
+            QStringList fields, values, assignments;
+            for (const auto index : touched) {
+                if (index<0 || index>=columns.size() || current.columns[index].autoIncrement ||
+                    !current.columns[index].protectedReason.isEmpty() || (!insert && keys.contains(index)))
+                    fail("请保留已有主键及生成字段。");
+                if (remove) continue;
+                if (!insert && change.defaulted.contains(index)) {
+                    const auto nativeDefault=current.columns[index].defaultExpression.trimmed();
+                    if (nativeDefault.isEmpty()) fail("当前字段没有可使用的默认值。");
+                    assignments<<columns[index]+" = DEFAULT";
+                    continue;
+                }
+                if (insert && change.defaulted.contains(index)) continue;
+                fields<<columns[index];
+                const auto parameter=bindColumn(bindings,change.values[index],K::Access,current.columns[index]);
+                values<<parameter;
+                assignments<<columns[index]+" = "+parameter;
+            }
+            QString statement;
+            if (insert) {
+                statement="INSERT INTO "+table+
+                    (fields.isEmpty() ? QString(" DEFAULT VALUES") :
+                        " ("+fields.join(", ")+") VALUES ("+values.join(", ")+")");
+            } else {
+                QVector<QVariant> inputs;
+                const auto condition=keyWhere(current,change.original,inputs,K::Access);
+                const auto found=check(db,"SELECT "+columns.join(", ")+" FROM "+table+" WHERE "+condition,inputs,cancel,{2});
+                if (found.truncated || found.cellTruncated || found.rows.size()!=1 ||
+                    found.rows.front().size()!=change.original.size() ||
+                    !std::equal(found.rows.front().cbegin(),found.rows.front().cend(),change.original.cbegin(),equalValue))
+                    fail("Access 记录已变化或无法唯一定位，请刷新后重试。");
+                if (!remove && assignments.isEmpty()) continue;
+                statement=(remove ? "DELETE FROM "+table : "UPDATE "+table+" SET "+assignments.join(", "))+" WHERE "+condition;
+                bindings<<inputs;
+            }
+            if (check(db,statement,bindings,cancel).affectedRows!=1)
+                fail("Access 写入影响行数异常，已停止提交。");
+            if (insert) ++result.inserted;
+            else if (remove) ++result.deleted;
+            else ++result.updated;
+        }
+        if (cancel->load()) fail("操作已停止。");
+        committing=true;
+        driverEditTransaction(db,TransactionAction::Commit,cancel);
+        return result;
+    } catch (const std::exception& error) {
+        result.error=QString::fromUtf8(error.what());
+        result.cancelled=cancel->load();
+        result.inserted=result.updated=result.deleted=0;
+        if (active) {
+            if (committing && (!db.healthy() || result.cancelled)) result.commitUnknown=true;
+            else try {
+                driverEditTransaction(db,TransactionAction::Rollback,cancellation());
+                result.rolledBack=true;
+            } catch (const std::exception&) {}
+        }
+        return result;
+    }
 }
 
 QString manticoreDataPageSql(const TableDefinition& schema,const DataPageRequest& request) {
@@ -1301,7 +1433,12 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             cached.lastRead.hasExpired(60000) || !cached.database->healthy()) {
             cached.database.reset();
             cached.schemaAge.invalidate();
-            cached.database = connectDatabase(p);
+            auto target=p;
+            if (p.driver==K::Access) {
+                target.readOnly=true;
+                target.advanced.initialSql.clear();
+            }
+            cached.database = connectDatabase(target);
             cached.profile = p;
         }
         auto *db = cached.database.get();
@@ -1366,6 +1503,18 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         }
         out.request.refreshSchema = false;
         out.schema = cached.schema;
+        if (k==K::Access) {
+            QVector<QVariant> bindings;
+            out.result=check(*db,accessDataPageSql(out.schema,request,bindings),bindings,cancel,{request.pageSize+1});
+            out.hasMore=out.result.rows.size()>request.pageSize || out.result.truncated;
+            if (out.result.rows.size()>request.pageSize) out.result.rows.removeLast();
+            out.versions.resize(out.result.rows.size());
+            out.editable=!p.readOnly && request.node.kind=="table" && accessLocalTable(out.schema.node) &&
+                !primaryKeyColumns(out.schema).isEmpty() && !out.result.truncated && !out.result.cellTruncated &&
+                std::all_of(out.schema.columns.cbegin(),out.schema.columns.cend(),accessWritableColumn);
+            if (!out.editable) out.readOnlyReason="Access 数据编辑需要可写文件内的本地表、主键和完整的支持字段。";
+            return out;
+        }
         if (k==K::ManticoreSearch) {
             const bool fullDocument=std::all_of(out.schema.columns.cbegin(),out.schema.columns.cend(),manticoreWritableColumn);
             const auto last=std::remove_if(out.schema.columns.begin(),out.schema.columns.end(),[](const auto& column) {
@@ -1609,6 +1758,21 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
     return out;
 }
 DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinition& schema,const QVector<DataRowChange>& changes,const Cancellation& cancel) {
+    if (p.driver==K::Access) {
+        DataCommitResult result;
+        try {
+            if (p.readOnly || p.http.enabled || p.ssh.enabled) fail("请选择可写的本地 Access 文件连接。");
+            if (cancel->load()) { result.cancelled=true; return result; }
+            auto profile=p;
+            profile.advanced.initialSql.clear();
+            auto database=connectDatabase(profile);
+            return writeAccessRows(*database,schema,changes,cancel);
+        } catch (const std::exception& error) {
+            result.error=QString::fromUtf8(error.what());
+            result.cancelled=cancel->load();
+            return result;
+        }
+    }
     if (p.driver==K::ManticoreSearch) {
         DataCommitResult result;
         try {

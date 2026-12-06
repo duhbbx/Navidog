@@ -9,6 +9,7 @@
 #include "navidog/http_services.hpp"
 #include "navidog/meilisearch.hpp"
 #include "navidog/manticore.hpp"
+#include "navidog/access.hpp"
 #include "navidog/solr.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
@@ -75,6 +76,78 @@ QueryResult mockRows(const QVector<QVector<QVariant>>& rows) {
     result.rows = rows;
     return result;
 }
+
+class AccessFileCatalog final : public Database {
+public:
+    QStringList calls;
+    QString fileIdentity="sample-page-21";
+    QString title="Original";
+    bool rejectUpdate=false;
+    bool linked=false;
+    QStringList tables() override { return {"Order Items"}; }
+    QString serverVersion() override { return "V2010"; }
+    QueryResult transaction(TransactionAction action,const Cancellation&) override {
+        calls<<(action==TransactionAction::Begin ? "BEGIN" :
+            action==TransactionAction::Commit ? "COMMIT" : "ROLLBACK");
+        return {};
+    }
+    QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,
+                             QueryLimits,const Cancellation&) override {
+        if (!schema.isEmpty()) throw std::runtime_error("unexpected Access schema");
+        QueryResult result;
+        switch (kind) {
+        case JdbcMetadata::AccessTables:
+            if (object.isEmpty() || object=="Order Items")
+                result.rows={{"Order Items",linked ? "LINKED" : "LOCAL", linked ? "1" : "0",fileIdentity}};
+            return result;
+        case JdbcMetadata::AccessQueries:
+            result.rows={{"Active Orders","SELECT","701","SELECT * FROM [Order Items] WHERE [Amount] > 0;",""}};
+            return result;
+        default: break;
+        }
+        if (object!="Order Items") throw std::runtime_error("unexpected Access table");
+        switch (kind) {
+        case JdbcMetadata::AccessProperties:
+            result.rows={{"","","fixture orders","","",""},
+                         {"ID","LONG","","","",""},
+                         {"Display Name","TEXT","fixture label","'draft'","",""},
+                         {"Amount","MONEY","","0",">=0","Amount must be valid"}};
+            return result;
+        case JdbcMetadata::Columns:
+            result.columns={"COLUMN_NAME","TYPE_NAME","DATA_TYPE","COLUMN_SIZE","DECIMAL_DIGITS","NULLABLE","COLUMN_DEF","REMARKS","IS_AUTOINCREMENT"};
+            result.rows={{"ID","INTEGER",4,10,0,0,"","","NO"},
+                         {"Display Name","VARCHAR",12,80,0,1,"","","NO"},
+                         {"Amount","DECIMAL",3,19,4,1,"","","NO"}};
+            return result;
+        case JdbcMetadata::PrimaryKeys:
+            result.columns={"COLUMN_NAME","KEY_SEQ","PK_NAME"};
+            result.rows={{"ID",1,"PrimaryKey"}};
+            return result;
+        case JdbcMetadata::ImportedKeys:
+            return {};
+        case JdbcMetadata::Indexes:
+            result.columns={"TABLE_NAME","INDEX_NAME","COLUMN_NAME","NON_UNIQUE","ORDINAL_POSITION","ASC_OR_DESC"};
+            result.rows={{"Order Items","by_amount","Amount",true,1,"D"}};
+            return result;
+        default: throw std::runtime_error("unexpected Access metadata request");
+        }
+    }
+    QueryResult execute(const QString& sql,QueryLimits limits,const Cancellation& cancel) override {
+        return executeBound(sql,{},limits,cancel);
+    }
+    QueryResult executeBound(const QString& sql,const QVector<QVariant>& values,QueryLimits,const Cancellation&) override {
+        calls<<sql;
+        if (sql=="SELECT [ID], [Display Name], [Amount] FROM [Order Items] WHERE [ID] = ?" &&
+            values==QVector<QVariant>{7}) return mockRows({{7,title,"12.3400"}});
+        if (sql.startsWith("UPDATE [Order Items] SET ")) {
+            QueryResult result;
+            if (rejectUpdate) result.error="simulated Access write rejection";
+            else result.affectedRows=1;
+            return result;
+        }
+        throw std::runtime_error(("unexpected Access fixture query: "+sql).toStdString());
+    }
+};
 
 class ManticoreCatalog final : public Database {
 public:
@@ -755,6 +828,110 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void accessFileCatalogAndDialectStayInTheCurrentFile() {
+        AccessFileCatalog database;
+        const auto cancel=cancellation();
+        CatalogNode root;
+        root.kind="connection";
+        QCOMPARE(loadAccessCatalog(database,root,cancel).nodes.size(),2);
+        root.kind="tables";
+        const auto tables=loadAccessCatalog(database,root,cancel);
+        QCOMPARE(tables.nodes.size(),1);
+        const auto node=tables.nodes.front();
+        QVERIFY(accessLocalTable(node));
+        const auto original=readAccessTable(database,node,cancel,true);
+        QCOMPARE(original.primaryKeyName,QString("PrimaryKey"));
+        QCOMPARE(original.columns[1].defaultExpression,QString("'draft'"));
+        QCOMPARE(original.objects.size(),2);
+        QVERIFY(original.rawSql.contains("CREATE TABLE [Order Items]"));
+        QVERIFY(original.rawSql.contains("[Display Name] TEXT(80) DEFAULT 'draft'"));
+        QVERIFY(original.rawSql.contains("CREATE INDEX [by_amount] ON [Order Items] ([Amount] DESC)"));
+        auto draft=original;
+        TableColumn column;
+        column.name="Project Name";
+        column.type="TEXT(40)";
+        draft.columns<<column;
+        QCOMPARE(accessTableChanges(original,draft),
+            QStringList({"ALTER TABLE [Order Items] ADD COLUMN [Project Name] TEXT(40)"}));
+        draft.columns.removeFirst();
+        QVERIFY_EXCEPTION_THROWN(accessTableChanges(original,draft),std::runtime_error);
+        root.kind="views";
+        const auto saved=loadAccessCatalog(database,root,cancel);
+        QCOMPARE(saved.nodes.size(),1);
+        QCOMPARE(accessSavedQuery(database,saved.nodes.front(),cancel),
+            QString("SELECT * FROM [Order Items] WHERE [Amount] > 0;"));
+        auto stale=saved.nodes.front();
+        stale.key="703";
+        QVERIFY_EXCEPTION_THROWN(accessSavedQuery(database,stale,cancel),std::runtime_error);
+        QVERIFY(accessReadOnlyStatement("TRANSFORM COUNT(*) SELECT [Name] FROM [Items] GROUP BY [Name] PIVOT [Area];"));
+        QVERIFY(!accessReadOnlyStatement("SELECT * INTO [To] FROM [From]"));
+        QVERIFY(!accessReadOnlyStatement("SELECT 1; DELETE FROM [From]"));
+        QVERIFY_EXCEPTION_THROWN(accessIdentifier("invalid]name"),std::runtime_error);
+        QCOMPARE(accessValueSql(QString("2026-12-06 16:15:25"),"TIMESTAMP"),
+            QString("#12/06/2026 16:15:25#"));
+        QCOMPARE(accessValueSql(QString("999999999.9900"),"DECIMAL(19,4)"),QString("999999999.9900"));
+        QueryResult exportRows;
+        exportRows.columns={"Display Name","Amount","Captured At"};
+        exportRows.columnTypes={"VARCHAR(80)","DECIMAL(19,4)","TIMESTAMP"};
+        exportRows.rows={{"O'Reilly","123.4500","2026-12-06 16:15:25"}};
+        const auto script=exportInsertRows(exportRows,DatabaseKind::Access,{},"Order Items",cancel);
+        QVERIFY(script.contains("VALUES ('O''Reilly', 123.4500, #12/06/2026 16:15:25#)"));
+    }
+
+    void accessDataPageAndWriteRejectStaleSnapshots() {
+        AccessFileCatalog database;
+        const auto cancel=cancellation();
+        CatalogNode node;
+        node.kind="table";
+        node.name=node.object="Order Items";
+        const auto table=readAccessTable(database,node,cancel,false);
+        DataPageRequest request;
+        request.node=node;
+        request.offset=31;
+        request.pageSize=50;
+        request.filters={{"Display Name",DataFilter::Contains,"100%"}};
+        request.order={{"Amount",true}};
+        QVector<QVariant> parameters;
+        const auto sql=accessDataPageSql(table,request,parameters);
+        QVERIFY(sql.contains("InStr(1, CStr([Display Name]), ?, 1) > 0"));
+        QVERIFY(sql.contains("ORDER BY [Amount] DESC, [ID] ASC"));
+        QVERIFY(sql.endsWith("OFFSET 31 ROWS FETCH NEXT 51 ROWS ONLY"));
+        QCOMPARE(parameters,QVector<QVariant>({"100%"}));
+        DataRowChange change;
+        change.state=DataRowState::Modified;
+        change.original={7,"Original","12.3400"};
+        change.values={7,"Updated","12.3400"};
+        change.touched={1};
+        auto success=writeAccessRows(database,table,{change},cancel);
+        QVERIFY2(success.error.isEmpty(),qPrintable(success.error));
+        QCOMPARE(success.updated,1);
+        QCOMPARE(database.calls.last(),QString("COMMIT"));
+        database.rejectUpdate=true;
+        const auto rollback=writeAccessRows(database,table,{change},cancel);
+        QVERIFY(rollback.rolledBack);
+        QCOMPARE(rollback.updated,0);
+        QCOMPARE(database.calls.last(),QString("ROLLBACK"));
+        database.calls.clear();
+        database.title="Newly edited";
+        QVERIFY(!writeAccessRows(database,table,{change},cancel).error.isEmpty());
+        QCOMPARE(database.calls.size(),3);
+        QCOMPARE(database.calls.last(),QString("ROLLBACK"));
+        database.calls.clear();
+        database.fileIdentity="different-file-key";
+        QVERIFY(!writeAccessRows(database,table,{change},cancel).error.isEmpty());
+        QCOMPARE(database.calls,QStringList({"BEGIN","ROLLBACK"}));
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Access;
+        QueryResult cache;
+        cache.columns={"ID","Display Name","Amount"};
+        cache.rows={{7,"Original","12.3400"}};
+        const auto mapped=queryDataSource(database,profile,"SELECT * FROM [Order Items]",cancel,&cache);
+        QVERIFY(mapped && mapped->editableSnapshot);
+        database.linked=true;
+        const auto linked=queryDataSource(database,profile,"SELECT * FROM [Order Items]",cancel,&cache);
+        QVERIFY(linked && !linked->editableSnapshot);
+    }
+
     void manticoreNativeCatalogAndStatements() {
         auto cancel=cancellation();
         ManticoreCatalog database;

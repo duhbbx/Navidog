@@ -1,3 +1,4 @@
+#include "navidog/access.hpp"
 #include "jdbc_bridge.hpp"
 #include "navidog/driver_packages.hpp"
 #include "navidog/namespace_design.hpp"
@@ -462,18 +463,8 @@ private:
         if (!cypher_ && !(definitionMode_ && (sql::isCompoundDefinition(source, dialect_) || sql::isPackageDefinition(source, sql::Dialect::Oracle))) &&
             !sql::isSingleStatement(source, dialect_, error))
             fail(QString::fromStdString(error));
-        if (accessReadOnly_) {
-            bool select = false;
-            for (const auto &token : sql::lex(source,dialect_).tokens) {
-                if (token.kind == sql::TokenKind::Comment) continue;
-                const auto word = bytes.mid(token.begin,token.end-token.begin).toUpper();
-                if (!select && (token.kind != sql::TokenKind::Word || word != "SELECT"))
-                    fail("Access 连接只支持只读 SELECT");
-                if (token.kind == sql::TokenKind::Word && word == "INTO")
-                    fail("Access 只读连接不支持 SELECT INTO");
-                select = true;
-            }
-        }
+        if (accessReadOnly_ && !accessReadOnlyStatement(query))
+            fail("Access 只读连接支持 SELECT 或 TRANSFORM 查询。");
         if (operation == Operation::Query && dameng_) {
             const auto firstByte = source.find_first_not_of(" \t\r\n");
             if (firstByte != std::string_view::npos) {

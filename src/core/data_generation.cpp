@@ -3,6 +3,7 @@
 #include "generation_rules.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/manticore.hpp"
+#include "navidog/access.hpp"
 #include <QUuid>
 #include <QDate>
 #include <QElapsedTimer>
@@ -641,6 +642,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     const auto driver = profile.driver;
     const bool cql=isCqlFamily(driver);
     const auto table = readTableDefinition(db, profile, task.node, cancel);
+    if (driver==K::Access && !task.generation.preview && !accessLocalTable(table.node))
+        fail("请选择本地 Access 表生成数据。");
     if (driver==K::ManticoreSearch && !task.generation.preview && !manticoreLocalRt(table.node))
         fail("数据生成适用于 Manticore 本地实时表。");
     const auto tableName = tableQualifiedName(profile, task.node);
@@ -860,7 +863,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         fail("此引擎至少需要一列显式值才能使用本工具写入");
     const bool snowflake=driver==K::Snowflake;
     const auto header = prefix + " (" + insertColumns.join(", ") + (snowflake ? ") SELECT " : ") VALUES ");
-    const int batchSize = warehouse ? 1000 : usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || snowflake || insertIndices.isEmpty() ? 1 :
+    const int batchSize = warehouse ? 1000 : driver==K::Access || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || snowflake || insertIndices.isEmpty() ? 1 :
         std::max(1, std::min(250, 900 / int(insertIndices.size())));
     QVector<QVariant> arguments;
     QStringList tuples;
@@ -912,6 +915,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 markers << warehouseValueSql(value,*fields[index].definition);
             } else if (driver==K::ManticoreSearch) {
                 markers << manticoreValue(value,*fields[index].definition);
+            } else if (driver==K::Access) {
+                markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
             } else if (driver == K::SQLServer) {
                 markers << literal(value, driver);
             } else if (snowflake || (driver == K::OceanBaseOracle && fields[index].type.family == Family::Decimal) ||

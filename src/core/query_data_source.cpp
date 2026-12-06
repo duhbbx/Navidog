@@ -1,3 +1,4 @@
+#include "navidog/access.hpp"
 #include "navidog/hive_catalog.hpp"
 #include "navidog/spark_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
@@ -291,7 +292,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
     return driver == DatabaseKind::SQLite || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
-        driver == DatabaseKind::Db2 || driver==DatabaseKind::ManticoreSearch ||
+        driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
@@ -747,6 +748,27 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         const auto relation = simpleSelect(text, kind);
         if (!relation)
             return {};
+        if (kind==K::Access) {
+            if (relation->names.size()!=1) return {};
+            CatalogNode node;
+            node.kind="table";
+            node.name=node.object=relation->names.front();
+            auto table=readAccessTable(database,node,cancel,false);
+            QueryDataSource source{{},{},node.object,relation->filter};
+            if (!snapshot || !accessLocalTable(table.node) || primaryKeyColumns(table).isEmpty() ||
+                snapshot->truncated || snapshot->cellTruncated || snapshot->cancelled || !snapshot->error.isEmpty() ||
+                !std::all_of(table.columns.cbegin(),table.columns.cend(),accessWritableColumn)) return source;
+            QStringList names;
+            for (const auto& column : table.columns) names<<column.name;
+            if (names!=snapshot->columns) return source;
+            for (const auto& row : snapshot->rows) {
+                if (row.size()!=names.size()) return source;
+                for (const auto key : primaryKeyColumns(table))
+                    if (row[key].isNull()) return source;
+            }
+            source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(table),{}});
+            return source;
+        }
         if (kind==K::ManticoreSearch) {
             if (relation->names.size()!=1) return {};
             CatalogNode node;

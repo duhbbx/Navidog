@@ -1,11 +1,13 @@
 #include "navidog/statement_templates.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/manticore.hpp"
+#include "navidog/access.hpp"
 #include <stdexcept>
 namespace navidog {
 QString statementTemplate(const ConnectionProfile& p,const TableDefinition& definition,StatementTemplate kind){
     if(definition.columns.isEmpty())throw std::runtime_error("未读取到字段，无法生成 SQL");
     const auto table=tableQualifiedName(p,definition.node);QStringList all,writable,editable;
+    if (p.driver==DatabaseKind::Access && kind==StatementTemplate::Select) return "SELECT TOP 100 * FROM "+table+";\n";
     if (p.driver==DatabaseKind::ManticoreSearch) {
         if (kind==StatementTemplate::Select) return "SELECT * FROM "+table+" LIMIT 100;\n";
         if (kind==StatementTemplate::Delete) return "DELETE FROM "+table+" WHERE `id` = <document_id>;\n";

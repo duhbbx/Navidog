@@ -1,4 +1,5 @@
 #include "navidog/kylin_catalog.hpp"
+#include "navidog/access.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/package_design.hpp"
@@ -129,6 +130,8 @@ void metadata_detail::appendPostgresTypeMetadata(
 MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const QString &schema,
                                  const Cancellation &cancel, bool searchOnly, bool includeSystemObjects) {
+  if (p.driver==DatabaseKind::Access)
+    return collectAccessMetadata(db,p,cancel,true,false);
   if (p.driver==DatabaseKind::ManticoreSearch)
     return search_detail::collectManticore(db,p,cancel,true,false,false,false);
   if (p.driver==DatabaseKind::Kylin) return collectKylinMetadata(db,p,schema,cancel);

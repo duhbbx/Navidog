@@ -231,8 +231,8 @@ void MainWindow::importErProject(const QString& selectedId, const navidog::Catal
         const auto k = p->driver;
         const bool specific = selectedId == currentId;
         physicalDatabase->setText(specific && !node.database.isEmpty() && k != K::SQLite ? node.database : p->database);
-        physicalDatabase->setEnabled(k != K::SQLite && k != K::Oracle && k!=K::ManticoreSearch);
-        schema->setEnabled(k != K::SQLite && k!=K::ManticoreSearch && !navidog::isMySqlFamily(k));
+        physicalDatabase->setEnabled(k != K::SQLite && k != K::Oracle && k!=K::ManticoreSearch && k!=K::Access);
+        schema->setEnabled(k != K::SQLite && k!=K::ManticoreSearch && k!=K::Access && !navidog::isMySqlFamily(k));
         schema->setPlaceholderText("留空读取连接的当前 Schema");
         schema->setText(specific ? node.schema : QString{});
         if (specific && (node.kind == "table" || node.kind == "view"))
