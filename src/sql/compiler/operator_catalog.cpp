@@ -350,7 +350,7 @@ const std::unordered_map<std::string, Entries> &registry() {
       type.nullability = nullability;
       return std::make_shared<const SqlType>(std::move(type));
     };
-    constexpr DialectProfile snowflake{Dialect::Snowflake};
+    constexpr DialectProfile snowflake{Dialect::Snowflake, SqlExtension::None};
     constexpr auto immutable = FunctionVolatility::Immutable;
     const auto variant = snowflakeType("VARIANT", Nullability::Nullable);
     const auto array = snowflakeType("ARRAY", Nullability::NotNull);

@@ -22,6 +22,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <streambuf>
+#include <utility>
 
 namespace navidog::sql::compiler {
 void dumpDdl(std::ostream &, const Compilation &, const DdlSyntax &);
