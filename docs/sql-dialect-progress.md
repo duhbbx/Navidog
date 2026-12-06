@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 · 0.57.69 新增 46 条方言用例，涵盖 Derby 会话临时表和 schema 切换，以及 EDB SPL 自治事务。当前累计 12,931 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 · 0.57.70 新增 77 条方言用例，涵盖 Spanner PostgreSQL 变更流和 Derby 可更新游标。当前累计 13,008 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -16,7 +16,7 @@
 | 4 | Firebird、Trino 与 PrestoSQL 的方言前端 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数、二进制数组及由这些字面量组成的 `ROW` 数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、嵌套复合字段及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 17.12.1.0 已实测分区挂载、会话开关、`ALTER SYSTEM` 的集群与重载选项。其他产品继续使用现有兼容前端。 | 补 PolarDB 15 的实库回归和多节点配置传播验证。其他产品按各自版本和兼容模式验证语法差异。 |
 | 6 | GoogleSQL 与 Spark SQL 家族 | BigQuery、Spanner GoogleSQL、Hive、Spark SQL 和 Databricks SQL 已接入本地 Lexer、Parser、目录绑定及 IR。GoogleSQL 字面量、显式数组、结构体元素类型及有符号 INT64 边界已对照两个模拟器。 | GoogleSQL 已覆盖显式和同一 FROM 作用域内的隐式 `UNNEST WITH OFFSET` 以及 `IN UNNEST`。值表投影已覆盖 `AS STRUCT` 与 `AS VALUE`，继续补多层结构体字段路径及集合修饰。Spanner 已覆盖表级主键、交错表和行删除策略，继续补列选项、索引和依赖的目录校验。Spark、Hive、Databricks 已覆盖 `LATERAL VIEW` 的 `EXPLODE`、`POSEXPLODE` 与 `INLINE`。已接入 `STACK`、`JSON_TUPLE` 和 Hive 的 `PARSE_URL_TUPLE`，Spark 与 Databricks 已覆盖 FROM 表值函数、显式 LATERAL 与版本边界。继续补命名窗口、分区写入和数据源 DDL。 |
-| 7 | Spanner PostgreSQL、Redshift、Snowflake | Spanner PostgreSQL 支持交错表和索引、TTL、UPSERT、生成列和跨 ALTER 的依赖检查。Redshift 支持分布和排序键、窗口过滤、SUPER 路径和 JSON 函数。Snowflake 支持标识符大小写、半结构化路径和函数、窗口过滤、动态表、显式事务、FLATTEN 和链式 LATERAL。 | Spanner PostgreSQL 补服务器目录中的 TTL 和生成列元数据及系统函数。Redshift 补列级编码、SUPER 会话设置、UNNEST 和 UNPIVOT。Snowflake 补结构化 ARRAY／MAP 的类型、对象通配符过滤、Time Travel、Stage、脚本语言和动态表增量定义。三种方言仍需云端对照。 |
+| 7 | Spanner PostgreSQL、Redshift、Snowflake | Spanner PostgreSQL 支持交错表和索引、TTL、UPSERT、生成列、变更流和跨 ALTER 的依赖检查。Redshift 支持分布和排序键、窗口过滤、SUPER 路径和 JSON 函数。Snowflake 支持标识符大小写、半结构化路径和函数、窗口过滤、动态表、显式事务、FLATTEN 和链式 LATERAL。 | Spanner PostgreSQL 补服务器目录中的 TTL、生成列与变更流元数据，以及读取变更流的系统函数。Redshift 补列级编码、SUPER 会话设置、UNNEST 和 UNPIVOT。Snowflake 补结构化 ARRAY／MAP 的类型、对象通配符过滤、Time Travel、Stage、脚本语言和动态表增量定义。三种方言仍需云端对照。 |
 | 8 | Impala、Dremio、Databend | 三个本地前端已接入。Impala 支持分区列、排序键、存储子句和 CTAS 分区顺序。Dremio 支持 Iceberg 分区变换及本地排序。Databend 支持两种聚簇策略、限定标识符、美元引号及 `QUALIFY`。 | Impala 补 Kudu、外部表和复杂行源。Dremio 补 Nessie 版本引用、`UNNEST` 及嵌套类型。Databend 补按版本与目录类型识别分区能力、半结构化取值及 Stage。 |
 | 9 | Kylin、SAP HANA、Phoenix | 三个前端已接入。Kylin 支持只读查询、分组和窗口。SAP HANA 支持行列存储表、装载粒度及 UPSERT。Phoenix 支持原子 UPSERT、预分区和无符号整型。 | Kylin 待验证 Kylin 服务端及 Kylin 特有函数。HANA 待验证 SQLScript、临时表和实际目录。Phoenix 待验证 HBase 集群的列族和原子写入。 |
 | 10 | Informix、Vertica、Teradata、Exasol | 已接入本地前端。Informix 支持前置分页与无日志临时表。Vertica 支持分区限行和表分段。Teradata 支持 QUALIFY、TOP 和主分布索引。Exasol 支持表分布和分区键。 | 补 Informix SPL 和分布式限定名、Vertica 投影对象、Teradata SAMPLE 与 CTAS、Exasol PREFERRING。四种数据库的服务端验收待做。 |
@@ -25,7 +25,7 @@
 | 13 | Cloudberry、RisingWave、Materialize | 已接入 PostgreSQL 家族的独立前端。覆盖表分布策略、水位线与视图发出条件、物化视图集群与输出约束。 | 补 Cloudberry 传统分区、RisingWave 窗口表函数与连接器 DDL、Materialize 历史保留和 SUBSCRIBE。 |
 | 14 | Apache Ignite 2／3 | 两个独立前端。按产品版本校验缓存选项、主键、亲和或共置键及分页；Ignite 3 分布区支持创建、修改、重命名、设默认与删除。两代的二级索引均已对照 2.17.0 和 3.1.0。 | 补复杂写入语句、Ignite 3 后续版本的 TREE 索引，以及分布区目录依赖和默认状态。 |
 | 15 | Access、InterSystems IRIS／Caché | Access 支持方括号、日期、货币、DISTINCTROW 与 TOP。IRIS 和 Caché 共享 DISTINCT BY、TOP、前缀和包含匹配，IRIS 另外支持现代分页。 | 补 Access TRANSFORM、PARAMETERS 和 ACE 服务端验收，IRIS 箭头连接、隐含行标识和完整类映射，Caché 旧版本服务端验收。 |
-| 16 | HSQLDB、Apache Derby | 两个独立前端已对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。Derby 支持声明会话临时表、同名永久表遮蔽、生成列写入检查及 SET SCHEMA。 | 补 HSQLDB 文件源、时态表和 SQL/PSM，Derby 游标、锁定读、SESSION 对象在视图和触发器中的限制。 |
+| 16 | HSQLDB、Apache Derby | 两个独立前端已对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。Derby 支持会话临时表、同名永久表遮蔽、生成列写入检查、SET SCHEMA、锁定读及定位更新。 | 补 HSQLDB 文件源、时态表和 SQL/PSM，Derby SESSION 对象在视图和触发器中的限制，以及 JDBC 游标的运行时状态。 |
 | 17 | 崖山 YashanDB、KWDB | 崖山 Oracle 兼容语法支持 HEAP/TAC/LSC、排序和维护选项，已在 23.4 实测。KWDB 支持时序库、标签、主标签及生命周期和哈希设置。 | KWDB 服务端验收待做。补崖山 MySQL 模式和分区表布局，KWDB 补列压缩选项和时序函数。 |
 | 18 | TDSQL MySQL、OpenTenBase、PolarDB-X | 已接入 TDSQL SHARDKEY、OpenTenBase SHARD 和存储组、PolarDB-X AUTO 与 DRDS 两类分布语法、库模式和全局索引。 | 补 TDSQL 一级 Range/List、OpenTenBase 版本化分区、PolarDB-X 新版分区算法与实际库模式识别。三者服务端验收待做。 |
 | 19 | GBase 8a、GBase 8s | 独立前端保留 8a 分布键与复制表，以及 8s 日志、表类型、锁和分片谓词。8s 已对照 8.8 实库。 | 对照 8a 实库，补 8s ALTER FRAGMENT、区间分片和 SPL 过程。 |
@@ -202,7 +202,7 @@
 | Hologres | 41 | PostgreSQL 名称和参数、建表属性与版本、分布键和主键约束、存储模式、属性列和原始值、ALTER 目录校验 |
 | SingleStore | 34 | 行存和引用表、分片和排序键、列组、时序列与自动统计选项、列绑定和唯一键覆盖 |
 | Spanner GoogleSQL | 149 | 命名参数、字节文字、数组和结构体、`UNNEST WITH OFFSET`、值表投影、表级主键及排序、交错表、行删除策略、列类型与长度、派生表列绑定及 `QUALIFY` 方言边界 |
-| Spanner PostgreSQL | 119 | 参数和名称解析、UPSERT、交错表和索引、TTL 策略、生成列类型和写入、ALTER 依赖 |
+| Spanner PostgreSQL | 157 | 参数和名称解析、UPSERT、交错表和索引、TTL 策略、生成列类型和写入、ALTER 依赖及变更流 |
 | Redshift | 39 | `QUALIFY`、`TOP`、分布和排序键、`ENCODE AUTO`、`SUPER`／`VARBYTE`、PartiQL 路径和 JSON 函数 |
 | Snowflake | 109 | 半结构化路径和函数、动态表、窗口、显式事务和 DDL 隐式提交、FLATTEN 与链式作用域 |
 | Impala | 13 | 反引号和名称大小写、字符串列别名、复合列类型、`LIMIT … OFFSET`、分区列、文件格式、存储路径、排序键和 CTAS 分区列顺序 |
@@ -231,7 +231,7 @@
 | InterSystems IRIS | 22 | DISTINCT BY 输入列绑定、TOP、LIMIT/FETCH、%NOLOCK、%STARTSWITH 和包含谓词 |
 | InterSystems Caché | 7 | DISTINCT BY、TOP、%NOLOCK、前缀和包含谓词，保留独立连接与编译身份 |
 | HSQLDB | 24 | MEMORY/CACHED/TEXT、IDENTITY、SELECT LIMIT/TOP、ANSI 分页、EXPLAIN 以及带数据和空表 CTAS |
-| Apache Derby | 58 | ANSI 分页、WITH NO DATA、列名重映射、IDENTITY、生成列、FOR BIT DATA、会话临时表和 schema 切换 |
+| Apache Derby | 97 | ANSI 分页、WITH NO DATA、列名重映射、IDENTITY、生成列、FOR BIT DATA、会话临时表、schema 切换、可更新游标及查询隔离 |
 | 崖山 YashanDB | 17 | Oracle 兼容查询、HEAP/TAC/LSC、LSC 排序、MCOL 和维护操作 |
 | KWDB | 24 | 时序库、分区间隔、标签、主标签、表保留期、哈希设置及跨语句字段绑定 |
 | TDSQL MySQL | 13 | SHARDKEY、广播表、分片字段类型及主键和唯一键覆盖检查 |
@@ -704,3 +704,8 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · Derby 接入 DECLARE GLOBAL TEMPORARY TABLE 和 SET SCHEMA，区分 SESSION 临时表与同名永久表，记录提交和回滚时的行处理选项。生成列表达式允许使用，显式写入需要 DEFAULT。新增 35 条用例，关键行为对照 Derby 10.17.1.0。 [临时表](https://db.apache.org/derby/docs/10.17/ref/rrefdeclaretemptable.html)
 
 - 2026-12-06 · EDB SPL 接入 PRAGMA AUTONOMOUS_TRANSACTION 和块内 COMMIT、ROLLBACK、SAVEPOINT。类型化过程模型、嵌入 SQL 和导航保留自治事务的词法作用域。新增 11 条用例与编辑器补全，商业实例待验收。 [自治事务](https://www.enterprisedb.com/docs/epas/latest/application_programming/epas_compat_spl/06_transaction_control/03_pragma_autonomous_transaction/)
+
+- 2026-12-06 · Spanner PostgreSQL 增加变更流声明、修改和删除。AST 与 IR 保留追踪范围、空列列表、选项类型和源码范围。编辑器按已知元数据补表、列与配置项，检查主键自动追踪、生成列限制和脚本中的删除依赖。38 条用例中，共享行为对照 Spanner 模拟器 1.5.59，保留期上限按托管服务文档采用 30 天。模拟器上限为 7 天。
+  [Spanner PostgreSQL DDL](https://docs.cloud.google.com/spanner/docs/reference/postgresql/data-definition-language) · [变更流管理](https://docs.cloud.google.com/spanner/docs/change-streams/manage)
+- 2026-12-06 · Apache Derby 增加可更新游标、只读游标、单语句隔离级别以及定位更新和删除。校验 `FOR UPDATE OF` 的物理列名，识别哪些查询形状可更新，编辑器可补全目标列。39 条用例按 Derby 10.17.1.0 的内存库行为核对。定位更新可以引用 JDBC 创建的游标，游标是否打开由服务器判断。
+  [Derby SELECT](https://db.apache.org/derby/docs/10.17/ref/rrefsqlj41360.html) · [Derby FOR UPDATE](https://db.apache.org/derby/docs/10.17/ref/rrefsqlj31783.html)
