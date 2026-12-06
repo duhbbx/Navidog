@@ -2,6 +2,7 @@
 #include "navidog/olap_workbench.hpp"
 #include "navidog/database_tools.hpp"
 #include "table_design_internal.hpp"
+#include <QJsonDocument>
 
 namespace navidog {
 namespace {
@@ -69,7 +70,7 @@ QString exactSignature(const ConnectionProfile& p,const CatalogNode& node) {
 }
 
 bool usesOlapRoutines(DatabaseKind kind) {
-    return kind==DatabaseKind::Doris;
+    return kind==DatabaseKind::Doris || kind==DatabaseKind::StarRocks;
 }
 
 CatalogResult loadOlapRoutines(Database& db,const ConnectionProfile& p,const CatalogNode& folder,const Cancellation& cancel) {
@@ -96,6 +97,9 @@ CatalogResult loadOlapRoutines(Database& db,const ConnectionProfile& p,const Cat
 }
 
 QString olapRoutineTemplate(const ConnectionProfile& p,const CatalogNode& node) {
+    if (p.driver==K::StarRocks)
+        return "CREATE FUNCTION "+qualified(p,node)+"(BIGINT) RETURNS BIGINT\n"
+            "PROPERTIES ('type' = 'StarrocksJar', 'file' = '', 'symbol' = '');";
     return "CREATE ALIAS FUNCTION "+qualified(p,node)+"(BIGINT) WITH PARAMETER(value) AS ABS(value);";
 }
 
@@ -110,7 +114,9 @@ QString rewriteOlapRoutine(const QString& input,const ConnectionProfile& p,const
     if (parts.size()!=1 || (!found.database.isEmpty() && found.database!=node.database))
         fail("请填写当前数据库中的单条函数定义。");
     const auto ts=design::tokens(input,p.driver);
-    if (ts.size()<3 || ts[1].text.toUpper()=="GLOBAL") fail("当前入口只编辑数据库内函数。");
+    if (ts.size()<3 || std::any_of(ts.cbegin(),ts.cend(),[&](const auto& token) {
+            return token.begin<found.begin && token.text.toUpper()=="GLOBAL";
+        })) fail("当前入口只编辑数据库内函数。");
     auto bytes=input.toUtf8();
     bytes.replace(found.begin,found.end-found.begin,qualified(p,node).toUtf8());
     return QString::fromUtf8(bytes).trimmed();
@@ -118,15 +124,48 @@ QString rewriteOlapRoutine(const QString& input,const ConnectionProfile& p,const
 
 SourceDefinition readOlapRoutine(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel) {
     if (node.key.isEmpty()) fail("请从目录选择函数签名。");
-    const auto result=design::read(db,"SHOW CREATE FUNCTION "+exactSignature(p,node).mid(quoteIdentifier(node.database,p.driver).size()+1)+" FROM "+quoteIdentifier(node.database,p.driver),cancel);
-    if (result.rows.size()!=1) fail("未读取到唯一函数定义。");
     SourceDefinition out;
     out.node=node;
-    out.sql=result.rows.front().value(1).toString();
+    if (p.driver==K::StarRocks) {
+        const auto rows=design::read(db,"SHOW FULL FUNCTIONS FROM "+quoteIdentifier(node.database,p.driver),cancel);
+        for (const auto& row:rows.rows) {
+            if (row.value(0).toString()!=node.key) continue;
+            const auto properties=QJsonDocument::fromJson(row.value(4).toString().toUtf8());
+            if (!properties.isObject()) fail("函数属性目录未返回完整定义。");
+            const auto options=properties.object();
+            const auto mode=row.value(2).toString().toUpper();
+            QStringList clauses;
+            auto path=options.value("object_file").toString();
+            if (path.isEmpty()) path=options.value("file").toString();
+            const auto symbol=options.value("symbol").toString();
+            if (!path.isEmpty() && !symbol.isEmpty()) {
+                clauses<<"'type' = 'StarrocksJar'"<<"'file' = "+olapString(path)<<"'symbol' = "+olapString(symbol);
+                for (const auto& key:{"isolation","md5"}) {
+                    const auto option=options.value(key).toString();
+                    if (!option.isEmpty()) clauses<<olapString(key)+" = "+olapString(option);
+                }
+            }
+            const bool scalar=mode=="SCALAR", aggregate=mode=="AGGREGATE", table=mode=="TABLE";
+            if (clauses.isEmpty() || (!scalar && !aggregate && !table)) {
+                out.creationContext["readOnlyDefinition"]=true;
+                out.sql="-- "+node.key+" RETURNS "+row.value(1).toString()+"\n-- "+row.value(4).toString();
+            } else {
+                const auto prefix=aggregate?"AGGREGATE ":table?"TABLE ":"";
+                out.sql="CREATE "+QString(prefix)+"FUNCTION "+exactSignature(p,node)+" RETURNS "+
+                    row.value(1).toString()+"\nPROPERTIES ("+clauses.join(", ")+");";
+            }
+            break;
+        }
+    } else {
+        const auto database=quoteIdentifier(node.database,p.driver);
+        const auto result=design::read(db,"SHOW CREATE FUNCTION "+exactSignature(p,node).mid(database.size()+1)+" FROM "+database,cancel);
+        if (result.rows.size()!=1) fail("未读取到唯一函数定义。");
+        out.sql=result.rows.front().value(1).toString();
+    }
     if (out.sql.trimmed().isEmpty()) fail("服务器未返回完整函数定义。");
     out.exists=true;
     out.creationContext["olapDriver"]=int(p.driver);
-    QStringList types=signature(out.sql,p.driver,true).arguments;
+    const auto types=signature(quoteIdentifier(node.object,p.driver)+"("+node.detail+")",p.driver,false).arguments;
     for (qsizetype i=0;i<types.size();++i) {
         CatalogNode parameter;
         parameter.kind="parameter";
@@ -141,7 +180,10 @@ QString olapRoutineCall(const SourceDefinition& source) {
     const auto kind=DatabaseKind(source.creationContext.value("olapDriver").toInt(int(DatabaseKind::Doris)));
     auto args=signature(quoteIdentifier(source.node.object,kind)+"("+source.node.detail+")",kind,false).arguments;
     for (auto& arg:args) arg="CAST(NULL AS "+arg+")";
-    return "SELECT "+quoteIdentifier(source.node.database,kind)+"."+quoteIdentifier(source.node.object,kind)+"("+args.join(", ")+");";
+    const auto call=quoteIdentifier(source.node.database,kind)+"."+quoteIdentifier(source.node.object,kind)+"("+args.join(", ")+")";
+    if (kind==K::StarRocks && source.node.tableProperties.value("olapFunctionType").toString().compare("TABLE",Qt::CaseInsensitive)==0)
+        return "SELECT * FROM TABLE("+call+");";
+    return "SELECT "+call+";";
 }
 
 SourceDesignResult applyOlapRoutine(const ConnectionProfile& p,const SourceDefinition& before,const CatalogNode& node,
@@ -152,7 +194,14 @@ SourceDesignResult applyOlapRoutine(const ConnectionProfile& p,const SourceDefin
     std::unique_ptr<Database> db;
     try {
         if (p.readOnly || p.http.enabled) fail("函数变更需要可写的原生会话。");
-        const auto sql=remove?QString{}:rewriteOlapRoutine(input,p,node);
+        auto sql=remove?QString{}:rewriteOlapRoutine(input,p,node);
+        const bool starRocks=p.driver==K::StarRocks;
+        if (starRocks && !remove) {
+            const QRegularExpression create(R"(^CREATE(?:\s+OR\s+REPLACE)?\b)",QRegularExpression::CaseInsensitiveOption);
+            const auto prefix=create.match(sql);
+            if (!prefix.hasMatch()) fail("请输入原生 CREATE FUNCTION。");
+            sql.replace(0,prefix.capturedLength(),before.exists?"CREATE OR REPLACE":"CREATE");
+        }
         auto target=node;
         if (!remove) {
             target.detail=signature(sql,p.driver,true).types;
@@ -160,7 +209,9 @@ SourceDesignResult applyOlapRoutine(const ConnectionProfile& p,const SourceDefin
         }
         if (before.exists && !remove && (target.detail.compare(before.node.detail,Qt::CaseInsensitive)!=0 || target.object!=before.node.object))
             fail("要改变参数类型或名称，请创建新的函数重载。");
-        if (before.exists && !remove && !before.sql.startsWith("CREATE ALIAS FUNCTION",Qt::CaseInsensitive))
+        if (before.exists && !remove && starRocks && before.creationContext.value("readOnlyDefinition").toBool())
+            fail("目录中的外部函数属性不完整，请使用原始部署脚本修改。");
+        if (before.exists && !remove && !starRocks && !before.sql.startsWith("CREATE ALIAS FUNCTION",Qt::CaseInsensitive))
             fail("现有外部函数由服务器部署流程管理。工作台可原位更新 SQL 别名函数。");
         auto scoped=p;
         scoped.database=node.database;
@@ -169,8 +220,10 @@ SourceDesignResult applyOlapRoutine(const ConnectionProfile& p,const SourceDefin
         if (before.exists) {
             const auto live=readOlapRoutine(*db,scoped,before.node,cancel);
             if (live.sql!=before.sql) fail("函数已发生变更，请重新读取。");
-            design::read(*db,olapRoutineDrop(scoped,before.node),cancel);
-            dropped=true;
+            if (remove || !starRocks) {
+                design::read(*db,olapRoutineDrop(scoped,before.node),cancel);
+                dropped=true;
+            }
         }
         if (!remove) {
             design::read(*db,sql,cancel);

@@ -211,8 +211,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,A::RenameTable,
             A::DropTable,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::Dictionary,A::MaintainTable,
             A::GenerateTableData,A::TablePermissions,A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="columns" || kind=="indexes" || (kind=="foreignKeys" && driver==DatabaseKind::Doris)) return {A::NewTableChild,A::Refresh,A::CopyName};
-        if (kind=="column" || kind=="index" || (kind=="foreignKey" && driver==DatabaseKind::Doris)) return details({A::EditTableChild,A::DeleteTableChild,A::Definition,A::Refresh,A::CopyName});
+        if (kind=="columns" || kind=="indexes" || (kind=="foreignKeys" && (driver==DatabaseKind::Doris || driver==DatabaseKind::StarRocks))) return {A::NewTableChild,A::Refresh,A::CopyName};
+        if (kind=="column" || kind=="index" || (kind=="foreignKey" && (driver==DatabaseKind::Doris || driver==DatabaseKind::StarRocks))) return details({A::EditTableChild,A::DeleteTableChild,A::Definition,A::Refresh,A::CopyName});
     }
     if (driver==DatabaseKind::Databend) {
         if (kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,A::DatabaseConsole,

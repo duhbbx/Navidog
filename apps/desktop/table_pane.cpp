@@ -680,7 +680,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             sections->setTabVisible(tab,false);
         if (navidog::hasOlapWorkbench(p.driver)) {
             if (type==O::Index) for (const auto column:{2,4,6}) view->setColumnHidden(column,true);
-            else if (type==O::ForeignKey && p.driver==K::Doris) {
+            else if (type==O::ForeignKey && (p.driver==K::Doris || p.driver==K::StarRocks)) {
                 for (const auto column:{5,6,7,8}) view->setColumnHidden(column,true);
                 page->setToolTip("此约束供优化器使用，数据库不会检查外键数据。");
             } else sections->setTabVisible(tab,false);

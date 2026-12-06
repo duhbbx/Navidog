@@ -1242,8 +1242,16 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if(mysql(p.driver)){auto mode=checked(*db,"SELECT @@SESSION.sql_mode",cancel);mysqlMode=mode.rows.isEmpty()?QString{}:mode.rows[0][0].toString();}
         for(auto sql:statements) {if(cancel->load())fail("保存已停止");
             if(mysql(p.driver)){auto mode=mysqlMode;bool originalTrigger=false;for(const auto& object:after.objects)if(object.kind==TableObjectKind::Trigger && object.sql==sql && !object.sqlMode.isEmpty()){mode=object.sqlMode;originalTrigger=true;break;}if(!originalTrigger && !mode.split(',').contains("NO_BACKSLASH_ESCAPES"))mode+=(mode.isEmpty()?QString{}:",")+"NO_BACKSLASH_ESCAPES";checked(*db,"SET SESSION sql_mode="+literal(mode,p.driver),cancel);}
+            const auto asyncColumn=isOlapColumnChange(p,after.node,sql);
+            QString priorJob,priorDefinition;
+            if (asyncColumn) {
+                priorJob=latestOlapColumnJob(*db,p,after.node,cancel);
+                priorDefinition=checked(*db,"SHOW CREATE TABLE "+olapName(p,after.node),cancel).rows.value(0).value(1).toString();
+                if (priorDefinition.isEmpty()) fail("未能确认当前表定义。");
+            }
             executeTableDdl(*db,p,after.node,sql,cancel);
             ++result.appliedStatements;
+            if (asyncColumn) waitForOlapColumnChange(*db,p,after.node,priorJob,priorDefinition,cancel);
         }
         if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || usesGaussWireCatalog(p.driver) || usesPostgresCoordinator(p.driver) ||
                  hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver)) &&

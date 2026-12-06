@@ -366,7 +366,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
     } else if (node=="materializedViews" && hasOlapWorkbench(kind)) {
         if (kind==DatabaseKind::StarRocks) {
             for (const auto& row:rows("SELECT TABLE_NAME FROM information_schema.materialized_views WHERE TABLE_SCHEMA="+
-                                         olapString(parent.database)+" ORDER BY TABLE_NAME"))
+                                         olapString(parent.database)+" AND REFRESH_TYPE='ASYNC' ORDER BY TABLE_NAME"))
                 add("materializedView",row.value(0).toString());
         } else {
             for (const auto& row:rows("SELECT Name FROM mv_infos('database'="+olapString(parent.database)+") ORDER BY Name"))
@@ -450,7 +450,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             if (kind == DatabaseKind::DuckDb || usesPostgresCompatibleSql(kind))
                 add("constraints", "约束");
             if (kind==DatabaseKind::ClickHouse) add("checks", "检查");
-            if (kind==DatabaseKind::Doris) add("foreignKeys","外键");
+            if (kind==DatabaseKind::Doris || kind==DatabaseKind::StarRocks) add("foreignKeys","外键");
             if (kind==DatabaseKind::DuckDb || isDistributedPostgres(kind)) {
                 add("foreignKeys", "外键");
                 add("checks", "检查");

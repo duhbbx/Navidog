@@ -905,6 +905,34 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void starRocksPhysicalKeyAndForeignKeyProperty() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::StarRocks;
+        TableDefinition table;
+        table.node.kind="table";
+        table.node.database="warehouse";
+        table.node.object="events";
+        TableColumn id;
+        id.name="id";
+        id.type="BIGINT";
+        id.primaryKey=1;
+        id.nullable=false;
+        table.columns<<id;
+        TableObject key;
+        key.kind=TableObjectKind::ForeignKey;
+        key.name="fk_parent";
+        key.columns={"id"};
+        key.referenceTable="parent";
+        key.referenceColumns={"id"};
+        table.objects<<key;
+        const auto statements=tableChangeSql(profile,{},table);
+        QCOMPARE(statements.size(),1);
+        QVERIFY(statements.front().contains("PRIMARY KEY (`id`)"));
+        QVERIFY(statements.front().contains("'(id) REFERENCES default_catalog.warehouse.parent(id)'"));
+        table.node.kind="materializedView";
+        QCOMPARE(materializedViewRefreshSql(profile,table.node),QString("REFRESH MATERIALIZED VIEW `warehouse`.`events`"));
+    }
+
     void dorisNativeTableAndDeclaredForeignKey() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Doris;

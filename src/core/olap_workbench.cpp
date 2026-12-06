@@ -1,7 +1,9 @@
 #include "navidog/olap_workbench.hpp"
 #include "navidog/database_tools.hpp"
 #include "table_design_internal.hpp"
+#include <QElapsedTimer>
 #include <QSaveFile>
+#include <QThread>
 #include <QSet>
 
 namespace navidog {
@@ -81,17 +83,25 @@ bool supportsDeclaredKeys(K kind) {
 }
 
 QString constraintDefinition(const TableObject& object,const TableDefinition& table,K kind) {
-    if (!supportsDeclaredKeys(kind) || object.kind!=O::ForeignKey)
+    if ((!supportsDeclaredKeys(kind) && kind!=K::StarRocks) || object.kind!=O::ForeignKey)
         fail("此引擎不支持该约束。");
     const auto columns=object.columns.isEmpty() ? parseIdentifierList(object.expression,kind) : object.columns;
     if (columns.isEmpty() || columns.size()!=object.referenceColumns.size() || object.deferrable ||
         object.initiallyDeferred || object.onDelete!="NO ACTION" || object.onUpdate!="NO ACTION")
-        fail("请选择对应的外键字段及引用字段。Doris 外键仅供优化器使用。");
+        fail("请选择对应的外键字段及引用字段。此约束仅供优化器使用。");
     for (const auto& name:columns)
         if (std::none_of(table.columns.cbegin(),table.columns.cend(),[&](const auto& col){return col.name==name;}))
             fail("外键字段不存在。");
     const auto scope=object.referenceSchema.isEmpty()?object.referenceDatabase:object.referenceSchema;
     const auto database=scope.isEmpty()?table.node.database:scope;
+    if (kind==K::StarRocks) {
+        static const QRegularExpression simple(R"(^[A-Za-z_][A-Za-z_0-9]*$)");
+        const auto identifiers=columns+object.referenceColumns+QStringList{database,object.referenceTable};
+        for (const auto& value:identifiers)
+            if (!simple.match(value).hasMatch()) fail("StarRocks 外键属性需使用简单标识符。");
+        return "("+columns.join(",")+") REFERENCES default_catalog."+database+"."+object.referenceTable+
+            "("+object.referenceColumns.join(",")+")";
+    }
     return "CONSTRAINT "+ident(object.name,kind)+" FOREIGN KEY ("+formatIdentifierList(columns,kind)+
         ") REFERENCES "+ident(database,kind)+"."+ident(object.referenceTable,kind)+
         " ("+formatIdentifierList(object.referenceColumns,kind)+")";
@@ -120,6 +130,40 @@ void readDeclaredKeys(Database& db,TableDefinition& table,const QString& relatio
             object.referenceTable=design::unquote(target.last());
             object.referenceSchema=target.size()>1 ? design::unquote(target[target.size()-2]) : table.node.database;
             object.expression=formatIdentifierList(object.columns,kind);
+        }
+        table.objects<<object;
+    }
+}
+
+QString starRocksForeignKeys(const TableDefinition& table) {
+    QStringList declarations;
+    for (const auto& object:table.objects)
+        if (object.kind==O::ForeignKey)
+            declarations<<(object.protectedReason.isEmpty()?constraintDefinition(object,table,K::StarRocks):object.sql);
+    return declarations.join(";");
+}
+
+void readStarRocksForeignKeys(TableDefinition& table) {
+    static const QRegularExpression property(R"re(["']foreign_key_constraints["']\s*=\s*["']([^"']*)["'])re",
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression syntax(R"(^\s*\((.*?)\)\s+REFERENCES\s+([^ ()]+)\s*\((.*?)\)\s*$)",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto entries=property.match(table.rawSql).captured(1).split(';',Qt::SkipEmptyParts);
+    for (const auto& declaration:entries) {
+        TableObject object;
+        object.kind=O::ForeignKey;
+        object.sql=declaration;
+        object.name=object.originalName="FK_"+QString::number(table.objects.size()+1);
+        const auto parsed=syntax.match(declaration);
+        const auto target=parsed.captured(2).split('.');
+        if (!parsed.hasMatch() || target.size()>3 || (target.size()==3 && target.first()!="default_catalog")) {
+            object.expression=declaration;
+            object.protectedReason="跨目录外键请通过原生 SQL 管理。";
+        } else {
+            object.columns=parseIdentifierList(parsed.captured(1),K::StarRocks);
+            object.referenceColumns=parseIdentifierList(parsed.captured(3),K::StarRocks);
+            object.referenceTable=design::unquote(target.last());
+            object.referenceSchema=target.size()>1?design::unquote(target[target.size()-2]):table.node.database;
         }
         table.objects<<object;
     }
@@ -173,7 +217,7 @@ void nativeObjects(TableDefinition& table,K kind) {
 }
 
 bool hasOlapWorkbench(K kind) {
-    return kind==K::Doris;
+    return kind==K::Doris || kind==K::StarRocks;
 }
 
 QString olapString(QString value) {
@@ -252,8 +296,10 @@ TableDefinition readOlapTable(Database& db,const ConnectionProfile& p,const Cata
             QRegularExpression::CaseInsensitiveOption).match(table.rawSql).hasMatch())
             fail("请从对应的对象目录打开此对象。");
         nativeObjects(table,p.driver);
-        if (details && table.engine=="OLAP" && supportsDeclaredKeys(p.driver))
-            readDeclaredKeys(db,table,name,p.driver,cancel);
+        if (details && table.engine=="OLAP") {
+            if (supportsDeclaredKeys(p.driver)) readDeclaredKeys(db,table,name,p.driver,cancel);
+            if (p.driver==K::StarRocks) readStarRocksForeignKeys(table);
+        }
     }
     if (!details) table.objects.clear();
     table.detailsLoaded=details;
@@ -289,13 +335,17 @@ QStringList olapTableChanges(const ConnectionProfile& p,const TableDefinition& b
         for (const auto& col:after.columns) columns<<field(col,kind);
         QStringList constraints;
         for (const auto& object:after.objects) {
-            if (object.kind==O::ForeignKey) constraints<<alter+"ADD "+constraintDefinition(object,after,kind);
-            else columns<<indexDefinition(object,after,kind);
+            if (object.kind!=O::ForeignKey) columns<<indexDefinition(object,after,kind);
+            else if (kind!=K::StarRocks) constraints<<alter+"ADD "+constraintDefinition(object,after,kind);
         }
         auto sql="CREATE TABLE "+name+" (\n    "+columns.join(",\n    ")+"\n) ENGINE=OLAP\n"+
             (keys.isEmpty()?QString("DUPLICATE"):model)+" KEY ("+distribution.join(", ")+")";
         if (!after.comment.isEmpty()) sql+="\nCOMMENT "+olapString(after.comment);
         sql+="\nDISTRIBUTED BY HASH ("+distribution.join(", ")+")";
+        if (kind==K::StarRocks) {
+            const auto keys=starRocksForeignKeys(after);
+            if (!keys.isEmpty()) sql+="\nPROPERTIES (\"foreign_key_constraints\" = "+olapString(keys)+")";
+        }
         constraints.prepend(sql);
         return constraints;
     }
@@ -309,6 +359,7 @@ QStringList olapTableChanges(const ConnectionProfile& p,const TableDefinition& b
             [&](const auto& item){return item.originalName==original.name;});
         if (next!=after.objects.cend() && *next==original) continue;
         if (!original.protectedReason.isEmpty()) fail(original.protectedReason);
+        if (kind==K::StarRocks && original.kind==O::ForeignKey) continue;
         statements<<alter+(original.kind==O::ForeignKey?"DROP CONSTRAINT ":"DROP INDEX ")+ident(original.name,kind);
     }
     for (const auto& original:before.columns) {
@@ -328,12 +379,75 @@ QStringList olapTableChanges(const ConnectionProfile& p,const TableDefinition& b
     for (const auto& col:after.columns)
         if (col.originalName.isEmpty()) statements<<alter+"ADD COLUMN "+field(col,kind);
     for (const auto& index:after.objects) {
+        if (kind==K::StarRocks && index.kind==O::ForeignKey) continue;
         const auto old=std::find_if(before.objects.cbegin(),before.objects.cend(),[&](const auto& i){return i.name==index.originalName;});
         if (old==before.objects.cend() || *old!=index)
             statements<<alter+"ADD "+(index.kind==O::ForeignKey?constraintDefinition(index,after,kind):indexDefinition(index,after,kind));
     }
-    if (before.comment!=after.comment) statements<<alter+"MODIFY COMMENT "+olapString(after.comment);
+    if (kind==K::StarRocks) {
+        const auto keys=starRocksForeignKeys(after);
+        if (keys!=starRocksForeignKeys(before))
+            statements<<alter+"SET (\"foreign_key_constraints\" = "+olapString(keys)+")";
+    }
+    if (before.comment!=after.comment)
+        statements<<alter+(kind==K::StarRocks?"COMMENT = ":"MODIFY COMMENT ")+olapString(after.comment);
     return statements;
+}
+
+bool isOlapColumnChange(const ConnectionProfile& p,const CatalogNode& node,const QString& sql) {
+    if (!hasOlapWorkbench(p.driver)) return false;
+    const auto prefix="ALTER TABLE "+olapName(p,node)+" ";
+    if (!sql.startsWith(prefix)) return false;
+    const auto command=sql.mid(prefix.size());
+    return command.startsWith("ADD COLUMN ") || command.startsWith("DROP COLUMN ") ||
+        command.startsWith("MODIFY COLUMN ");
+}
+
+namespace {
+struct ColumnChangeJob {
+    QString id,state,message;
+};
+
+ColumnChangeJob olapColumnJob(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel) {
+    const auto result=design::read(db,"SHOW ALTER TABLE COLUMN FROM "+ident(node.database,p.driver)+
+        " WHERE TableName = "+olapString(node.object)+" ORDER BY CreateTime DESC LIMIT 1",cancel);
+    if (result.rows.isEmpty()) return {};
+    const auto& row=result.rows.front();
+    const auto column=[&](const QString& name) {
+        for (qsizetype i=0;i<result.columns.size();++i)
+            if (result.columns[i].compare(name,Qt::CaseInsensitive)==0) return row.value(i).toString();
+        return QString{};
+    };
+    const ColumnChangeJob job{column("JobId"),column("State").toUpper(),column("Msg")};
+    if (job.id.isEmpty() || job.state.isEmpty()) fail("服务器未返回列变更任务标识或状态。");
+    return job;
+}
+}
+
+QString latestOlapColumnJob(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel) {
+    const auto job=olapColumnJob(db,p,node,cancel);
+    if (!job.id.isEmpty() && job.state!="FINISHED" && job.state!="CANCELLED")
+        fail("该表正在进行其他列变更，完成后请重新读取。");
+    return job.id;
+}
+
+void waitForOlapColumnChange(Database& db,const ConnectionProfile& p,const CatalogNode& node,const QString& previousJob,
+                            const QString& previousDefinition,const Cancellation& cancel) {
+    QElapsedTimer waited;
+    waited.start();
+    while (!cancel->load() && waited.elapsed()<30000) {
+        const auto job=olapColumnJob(db,p,node,cancel);
+        if (!job.id.isEmpty() && job.id!=previousJob) {
+            if (job.state=="CANCELLED") fail("数据库取消了列变更。"+job.message);
+            if (job.state=="FINISHED") return;
+        } else {
+            const auto current=design::read(db,"SHOW CREATE TABLE "+olapName(p,node),cancel);
+            if (current.rows.size()==1 && current.rows.front().value(1).toString()!=previousDefinition)
+                return;
+        }
+        QThread::msleep(250);
+    }
+    fail(cancel->load()?"已停止等待，服务器可能继续执行列变更。":"列变更已提交，请刷新目录查看后台任务状态。");
 }
 
 QString exportOlapDatabase(const ConnectionProfile& p,const CatalogNode& node,const QString& path,const TaskContext& task) {
