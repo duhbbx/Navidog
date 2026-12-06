@@ -163,7 +163,7 @@ bool jdbcRoutineInput(const CatalogNode& parameter) {
 }
 
 QString jdbcDebugCallSql(DatabaseKind kind, const SourceDefinition& definition, const QHash<int,QString>& inputs) {
-    const bool yashan = kind == DatabaseKind::YashanDb;
+    const bool yashan = kind == DatabaseKind::YashanDb || kind==DatabaseKind::Oscar;
     const auto& node = definition.node;
     const auto target = identifier(node.schema, kind) + "." + identifier(node.object, kind);
     QStringList arguments, declarations;
@@ -221,8 +221,8 @@ JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& defin
                                 const QHash<int,JdbcRoutineArgument>& values) {
     const auto db2 = kind == DatabaseKind::Db2;
     const auto teradata = kind == DatabaseKind::Teradata;
-    const bool sundb=kind==DatabaseKind::SunDb;
-    if (!usesSchemaOnlyJdbc(kind) && !db2 && !teradata && !sundb) fail("此数据库不支持此 JDBC 调用方式。");
+    const bool jdbcPsm=kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar;
+    if (!usesSchemaOnlyJdbc(kind) && !db2 && !teradata && !jdbcPsm) fail("此数据库不支持此 JDBC 调用方式。");
     const auto& node = definition.node;
     if (!definition.exists || (node.kind != "function" && node.kind != "procedure"))
         fail("请选择已保存的函数或存储过程。");
@@ -298,7 +298,7 @@ JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& defin
     const auto call = name + "(" + placeholders.join(", ") + ")";
     if (kind == DatabaseKind::YashanDb)
         result.sql = "BEGIN " + (hasReturn ? QString("? := ") : QString{}) + call + "; END;";
-    else if (sundb)
+    else if (jdbcPsm)
         result.sql = hasReturn ? "{? = CALL "+call+"}" : "{CALL "+call+"}";
     else
         result.sql = hasReturn ? "{? = call " + call + "}" : "CALL " + call;
@@ -309,7 +309,7 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
                                  const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel) {
     const bool db2 = profile.driver == DatabaseKind::Db2;
     const bool teradata = profile.driver == DatabaseKind::Teradata;
-    if ((!usesSchemaOnlyJdbc(profile.driver) && !db2 && !teradata && profile.driver!=DatabaseKind::SunDb) || profile.readOnly || profile.http.enabled)
+    if ((!usesSchemaOnlyJdbc(profile.driver) && !db2 && !teradata && profile.driver!=DatabaseKind::SunDb && profile.driver!=DatabaseKind::Oscar) || profile.readOnly || profile.http.enabled)
         fail("执行例程需要可写的 JDBC 连接。");
     const auto call = jdbcRoutineCall(profile.driver, definition, args);
     auto connection = profile;

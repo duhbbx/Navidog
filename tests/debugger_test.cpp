@@ -301,6 +301,46 @@ DebugStart attached() {
 class DebuggerTest : public QObject {
     Q_OBJECT
   private slots:
+    void oscarDebugUsesTheNativeCatalogAndIsolatesTheTarget() {
+        class OscarCatalog final : public Database {
+        public:
+            bool privileged=true;
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                if (sql.contains("JOIN sys_source"))
+                    return rows({{"ECHO",1,"CREATE FUNCTION APP.ECHO(P IN INTEGER) RETURN INTEGER "
+                        "AS BEGIN RETURN P; END;",10042}});
+                if (sql.contains("FROM SYS_PROC p JOIN SYS_LANGUAGE") && sql.contains("p.oid=10042"))
+                    return rows({{"ploscar",privileged}});
+                if (sql.contains("LOWER(p.proname) LIKE")) {
+                    QueryResult result;
+                    for (const auto* api:{"pldbg_create_listener","pldbg_set_global_breakpoint",
+                            "pldbg_wait_for_target","pldbg_wait_for_breakpoint","pldbg_abort_target",
+                            "pldbg_continue","pldbg_step_into","pldbg_step_over","pldbg_get_stack",
+                            "pldbg_select_frame","pldbg_get_variables","pldbg_get_source",
+                            "pldbg_set_breakpoint","pldbg_drop_breakpoint"})
+                        result.rows.append(QVector<QVariant>{"INFO_SCHEM",QString::fromLatin1(api)});
+                    return result;
+                }
+                if (sql=="SELECT CURRENT_SESSION_ID()") return rows({{51}});
+                throw std::runtime_error("Unexpected OSCAR debugger query");
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "7.0.8"; }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Oscar;
+        CatalogNode node;
+        node.kind="function";
+        node.schema="APP";
+        node.object="ECHO";
+        const auto ready=inspectDebugEnvironment(db,profile,node,cancellation());
+        QCOMPARE(ready.backend,DebugBackend::Postgres);
+        QCOMPARE(ready.apiSchema,QString("INFO_SCHEM"));
+        QVERIFY(ready.ready);
+        QVERIFY(!ready.context);
+        db.privileged=false;
+        QVERIFY(!inspectDebugEnvironment(db,profile,node,cancellation()).ready);
+    }
     void mysqlFunctionTestCopyPreservesReturnAndCleansTemporaryObjects_data() {
         QTest::addColumn<bool>("maria");
         QTest::newRow("mysql8") << false;

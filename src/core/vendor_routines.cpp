@@ -263,6 +263,7 @@ void addParameter(SourceDefinition& d,const QString& name,const QString& mode,co
 QString domesticScope(const ConnectionProfile& p,const CatalogNode& n){return transwarp(p.driver)?(n.schema.isEmpty()?database(p,n):n.schema):n.schema;}
 QString domesticSource(QString text){text=text.trimmed();if(text.endsWith("\n/"))text.chop(2);if(!text.startsWith("CREATE",Qt::CaseInsensitive))text="CREATE OR REPLACE "+text;return text.trimmed();}
 QString oscarSource(Database& db,const ConnectionProfile& p,const QString& scope,const QString& name,const QString& oid,QString body,const Cancellation& c,QJsonObject* context=nullptr){
+    if (context) (*context)["oscarOid"]=oid;
     if(body.trimmed().startsWith("CREATE",Qt::CaseInsensitive) || body.trimmed().startsWith("FUNCTION",Qt::CaseInsensitive) || body.trimmed().startsWith("PROCEDURE",Qt::CaseInsensitive))return domesticSource(body);
     const auto metadata=run(db,"SELECT p.oid,p.proisfunc,p.prosecdef,p.provolatile,p.proisstrict,p.proretset,p.properties,p.pronargs,p.proowner FROM sys_proc p JOIN sys_namespace n ON n.oid=p.pronamespace WHERE n.nspname="+lit(scope)+" AND p.proname="+lit(name)+" AND p.proisagg=false AND p.oid="+lit(oid),c,2);
     if(metadata.rows.size()!=1)fail("神通例程的源码或原生目录不唯一，请选择无歧义的对象");

@@ -316,7 +316,8 @@ public:
           cypher_(spec.driverClass=="org.neo4j.jdbc.Neo4jDriver"),
           dameng_(spec.driverClass=="dm.jdbc.driver.DmDriver"),
           yashan_(spec.driverClass=="com.yashandb.jdbc.Driver"),
-          sundb_(spec.driverClass=="csii.sundb.jdbc.SundbDriver" || spec.driverClass=="sunje.goldilocks.jdbc.GoldilocksDriver"),
+          psm_(spec.driverClass=="csii.sundb.jdbc.SundbDriver" || spec.driverClass=="sunje.goldilocks.jdbc.GoldilocksDriver" ||
+               spec.driverClass=="com.oscar.Driver"),
           isolated_(spec.isolatedProcess),
           db2_(spec.driverClass=="com.ibm.db2.jcc.DB2Driver"), hsql_(spec.url.startsWith("jdbc:hsqldb:",Qt::CaseInsensitive)), cancelGraceMs_(spec.cancelGraceMs) {
         QByteArray data;
@@ -382,7 +383,7 @@ public:
     }
     QueryResult executeJdbcCall(const QString& sql, const QVector<JdbcCallParameter>& args,
                                 QueryLimits limits, const Cancellation& token) override {
-        if ((!dameng_ && !yashan_ && !db2_ && !sundb_) || !autoCommit_) fail("例程调用需要独立的 JDBC 会话。");
+        if ((!dameng_ && !yashan_ && !db2_ && !psm_) || !autoCommit_) fail("例程调用需要独立的 JDBC 会话。");
         if (sql.isEmpty() || sql.size() > 65536 || sql.contains(QChar::Null) || args.size() > 256 ||
             limits.maxRows < 1 || limits.maxRows > 100000 || limits.maxBytes < 128 ||
             limits.maxCellBytes < 1 || limits.maxCellBytes > 1048576)
@@ -727,7 +728,7 @@ private:
     int readTimeout_;
     qint32 session_ = 0;
     QString version_;
-    const bool accessReadOnly_, supportsTransactions_, cypher_, dameng_, yashan_, sundb_, isolated_, db2_, hsql_;
+    const bool accessReadOnly_, supportsTransactions_, cypher_, dameng_, yashan_, psm_, isolated_, db2_, hsql_;
     const int cancelGraceMs_;
     bool autoCommit_ = true, active_ = false, broken_ = false;
 };

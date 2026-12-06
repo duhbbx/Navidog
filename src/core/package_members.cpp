@@ -620,7 +620,7 @@ SourceDefinition readPostgresCatalogMember(Database& db,const ConnectionProfile&
 }
 
 }
-bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::SunDb || k==K::GBase8s || k==K::Db2 || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || k==K::IvorySql || k==K::HighGo || k==K::OpenTenBase || usesGaussCatalog(k) || usesPostgresJdbcBindings(k) || usesSchemaOnlyJdbc(k);}
+bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Oscar || k==K::SunDb || k==K::GBase8s || k==K::Db2 || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || k==K::IvorySql || k==K::HighGo || k==K::OpenTenBase || usesGaussCatalog(k) || usesPostgresJdbcBindings(k) || usesSchemaOnlyJdbc(k);}
 CatalogNode packageMemberBody(const CatalogNode& n){auto body=n;body.kind="packageBody";body.object=body.name=packageName(n);body.key.clear();body.tableProperties.remove("packageName");body.tableProperties.remove("routineKind");return body;}
 CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     CatalogResult out;try{
@@ -635,7 +635,7 @@ CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const C
             return out;
         }
         if (p.driver == K::Dameng) return damengMembers(db, n, c);
-        if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb || p.driver==K::HighGo || p.driver==K::SunDb || p.driver==K::GBase8s) {
+        if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb || p.driver==K::HighGo || p.driver==K::Oscar || p.driver==K::SunDb || p.driver==K::GBase8s) {
             const auto members = publicPackageMembers(publicPackageSpecification(db,p,n,c),p.driver);
             for (const auto& member : members) out.nodes << member.node;
             return out;
@@ -656,7 +656,7 @@ SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const
     if (p.driver==K::IvorySql) return readIvorySqlMember(db,p,n,c);
     if ((usesPostgresJdbcBindings(p.driver) || usesGaussCatalog(p.driver) || p.driver==K::OpenTenBase) && p.driver!=K::UxDb)
         return readPostgresCatalogMember(db,p,n,c);
-    if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb || p.driver==K::HighGo || p.driver==K::SunDb || p.driver==K::GBase8s) {
+    if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres || p.driver==K::UxDb || p.driver==K::HighGo || p.driver==K::Oscar || p.driver==K::SunDb || p.driver==K::GBase8s) {
         const auto specification = publicPackageSpecification(db, p, n, c);
         const auto declarations = publicPackageMembers(specification,p.driver);
         QVector<PublicPackageMember> matches;

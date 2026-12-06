@@ -707,6 +707,19 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
         }
         break;
     }
+    case E::Oscar:
+        readSection(out.notice,cancel,"用户目录",[&] {
+            const auto users=read(db,"SELECT USERNAME,ACCOUNT_STATUS,CASE WHEN USERNAME=CURRENT_USER OR UPPER(USERNAME) IN "
+                "('SYSDBA','SYSSECURE','SYSAUDIT','SYSFTSDBA','PUBLIC') THEN 1 ELSE 0 END "
+                "FROM DBA_USERS ORDER BY USERNAME LIMIT 5001",cancel);
+            appendPrincipals(out,users,P::User);
+        });
+        readSection(out.notice,cancel,"角色目录",[&] {
+            appendPrincipals(out,read(db,"SELECT ROLENAME,NULL,CASE WHEN UPPER(ROLENAME) IN "
+                "('SYSDBA','SYSSECURE','SYSAUDIT','RESOURCE','CONNECT','DBA','PUBLIC','SECURE','SECURE_OPER','AUDIT','AUDIT_OPER') "
+                "THEN 1 ELSE 0 END FROM INFO_SCHEM.V_SYS_ROLE ORDER BY ROLENAME LIMIT 5001",cancel),P::Role);
+        });
+        break;
     case E::SunDb:
         appendPrincipals(out,read(db,"SELECT USERNAME,NULL,CASE WHEN USERNAME IN "
             "('SYS','SYSTEM','ADMIN','PUBLIC') OR USERNAME=SESSION_USER THEN 1 ELSE 0 END "
@@ -992,6 +1005,20 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     }
     case E::SqlServer: detailsSqlServer(db,key,principal.kind,cancel,details); break;
     case E::SqlServerInstance: detailsSqlServerInstance(db,key,principal.kind,cancel,details); break;
+    case E::Oscar:
+        readSection(details.notice,cancel,"角色成员",[&] {
+            const bool role=principal.kind==P::Role;
+            appendRows(details,read(db,QString(role ?
+                "SELECT GRANTEE FROM DBA_ROLE_PRIVS WHERE GRANTED_ROLE=" :
+                "SELECT GRANTED_ROLE FROM DBA_ROLE_PRIVS WHERE GRANTEE=")+key+" ORDER BY 1 LIMIT 5001",cancel),
+                role ? "成员" : "角色");
+        });
+        readSection(details.notice,cancel,"表授权",[&] {
+            appendRows(details,read(db,"SELECT TABLE_SCHEM || '.' || TABLE_NAME,PRIVILEGE,IS_GRANTABLE,GRANTOR "
+                "FROM INFO_SCHEM.V_SYS_TABLE_PRIVILEGES WHERE GRANTEE="+key+
+                " ORDER BY TABLE_SCHEM,TABLE_NAME,PRIVILEGE LIMIT 5001",cancel),"表");
+        });
+        break;
     case E::SunDb:
         readSection(details.notice,cancel,"数据库授权",[&] {
             appendRows(details,read(db,"SELECT PRIVILEGE,GRANTABLE,GRANTOR "
@@ -1176,6 +1203,8 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
             if (!isSystemCatalogNode(p.driver,node)) names<<node.name;
         return names;
     }
+    case E::Oscar:
+        return firstColumn(read(db,"SELECT NSPNAME FROM INFO_SCHEM.V_SYS_NAMESPACE ORDER BY 1 LIMIT 5001",cancel));
     case E::Informix: return firstColumn(read(db,
         "SELECT DISTINCT TRIM(owner) FROM systables WHERE tabid>=100 AND tabtype IN ('T','V') ORDER BY 1",cancel));
     case E::Mongo: case E::Redis: case E::Firebird: return {};
@@ -1200,6 +1229,9 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::Oscar && scope==S::Relation)
+        return firstColumn(read(db,"SELECT TABLE_NAME FROM INFO_SCHEM.V_SYS_TABLES WHERE TABLE_SCHEM="+
+            literal(schema)+" AND TABLE_TYPE IN ('TABLE','BASE TABLE') ORDER BY 1 LIMIT 5001",cancel));
     if (engine==E::Informix && scope==S::Relation)
         return firstColumn(read(db,"SELECT tabname FROM systables WHERE tabid>=100 AND owner="+literal(schema)+
             " AND tabtype IN ('T','V') ORDER BY tabname",cancel));

@@ -679,7 +679,7 @@ void DebugPane::start() {
     const bool oracle = profile_.driver == navidog::DatabaseKind::Oracle;
     const bool dameng = capabilities_.backend == navidog::DebugBackend::Dameng;
     const bool yashan = capabilities_.backend == navidog::DebugBackend::YashanDb;
-    const bool jdbc = dameng || yashan;
+    const bool jdbc = dameng || yashan || profile_.driver==navidog::DatabaseKind::Oscar;
     if (!capabilities_.context) mode->removeItem(1);
     const bool postgres = (navidog::usesPostgresCatalogDdl(profile_.driver) || profile_.driver==navidog::DatabaseKind::YugabyteDb) &&
         definition_.creationContext.contains("pgCallOverloaded");

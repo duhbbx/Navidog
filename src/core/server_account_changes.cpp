@@ -407,6 +407,18 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
     if (p.driver == DatabaseKind::YashanDb && (protectedSchema(p.driver, change.principal.name) ||
         (change.action != A::Create && change.principal.kind == P::User && change.principal.name == p.user)))
         fail("内置账号和当前连接用户不能通过此工作台修改。");
+    if (engine==E::Oscar) {
+        const auto name=change.principal.name.toUpper();
+        if (QStringList{"SYSDBA","SYSSECURE","SYSAUDIT","SYSFTSDBA","PUBLIC","DBA","RESOURCE","CONNECT",
+                "SECURE","SECURE_OPER","AUDIT","AUDIT_OPER"}.contains(name) ||
+            (change.principal.kind==P::User && change.principal.name==p.user))
+            fail("请选择其他神通用户或自定义角色。");
+        CatalogNode target;
+        target.kind="table";
+        target.schema=change.schema;
+        if (permissionAction(change.action) && change.scope==S::Relation && isSystemCatalogNode(p.driver,target))
+            fail("请选择用户 Schema 中的表。");
+    }
     if (engine==E::SunDb) {
         const auto protectedAccount=[](const QString& name) {
             return QStringList{"SYS","SYSTEM","ADMIN","PUBLIC","SYSDBA"}.contains(name.toUpper());
@@ -433,6 +445,23 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::Oscar) {
+        const auto action=change.action;
+        const bool role=change.principal.kind==P::Role;
+        const auto name=principalSql(p.driver,change.principal);
+        if (action==A::Create && role) return "CREATE ROLE "+name;
+        if (action==A::Create || action==A::Password)
+            return QString(action==A::Create ? "CREATE USER " : "ALTER USER ")+name+
+                (action==A::Create ? " PASSWORD " : " WITH PASSWORD ")+passwordSql(p.driver,change.password,preview);
+        if (action==A::Drop) return QString(role ? "DROP ROLE " : "DROP USER ")+name+(role ? "" : " RESTRICT");
+        const auto recipient=(role ? "ROLE " : "")+name;
+        const auto verb=action==A::Grant ? "GRANT " : "REVOKE ";
+        const auto target=action==A::Grant ? " TO " : " FROM ";
+        if (change.scope==S::Membership)
+            return verb+QString("ROLE ")+identifier(change.object,p.driver)+target+"USER "+name;
+        return verb+change.privilege+" ON "+identifier(change.schema,p.driver)+"."+
+            identifier(change.object,p.driver)+target+recipient;
+    }
     if (engine==E::SunDb) {
         const auto action=change.action;
         const auto user=principalSql(p.driver,change.principal);
@@ -986,6 +1015,16 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         if (actual!=expected)
             fail("连接打开的数据库与预览范围不一致。请刷新工作台。");
         scoped.database=actual;
+    }
+    if (engine==E::Oscar && change.action!=A::Create) {
+        const auto target=change.principal.kind==P::Role
+            ? "SELECT ROLENAME FROM INFO_SCHEM.V_SYS_ROLE WHERE ROLENAME="
+            : "SELECT USERNAME FROM DBA_USERS WHERE USERNAME<>CURRENT_USER AND USERNAME=";
+        if (read(db,target+literal(change.principal.name),cancel).rows.size()!=1)
+            fail("所选神通用户或角色已变化，请刷新目录。");
+        if (permissionAction(change.action) && change.scope==S::Membership &&
+            read(db,"SELECT ROLENAME FROM INFO_SCHEM.V_SYS_ROLE WHERE ROLENAME="+literal(change.object),cancel).rows.size()!=1)
+            fail("所选神通角色已变化，请刷新目录。");
     }
     if (engine==E::SunDb) {
         const auto current=read(db,"SELECT SESSION_USER FROM DUAL",cancel);

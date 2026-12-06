@@ -14,6 +14,24 @@ using S = AccountScope;
 class ServerAccountsTest final : public QObject {
     Q_OBJECT
 private slots:
+    void oscarDistinguishesUsersAndRolesInGrantTargets() {
+        ConnectionProfile p;
+        p.driver=K::Oscar;
+        QCOMPARE(accountEngine(p.driver),E::Oscar);
+        ServerAccountChange change;
+        change.principal={"REPORTER",{},P::User,{},false};
+        change.action=A::Grant;
+        change.scope=S::Membership;
+        change.object="READERS";
+        QCOMPARE(previewServerAccountChange(p,change),QString(R"(GRANT ROLE "READERS" TO USER "REPORTER")"));
+        change.scope=S::Relation;
+        change.schema="APP";
+        change.object="EVENTS";
+        change.privilege="SELECT";
+        QCOMPARE(previewServerAccountChange(p,change),QString(R"(GRANT SELECT ON "APP"."EVENTS" TO "REPORTER")"));
+        change.principal={"READERS",{},P::Role,{},false};
+        QCOMPARE(previewServerAccountChange(p,change),QString(R"(GRANT SELECT ON "APP"."EVENTS" TO ROLE "READERS")"));
+    }
     void sunDbUsesNativeAccountAndGrantSyntax() {
         ConnectionProfile p;
         p.driver=K::SunDb;

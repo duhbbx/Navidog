@@ -3,7 +3,6 @@
 #include "navidog/view_design.hpp"
 #include "jdbc_catalog.hpp"
 #include <QJsonArray>
-#include <QSet>
 #include <stdexcept>
 
 namespace navidog {
@@ -50,18 +49,6 @@ QString sunDbTableIdentity(Database& db, const CatalogNode& node, const Cancella
     if (!complete(table) || table.rows.size()!=1 || table.rows.front().value(0).toString()!=node.object)
         return {};
     return objectIdentity(db,node,"TABLE",cancel);
-}
-
-bool sunDbScalarColumn(const TableColumn& column) {
-    // JDBC bindings preserve these scalars without server-side text conversions.
-    static const QSet<QString> supported{
-        "BOOLEAN","SMALLINT","INTEGER","BIGINT","NATIVE_SMALLINT","NATIVE_INTEGER","NATIVE_BIGINT",
-        "REAL","FLOAT","DOUBLE","DOUBLE PRECISION","NATIVE_REAL","NATIVE_DOUBLE",
-        "DECIMAL","NUMERIC","NUMBER","CHAR","CHARACTER","VARCHAR","VARCHAR2","CHARACTER VARYING",
-        "BINARY","VARBINARY","BINARY VARYING"
-    };
-    const auto type=column.type.toUpper().section('(',0,0).simplified();
-    return supported.contains(type);
 }
 
 SourceDefinition readSunDbView(Database& db, const ConnectionProfile& profile,

@@ -1,4 +1,5 @@
 #include "navidog/informix.hpp"
+#include "navidog/oscar.hpp"
 #include "navidog/cnosdb.hpp"
 #include "navidog/kwdb.hpp"
 #include "navidog/iotdb.hpp"
@@ -75,7 +76,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    if (usesInformixObjectCatalog(kind) || kind==K::SunDb || kind==K::KwDb || kind==K::Firebird) return true;
+    if (usesInformixObjectCatalog(kind) || kind==K::SunDb || kind==K::Oscar || kind==K::KwDb || kind==K::Firebird) return true;
     return kind==K::QuestDb || kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
@@ -886,7 +887,7 @@ QVector<CatalogObjectChange> materializedViewSettings(K driver, const CatalogNod
     if (driver==K::ArgoDb && node.tableProperties.value("argoMaterializedV2").toBool())
         return {Change::SetMaterializedViewRefreshMode};
     if (usesTranswarpWarehouse(driver)) return {Change::SetMaterializedViewRewrite, Change::SetMaterializedViewRefreshMode};
-    if (driver==K::Hive) return {Change::SetMaterializedViewRewrite};
+    if (driver==K::Hive || driver==K::Oscar) return {Change::SetMaterializedViewRewrite};
     if (driver == K::TimescaleDb && node.tableProperties.value("timescaleContinuous").toBool())
         return {Change::SetContinuousAggregateMode,Change::SetMaterializedViewOwner,Change::SetMaterializedViewComment};
     if (driver == K::CockroachDb)
@@ -1155,6 +1156,11 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         if (change==Change::SetMaterializedViewRewrite && (kind==K::Hive || usesTranswarpWarehouse(kind)) &&
             QStringList{"Y","N","ENABLE","DISABLE"}.contains(value))
             return prefix+(value=="Y" || value=="ENABLE" ? " ENABLE REWRITE" : " DISABLE REWRITE");
+        if (kind==K::Oscar && change==Change::SetMaterializedViewRewrite) {
+            if (node.schema.isEmpty() || isSystemCatalogNode(kind,node))
+                fail("请选择神通用户 Schema 中的物化视图。");
+            if (value!="N") fail("神通现有物化视图支持禁用查询重写。启用需要在创建时指定。");
+        }
         if (change == Change::SetMaterializedViewRewrite && (value == "Y" || value == "N"))
             return prefix + (value == "Y" ? " ENABLE QUERY REWRITE" : " DISABLE QUERY REWRITE");
         if (change == Change::SetMaterializedViewLogging) {
@@ -2246,9 +2252,27 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
     if (rename == RenameMethod::Db2) return renameDb2Object(profile, node, newName, cancel);
     CatalogObjectChangeResult result;
     try {
-        if (profile.driver==K::SunDb && change==Change::Drop && (node.kind=="view" || routine(node.kind))) {
+        if (profile.driver==K::Oscar && node.kind=="materializedView" &&
+                (change==Change::RefreshMaterializedView || change==Change::SetMaterializedViewRewrite)) {
+            auto target=profile;
+            target.advanced.initialSql.clear();
+            const auto statement=catalogObjectChangeSql(target,node,change,newName);
+            auto local=connectDatabase(target);
+            const auto before=readOscarView(*local,target,node,cancel);
+            read(*local,statement,cancel);
+            result.applied=true;
+            if (change==Change::SetMaterializedViewRewrite) {
+                const auto actual=readOscarView(*local,target,before.node,cancel);
+                if (actual.node.tableProperties.value("rewrite").toString()!="N")
+                    fail("已提交神通查询重写设置，请重新读取服务器状态。");
+            }
+            return result;
+        }
+        if (change==Change::Drop &&
+            ((profile.driver==K::SunDb && (node.kind=="view" || routine(node.kind))) ||
+             (profile.driver==K::Oscar && isSourceRelation(node.kind)))) {
             if (profile.readOnly || profile.http.enabled || isSystemCatalogNode(profile.driver,node))
-                fail("请选择可写的 SUNDB 用户对象。");
+                fail("请选择可写的用户对象。");
             auto target=profile;
             target.advanced.initialSql.clear();
             auto local=connectDatabase(target);
@@ -2651,6 +2675,22 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         }
         if (node.kind=="sequence") {
             verifySequenceSessionScope(*db,profile,node,cancel);
+            if (profile.driver==K::Oscar && change==Change::Rename) {
+                const auto lookup=[&](QString name) {
+                    return read(*db,"SELECT C.OID FROM INFO_SCHEM.V_SYS_CLASS C JOIN SYS_NAMESPACE N "
+                        "ON N.OID=C.RELNAMESPACE WHERE C.RELKIND='S' AND N.NSPNAME="+
+                        literal(node.schema,K::Oscar)+" AND C.RELNAME="+literal(name,K::Oscar),cancel,2);
+                };
+                const auto before=lookup(node.object);
+                if (before.rows.size()!=1 || before.rows.front().value(0).toString().isEmpty())
+                    fail("未能确认神通序列身份，请刷新目录。");
+                read(*db,sql,cancel);
+                result.applied=true;
+                const auto after=lookup(newName);
+                if (after.rows.size()!=1 || after.rows.front().value(0)!=before.rows.front().value(0))
+                    fail("已提交序列重命名，请刷新并核对目录。");
+                return result;
+            }
             if ((profile.driver == K::PolarDbX || profile.driver == K::PolarDbXStandard) &&
                 change == Change::Rename)
                 readSequenceDefinition(*db,profile,node,cancel);

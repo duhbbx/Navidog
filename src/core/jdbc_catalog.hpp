@@ -5,6 +5,12 @@
 #include "navidog/table_design.hpp"
 
 namespace navidog {
+constexpr bool usesVerifiedJdbcBaseTables(DatabaseKind kind) {
+    return kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar;
+}
+QString verifiedJdbcTableIdentity(Database&, DatabaseKind, const CatalogNode&, const Cancellation&);
+bool jdbcEditableScalarColumn(const TableColumn&);
+
 QString requirePostgresJdbcDatabase(Database&, const QString& expected, const Cancellation&,
                                     DatabaseKind = DatabaseKind::OpenGauss);
 void gaussTransaction(Database&, TransactionAction, const Cancellation&);

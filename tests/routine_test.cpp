@@ -121,7 +121,10 @@ private slots:
             QVERIFY_EXCEPTION_THROWN(vendorRoutineChangeSql(p,definition,definition.node,definition.sql+"\nDROP TABLE unrelated;",false),std::runtime_error);
             auto folder=n;folder.kind="functions";db.replies<<(k==DatabaseKind::Oscar?rows({{n.object,42,5,0,"INTEGER",QVariant{},QVariant{},QVariant{}},{n.object,42,1,1,"INTEGER",QVariant{},QVariant{},QVariant{}}}):rows({{raw}}));
             const auto catalog=loadCatalog(db,p,folder,cancellation());QVERIFY2(catalog.error.isEmpty(),qPrintable(catalog.error));QCOMPARE(catalog.nodes.size(),1);
-            if(k==DatabaseKind::Oscar)QVERIFY(db.queries[0].contains("s.oid=p.oid"));
+            if(k==DatabaseKind::Oscar) {
+                QVERIFY(db.queries[0].contains("s.oid=p.oid"));
+                QCOMPARE(definition.creationContext.value("oscarOid").toString(),QString("42"));
+            }
             if(k==DatabaseKind::SunDb){QVERIFY(db.queries[0].contains("INFORMATION_SCHEMA.ROUTINES"));QCOMPARE(catalogObjectChangeSql(p,n,CatalogObjectChange::Compile),QString("ALTER FUNCTION \"owned\".\"OWNED_FUNCTION\" COMPILE"));}
             if(k==DatabaseKind::Inceptor || k==DatabaseKind::ArgoDb){QVERIFY(db.queries[0].contains("system.functions_v"));QCOMPARE(catalog.nodes[0].key,QString("(INTEGER)"));
                 auto mismatch=definition.node;mismatch.key="(VARCHAR(12))";db.replies<<rows({{ddl}});QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,p,mismatch,cancellation()),std::runtime_error);

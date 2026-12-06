@@ -1,4 +1,3 @@
-#include "navidog/sundb.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
@@ -31,6 +30,7 @@
 #include "navidog/goldendb.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
 #include "dolt_catalog.hpp"
+#include "jdbc_catalog.hpp"
 #include "postgres_catalog_names.hpp"
 #include <QCryptographicHash>
 #include <QRegularExpression>
@@ -249,7 +249,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
         if (databricks ? !databricksManagedTable(object) : !snowflakeWritableTable(object)) return {};
         return QueryDataSource{object.database,object.schema,object.object,relation.filter};
     }
-    if (profile.database.isEmpty() && !usesInformixObjectCatalog(kind) && kind != K::OceanBaseOracle && kind!=K::SunDb && !usesSchemaOnlyJdbc(kind)) return {};
+    if (profile.database.isEmpty() && !usesInformixObjectCatalog(kind) && kind != K::OceanBaseOracle && !usesVerifiedJdbcBaseTables(kind) && !usesSchemaOnlyJdbc(kind)) return {};
     const bool qualified = relation.names.size() == 2;
     constexpr QueryLimits limits{3, 16384, 4096};
     bool foldUpper = !usesInformixObjectCatalog(kind), foldLower = usesInformixObjectCatalog(kind);
@@ -286,6 +286,11 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
         result = database.executeBound(QString("SELECT TRIM(owner),tabname FROM systables "
             "WHERE tabid>=100 AND tabtype='T' AND tabname=? AND BITAND(flags,16)=0") +
             (qualified ? " AND owner=?" : " AND owner=USER"), bindings, limits, cancel);
+    } else if (kind==K::Oscar) {
+        result=database.executeBound(QString("SELECT n.nspname,c.relname FROM INFO_SCHEM.V_SYS_CLASS c "
+            "JOIN SYS_NAMESPACE n ON n.oid=c.relnamespace WHERE c.relname=? AND c.relkind='r' "
+            "AND n.nspname=")+(qualified ? "?" : "CURRENT_SCHEMA()"),
+            bindings,limits,cancel);
     } else if (kind == K::SunDb) {
         result=database.executeBound(QString("SELECT TABLE_SCHEMA,TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
             "WHERE TABLE_NAME=? AND TABLE_TYPE='BASE TABLE' AND TABLE_SCHEMA=")+
@@ -350,14 +355,14 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return usesInformixObjectCatalog(driver) || driver==DatabaseKind::SunDb || driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
+    return usesInformixObjectCatalog(driver) || usesVerifiedJdbcBaseTables(driver) || driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Phoenix ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
     if (usesInformixObjectCatalog(driver)) return informixTableIdentity(database,node,cancel,driver);
-    if (driver==DatabaseKind::SunDb) return sunDbTableIdentity(database,node,cancel);
+    if (usesVerifiedJdbcBaseTables(driver)) return verifiedJdbcTableIdentity(database,driver,node,cancel);
     if (driver==DatabaseKind::Teradata) return teradataWritableTableId(database,node,cancel);
     if (driver==DatabaseKind::Exasol) return exasolWritableTableId(database,node,cancel);
     if (driver==DatabaseKind::Phoenix) return phoenixWritableTableId(database,node,cancel);
@@ -780,8 +785,8 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     }
     node.tableProperties["queryEditIdentity"] = identity;
     auto schema = readTableDefinition(db, profile, node, cancel, false);
-    if (profile.driver==DatabaseKind::SunDb && (snapshot.truncated || schema.node.key!=identity ||
-            !std::all_of(schema.columns.cbegin(),schema.columns.cend(),sunDbScalarColumn))) return {};
+    if (usesVerifiedJdbcBaseTables(profile.driver) && (snapshot.truncated || schema.node.key!=identity ||
+            !std::all_of(schema.columns.cbegin(),schema.columns.cend(),jdbcEditableScalarColumn))) return {};
     if (profile.driver==DatabaseKind::Phoenix && (snapshot.truncated || schema.node.key!=identity ||
             !std::all_of(schema.columns.cbegin(),schema.columns.cend(),phoenixScalarColumn))) return {};
     if (profile.driver==DatabaseKind::GBase8a && (snapshot.truncated || schema.node.key!=identity ||

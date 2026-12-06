@@ -80,12 +80,12 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                    [&](const auto &p) { return p.id == pane->profileId; });
   pane->setConnectionCapabilities(
       it == profiles_.end() ? navidog::DatabaseKind::Unknown : it->driver,
-      it == profiles_.end() || (!it->http.enabled && (!navidog::nativeWireProfile(it->driver) || navidog::isAnalyticalMySql(it->driver) || navidog::isMySqlFamily(it->driver) || navidog::usesPostgresCatalogDdl(it->driver)) && (!navidog::isManualJdbc(it->driver) || navidog::usesSchemaOnlyJdbc(it->driver) || it->driver==navidog::DatabaseKind::SunDb || navidog::hasAnalyticalJdbcWorkbench(it->driver)) && !navidog::isCommandDatabase(it->driver) && !navidog::usesRemoteSqliteDialect(it->driver) && it->driver!=navidog::DatabaseKind::ClickHouse && it->driver!=navidog::DatabaseKind::Databend && it->driver!=navidog::DatabaseKind::CnosDb && it->driver!=navidog::DatabaseKind::Access && it->driver!=navidog::DatabaseKind::Tdengine && it->driver!=navidog::DatabaseKind::Ignite2 && it->driver!=navidog::DatabaseKind::Ignite3 && !navidog::isHiveThrift(it->driver) && it->driver!=navidog::DatabaseKind::BigQuery && !navidog::isCqlFamily(it->driver) && it->driver!=navidog::DatabaseKind::IoTDb));
+      it == profiles_.end() || (!it->http.enabled && (!navidog::nativeWireProfile(it->driver) || navidog::isAnalyticalMySql(it->driver) || navidog::isMySqlFamily(it->driver) || navidog::usesPostgresCatalogDdl(it->driver)) && (!navidog::isManualJdbc(it->driver) || navidog::usesSchemaOnlyJdbc(it->driver) || it->driver==navidog::DatabaseKind::SunDb || it->driver==navidog::DatabaseKind::Oscar || navidog::hasAnalyticalJdbcWorkbench(it->driver)) && !navidog::isCommandDatabase(it->driver) && !navidog::usesRemoteSqliteDialect(it->driver) && it->driver!=navidog::DatabaseKind::ClickHouse && it->driver!=navidog::DatabaseKind::Databend && it->driver!=navidog::DatabaseKind::CnosDb && it->driver!=navidog::DatabaseKind::Access && it->driver!=navidog::DatabaseKind::Tdengine && it->driver!=navidog::DatabaseKind::Ignite2 && it->driver!=navidog::DatabaseKind::Ignite3 && !navidog::isHiveThrift(it->driver) && it->driver!=navidog::DatabaseKind::BigQuery && !navidog::isCqlFamily(it->driver) && it->driver!=navidog::DatabaseKind::IoTDb));
   if (it == profiles_.end())
     return;
   pane->setProperty("configuringQueryContext", true);
   const auto &p = *it;
-  const bool schemaOnly = navidog::usesSchemaOnlyJdbc(p.driver) || p.driver==navidog::DatabaseKind::SunDb;
+  const bool schemaOnly = navidog::usesSchemaOnlyJdbc(p.driver) || p.driver==navidog::DatabaseKind::SunDb || p.driver==navidog::DatabaseKind::Oscar;
   const bool spark = navidog::canUseSparkObjectDialect(p);
   if ((p.driver==navidog::DatabaseKind::SparkSql || navidog::configuredKyuubiEngine(p)=="SPARK_SQL") &&
       pane->database.isEmpty()) pane->database="spark_catalog";

@@ -1,4 +1,5 @@
 #include "navidog/sundb.hpp"
+#include "navidog/oscar.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/kwdb.hpp"
@@ -311,7 +312,7 @@ Target target(const QByteArray& bytes,K kind){auto parsed=sql::lex(bytes.toStdSt
         }
         return identifier;
     }
-    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return navidog::usesPostgresCompatibleSql(kind)?value.toLower():(kind==K::SunDb || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::H2 || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake || kind==K::Phoenix)?value.toUpper():value;};
+    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return navidog::usesPostgresCompatibleSql(kind)?value.toLower():(kind==K::SunDb || kind==K::Oscar || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::H2 || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake || kind==K::Phoenix)?value.toUpper():value;};
     out.begin=tokens[index].begin;out.name=name(index);out.end=tokens[index].end;if(index+2<tokens.size() && word(index+1)=="."){out.schema=out.name;out.name=name(index+2);out.end=tokens[index+2].end;if(index+3<tokens.size() && word(index+3)=="."){if(!isTrinoFamily(kind) && kind!=K::BigQuery && kind!=K::DuckDb && kind!=K::Snowflake && kind!=K::DatabricksSql && !usesSparkObjectDialect(kind))fail("请使用当前数据库中的 Schema / 对象名称");if(index+4>=tokens.size())fail("对象名称不完整");out.database=out.schema;out.schema=out.name;out.name=name(index+4);out.end=tokens[index+4].end;if(index+5<tokens.size() && word(index+5)==".")fail("对象名称层级过多");}}
     if (kind==K::BigQuery && out.schema.isEmpty() && out.name.contains('.')) {
         const auto parts=out.name.split('.');
@@ -489,7 +490,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return kind==K::Teradata || (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql && kind!=K::GBase8a) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
-    if (object=="materializedView") return kind==K::BigQuery || kind==K::Databend || hasOlapWorkbench(kind) || (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind);
+    if (object=="materializedView") return kind==K::Oscar || kind==K::BigQuery || kind==K::Databend || hasOlapWorkbench(kind) || (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind);
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -537,6 +538,9 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
             return "CREATE VIEW "+name+" WITH MATERIALIZED AS\nSELECT id FROM "+qualified(p,source)+";";
         return "CREATE MATERIALIZED VIEW "+name+" STORED AS ORC AS\nSELECT id FROM "+qualified(p,source)+";";
     }
+    if (n.kind=="materializedView" && p.driver==K::Oscar)
+        return "CREATE MATERIALIZED VIEW "+name+" AS\nSELECT id FROM "+quoteIdentifier(n.schema,p.driver)+
+            "."+quoteIdentifier("SOURCE_TABLE",p.driver)+";";
     if (n.kind=="materializedView" && p.driver==K::Snowflake) {
         auto source=n;
         source.kind="table";
@@ -554,7 +558,7 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
             "\nENGINE = MergeTree ORDER BY id\nAS\nSELECT 1 AS id;";
     if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerTemplate(p,n);
     if(n.kind=="trigger"){auto table=n;table.object=n.key.isEmpty()?QString("table_name"):n.key;return "CREATE TRIGGER "+name+"\nBEFORE INSERT ON "+qualified(p,table)+"\nFOR EACH ROW\nBEGIN\n    -- 在这里编写触发器逻辑，可使用 NEW.字段名 / OLD.字段名\n    SET @navidog_trigger_seen = 1;\nEND";}if(isSourceRelation(n.kind))return QString(n.kind=="view"?"CREATE VIEW ":"CREATE MATERIALIZED VIEW ")+
-        name+" AS\nSELECT 1 AS id"+(p.driver==K::SunDb || usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver)?" FROM dual;":p.driver==K::Db2?" FROM SYSIBM.SYSDUMMY1;":p.driver==K::Firebird?" FROM RDB$DATABASE;":";");
+        name+" AS\nSELECT 1 AS id"+(p.driver==K::SunDb || p.driver==K::Oscar || usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver)?" FROM dual;":p.driver==K::Db2?" FROM SYSIBM.SYSDUMMY1;":p.driver==K::Firebird?" FROM RDB$DATABASE;":";");
     if (p.driver==K::Impala && n.kind=="function") {
         if (n.tableProperties.value("impalaAggregate").toBool())
             return "CREATE AGGREGATE FUNCTION "+name+"(BIGINT) RETURNS BIGINT\n"
@@ -805,6 +809,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     if ((usesInformixObjectCatalog(original.driver) && (node.kind=="view" || node.kind=="trigger")) ||
         (original.driver==K::GBase8s && node.kind=="materializedView"))
         return readInformixSource(db,node,cancel);
+    if (original.driver==K::Oscar && isSourceRelation(node.kind)) return readOscarView(db,original,node,cancel);
     if (original.driver==K::SunDb && node.kind=="view") return readSunDbView(db,original,node,cancel);
     if (original.driver==K::KwDb) return readKwDbSource(db,original,node,cancel);
     if (original.driver==K::QuestDb && isSourceRelation(node.kind)) return readQuestDbSource(db,node,cancel);
@@ -1397,6 +1402,13 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             connection.advanced.initialSql.clear();
             if (isSystemCatalogNode(original.driver,node)) fail("请选择用户数据库中的对象。");
         }
+        if (p.driver==K::Oscar && isSourceRelation(node.kind)) {
+            if (node.schema.isEmpty() || isSystemCatalogNode(p.driver,node))
+                fail("请选择神通用户 Schema 中的视图。");
+            if (node.kind=="materializedView" && before.exists && !remove)
+                fail("请在物化视图设置中修改查询重写。");
+            connection.advanced.initialSql.clear();
+        }
         if (p.driver==K::SunDb && node.kind=="view") {
             if (isSystemCatalogNode(p.driver,node) || node.schema.isEmpty())
                 fail("请选择 SUNDB 用户 Schema 中的视图。");
@@ -1404,7 +1416,9 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         }
         if (p.driver==K::Exasol) connection.advanced.initialSql.clear();
         db=connectDatabase(connection);
-        if (p.driver==K::SunDb) applyQuerySchema(*db,p,node.schema,cancel);
+        if (p.driver==K::SunDb || p.driver==K::Oscar) applyQuerySchema(*db,p,node.schema,cancel);
+        if (p.driver==K::Oscar && node.kind=="materializedView" && !oscarMaterializedCatalogAvailable(*db,cancel))
+            fail("当前神通版本或账号未提供物化视图目录。");
         if (p.driver==K::Phoenix) {
             if (!phoenixGlobalSession(*db,cancel)) fail("请使用 Apache Phoenix 的全局会话操作此定义。");
             if (before.exists) {
@@ -1467,7 +1481,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if(original.driver==K::CockroachDb)checked(*db,"SET autocommit_before_ddl=false",cancel);
         const bool gaussRoutineWrite=hasGaussDatabaseNode(original.driver) && isRoutineObject(node.kind) && !remove;
         if(p.driver==K::SQLite){checked(*db,"BEGIN IMMEDIATE",cancel);transaction=true;}
-        else if((usesNativePostgres(p.driver) && original.driver!=K::YugabyteDb && !cockroachView && !gaussRoutineWrite) || p.driver==K::SQLServer ||
+        else if((p.driver==K::Oscar && isSourceRelation(node.kind)) || (usesNativePostgres(p.driver) && original.driver!=K::YugabyteDb && !cockroachView && !gaussRoutineWrite) || p.driver==K::SQLServer ||
                 ((node.kind=="view" || (node.kind=="materializedView" && (usesRenamedPostgresCatalog(p.driver)))) && (usesPostgresCompatibleSql(p.driver) || p.driver==K::DuckDb || p.driver==K::Db2 ||
                     p.driver==K::Firebird || p.driver==K::SunDb) && original.driver!=K::YugabyteDb)) {
             transact(TransactionAction::Begin,cancel);transaction=true;
@@ -1526,6 +1540,11 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if (fresh.sql != before.sql || fresh.creationContext != before.creationContext)
                 fail("对象在验证新定义期间发生变化，请重新读取后再保存。");
         }
+        if (p.driver==K::Oscar && before.exists) {
+            const auto live=readOscarView(*db,p,before.node,cancel);
+            if (live.sql!=before.sql || live.creationContext!=before.creationContext || live.node.key!=before.node.key)
+                fail("神通视图已变化，请刷新后重试。");
+        }
         if (p.driver==K::SunDb && before.exists) {
             const auto live=readSunDbView(*db,p,before.node,cancel);
             if (live.sql!=before.sql || live.creationContext!=before.creationContext)
@@ -1535,6 +1554,12 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if(remove || (before.exists && (replaceTdSqlView || replaceExternalFunction || p.driver==K::SQLite || (mysql(p.driver) && !replaceGreatSql && (isRoutineObject(node.kind) || node.kind=="trigger"))))){checked(*db,sourceDropSql(original,before.node),cancel);dropped=true;}
         if(!remove){
             checked(*db,statement,cancel);created=true;
+            if (p.driver==K::Oscar) {
+                const auto verified=readOscarView(*db,p,node,cancel);
+                if (before.exists && verified.creationContext.value("oscarViewGrants")!=
+                        before.creationContext.value("oscarViewGrants"))
+                    fail("神通视图替换会改变现有授权，本次修改已取消。");
+            }
             if (p.driver==K::SunDb) {
                 const auto verified=readSunDbView(*db,p,node,cancel);
                 if (!verified.creationContext.value("sunDbViewCompiled").toBool())

@@ -1,4 +1,3 @@
-#include "navidog/sundb.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
@@ -43,12 +42,12 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
-    return usesInformixObjectCatalog(kind) || kind == K::SunDb || kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a || kind==K::Phoenix || usesSchemaOnlyJdbc(kind) ||
+    return usesInformixObjectCatalog(kind) || usesVerifiedJdbcBaseTables(kind) || kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a || kind==K::Phoenix || usesSchemaOnlyJdbc(kind) ||
         usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) ||
         usesPostgresCoordinator(kind) || kind==K::Snowflake || kind==K::DatabricksSql;
 }
 bool explicitNullsLast(K kind) {
-    return kind == K::SunDb || kind == K::DuckDb || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) || usesPostgresJdbcBindings(kind);
+    return usesVerifiedJdbcBaseTables(kind) || kind == K::DuckDb || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) || usesPostgresJdbcBindings(kind);
 }
 [[noreturn]] void fail(QString message){throw std::runtime_error(message.toStdString());}
 bool isNull(const QVariant& v){return !v.isValid() || v.isNull();}
@@ -791,7 +790,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
         pattern.append('%');
         const QString type = isMySqlFamily(kind) ? "CHAR" : usesOracleSql(kind) ? "VARCHAR2(4000)"
             : kind == K::SQLServer ? "NVARCHAR(MAX)" : kind == K::Firebird ? "VARCHAR(8191)"
-            : kind == K::Db2 ? "VARCHAR(32672)" : (kind == K::Dameng || kind==K::SunDb) ? "VARCHAR(4000)"
+            : kind == K::Db2 ? "VARCHAR(32672)" : (kind == K::Dameng || usesVerifiedJdbcBaseTables(kind)) ? "VARCHAR(4000)"
             : (kind==K::DatabricksSql || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala) ? "STRING" : kind==K::SapHana ? "NVARCHAR(5000)" : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
         return "CAST(" + column + " AS " + type + ") LIKE " + bind(args, pattern, kind) + " ESCAPE '!'";
     }
@@ -901,10 +900,10 @@ QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, co
             return "Informix 数据编辑需要日志数据库中身份未变化的普通事务表。";
         return {};
     }
-    if (kind==K::SunDb) {
-        const auto identity=sunDbTableIdentity(db,table,cancel);
+    if (usesVerifiedJdbcBaseTables(kind)) {
+        const auto identity=verifiedJdbcTableIdentity(db,kind,table,cancel);
         return !identity.isEmpty() && identity==table.key ? QString{} :
-            QString("SUNDB 数据编辑需要身份未变化的永久基表。");
+            QString("数据编辑需要身份未变化的永久基表。");
     }
     if (kind==K::Phoenix) {
         const auto identity=phoenixWritableTableId(db,table,cancel);
@@ -1824,10 +1823,10 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             if (usesInformixObjectCatalog(k) && node.kind=="table" &&
                 !std::all_of(definition.columns.cbegin(),definition.columns.cend(),informixScalarColumn))
                 restriction="Informix 数据编辑需要 JDBC 可无损读写的标量字段。";
-            if (k==K::SunDb && node.kind=="table" &&
-                (!std::all_of(definition.columns.cbegin(),definition.columns.cend(),sunDbScalarColumn) ||
+            if (usesVerifiedJdbcBaseTables(k) && node.kind=="table" &&
+                (!std::all_of(definition.columns.cbegin(),definition.columns.cend(),jdbcEditableScalarColumn) ||
                  primaryKeyColumns(definition).isEmpty()))
-                restriction="SUNDB 数据编辑需要可无损读写的标量字段和完整主键。";
+                restriction="数据编辑需要可无损读写的标量字段和完整主键。";
             if (k==K::Phoenix && node.kind=="table" &&
                 !std::all_of(definition.columns.cbegin(),definition.columns.cend(),phoenixScalarColumn))
                 restriction="Phoenix 数据编辑需要完整的标量字段快照。";
@@ -2122,7 +2121,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             sql += QString(" LIMIT %1 OFFSET %2").arg(request.pageSize+1).arg(request.offset);
         } else if (k == K::QuestDb) {
             sql += QString(" LIMIT %1,%2").arg(request.offset).arg(request.offset + request.pageSize + 1);
-        } else if (k == K::Db2 || k==K::SunDb) {
+        } else if (k == K::Db2 || usesVerifiedJdbcBaseTables(k)) {
             if (!out.keyset && request.offset)
                 sql += QString(" OFFSET %1 ROWS").arg(request.offset);
             sql += QString(" FETCH FIRST %1 ROWS ONLY").arg(request.pageSize + 1);
@@ -2374,10 +2373,10 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (!std::all_of(schema.columns.cbegin(),schema.columns.cend(),gbaseScalarColumn))
                 fail("GBase 8a 数据编辑需要完整的标量字段快照。");
         }
-        if (p.driver==K::SunDb &&
-            (!std::all_of(schema.columns.cbegin(),schema.columns.cend(),sunDbScalarColumn) ||
+        if (usesVerifiedJdbcBaseTables(p.driver) &&
+            (!std::all_of(schema.columns.cbegin(),schema.columns.cend(),jdbcEditableScalarColumn) ||
              primaryKeyColumns(schema).isEmpty()))
-            fail("SUNDB 数据编辑需要可无损读写的标量字段和完整主键。");
+            fail("数据编辑需要可无损读写的标量字段和完整主键。");
         if (p.driver==K::Exasol) {
             connection.advanced.initialSql.clear();
             if (!std::all_of(schema.columns.cbegin(),schema.columns.cend(),exasolScalarColumn))
@@ -2470,8 +2469,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE NOWAIT",{},cancel);
             if (usesInformixObjectCatalog(p.driver))
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE",{},cancel);
-            if (p.driver==K::SunDb)
-                check(*db,"LOCK TABLE "+table+" IN ROW EXCLUSIVE MODE NOWAIT",{},cancel);
+            if (usesVerifiedJdbcBaseTables(p.driver))
+                check(*db,"LOCK TABLE "+table+(p.driver==K::Oscar ? " IN EXCLUSIVE MODE" : " IN ROW EXCLUSIVE MODE NOWAIT"),{},cancel);
             if (p.driver==K::Db2 && !queryEditIdentity.isEmpty())
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE",{},cancel);
             if (hasGaussDatabaseNode(p.driver)) {
@@ -2560,7 +2559,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 })) fail("通过表数据页修改 Holodesk Rowkey 可能覆盖其他行。请先迁移键值。");
             const bool transwarp=usesTranswarpWarehouse(p.driver);
             for (const auto index:change.defaulted)
-                if ((!databricks && !transwarp && p.driver!=K::SunDb && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol && p.driver!=K::GBase8a && p.driver!=K::Phoenix && p.driver!=K::KwDb && !usesInformixObjectCatalog(p.driver)) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
+                if ((!databricks && !transwarp && !usesVerifiedJdbcBaseTables(p.driver) && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol && p.driver!=K::GBase8a && p.driver!=K::Phoenix && p.driver!=K::KwDb && !usesInformixObjectCatalog(p.driver)) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
                     schema.columns.value(index).defaultExpression.isEmpty())
                     fail("待提交行的默认值选项无效。");
             if (databricks)
@@ -2574,7 +2573,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 const QString rowLock = p.driver==K::Snowflake
                     ? (schema.node.tableProperties.value("snowflakeHybrid").toBool() ? " FOR UPDATE NOWAIT" : "")
                     : (p.driver==K::Cloudberry || p.driver==K::Doltgres) ? "" :
-                    (p.driver==K::SunDb || usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || usesPostgresJdbcBindings(p.driver))
+                    (usesVerifiedJdbcBaseTables(p.driver) || usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || usesPostgresJdbcBindings(p.driver))
                     ? " FOR UPDATE NOWAIT" : p.driver == K::Firebird ? " WITH LOCK" : p.driver == K::Db2 ? " WITH RS USE AND KEEP UPDATE LOCKS"
                     : (usesNativePostgres(p.driver) || p.driver==K::KwDb || (isMySqlFamily(p.driver) && p.driver != K::Dolt) ||
                         p.driver == K::H2) ? " FOR UPDATE" : "";
@@ -2652,7 +2651,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     fields << cols[key];
                     values << "DEFAULT";
                 }
-                if (fields.isEmpty() && (p.driver==K::SunDb || usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::Db2 ||
+                if (fields.isEmpty() && (usesVerifiedJdbcBaseTables(p.driver) || usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::Db2 ||
                     (p.driver==K::Snowflake || p.driver==K::Spanner || p.driver==K::Vertica || p.driver==K::Teradata || p.driver==K::Exasol || p.driver==K::GBase8a || databricks))) {
                     for (int i = 0; i < schema.columns.size(); ++i) {
                         const auto& column = schema.columns[i];

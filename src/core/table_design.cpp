@@ -1,4 +1,3 @@
-#include "navidog/sundb.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
@@ -358,11 +357,11 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
         if (details && node.kind != "view") readTableDetails(db, p, table, cancel);
         return table;
     }
-    if (p.driver==K::SunDb) {
+    if (usesVerifiedJdbcBaseTables(p.driver)) {
         auto table=readJdbcTable(db,node,cancel,node.kind=="table",true);
         if (node.kind=="table") {
-            table.node.key=sunDbTableIdentity(db,node,cancel);
-            table.node.tableProperties["sunDbWritable"]=!table.node.key.isEmpty();
+            table.node.key=verifiedJdbcTableIdentity(db,p.driver,node,cancel);
+            table.node.tableProperties["verifiedJdbcWritable"]=!table.node.key.isEmpty();
         }
         return table;
     }
@@ -726,7 +725,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
                 fail("Spark 表设计支持 Delta 的 CHECK 约束。");
         }
     }
-    if((usesJdbcCatalog(k) || k==K::SunDb) && !hasJdbcTableObjects(k) && (before.objects!=after.objects || before.comment!=after.comment))
+    if((usesJdbcCatalog(k) || usesVerifiedJdbcBaseTables(k)) && !hasJdbcTableObjects(k) && (before.objects!=after.objects || before.comment!=after.comment))
         fail("此 JDBC 驱动的表设计支持字段和主键。其他表对象请用 SQL 修改。");
     if (!before.exists) {
         TableDefinition empty;
@@ -995,7 +994,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         const bool changed = !sameProperties(old, properties);
         if(!renamed && !changed)continue;
         auto withoutComment=properties;withoutComment.comment=old.comment;
-        if((usesJdbcCatalog(k) || k==K::SunDb) && !hasJdbcTableObjects(k) && old.comment!=now->comment)fail("请通过 SQL 修改字段注释");
+        if((usesJdbcCatalog(k) || usesVerifiedJdbcBaseTables(k)) && !hasJdbcTableObjects(k) && old.comment!=now->comment)fail("请通过 SQL 修改字段注释");
         if(!renamed && sameProperties(old,withoutComment) && !mysql(k) && k!=K::Snowflake && k!=K::DatabricksSql && !usesHiveFieldDdl(k))continue;
         if(!old.protectedReason.isEmpty())fail(old.protectedReason);
         auto column=quoteIdentifier(now->name,k);
@@ -1106,13 +1105,15 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             if (old.nullable!=now->nullable) statements<<prefix+(now->nullable ? " DROP NOT NULL" : " SET NOT NULL");
             if (old.comment!=now->comment)
                 statements<<"COMMENT ON COLUMN "+table+"."+column+" IS "+snowflakeLiteral(now->comment);
-        } else if(usesJdbcCatalog(k) || k==K::SunDb) {
+        } else if(usesJdbcCatalog(k) || usesVerifiedJdbcBaseTables(k)) {
             if ((usesPostgresTableDesignJdbc(k) || k==K::Db2) &&
                 (old.generatedExpression!=now->generatedExpression || old.collation!=now->collation))
                 fail("请通过 SQL 修改已有字段的生成表达式或排序规则");
             if(old.autoIncrement!=now->autoIncrement || old.generation!=now->generation)
                 fail("请通过 SQL 修改生成字段");
-            if(old.type!=now->type)
+            if (old.type!=now->type && k==K::Oscar)
+                statements<<"ALTER TABLE "+table+" MODIFY "+column+" "+now->type;
+            else if(old.type!=now->type)
                 statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+
                     (usesPostgresCompatibleSql(k) ? " TYPE " : " SET DATA TYPE ")+now->type;
             if(old.defaultExpression!=now->defaultExpression)
@@ -1263,7 +1264,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
     TableDesignResult result;result.definition=before;bool transaction=false,commitAttempted=false;std::unique_ptr<Database> db;
     QString gbaseRecoverKey;
     bool gbaseKeyDropped=false;
-    const bool driverTransaction = p.driver==K::SunDb || usesInformixObjectCatalog(p.driver) || p.driver==K::Firebird || p.driver==K::Db2 ||
+    const bool driverTransaction = usesVerifiedJdbcBaseTables(p.driver) || usesInformixObjectCatalog(p.driver) || p.driver==K::Firebird || p.driver==K::Db2 ||
                                    usesPostgresTableDesignJdbc(p.driver) || hasGaussDatabaseNode(p.driver);
     auto transact = [&](TransactionAction action, const Cancellation& token) {
         if (hasGaussDatabaseNode(p.driver)) {
@@ -1442,10 +1443,11 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         }
         if (usesInformixObjectCatalog(p.driver))
             checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN EXCLUSIVE MODE",cancel);
-        if (p.driver==K::SunDb && before.exists) {
+        if (usesVerifiedJdbcBaseTables(p.driver) && before.exists) {
             if (before.node.key.isEmpty() || isSystemCatalogNode(p.driver,before.node))
-                fail("请选择身份已确认的 SUNDB 用户表。");
-            checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN EXCLUSIVE MODE NOWAIT",cancel);
+                fail("请选择身份已确认的用户表。");
+            checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN EXCLUSIVE MODE"+
+                (p.driver==K::Oscar ? QString{} : QString(" NOWAIT")),cancel);
         }
         if (p.driver==K::Db2) {
             checked(*db,"SET CURRENT LOCK TIMEOUT 5",cancel);
@@ -1455,8 +1457,8 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if (before.exists) {
             if (!before.detailsLoaded) fail("请重新读取完整表结构后再保存。");
             const auto current=readTableDefinition(*db,p,before.node,cancel);
-            if (p.driver==K::SunDb && current.node.key!=before.node.key)
-                fail("SUNDB 表身份已变化，请重新读取。");
+            if (usesVerifiedJdbcBaseTables(p.driver) && current.node.key!=before.node.key)
+                fail("表身份已变化，请重新读取。");
             if (usesInformixObjectCatalog(p.driver) && current.node.key!=before.node.key)
                 fail("Informix 表身份或版本已变化，请重新读取。");
             if (((p.driver==K::ClickHouse || p.driver==K::Databend || p.driver==K::Teradata || p.driver==K::GBase8a) && current.node.key!=before.node.key) ||

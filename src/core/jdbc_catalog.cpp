@@ -1,4 +1,5 @@
 #include "navidog/sundb.hpp"
+#include "navidog/oscar.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/access.hpp"
 #include "navidog/trigger_design.hpp"
@@ -13,6 +14,25 @@
 #include <algorithm>
 
 namespace navidog {
+QString verifiedJdbcTableIdentity(Database& db, DatabaseKind kind, const CatalogNode& node,
+                                  const Cancellation& cancel) {
+    if (kind==DatabaseKind::SunDb) return sunDbTableIdentity(db,node,cancel);
+    if (kind==DatabaseKind::Oscar) return oscarTableIdentity(db,node,cancel);
+    return {};
+}
+bool jdbcEditableScalarColumn(const TableColumn& column) {
+    // JDBC bindings preserve these scalars without server-side text conversions.
+    static const QSet<QString> supported{
+        "BOOLEAN","SMALLINT","INTEGER","BIGINT","NATIVE_SMALLINT","NATIVE_INTEGER","NATIVE_BIGINT",
+        "REAL","FLOAT","DOUBLE","DOUBLE PRECISION","NATIVE_REAL","NATIVE_DOUBLE",
+        "DECIMAL","NUMERIC","NUMBER","CHAR","CHARACTER","VARCHAR","VARCHAR2","CHARACTER VARYING",
+        "BINARY","VARBINARY","BINARY VARYING","BYTEA","RAW","VARCHAR BYTE",
+        "INT2","INT4","INT8","FLOAT4","FLOAT8","BOOL","TEXT","NVARCHAR","NVARCHAR2","NCHAR"
+    };
+    const auto type=column.type.toUpper().section('(',0,0).simplified();
+    return supported.contains(type);
+}
+
 namespace {
 class Rows {
 public:
@@ -129,6 +149,7 @@ QString columnType(const Rows& rows, const QVector<QVariant>& row) {
 }
 QString activeSchema(Database& db, DatabaseKind kind, const Cancellation& cancel) {
     if (kind==DatabaseKind::SunDb) return sunDbCurrentSchema(db,cancel);
+    if (kind==DatabaseKind::Oscar) return oscarCurrentSchema(db,cancel);
     auto result = (kind==DatabaseKind::GBase8s || kind==DatabaseKind::Informix)
         ? db.execute("SELECT USER FROM systables WHERE tabid=1",{1,8192,1024},cancel)
         : isInterSystems(kind) || isSpanner(kind) || isManualJdbc(kind)
@@ -287,6 +308,8 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
         if(profile.driver==DatabaseKind::Spanner && !parent.schema.isEmpty())add("functions","函数");
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
+        if (profile.driver==DatabaseKind::Oscar && oscarMaterializedCatalogAvailable(db,cancel))
+            add("materializedViews","物化视图");
         if (usesPostgresJdbcBindings(profile.driver))
             add("materializedViews", "物化视图");
         else if (profile.driver == DatabaseKind::Db2)
@@ -327,9 +350,16 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             node.tableProperties["incremental"] = incremental;
             node.tableProperties["needsRefresh"] = row[3];
         }
+    } else if (profile.driver==DatabaseKind::Oscar && parent.kind=="materializedViews") {
+        return loadOscarMaterializedViews(db,parent,cancel);
     } else if (parent.kind == "tables" || parent.kind == "views") {
         QSet<QString> queryTables;
         QHash<QString, QVariantList> db2TableIdentities;
+        if (profile.driver==DatabaseKind::Oscar && oscarMaterializedCatalogAvailable(db,cancel)) {
+            const auto materialized=loadOscarMaterializedViews(db,parent,cancel);
+            if (materialized.cancelled || !materialized.error.isEmpty() || materialized.truncated) return materialized;
+            for (const auto& object:materialized.nodes) queryTables.insert(object.object);
+        }
         if (profile.driver == DatabaseKind::Db2) {
             // JCC can describe materialized query tables with an ordinary table type.
             const auto objects = db.executeBound(
@@ -355,7 +385,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
         const auto rows = load(JdbcMetadata::Tables);
         for (const auto& row : rows.result.rows) {
-            if (((profile.driver==DatabaseKind::Phoenix || profile.driver==DatabaseKind::SunDb) && rows.get(row,"TABLE_SCHEM").toString()!=parent.schema) ||
+            if (((profile.driver==DatabaseKind::Phoenix || usesVerifiedJdbcBaseTables(profile.driver)) && rows.get(row,"TABLE_SCHEM").toString()!=parent.schema) ||
                 (isSpanner(profile.driver) && parent.schema.isEmpty() && !rows.get(row,"TABLE_SCHEM").toString().isEmpty()))
                 continue;
             const auto nativeType = rows.get(row, "TABLE_TYPE").toString();
@@ -373,7 +403,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
     } else if (parent.kind == "materializedView" &&
                (usesPostgresJdbcBindings(profile.driver) || profile.driver == DatabaseKind::Db2 ||
-                profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql)) {
+                profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql || profile.driver==DatabaseKind::Oscar)) {
         add("columns", "字段");
         if (profile.driver==DatabaseKind::DatabricksSql) out.nodes.last().tableProperties["databricksRelationKind"]=parent.kind;
     } else if (parent.kind == "table" || parent.kind == "view") {

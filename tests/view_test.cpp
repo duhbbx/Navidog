@@ -1,4 +1,5 @@
 #include "navidog/informix.hpp"
+#include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/source_design.hpp"
@@ -48,6 +49,32 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void oscarMaterializedCatalogAndNativeRefreshUseExactIdentity() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Oscar;
+        auto node=viewNode("OPS","DAILY");
+        node.kind="materializedView";
+        node.key="42";
+        ViewCatalog db;
+        db.answer=[](const QString& sql) -> QueryResult {
+            if (sql.startsWith("SELECT MVIEWNAME,MVIEWOID")) return rows({{"DAILY",42,"D",true}});
+            if (sql.startsWith("SELECT MVIEWOID, REFRESHMODE")) return rows({{42,"D",true,"2026-01-01",QVariant{}}});
+            if (sql.contains("SYS_GET_VIEWDEF")) return rows({{"SELECT ID FROM EVENTS"}});
+            return {};
+        };
+        const auto folder=loadOscarMaterializedViews(db,node,cancellation());
+        QCOMPARE(folder.nodes.size(),1);
+        QCOMPARE(folder.nodes.front().key,QString("42"));
+        const auto definition=readSourceDefinition(db,profile,node,cancellation());
+        QCOMPARE(definition.sql,QString("SELECT ID FROM EVENTS"));
+        QCOMPARE(oscarMaterializedViewRefreshSql(profile,node),
+            QString(R"NDG(CALL "PUBLIC"."DBMS_MVIEW"."REFRESH"('"OPS"."DAILY"', 'C'))NDG"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,CatalogObjectChange::SetMaterializedViewRewrite,"N"),
+            QString(R"(ALTER MATERIALIZED VIEW "OPS"."DAILY" DISABLE QUERY REWRITE)"));
+        QVERIFY_EXCEPTION_THROWN(catalogObjectChangeSql(profile,node,CatalogObjectChange::SetMaterializedViewRewrite,"Y"),std::runtime_error);
+        node.key="43";
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,node,cancellation()),std::runtime_error);
+    }
     void sunDbKeepsViewColumnAliasesAndRejectsChangingIdentity() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::SunDb;

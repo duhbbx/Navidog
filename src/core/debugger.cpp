@@ -183,7 +183,11 @@ QString debugStateName(DebugState s) {
 }
 DebugCapabilities debugCapabilities(K k, const QString &version) {
     DebugCapabilities c;
-    if ((usesPostgresCatalogDdl(k) && !usesGaussCatalog(k)) || k==K::YugabyteDb || usesRenamedPostgresCatalog(k)) {
+    if (k==K::Oscar) {
+        c.level=DebugLevel::Limited;
+        c.backend=DebugBackend::Postgres;
+        c.summary="使用神通自带的 PL/SQL 调试接口。启动独立目标会话需要管理员权限。";
+    } else if ((usesPostgresCatalogDdl(k) && !usesGaussCatalog(k)) || k==K::YugabyteDb || usesRenamedPostgresCatalog(k)) {
         c.level = DebugLevel::Limited;
         c.backend = DebugBackend::Postgres;
         c.context = true;
@@ -273,7 +277,34 @@ DebugCapabilities inspectDebugEnvironment(Database &db,
                 "transact-sql-debugger");
             return c;
         }
-        if (c.backend == DebugBackend::Postgres) {
+        if (p.driver==K::Oscar) {
+            const auto target=readSourceDefinition(db,p,n,cancel);
+            const auto targetOid=oid(target.creationContext.value("oscarOid").toString());
+            const auto owned=checked(db,
+                "SELECT LOWER(l.lanname),u.usesuper FROM SYS_PROC p JOIN SYS_LANGUAGE l ON l.oid=p.prolang "
+                "CROSS JOIN INFO_SCHEM.V_SYS_USER u WHERE u.usename=CURRENT_USER AND p.oid="+targetOid,cancel);
+            add("神通 PL/SQL 例程和管理员权限",owned.rows.size()==1 &&
+                owned.rows.front().value(0).toString()=="ploscar" && truth(owned.rows.front().value(1)),
+                "请选择具有原生 OID 的 PL/SQL 例程，并使用神通管理员账号。");
+            const auto api=checked(db,"SELECT n.nspname,LOWER(p.proname) FROM SYS_PROC p "
+                "JOIN SYS_NAMESPACE n ON n.oid=p.pronamespace JOIN SYS_LANGUAGE l ON l.oid=p.prolang "
+                "WHERE LOWER(p.proname) LIKE 'pldbg!_%' ESCAPE '!' AND LOWER(l.lanname)='internal'",cancel);
+            QMap<QString,QSet<QString>> groups;
+            for (const auto& row:api.rows)
+                groups[row.value(0).toString()].insert(row.value(1).toString());
+            const QSet<QString> required{"pldbg_create_listener","pldbg_set_global_breakpoint",
+                "pldbg_wait_for_target","pldbg_wait_for_breakpoint","pldbg_abort_target",
+                "pldbg_continue","pldbg_step_into","pldbg_step_over","pldbg_get_stack",
+                "pldbg_select_frame","pldbg_get_variables","pldbg_get_source","pldbg_set_breakpoint","pldbg_drop_breakpoint"};
+            for (auto it=groups.cbegin();it!=groups.cend();++it)
+                if ((required-it.value()).isEmpty()) {
+                    if (!c.apiSchema.isEmpty()) fail("内置调试目录不唯一。");
+                    c.apiSchema=it.key();
+                }
+            add("神通内置调试目录",!c.apiSchema.isEmpty(),"服务器需要提供完整的原生 PL/SQL 调试接口。");
+            add("独立会话标识",scalar(db,"SELECT CURRENT_SESSION_ID()",cancel).toInt()>0,
+                "断点只关联本次启动的目标会话。");
+        } else if (c.backend == DebugBackend::Postgres) {
             const PostgresCatalogNames names(p.driver);
             const auto priv = checked(db,
                 "SELECT l.lanname,has_function_privilege(p.oid,'EXECUTE'),r.rolsuper "
@@ -831,6 +862,9 @@ struct DebugSession::Impl {
         if (next.size() > 512)
             fail("最多支持 512 个断点");
         for (auto &b : next) {
+            if (profile.driver==K::Oscar && b.routine==start.definition.node.object &&
+                b.schema==start.definition.node.schema && b.key==start.definition.node.key)
+                b.key=oid(start.definition.creationContext.value("oscarOid").toString());
             if (b.line < 1 || b.line > 1000000 || b.condition.size() > 4096 ||
                 b.hitCount < 0)
                 fail("断点配置超出范围");
@@ -1198,8 +1232,9 @@ struct DebugSession::Impl {
                 cancel);
             auto vars = checked(
                 *control,
-                "SELECT v.name,v.varclass,v.dtype::regtype::text,v.value "
-                "FROM " +
+                QString(profile.driver==K::Oscar ?
+                    "SELECT v.name,v.varclass,FORMAT_TYPE(v.dtype,NULL),v.value FROM " :
+                    "SELECT v.name,v.varclass,v.dtype::regtype::text,v.value FROM ") +
                     api() + "pldbg_get_variables(" + num() + ") v",
                 cancel);
             for (const auto &row : vars.rows) {
@@ -1561,7 +1596,12 @@ DebugCapabilities DebugSession::inspect(const CatalogNode &n,
         d.capabilities = local;
         return local;
     }
-    d.control = d.factory(d.profile);
+    auto connection=d.profile;
+    if (connection.driver==K::Oscar) {
+        connection.advanced.initialSql.clear();
+        connection.advanced.readTimeout=60;
+    }
+    d.control = d.factory(connection);
     d.capabilities = inspectDebugEnvironment(*d.control, d.profile, n, cancel);
     return d.capabilities;
 }
@@ -1587,6 +1627,13 @@ DebugSnapshot DebugSession::start(const DebugStart &start,
     if (start.inContext && !d.capabilities.context)
         fail("当前适配器不支持上下文附加");
     d.start = start;
+    QString targetOid=start.definition.node.key;
+    if (d.profile.driver==K::Oscar) {
+        const auto current=readSourceDefinition(*d.control,d.profile,start.definition.node,cancel);
+        targetOid=oid(current.creationContext.value("oscarOid").toString());
+        if (current.sql!=start.definition.sql || targetOid!=start.definition.creationContext.value("oscarOid").toString())
+            fail("神通例程已变化，请重新读取源码后启动调试。");
+    }
     d.snapshot = {};
     d.snapshot.state = DebugState::Starting;
     d.snapshot.routine = start.definition.node.object;
@@ -1599,7 +1646,8 @@ DebugSnapshot DebugSession::start(const DebugStart &start,
     try {
         const auto backend = d.capabilities.backend;
         if (backend == DebugBackend::Postgres) {
-            checked(*d.control, "SET statement_timeout=60000", cancel);
+            if (d.profile.driver!=K::Oscar)
+                checked(*d.control, "SET statement_timeout=60000", cancel);
             d.listener =
                 scalar(*d.control, d.pg("pldbg_create_listener", {}), cancel)
                     .toInt();
@@ -1617,6 +1665,7 @@ DebugSnapshot DebugSession::start(const DebugStart &start,
                 d.targetResult = result;
                 auto factory = d.factory;
                 auto profile = d.profile;
+                if (profile.driver==K::Oscar) profile.advanced.initialSql.clear();
                 auto invocation = start.invocation;
                 d.target = std::thread([result, initialized,
                                         gate = std::move(gate), factory,
@@ -1625,9 +1674,14 @@ DebugSnapshot DebugSession::start(const DebugStart &start,
                     bool prepared = false;
                     try {
                         auto db = factory(profile);
-                        checked(*db, "BEGIN", targetCancel);
+                        if (profile.driver==K::Oscar) {
+                            const auto tx=db->transaction(TransactionAction::Begin,targetCancel);
+                            if (!tx.error.isEmpty() || tx.cancelled)
+                                fail(tx.cancelled ? QString("调试已停止") : tx.error);
+                        } else checked(*db, "BEGIN", targetCancel);
                         const auto pid =
-                            scalar(*db, "SELECT " + PostgresCatalogNames(profile.driver).object("backend_pid") + "()", targetCancel)
+                            scalar(*db, profile.driver==K::Oscar ? QString("SELECT CURRENT_SESSION_ID()") :
+                                "SELECT " + PostgresCatalogNames(profile.driver).object("backend_pid") + "()", targetCancel)
                                 .toInt();
                         initialized->set_value(pid);
                         prepared = true;
@@ -1635,7 +1689,10 @@ DebugSnapshot DebugSession::start(const DebugStart &start,
                         if (targetCancel->load())
                             fail("调试已停止");
                         auto r = checked(*db, invocation, targetCancel);
-                        checked(*db, "ROLLBACK", cancellation());
+                        if (profile.driver==K::Oscar) {
+                            const auto tx=db->transaction(TransactionAction::Rollback,cancellation());
+                            if (!tx.error.isEmpty() || tx.cancelled) fail("未能确认目标会话已回滚。");
+                        } else checked(*db, "ROLLBACK", cancellation());
                         {
                             std::lock_guard<std::mutex> lock(result->mutex);
                             result->result = std::move(r);
@@ -1662,7 +1719,7 @@ DebugSnapshot DebugSession::start(const DebugStart &start,
                 *d.control,
                 d.pg("pldbg_set_global_breakpoint",
                      QString::number(d.listener) + "," +
-                         oid(start.definition.node.key) + ",-1," +
+                         oid(targetOid) + ",-1," +
                          (wantedPid > 0 ? QString::number(wantedPid) : "NULL")),
                 cancel);
             if (r.rows.isEmpty() || !truth(r.rows[0][0]))
@@ -1676,6 +1733,8 @@ DebugSnapshot DebugSession::start(const DebugStart &start,
                                        .toInt();
             if (targetPid <= 0)
                 fail("等待目标超时或目标例程未进入调试");
+            if (d.profile.driver==K::Oscar && targetPid!=wantedPid)
+                fail("神通监听器返回了不同的会话标识，已停止调试。");
             d.attached = true;
             d.location(checked(*d.control,
                                d.pg("pldbg_wait_for_breakpoint", d.num()),

@@ -472,7 +472,7 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
                 choice->addItem("提交时（ON COMMIT）", "COMMIT");
             }
         } else if (property == Change::SetMaterializedViewRewrite) {
-            choice->addItem("启用", "Y");
+            if (profile->driver!=navidog::DatabaseKind::Oscar) choice->addItem("启用", "Y");
             choice->addItem("禁用", "N");
         } else if (property == Change::SetMaterializedViewNestedRefresh) {
             choice->addItem("独立刷新", "INDIVIDUAL");
@@ -958,6 +958,7 @@ void MainWindow::callSource(SourcePane* pane, bool trace) {
         return;
     }
     if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::SunDb ||
+        pane->profile.driver==navidog::DatabaseKind::Oscar ||
         pane->profile.driver==navidog::DatabaseKind::Db2 ||
         (pane->profile.driver==navidog::DatabaseKind::Teradata && node.kind=="procedure") ||
         pane->profile.driver==navidog::DatabaseKind::SQLServer ||

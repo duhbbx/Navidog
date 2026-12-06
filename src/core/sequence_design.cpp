@@ -617,7 +617,7 @@ bool supportsSequenceAlter(K k) {
            k != K::Derby && k != K::PolarDbXStandard;
 }
 bool supportsSequenceRename(K k) {
-    if (usesInformixObjectCatalog(k)) return true;
+    if (usesInformixObjectCatalog(k) || k==K::Oscar) return true;
     if (k == K::GaussDb || k == K::GBase8c || k == K::Doltgres)
         return false;
     const auto f = family(k);
@@ -626,7 +626,7 @@ bool supportsSequenceRename(K k) {
            k == K::Vertica || k == K::Dameng || f == Family::Snowflake;
 }
 bool supportsSequenceCascade(K k) {
-    return family(k) == Family::Postgres || k == K::DuckDb || k == K::HsqlDb || k == K::SQLServer;
+    return family(k) == Family::Postgres || k == K::DuckDb || k == K::HsqlDb || k == K::SQLServer || k==K::Oscar;
 }
 bool sequenceFolderParent(const ConnectionProfile &p, const CatalogNode &n) {
     if (!supportsSequences(p))
@@ -1191,6 +1191,8 @@ QString sequenceRenameSql(const ConnectionProfile &p, const CatalogNode &n,
     if (usesOracleSql(p.driver))
         return "RENAME " + quote(n.object, p.driver) + " TO " +
                quote(newName, p.driver);
+    if (p.driver==K::Oscar)
+        return "ALTER TABLE "+sequenceQualifiedName(p,n)+" RENAME TO "+quote(newName,p.driver);
     if (usesInformixObjectCatalog(p.driver))
         return "RENAME SEQUENCE "+sequenceQualifiedName(p,n)+" TO "+quote(newName,p.driver);
     auto renamed = n;
