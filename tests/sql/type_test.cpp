@@ -51,6 +51,27 @@ void h2PostgresTypeAndCatalogModes() {
   check(type(regular, 0) == type(pg, 0) && type(regular, 1).flavor != "decfloat",
         "H2 SET MODE reinterpreted an existing field or failed to change a new cast");
 }
+void h2MySqlModeTypes() {
+  const auto compilation = parse(Dialect::H2,
+      "SELECT 0xFF; SET MODE MySQL; "
+      "CREATE TABLE ledger (entered DATETIME(3), fiscal_year YEAR(4)); "
+      "SELECT 0xFF, 0x, entered, fiscal_year FROM ledger; "
+      "SET MODE MariaDB; SELECT 0x0102; SET MODE REGULAR; SELECT 0xFF;");
+  const auto &program = compilation->model;
+  const auto projection = [&](std::size_t statement, std::size_t column) -> const SqlType & {
+    const auto &query = program.at(program.roots.at(statement) - 1);
+    return program.types.get(query.expressions.at(query.projections.at(column).expression).sqlType);
+  };
+  check(projection(0, 0).family == TypeFamily::Integer && projection(7, 0).family == TypeFamily::Integer,
+        "H2 Regular lost its hexadecimal integer type around mode changes");
+  check(projection(3, 0).family == TypeFamily::VarBinary && projection(3, 0).length == 1 &&
+        projection(3, 1).family == TypeFamily::VarBinary && projection(3, 1).length == 0 &&
+        projection(5, 0).family == TypeFamily::VarBinary && projection(5, 0).length == 2,
+        "H2 MySQL-family hexadecimal data must retain binary width, including zero bytes");
+  check(projection(3, 2).family == TypeFamily::Timestamp && projection(3, 2).precision == 3 &&
+        projection(3, 3).family == TypeFamily::Integer && projection(3, 3).bits == 16,
+        "H2 MySQL-family DATETIME and YEAR must use H2 storage types");
+}
 void firebirdExtendedTypes() {
   constexpr auto fb = Dialect::Firebird;
   const auto wide = declared(fb, "INT128");
@@ -1076,6 +1097,7 @@ void mysqlNumericArithmetic() {
 }
 int main(){try{
   h2PostgresTypeAndCatalogModes();
+  h2MySqlModeTypes();
   firebirdExtendedTypes();
   firebirdDecimalSessionContext();
   firebirdTimeZoneExpressions();

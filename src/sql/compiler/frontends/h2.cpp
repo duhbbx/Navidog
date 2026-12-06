@@ -275,6 +275,10 @@ Parser::DdlGrammar H2Parser::ddlGrammar() const {
 }
 
 bool H2Parser::nameToken() const {
+  if (h2MySqlFamilyMode(context_.options.extension)) {
+    if (at("INDEX")) return true;
+    if (at("KEY")) return false;
+  }
   return !at("MINUS") && !at("QUALIFY") && !at("TOP") && !at("ROWNUM") && Parser::nameToken();
 }
 
@@ -306,6 +310,8 @@ std::optional<SqlExtension> h2ModeExtension(std::string_view name) {
   if (mode == "ORACLE") return SqlExtension::H2Oracle;
   if (mode == "STRICT") return SqlExtension::H2Strict;
   if (mode == "POSTGRESQL") return SqlExtension::H2Postgres;
+  if (mode == "MYSQL") return SqlExtension::H2MySql;
+  if (mode == "MARIADB") return SqlExtension::H2MariaDb;
   return {};
 }
 
@@ -315,25 +321,28 @@ std::string_view h2ModeName(SqlExtension extension) {
   case SqlExtension::H2Oracle: return "ORACLE";
   case SqlExtension::H2Strict: return "STRICT";
   case SqlExtension::H2Postgres: return "POSTGRESQL";
+  case SqlExtension::H2MySql: return "MYSQL";
+  case SqlExtension::H2MariaDb: return "MARIADB";
   default: return {};
   }
 }
 
 std::optional<Statement> H2Parser::dialectStatement() {
+  if (at("REPLACE") && h2MySqlFamilyMode(context_.options.extension)) return h2MergeInto(true);
   if (!at("SET")) return {};
   if (at("MODE", 1)) {
     take();
     take();
     if (!eat("=")) eat("TO");
     if (completionNameAhead()) {
-      nameCompletionProbe_->keywords = {"REGULAR", "ORACLE", "STRICT", "POSTGRESQL"};
+      nameCompletionProbe_->keywords = {"REGULAR", "ORACLE", "STRICT", "POSTGRESQL", "MYSQL", "MARIADB"};
     }
     const auto name = namePart();
     const auto mode = asciiUpper(context_.ast.identifier(name.identifier));
     const auto extension = h2ModeExtension(mode);
     if (!extension) {
       const bool known = mode == "LEGACY" || mode == "DB2" || mode == "DERBY" || mode == "HSQLDB" ||
-          mode == "MSSQLSERVER" || mode == "MYSQL" || mode == "MARIADB";
+          mode == "MSSQLSERVER";
       context_.report(known ? DiagnosticCode::UnsupportedSyntax : DiagnosticCode::InvalidQueryShape,
                       name.range, known ? "H2 mode is recognized but has no local profile: " + mode
                                         : "unknown H2 compatibility mode: " + mode);
@@ -362,6 +371,32 @@ std::optional<Statement> H2Parser::dialectStatement() {
 }
 
 ExprId H2Parser::specializedValue() {
+  if (const auto &hex = current(); hex.kind == TokenKind::Number &&
+      (hex.value.compare(0, 2, "0x") == 0 || hex.value.compare(0, 2, "0X") == 0)) {
+    const auto bytes = std::string_view(hex.value).substr(2);
+    if (h2MySqlFamilyMode(context_.options.extension)) {
+      const auto written = context_.source.slice(hex.range);
+      if (bytes.size() % 2 || written.find('_') != written.npos)
+        fail("H2 MySQL-family binary literals require pairs of hexadecimal digits without separators",
+             DiagnosticCode::LexicalError);
+      take();
+      return node({ExprKind::BinaryLiteral, hex.range, asciiUpper(bytes), {}, {}});
+    }
+    if (bytes.empty()) fail("H2 hexadecimal integers require at least one digit", DiagnosticCode::LexicalError);
+  }
+  if (h2DuplicateKeyTarget_ && at("VALUES") && at("(", 1)) {
+    const auto function = take();
+    expect("(");
+    noteTableColumn(h2DuplicateKeyTarget_->name);
+    const auto name = qualifiedName();
+    const auto origin = SourceRange{name.front().range.begin, name.back().range.end};
+    expect(")");
+    const auto reference = node({ExprKind::Name, origin, {}, name, {}});
+    Expr values{ExprKind::Call, {function.range.begin, previous().range.end}, {},
+                {{context_.ast.intern("VALUES"), false, function.range}}, {reference}};
+    values.h2IncomingValue = true;
+    return node(std::move(values));
+  }
   if ((at("CURRENT_SCHEMA") || at("ROWNUM")) && !at(".", 1)) {
     const auto name = take();
     if (eat("(")) expect(")");
@@ -429,10 +464,79 @@ bool H2Parser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NameP
   return true;
 }
 
+bool H2Parser::customInlineIndexAhead(std::size_t offset) const {
+  if (!h2MySqlFamilyMode(context_.options.extension) || (!at("INDEX", offset) && !at("KEY", offset)))
+    return false;
+  if (at("(", offset + 1)) return true;
+  if (!at("(", offset + 2)) return false;
+  const auto &candidate = tokens_[cursor_ + offset + 1];
+  if (candidate.kind == TokenKind::Identifier) return true;
+  if (candidate.kind != TokenKind::Word) return false;
+  const auto type = catalogTypeFromText(Dialect::H2, candidate.value);
+  return !type || (type->family == TypeFamily::Unknown && !type->opaqueName.empty());
+}
+
+BasicTableIndex<NamePart> H2Parser::customInlineIndex(const DdlSyntax &owner) {
+  BasicTableIndex<NamePart> index;
+  index.origin.begin = take().range.begin;
+  if (!at("(")) index.name = namePart();
+  expect("(");
+  do {
+    syntaxNode();
+    if (index.keys.size() >= context_.options.limits.columnsPerQuery)
+      fail("H2 inline index column limit exceeded", DiagnosticCode::ResourceLimit);
+    noteTableColumn(owner.name);
+    const auto name = namePart();
+    auto &key = index.keys.emplace_back();
+    key.expression = node({ExprKind::Name, name.range, {}, {name}, {}});
+    if (eat("DESC")) key.descending = true;
+    else eat("ASC");
+    if (eat("NULLS")) {
+      if (eat("FIRST")) key.nulls = "FIRST";
+      else {
+        expect("LAST");
+        key.nulls = "LAST";
+      }
+    }
+  } while (eat(","));
+  expect(")");
+  if (eat("USING")) {
+    expect("BTREE");
+    index.method = TableIndexMethod::Btree;
+  }
+  index.origin.end = previous().range.end;
+  return index;
+}
+
+bool H2Parser::customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &constraint) {
+  if (!h2MySqlFamilyMode(context_.options.extension) || constraint.kind != ConstraintKind::Unique)
+    return false;
+  if (!eat("KEY")) eat("INDEX");
+  if (!at("(")) constraint.name = namePart();
+  columnList(constraint.columns);
+  return true;
+}
+
+bool H2Parser::allowsNumericTypeModifier(const BasicTypeSpec<QualifiedName> &type, std::string_view modifier) const {
+  if (!h2MySqlFamilyMode(context_.options.extension) || modifier != "UNSIGNED" ||
+      type.name.size() != 1 || type.name.front().quoted) return false;
+  const auto name = context_.ast.identifier(type.name.front().identifier);
+  if (asciiUpper(name) == "MEDIUMINT") return true;
+  const auto storage = catalogTypeFromText(Dialect::H2, name);
+  if (!storage) return false;
+  switch (storage->family) {
+  case TypeFamily::Integer: case TypeFamily::Boolean: case TypeFamily::Floating:
+  case TypeFamily::Numeric: case TypeFamily::Decimal:
+    return true;
+  default: return false;
+  }
+}
+
 void H2Parser::selectPrefix(SelectStatement &statement) {
   distinctOnClause(statement);
   if (!at("TOP")) return;
-  if (restrictedH2Mode(context_.options.extension) || context_.options.extension == SqlExtension::H2Postgres)
+  if (restrictedH2Mode(context_.options.extension) || context_.options.extension == SqlExtension::H2Postgres ||
+      h2MySqlFamilyMode(context_.options.extension))
     fail("TOP is unavailable in this H2 compatibility mode; use FETCH", DiagnosticCode::UnsupportedSyntax);
   take();
   statement.limit.count = limitValue();

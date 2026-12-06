@@ -861,6 +861,7 @@ public:
     m.modifiers = s.modifiers;
     for (const auto &col : s.columns)
       m.columns.push_back(identifier(c, col));
+    m.h2Replace = s.h2Replace;
     if (s.h2MergeKeys) {
       auto &keys = m.h2MergeKeys.emplace();
       for (const auto &key : *s.h2MergeKeys) keys.push_back(identifier(c, key));
@@ -1333,6 +1334,7 @@ public:
       out.origin = e.range;
       out.value = e.value;
       out.openGaussIncomingValue = e.openGaussIncomingValue;
+      out.h2IncomingValue = e.h2IncomingValue;
       out.mySqlLiteralIntroducer = e.mySqlLiteralIntroducer;
       out.firebirdLiteralCharset = e.firebirdLiteralCharset;
       if (e.oracleSequenceDatabaseLink)
@@ -4231,7 +4233,8 @@ public:
         if (m.h2MergeKeys->empty() && definition && definition->primaryKeyKnown &&
             definition->primaryKey.empty())
           c.report(DiagnosticCode::InvalidQueryShape, s.target->range,
-                   "H2 MERGE without KEY requires a primary key on the target");
+                   m.h2Replace ? "H2 REPLACE requires a primary key on the target"
+                               : "H2 MERGE without KEY requires a primary key on the target");
         if (!m.columns.empty() && !m.rows.empty()) {
           const auto *keys = m.h2MergeKeys->empty()
               ? definition && definition->primaryKeyKnown ? &definition->primaryKey : nullptr
@@ -4402,7 +4405,8 @@ public:
     }
     if (m.mySqlQueryGroup && m.tables.front().definition && m.tables.front().definition->arityKnown)
       outputWidth = m.tables.front().definition->columns.size();
-    const bool h2GroupByPosition = m.h2ActiveMode == SqlExtension::H2Postgres;
+    const bool h2GroupByPosition = m.h2ActiveMode == SqlExtension::H2Postgres ||
+                                   (m.h2ActiveMode && h2MySqlFamilyMode(*m.h2ActiveMode));
     auto ordinal = [&](ExprId id, bool positions, const char *clause, bool h2Group = false) {
       auto &e = m.expressions[id];
       const auto &literal = h2Group && e.kind == ExprKind::Unary && (e.value == "+" || e.value == "-") &&
@@ -10915,7 +10919,7 @@ private:
                  duckDbLambdaFunction(e.name)) {
         e.routineKind = RoutineKind::Scalar;
         e.routineResolved = true;
-      } else if (e.kind == ExprKind::Call && !columnMethod && e.value != "KEYWORD" && !e.openGaussIncomingValue &&
+      } else if (e.kind == ExprKind::Call && !columnMethod && e.value != "KEYWORD" && !e.openGaussIncomingValue && !e.h2IncomingValue &&
                  !e.oracleListAgg && !e.mysqlGroupConcat && !e.duckDbColumns &&
                  !collectionMember) {
         std::shared_ptr<const std::vector<RoutineFormalParameter>> macroFormals;

@@ -142,7 +142,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Db2ForZos, MariaDbOracle, FabricWarehouse, EdbAdvancedServer, MySqlNdb, H2Oracle, H2Strict, H2Postgres, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Db2ForZos, MariaDbOracle, FabricWarehouse, EdbAdvancedServer, MySqlNdb, H2Oracle, H2Strict, H2Postgres, H2MySql, H2MariaDb, Count
 };
 constexpr bool isGreenplumFamily(SqlExtension extension) {
   return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
@@ -155,6 +155,9 @@ constexpr bool isFireboltFamily(SqlExtension extension) {
 }
 constexpr bool isDb2ForI(SqlExtension extension) {
   return extension == SqlExtension::Db2ForI || extension == SqlExtension::Db2ForISystem;
+}
+constexpr bool h2MySqlFamilyMode(SqlExtension extension) {
+  return extension == SqlExtension::H2MySql || extension == SqlExtension::H2MariaDb;
 }
 constexpr bool restrictedH2Mode(SqlExtension extension) {
   return extension == SqlExtension::H2Oracle || extension == SqlExtension::H2Strict;
@@ -241,6 +244,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::MariaDbOracle || profile.extension == SqlExtension::FabricWarehouse ||
          profile.extension == SqlExtension::EdbAdvancedServer || profile.extension == SqlExtension::MySqlNdb ||
          restrictedH2Mode(profile.extension) || profile.extension == SqlExtension::H2Postgres ||
+         h2MySqlFamilyMode(profile.extension) ||
          profile.dialect == Dialect::CouchbaseSql ||
          isFireboltFamily(profile.extension) || isTimesTenFamily(profile.extension);
 }
@@ -714,6 +718,7 @@ struct Expr {
   std::shared_ptr<const FirebirdLiteralCharset> firebirdLiteralCharset = {};
   std::shared_ptr<const QualifiedName> oracleSequenceDatabaseLink = {};
   bool openGaussIncomingValue = false;
+  bool h2IncomingValue = false;
   std::shared_ptr<const OracleAssociativeIteration> oracleAssociativeIteration = {};
   std::shared_ptr<const OracleIteratorCursorBinding> oracleIteratorCursor = {};
   std::uint32_t oracleIteratorSymbol = 0;
@@ -5238,6 +5243,7 @@ struct Statement {
   std::shared_ptr<const RowPolicySyntax> rowPolicy;
   std::optional<H2ExplainMode> h2Explain = {};
   std::optional<H2ModeSetting> h2SetMode;
+  std::optional<SourceRange> h2Replace;
   std::optional<SqlExtension> h2ActiveMode;
   std::shared_ptr<const BasicMySqlNdbDiskCommand<NamePart>> mysqlNdbDisk;
   std::optional<Db2Explain> db2Explain;
@@ -5931,6 +5937,7 @@ struct ModelExpression {
   bool oracleVersionColumn = false;
   std::shared_ptr<const std::vector<std::string>> oracleSequenceDatabaseLink = {};
   bool openGaussIncomingValue = false;
+  bool h2IncomingValue = false;
   std::shared_ptr<const OracleAssociativeIteration> oracleAssociativeIteration = {};
   std::shared_ptr<const OracleIteratorCursorBinding> oracleIteratorCursor = {};
   std::uint32_t oracleIteratorSymbol = 0;
@@ -6113,6 +6120,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelRowPolicy> rowPolicy;
   std::optional<H2ExplainMode> h2Explain = {};
   std::optional<H2ModeSetting> h2SetMode;
+  std::optional<SourceRange> h2Replace;
   std::optional<SqlExtension> h2ActiveMode;
   std::shared_ptr<const BasicMySqlNdbDiskCommand<std::string>> mysqlNdbDisk;
   std::optional<Db2Explain> db2Explain;

@@ -627,7 +627,7 @@ public:
           ++i;
           if (h2 && i + 1 < s.size() && s[i] == '_' && cqlHex(s[i + 1])) ++i;
         }
-        if (i == firstDigit || (i < s.size() && word(s[i]))) {
+        if ((!h2 && i == firstDigit) || (i < s.size() && word(s[i]))) {
           while (i < s.size() && word(s[i])) {
             if ((i & 4095u) == 0) checkStop(c);
             ++i;

@@ -3923,6 +3923,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
     out << ",\"firebirdReturning\":";
     range(out, *s.firebirdReturning);
   }
+  if (s.h2Replace) { out << ",\"h2Replace\":"; range(out, *s.h2Replace); }
   if (s.h2MergeKeys) {
     out << ",\"h2MergeKeys\":";
     names(out, c, *s.h2MergeKeys);
@@ -4064,6 +4065,7 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
     out << ",\"firebirdReturning\":";
     range(out, *m.firebirdReturning);
   }
+  if (m.h2Replace) { out << ",\"h2Replace\":"; range(out, *m.h2Replace); }
   if (m.h2MergeKeys) {
     out << ",\"h2MergeKeys\":";
     strings(out, *m.h2MergeKeys);
@@ -5010,6 +5012,7 @@ std::string dumpAST(const Compilation &c) {
     if (!e.mySqlLiteralIntroducer.empty()) out << ",\"mySqlLiteralIntroducer\":" << json(e.mySqlLiteralIntroducer);
     firebirdLiteralCharsetJson(out, e.firebirdLiteralCharset);
     if (e.openGaussIncomingValue) out << ",\"openGaussIncomingValue\":true";
+    if (e.h2IncomingValue) out << ",\"h2IncomingValue\":true";
     out << ",\"operands\":";
     numbers(out, e.operands);
     if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : e.kind == ExprKind::ArrayConstructor ? ",\"arrayType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
@@ -5250,6 +5253,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       if (!e.mySqlLiteralIntroducer.empty()) out << ",\"mySqlLiteralIntroducer\":" << json(e.mySqlLiteralIntroducer);
       firebirdLiteralCharsetJson(out, e.firebirdLiteralCharset);
       if (e.openGaussIncomingValue) out << ",\"openGaussIncomingValue\":true";
+      if (e.h2IncomingValue) out << ",\"h2IncomingValue\":true";
       if (e.unresolvedBooleanName) out << ",\"unresolvedBooleanName\":true";
       out << ",\"localSymbol\":" << e.localSymbol;
       if (e.sqlServerScalar) out << ",\"sqlServerScalar\":" << *e.sqlServerScalar;

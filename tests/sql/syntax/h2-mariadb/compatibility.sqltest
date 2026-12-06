@@ -1,0 +1,28 @@
+case mariadb-mode-upsert script-valid <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+INSERT INTO target VALUES (1, 2);
+INSERT INTO target VALUES (1, 15) ON DUPLICATE KEY UPDATE v = VALUES(v) + 1;
+SQL
+case mariadb-mode-replace script-valid <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+REPLACE INTO target (id, v) VALUES (1, 15), (2, 30);
+SQL
+case mariadb-mode-type-rules script-valid <<SQL
+CREATE TABLE target (id INT, logged DATETIME(3), year_value YEAR(4));
+SELECT logged, year_value FROM target;
+SQL
+case mariadb-mode-binary valid <<SQL
+SELECT 0xF0;
+SQL
+case mariadb-mode-case-groups script-valid <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+SELECT v, COUNT(*) FROM target GROUP BY 1;
+SQL
+case mariadb-mode-switches-between-compatible-and-regular script-valid <<SQL
+SET MODE MySQL;
+SELECT 0x0F;
+SET MODE REGULAR;
+SELECT 0xF;
+SET MODE MariaDB;
+SELECT 0x0F;
+SQL

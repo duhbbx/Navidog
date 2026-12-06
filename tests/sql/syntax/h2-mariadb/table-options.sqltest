@@ -1,0 +1,8 @@
+case mariadb-mode-inline-keys script-valid <<SQL
+CREATE TABLE indexed(id INT, UNIQUE KEY uq_id(id), INDEX idx_id(id DESC) USING BTREE);
+SELECT id FROM indexed;
+SQL
+case mariadb-mode-numeric-type-width-and-signed script-valid <<SQL
+CREATE TABLE quantities (id BIGINT UNSIGNED, score MEDIUMINT(8), trending BOOL(1));
+INSERT INTO quantities VALUES (-1, 2, TRUE);
+SQL

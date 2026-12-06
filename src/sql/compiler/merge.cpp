@@ -14,8 +14,9 @@ bool Parser::h2MergeUsingAhead() const {
           at("USING", afterTable + (at("AS", afterTable) ? 2 : 1)));
 }
 
-Statement Parser::h2MergeInto() {
-  expect("MERGE");
+Statement Parser::h2MergeInto(bool replace) {
+  expect(replace ? "REPLACE" : "MERGE");
+  const auto verb = previous().range;
   if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset) {
     nameCompletionProbe_->keywords.emplace_back("INTO");
     nameCompletionProbe_->keywordPunctuation = true;
@@ -23,6 +24,7 @@ Statement Parser::h2MergeInto() {
   expect("INTO");
   Statement statement;
   statement.kind = StatementKind::Merge;
+  if (replace) statement.h2Replace = verb;
   auto &keys = statement.h2MergeKeys.emplace();
   auto &target = statement.target.emplace();
   target.range.begin = current().range.begin;
@@ -47,9 +49,11 @@ Statement Parser::h2MergeInto() {
     site.keywords.insert(site.keywords.end(), options.begin(), options.end());
     site.keywordPunctuation = true;
   };
-  offer({"KEY"});
-  if (statement.columns.empty()) offer({"USING"});
-  if (eat("KEY")) columnList(keys);
+  if (!replace) {
+    offer({"KEY"});
+    if (statement.columns.empty()) offer({"USING"});
+    if (eat("KEY")) columnList(keys);
+  }
   offer({"VALUES", "SELECT", "WITH", "TABLE"});
   if (eat("VALUES")) {
     writeValues(statement, false, true);
@@ -59,7 +63,8 @@ Statement Parser::h2MergeInto() {
     statement.source = storeQuery(select(parenthesized, true));
     if (parenthesized) expect(")");
   } else {
-    fail("expected H2 MERGE VALUES, SELECT, WITH or TABLE");
+    fail(replace ? "expected H2 REPLACE VALUES, SELECT, WITH or TABLE"
+                 : "expected H2 MERGE VALUES, SELECT, WITH or TABLE");
   }
   return statement;
 }

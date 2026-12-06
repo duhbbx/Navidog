@@ -1,0 +1,135 @@
+case mysql-mode-insert-ignore script-valid <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+INSERT INTO target VALUES (1, 2);
+INSERT IGNORE INTO target VALUES (1, 10);
+SQL
+case mysql-mode-into-is-required syntax-error ExpectedToken <<SQL
+INSERT IGNORE target VALUES (1, 10);
+SQL
+case mysql-mode-insert-set script-valid <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+INSERT INTO target SET id = 1, v = 2;
+SQL
+case mysql-mode-insert-set-binds-columns script-error UnknownColumn <<SQL
+CREATE TABLE target(id INT PRIMARY KEY);
+INSERT INTO target SET missing = 1;
+SQL
+case mysql-mode-insert-set-cannot-specify-column-list syntax-error ExpectedToken <<SQL
+INSERT INTO target (id) SET id = 1;
+SQL
+case mysql-mode-update-reads-proposed-row script-valid <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+INSERT INTO target VALUES (1, 2);
+INSERT INTO target VALUES (1, 15) ON DUPLICATE KEY UPDATE v = VALUES(v) + 1;
+SQL
+case mysql-mode-update-accepts-qualified-column script-valid <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+INSERT INTO target VALUES (1, 2);
+INSERT INTO target VALUES (1, 15) ON DUPLICATE KEY UPDATE target.v = VALUES(target.v);
+SQL
+case mysql-mode-update-from-insert-select script-valid <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+CREATE TABLE source(id INT PRIMARY KEY, v INT);
+INSERT INTO target VALUES (1, 2);
+INSERT INTO source VALUES (1, 10);
+INSERT INTO target SELECT id, v FROM source ON DUPLICATE KEY UPDATE v = VALUES(v);
+SQL
+case mysql-mode-incoming-column-must-exist script-error UnknownColumn <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+INSERT INTO target VALUES (1, 2);
+INSERT INTO target VALUES (1, 10) ON DUPLICATE KEY UPDATE v = VALUES(missing);
+SQL
+case mysql-mode-update-column-must-exist script-error UnknownColumn <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+INSERT INTO target VALUES (1, 2);
+INSERT INTO target VALUES (1, 10) ON DUPLICATE KEY UPDATE missing = VALUES(v);
+SQL
+case mysql-mode-incoming-values-take-one-column syntax-error ExpectedToken <<SQL
+INSERT INTO target VALUES (1, 3) ON DUPLICATE KEY UPDATE v = VALUES(id, v);
+SQL
+case mysql-mode-ignore-and-update-can-coexist script-valid <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+INSERT INTO target VALUES (1, 2);
+INSERT IGNORE INTO target VALUES (1, 15) ON DUPLICATE KEY UPDATE v = VALUES(v);
+SQL
+case mysql-mode-postgresql-conflict-unavailable syntax-error ExpectedToken <<SQL
+INSERT INTO target VALUES (1, 3) ON CONFLICT DO NOTHING;
+SQL
+case mysql-mode-mysql-row-alias-unavailable unsupported <<SQL
+INSERT INTO target VALUES (1, 3) AS incoming ON DUPLICATE KEY UPDATE v = incoming.v;
+SQL
+case mysql-mode-single-value-keyword-unavailable syntax-error ExpectedToken <<SQL
+INSERT INTO target VALUE (1, 3);
+SQL
+case mysql-mode-replace-uses-primary-key script-valid <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+INSERT INTO target VALUES (1, 2);
+REPLACE INTO target VALUES (1, 15), (2, 30);
+SQL
+case mysql-mode-replace-accepts-select script-valid <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+CREATE TABLE source(id INT PRIMARY KEY, v INT);
+INSERT INTO source VALUES (1, 10);
+REPLACE INTO target SELECT id, v FROM source;
+SQL
+case mysql-mode-replace-requires-into syntax-error ExpectedToken <<SQL
+REPLACE target VALUES (1, 3);
+SQL
+case mysql-mode-replace-does-not-accept-set syntax-error ExpectedToken <<SQL
+REPLACE INTO target SET id=1, v=3;
+SQL
+case mysql-mode-replace-requires-key script-error InvalidQueryShape <<SQL
+CREATE TABLE target(id INT, v INT);
+REPLACE INTO target VALUES (1, 3);
+SQL
+case mysql-mode-replace-unique-is-not-enough script-error InvalidQueryShape <<SQL
+CREATE TABLE target(id INT UNIQUE, v INT);
+REPLACE INTO target VALUES (1, 3);
+SQL
+case mysql-mode-replace-cannot-use-key-clause syntax-error ExpectedToken <<SQL
+REPLACE INTO target KEY (id) VALUES (1, 3);
+SQL
+case mysql-mode-hex-is-binary valid <<SQL
+SELECT 0xFF, 0x0f00, 0X;
+SQL
+case mysql-mode-hex-number-of-digits syntax-error LexicalError <<SQL
+SELECT 0xF;
+SQL
+case mysql-mode-hex-no-underscores syntax-error LexicalError <<SQL
+SELECT 0x0F_01;
+SQL
+case mysql-mode-hex-invalid-digits syntax-error LexicalError <<SQL
+SELECT 0xGG;
+SQL
+case mysql-mode-hex-switches-with-mode script-valid <<SQL
+SELECT 0x0F;
+SET MODE REGULAR;
+SELECT 0xF, 0x0F_01;
+SET MODE MariaDB;
+SELECT 0x0F;
+SQL
+case mysql-mode-top-disabled unsupported <<SQL
+SELECT TOP 1 id FROM target;
+SQL
+case mysql-mode-minus-disabled unsupported <<SQL
+SELECT 1 MINUS SELECT 2;
+SQL
+case mysql-mode-empty-in-disabled syntax-error ExpectedToken <<SQL
+SELECT 1 IN ();
+SQL
+case mysql-mode-group-ordinal script-valid <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+SELECT v, COUNT(*) FROM target GROUP BY 1;
+SQL
+case mysql-mode-group-ordinal-must-be-output script-error InvalidQueryShape <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+SELECT v, COUNT(*) FROM target GROUP BY 3;
+SQL
+case mysql-mode-compatibility-types script-valid <<SQL
+CREATE TABLE target (id INT, logged DATETIME(3), year_value YEAR(4));
+SELECT logged, year_value FROM target;
+SQL
+case mysql-mode-regular-restores-integers-and-default-dialect script-valid <<SQL
+SET MODE REGULAR;
+SELECT TOP 1 0xF;
+SQL

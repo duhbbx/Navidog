@@ -920,6 +920,43 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
     returning(s);
 }
 void Parser::conflict(Statement &s) {
+  if (h2MySqlFamilyMode(context_.options.extension)) {
+    const auto offer = [&](std::string_view keyword) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back(keyword);
+    };
+    offer("ON DUPLICATE KEY UPDATE");
+    if (!eat("ON")) return;
+    const auto begin = previous().range.begin;
+    offer("DUPLICATE KEY UPDATE");
+    expect("DUPLICATE");
+    offer("KEY UPDATE");
+    expect("KEY");
+    offer("UPDATE");
+    expect("UPDATE");
+    auto &arm = s.conflicts.emplace_back();
+    arm.action = ConflictClause::Action::DuplicateKey;
+    arm.actionRange.begin = previous().range.begin;
+    struct RestoreTarget {
+      const TableSource *&target;
+      const TableSource *previous;
+      ~RestoreTarget() { target = previous; }
+    } restore{h2DuplicateKeyTarget_, h2DuplicateKeyTarget_};
+    h2DuplicateKeyTarget_ = &*s.target;
+    do {
+      syntaxNode();
+      noteTableColumn(s.target->name);
+      const auto name = qualifiedName();
+      if (name.size() > 3) fail("H2 duplicate-key update accepts up to three column name parts");
+      Assignment assignment;
+      assignment.targets.push_back(node({ExprKind::Name, {name.front().range.begin, name.back().range.end}, {}, name, {}}));
+      expect("=");
+      assignment.value = assignmentValue();
+      arm.assignments.push_back(std::move(assignment));
+    } while (eat(","));
+    arm.actionRange.end = previous().range.end;
+    arm.origin = {begin, arm.actionRange.end};
+    return;
+  }
   if (context_.options.extension == SqlExtension::H2Postgres) {
     const auto offer = [&](std::string_view keyword) {
       if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back(keyword);
@@ -1165,6 +1202,8 @@ Statement Parser::insert(InsertVerb verb) {
     if (!replaceExisting && eat("IGNORE"))
       s.modifiers.push_back("IGNORE");
   }
+  if (h2MySqlFamilyMode(context_.options.extension) && eat("IGNORE"))
+    s.modifiers.push_back("IGNORE");
   if (sqlite && replaceExisting) s.modifiers.push_back("OR REPLACE");
   if (sqlite && !replaceExisting && eat("OR")) {
     if (!at("ROLLBACK") && !at("ABORT") && !at("REPLACE") && !at("FAIL") &&
@@ -1204,7 +1243,7 @@ Statement Parser::insert(InsertVerb verb) {
     expect(")");
   }
   bool explicitColumns = false;
-  if (at("(") && !(g.mysql && queryAhead(1))) {
+  if (at("(") && !((g.mysql || context_.dialect == Dialect::H2) && queryAhead(1))) {
     explicitColumns = true;
     take();
     if (!g.mysql || !eat(")")) {
@@ -1241,10 +1280,23 @@ Statement Parser::insert(InsertVerb verb) {
       nameCompletionProbe_->keywordPunctuation = true;
     }
     if (!dialectInsertValues(s)) writeValues(s, g.mysql, g.multiValues, explicitRow);
-  } else if (g.mysql && eat("SET")) {
+  } else if ((g.mysql || context_.dialect == Dialect::H2) && eat("SET")) {
     if (explicitColumns) fail("INSERT SET cannot be combined with an explicit column list");
     s.insertSource = InsertSource::Assignments;
-    assignments(s.assignments, false);
+    if (context_.dialect == Dialect::H2) {
+      do {
+        syntaxNode();
+        noteTableColumn(s.target->name);
+        const auto column = namePart();
+        Assignment assignment;
+        assignment.targets.push_back(node({ExprKind::Name, column.range, {}, {column}, {}}));
+        expect("=");
+        assignment.value = assignmentValue();
+        s.assignments.push_back(std::move(assignment));
+      } while (eat(","));
+    } else {
+      assignments(s.assignments, false);
+    }
   } else if (queryAhead()) {
     s.insertSource = InsertSource::Query;
     const bool parens = context_.dialect != Dialect::MySQL && eat("(");

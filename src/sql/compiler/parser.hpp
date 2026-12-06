@@ -676,6 +676,7 @@ protected:
   virtual bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) { return false; }
   bool warehouseAngleTypeArguments(BasicTypeSpec<QualifiedName> &);
   bool wrappedArrayType(BasicTypeSpec<QualifiedName> &);
+  virtual bool allowsNumericTypeModifier(const BasicTypeSpec<QualifiedName> &, std::string_view) const { return false; }
   virtual void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) {}
   void tableOptions(DdlSyntax &);
   bool mysqlEngineOrCommentOption(DdlSyntax &);
@@ -726,6 +727,8 @@ protected:
   virtual ExprId dialectPredicate(ExprId, int) { return 0; }
   virtual void dmlTop(Statement &);
   virtual bool dialectInsertValues(Statement &) { return false; }
+  Statement h2MergeInto(bool replace = false);
+  const TableSource *h2DuplicateKeyTarget_ = nullptr;
   virtual bool specializedSelect(SelectStatement &) { return false; }
   virtual void selectBeforeQuantifier(SelectStatement &) {}
   virtual void selectPrefix(SelectStatement &statement);
@@ -926,7 +929,6 @@ private:
   void requireOracleExistenceGuard(ObjectKind);
   Statement merge();
   bool h2MergeUsingAhead() const;
-  Statement h2MergeInto();
   bool mysqlInsertRowQueryAhead() const;
   enum class InsertVerb { Insert, Replace, CockroachUpsert, NativeUpsert };
   Statement insert(InsertVerb verb = InsertVerb::Insert);

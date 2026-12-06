@@ -144,6 +144,8 @@ constexpr NamedProfile compatibleProfiles[] = {
     {"h2-strict", {Dialect::H2, SqlExtension::H2Strict}, makeParser<H2Parser>},
     {"h2-postgresql", {Dialect::H2, SqlExtension::H2Postgres}, makeParser<H2Parser>},
     {"h2-postgres", {Dialect::H2, SqlExtension::H2Postgres}, makeParser<H2Parser>},
+    {"h2-mysql", {Dialect::H2, SqlExtension::H2MySql}, makeParser<H2Parser>},
+    {"h2-mariadb", {Dialect::H2, SqlExtension::H2MariaDb}, makeParser<H2Parser>},
     {"microsoft-fabric-warehouse", {Dialect::SQLServer, SqlExtension::FabricWarehouse}, makeParser<FabricWarehouseParser>},
     {"babelfish", {Dialect::SQLServer, SqlExtension::Babelfish}, makeParser<BabelfishParser>},
     {"babelfish-tsql", {Dialect::SQLServer, SqlExtension::Babelfish}, makeParser<BabelfishParser>},

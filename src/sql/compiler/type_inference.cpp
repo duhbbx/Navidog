@@ -3463,6 +3463,10 @@ class Inference {
       type = child(0);
       break;
     case ExprKind::Call: {
+      if (e.h2IncomingValue) {
+        type = child(0);
+        break;
+      }
       if (e.oracleMacroOperand) break;
       if (c.dialect == Dialect::SparkSql)
         if (auto construct = sparkConstructedType(q, e, operands, &c)) {

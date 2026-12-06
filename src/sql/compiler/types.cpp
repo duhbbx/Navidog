@@ -1100,6 +1100,37 @@ std::optional<TypeResolution> h2Type(const BasicTypeSpec<std::vector<std::string
   const bool oracle = profile.extension == SqlExtension::H2Oracle;
   const bool postgres = profile.extension == SqlExtension::H2Postgres;
   const auto original = upper(syntax.name.front());
+  if (h2MySqlFamilyMode(profile.extension) &&
+      std::find(syntax.modifiers.begin(), syntax.modifiers.end(), "UNSIGNED") != syntax.modifiers.end()) {
+    auto canonical = syntax;
+    canonical.modifiers.erase(std::remove(canonical.modifiers.begin(), canonical.modifiers.end(), "UNSIGNED"),
+                              canonical.modifiers.end());
+    if (auto resolution = h2Type(canonical, profile, use)) return resolution;
+    return resolveDeclaredType(canonical, Dialect::H2, use);
+  }
+  if (h2MySqlFamilyMode(profile.extension) &&
+      (original == "TINYINT" || original == "SMALLINT" || original == "INT" || original == "INTEGER" ||
+       original == "BIGINT" || original == "MEDIUMINT" || original == "BOOL" || original == "BOOLEAN")) {
+    const auto width = syntax.arguments.empty() ? std::optional<int>{0} : integer(syntax.arguments.front().value);
+    if (syntax.arguments.size() > 1 || !width || *width < 0)
+      return TypeResolution{{}, "H2 display width must be a nonnegative integer"};
+    auto canonical = syntax;
+    canonical.arguments.clear();
+    if (original == "MEDIUMINT") canonical.name.front() = "INTEGER";
+    if (original == "BOOL") canonical.name.front() = "BOOLEAN";
+    return resolveDeclaredType(canonical, Dialect::H2, use);
+  }
+  if (h2MySqlFamilyMode(profile.extension) && (original == "DATETIME" || original == "YEAR")) {
+    auto canonical = syntax;
+    canonical.name.front() = original == "DATETIME" ? "TIMESTAMP" : "SMALLINT";
+    if (original == "YEAR") {
+      const auto width = syntax.arguments.empty() ? std::optional<int>{4} : integer(syntax.arguments.front().value);
+      if (syntax.arguments.size() > 1 || !width || *width < 1 || *width > 4)
+        return TypeResolution{{}, "H2 YEAR display width must be between one and four"};
+      canonical.arguments.clear();
+    }
+    return resolveDeclaredType(canonical, Dialect::H2, use);
+  }
   if (postgres) {
     if (original == "NUMBER" || original == "TINYINT" || original == "BLOB" ||
         original == "VARCHAR_IGNORECASE" || original == "IDENTITY")

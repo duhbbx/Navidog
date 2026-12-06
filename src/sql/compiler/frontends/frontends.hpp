@@ -681,6 +681,10 @@ private:
   ExprId specializedValue() override;
   std::optional<Statement> dialectStatement() override;
   bool alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &) override;
+  bool customInlineIndexAhead(std::size_t) const override;
+  BasicTableIndex<NamePart> customInlineIndex(const DdlSyntax &) override;
+  bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &) override;
+  bool allowsNumericTypeModifier(const BasicTypeSpec<QualifiedName> &, std::string_view) const override;
   std::pair<std::string, int> binaryOperator() const override;
 };
 class TrinoParser : public Parser {

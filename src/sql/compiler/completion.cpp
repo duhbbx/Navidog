@@ -10259,8 +10259,12 @@ class Completer {
     if (dialect == Dialect::H2) {
       words.insert(words.end(), {"FETCH FIRST", "ILIKE"});
       const auto mode = options.language.extension;
-      if (!restrictedH2Mode(mode) && mode != SqlExtension::H2Postgres) words.emplace_back("TOP");
-      if (mode != SqlExtension::H2Strict && mode != SqlExtension::H2Postgres) words.emplace_back("MINUS");
+      if (h2MySqlFamilyMode(mode)) {
+        words.emplace_back("REPLACE INTO");
+        words.emplace_back("INSERT IGNORE INTO");
+      }
+      if (!restrictedH2Mode(mode) && mode != SqlExtension::H2Postgres && !h2MySqlFamilyMode(mode)) words.emplace_back("TOP");
+      if (mode != SqlExtension::H2Strict && mode != SqlExtension::H2Postgres && !h2MySqlFamilyMode(mode)) words.emplace_back("MINUS");
     }
     if (dialect == Dialect::SQLServer)
       for (auto w : {"TOP", "OUTPUT", "GO", "MERGE", "CROSS APPLY",

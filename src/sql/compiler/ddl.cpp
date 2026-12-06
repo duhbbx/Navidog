@@ -259,7 +259,8 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
     fail("MySQL ENUM and SET do not accept numeric type modifiers");
   for (auto word : {"UNSIGNED", "ZEROFILL"})
     if (eat(word)) {
-      if (!ddlGrammar().mysql && !(context_.dialect == Dialect::CnosDb && std::string_view(word) == "UNSIGNED"))
+      if (!ddlGrammar().mysql && !(context_.dialect == Dialect::CnosDb && std::string_view(word) == "UNSIGNED") &&
+          !allowsNumericTypeModifier(type, word))
         fail("numeric type modifier is unavailable in this dialect");
       type.modifiers.push_back(word);
     }

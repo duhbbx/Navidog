@@ -82,6 +82,7 @@
 | 61 | MySQL NDB Cluster | 独立 mysql-ndb 配置。分析显式 NDB 表的表／列注释选项、分区键、索引、缺省值、自动增长和外键操作。 | 已补表空间、磁盘列和 Disk Data 生命周期。补原生集群元数据、磁盘容量和多表重命名。 |
 | 62 | H2 2.x Oracle / STRICT | 独立 h2-oracle 和 h2-strict 编译配置。覆盖 H2 原生字面量、Oracle 兼容类型和空字符串语义、序列、当前 schema、DDL 隐式提交、MERGE 分支、ALTER COLUMN 与生成列 VALUES 写入验证。 | H2 Legacy JDBC URL 与脚本可选择 Regular、Oracle 和 STRICT。补其他兼容模式、读取普通 H2 连接的实际模式和运行时约束验证。 |
 | 63 | H2 2.x PostgreSQL 模式 | 独立 h2-postgresql 配置，支持模式切换、ON CONFLICT DO NOTHING、UPDATE FROM、分组序号和 H2 兼容类型。 | 补基于实际模式和标识符大小写的系统列绑定，其余 PostgreSQL 扩展逐项核对。 |
+| 64 | H2 2.x MySQL 和 MariaDB 模式 | 独立 h2-mysql 和 h2-mariadb 配置，脚本和 JDBC URL 可选。覆盖 0x 二进制、INSERT IGNORE、INSERT SET、ON DUPLICATE KEY UPDATE、REPLACE INTO、内联索引、命名唯一约束及数值显示宽度。 | 待补两种模式各自的外键唯一性规则、字符集表选项、TRUNCATE 自增行为和实际列目录大小写。 |
 
 ## 待接入的 SQL 前端
 
@@ -257,6 +258,8 @@
 | H2 Oracle 模式 | 138 | 字面量、兼容类型、时间函数、序列、schema 与事务上下文、MERGE 的更新／删除条件、列变更及类型化行函数 |
 | H2 STRICT 模式 | 29 | 禁用兼容式分页、MINUS、空 IN 和旧自增语法，保留 FETCH、标准序列、事务上下文和列类型变更 |
 | H2 PostgreSQL 模式 | 37 | 模式切换、兼容类型、EXTRACT、数值推导、分组序号与有限的 upsert、UPDATE FROM |
+| H2 MySQL 模式 | 50 | 写入分支、冲突列绑定、二进制字面量、数值及时间类型、索引与唯一约束 |
+| H2 MariaDB 模式 | 8 | 写入冲突、类型参数和命名唯一约束 |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
 | Db2 for i | 151 | 系统命名字符、库路径、物理名称、记录格式、VOLATILE、脚本绑定和替换、RRN、SET SCHEMA DEFAULT、库列表、对象和列标签 |
 | Db2 for z/OS | 285 | 数据库、缓冲池、CCSID、存储组、卷集合、加密标签、UTS 分区、页号、工作文件、表位置、删除保护、表选项与物理脚本依赖 |
@@ -291,6 +294,8 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-06 · H2 MySQL 和 MariaDB 模式新增 58 条测试，全部与原生 H2 2.5.252 的接受和报错行为对照。整数显示宽度和 UNSIGNED 保留语法来源，存储类型仍使用 H2 的有符号规则。 [H2 兼容模式](https://h2database.com/html/features.html#compatibility)
 
 - 2026-12-05 · 新增 TDSQL MySQL、OpenTenBase、PolarDB-X DRDS 的本地前端。IR 保留分片键与存储组，以及 DRDS 分库和分表算法各自的参数。TDSQL 按官方规则校验分片字段类型和主键、唯一键覆盖。新增 41 条回归。OpenTenBase 测试镜像启动需要有效许可，TDSQL 与 PolarDB-X DRDS 仍待集群对照。 [TDSQL 建表](https://cloud.tencent.com/document/product/557/8767) [OpenTenBase 分布表](https://docs.opentenbase.org/en/guide/03-basic-use/) [PolarDB-X DRDS 建表](https://doc.polardbx.com/dev-guide/topics/create-table.html)
 

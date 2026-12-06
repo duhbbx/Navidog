@@ -1721,6 +1721,15 @@ int main() {
       expect(h2("MERGE INTO READINGS KEY (i|"), "ID", CompletionKind::Column);
       expect(h2("MERGE INTO READINGS KEY (ID) VAL|"), "VALUES", CompletionKind::Keyword);
       expect(h2("SET MODE POSTG|"), "POSTGRESQL", CompletionKind::Keyword);
+      expect(h2("SET MODE MY|"), "MYSQL", CompletionKind::Keyword);
+      expect(h2("SET MODE MAR|"), "MARIADB", CompletionKind::Keyword);
+      expect(h2("SET MODE MySQL; REPLACE INTO REA|"), "READINGS", CompletionKind::Table);
+      expect(h2("SET MODE MySQL; INSERT INTO readings VALUES (1,2) ON DUP|"),
+             "DUPLICATE KEY UPDATE", CompletionKind::Keyword);
+      expect(h2("SET MODE MariaDB; INSERT INTO readings VALUES (1,2) ON DUPLICATE KEY UPDATE tot|"),
+             "TOTAL_AMOUNT", CompletionKind::Column);
+      expect(h2("SET MODE MySQL; INSERT INTO readings VALUES (1,2) ON DUPLICATE KEY UPDATE total_amount = VALUES(tot|)"),
+             "TOTAL_AMOUNT", CompletionKind::Column);
       expect(h2("SET MODE PostgreSQL; INSERT INTO reports VALUES (1) ON CONFLICT DO N|"),
              "NOTHING", CompletionKind::Keyword);
       check(!find(h2("SET MODE PostgreSQL; INSERT INTO reports VALUES (1) ON CONFLICT DO U|"),

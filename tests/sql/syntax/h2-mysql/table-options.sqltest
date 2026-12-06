@@ -1,0 +1,54 @@
+case mysql-mode-inline-indexes script-valid <<SQL
+CREATE TABLE indexed(id INT, label VARCHAR(64), INDEX idx_label(label), KEY idx_id(id));
+SELECT id FROM indexed;
+SQL
+case mysql-mode-unnamed-inline-index valid <<SQL
+CREATE TABLE indexed(id INT, label VARCHAR, INDEX(label));
+SQL
+case mysql-mode-index-preserves-key-order valid <<SQL
+CREATE TABLE indexed(id INT, label VARCHAR, INDEX ix(id DESC NULLS LAST, label ASC) USING BTREE);
+SQL
+case mysql-mode-index-prefix-unavailable syntax-error ExpectedToken <<SQL
+CREATE TABLE indexed(id INT, label VARCHAR(128), INDEX ix(label(2)));
+SQL
+case mysql-mode-index-method-before-columns-unavailable syntax-error ExpectedToken <<SQL
+CREATE TABLE indexed(id INT, INDEX ix USING HASH(id));
+SQL
+case mysql-mode-index-hash-method-unavailable syntax-error ExpectedToken <<SQL
+CREATE TABLE indexed(id INT, INDEX ix(id) USING HASH);
+SQL
+case mysql-mode-missing-index-column semantic-error UnknownColumn <<SQL
+CREATE TABLE indexed(id INT, INDEX ix(missing));
+SQL
+case mysql-mode-named-unique-via-key valid <<SQL
+CREATE TABLE indexed(id INT, UNIQUE KEY uq_id (id));
+SQL
+case mysql-mode-named-unique-via-index valid <<SQL
+CREATE TABLE indexed(id INT, UNIQUE INDEX uq_id (id));
+SQL
+case mysql-mode-named-unique-without-key-word valid <<SQL
+CREATE TABLE indexed(id INT, UNIQUE uq_id (id));
+SQL
+case mysql-mode-index-keyword-usable-as-column-name script-valid <<SQL
+CREATE TABLE indexed(INDEX VARCHAR(64), "KEY" INTEGER(12), id INT);
+SELECT INDEX, "KEY", id FROM indexed;
+SQL
+case mysql-mode-reserved-key-identifier syntax-error ExpectedToken <<SQL
+CREATE TABLE indexed(KEY INTEGER);
+SQL
+case mysql-mode-integer-display-width-and-unsigned script-valid <<SQL
+CREATE TABLE measurements (id BIGINT UNSIGNED, amount INT(11), accepted BOOL(1));
+INSERT INTO measurements VALUES (-1, 4, TRUE);
+SQL
+case mysql-mode-mediumint-resolves-to-integer script-valid <<SQL
+CREATE TABLE measurements (id MEDIUMINT(8));
+SELECT id FROM measurements;
+SQL
+case mysql-mode-datetime-and-year-native-width script-valid <<SQL
+CREATE TABLE events (happened DATETIME(3), fiscal_year YEAR(4));
+INSERT INTO events VALUES(TIMESTAMP '2026-12-06 18:00:00.123', 2026);
+SQL
+case mysql-mode-back-to-regular-disables-inline-index script-error ExpectedToken <<SQL
+SET MODE REGULAR;
+CREATE TABLE indexed(id INT, INDEX ix(id));
+SQL
