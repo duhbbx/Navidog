@@ -13,6 +13,7 @@ Navidog 是使用 C++ 和 Qt Widgets 开发的原生数据库工作台。可以�
 
 [0.57.43 TiDB 对象操作和表约束](docs/release-0.57.43.md)
 
+- [0.57.88 ScyllaDB 对象操作](docs/release-0.57.88.md)
 - [0.57.87 Apache Cassandra 对象操作](docs/release-0.57.87.md)
 - [0.57.86 IBM Db2 对象操作](docs/release-0.57.86.md)
 - [0.57.85 Valkey 连接与逻辑库操作](docs/release-0.57.85.md)

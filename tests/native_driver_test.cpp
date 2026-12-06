@@ -2733,7 +2733,8 @@ private slots:
         node.object = node.name = "records";
         QVERIFY(nodeActions(node,true,profile.driver).contains(NodeAction::ExportTable));
         QVERIFY(nodeActions(node,true,profile.driver).contains(NodeAction::Dictionary));
-        QVERIFY(!supportsTableAction(profile.driver,TableAction::ImportCsv));
+        QVERIFY(supportsTableAction(profile.driver,TableAction::ImportCsv));
+        QVERIFY(nodeActions(node,true,profile.driver).contains(NodeAction::ImportTable));
 
         QTemporaryDir files;
         QVERIFY(files.isValid());

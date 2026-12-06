@@ -549,8 +549,17 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
             actions.removeAll(NodeAction::DropCqlIndex);
             actions.removeAll(NodeAction::NewCqlView);
         }
+        if (driver == DatabaseKind::ScyllaDb && n.kind == "table" && !system)
+            actions.insert(actions.indexOf(NodeAction::Refresh), NodeAction::MaintainTable);
+        const bool cdcLog = n.tableProperties.value("scyllaCdcLog").toBool();
+        if (cdcLog) {
+            for (const auto action : {NodeAction::ImportTable, NodeAction::DumpTable, NodeAction::CopyTable,
+                 NodeAction::GenerateTableData, NodeAction::TruncateTable, NodeAction::TablePermissions,
+                 NodeAction::NewCqlIndex, NodeAction::DropCqlIndex, NodeAction::GenerateSql})
+                actions.removeAll(action);
+        }
         if ((n.kind == "table" || n.kind == "view") &&
-            (system || n.key.isEmpty() || n.tableProperties.value("indexStorageView").toBool())) {
+            (system || cdcLog || n.key.isEmpty() || n.tableProperties.value("indexStorageView").toBool())) {
             actions.removeAll(NodeAction::DropSource);
             actions.removeAll(NodeAction::EditCqlView);
             actions.removeAll(NodeAction::NewCqlView);

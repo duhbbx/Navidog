@@ -1033,7 +1033,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         action->setEnabled(idle &&
                            (!readOnly || !navidog::tableActionWrites(a)));
       };
-      taskAction(maintain, "分析表", T::Analyze);
+      if (navidog::supportsTableAction(driver, T::Analyze)) taskAction(maintain, "分析表", T::Analyze);
       if (navidog::supportsTableAction(driver, T::Check)) {
         if (navidog::isMySqlFamily(driver) && driver != navidog::DatabaseKind::TiDB) {
           auto *checks = addIconMenu(*maintain, Icon::Check, "检查表");
@@ -1045,7 +1045,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                 qMakePair(QString("扩展"), QString("EXTENDED"))})
             taskAction(checks, pair.first, T::Check, pair.second);
         } else
-          taskAction(maintain, "检查表", T::Check);
+          taskAction(maintain, driver == navidog::DatabaseKind::ScyllaDb ? "检查表目录" : "检查表", T::Check);
       }
       if (navidog::supportsTableAction(driver, T::Optimize))
         taskAction(maintain,
@@ -1057,7 +1057,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         taskAction(repairs, "快速（Quick）", T::Repair, "QUICK");
         taskAction(repairs, "扩展", T::Repair, "EXTENDED");
       }
-      taskAction(maintain, "获取行的总数", T::CountRows);
+      if (navidog::supportsTableAction(driver, T::CountRows)) taskAction(maintain, "获取行的总数", T::CountRows);
       break;
     }
     case A::CopyTableReference:

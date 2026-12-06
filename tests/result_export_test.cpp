@@ -2,6 +2,7 @@
 #include "navidog/cql_indexes.hpp"
 #include "navidog/cql_schema_export.hpp"
 #include "navidog/cql_values.hpp"
+#include "navidog/cql_views.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
 #include "../src/core/jdbc_catalog.hpp"
@@ -693,9 +694,14 @@ private slots:
                                  std::runtime_error);
         CqlIndexRequest index{"orders_note", "note"};
         QVERIFY(cqlIndexSql(profile, node, index).endsWith("(\"note\");"));
-        index.storageAttached = true;
+        index.kind = CqlIndexKind::StorageAttached;
         QVERIFY(cqlIndexSql(profile, node, index).endsWith("USING 'sai';"));
         profile.driver = DatabaseKind::ScyllaDb;
+        QVERIFY_EXCEPTION_THROWN(cqlIndexSql(profile, node, index), std::runtime_error);
+        index.kind = CqlIndexKind::LocalSecondary;
+        index.partitionFields = {"tenant", "day"};
+        QVERIFY(cqlIndexSql(profile, node, index).endsWith("((\"tenant\", \"day\"), \"note\");"));
+        index.partitionFields << "note";
         QVERIFY_EXCEPTION_THROWN(cqlIndexSql(profile, node, index), std::runtime_error);
         QCOMPARE(cqlValueSql(QString("O'Neil"), "text"), QString("'O''Neil'"));
         QCOMPARE(cqlValueSql(QString("10000000000000000001.123"), "decimal"), QString("10000000000000000001.123"));
@@ -710,6 +716,40 @@ private slots:
         QVERIFY(script.contains("\"id\", \"ID\", \"name\""));
         QVERIFY(script.contains("10000000000000000001.123"));
         QCOMPARE(filterCachedResult(result, profile.driver, "WHERE id=2", cancellation()), QVector<int>{0});
+    }
+
+    void scyllaDistinguishesGeneratedCdcTables() {
+        CatalogNode stream;
+        stream.name = "cdc$stream_id";
+        stream.tableProperties = {{"cqlColumnKind", "partition_key"}, {"cqlColumnType", "blob"}};
+        CatalogNode time;
+        time.name = "cdc$time";
+        time.tableProperties = {{"cqlColumnKind", "clustering"}, {"cqlColumnType", "timeuuid"}};
+        QVERIFY(isScyllaCdcLog(DatabaseKind::ScyllaDb, "orders_scylla_cdc_log", {stream, time}));
+        QVERIFY(!isScyllaCdcLog(DatabaseKind::ScyllaDb, "orders_scylla_cdc_log", {stream}));
+        QVERIFY(!isScyllaCdcLog(DatabaseKind::ScyllaDb, "orders", {stream, time}));
+        QVERIFY(!isScyllaCdcLog(DatabaseKind::Cassandra, "orders_scylla_cdc_log", {stream, time}));
+        CatalogNode table;
+        table.kind = "table";
+        table.name = table.object = "orders_scylla_cdc_log";
+        table.schema = "shop";
+        table.key = "bcf11754-ed86-4dce-a7c9-c85e1eb60ca8";
+        table.tableProperties["scyllaCdcLog"] = true;
+        const auto actions = nodeActions(table, true, DatabaseKind::ScyllaDb);
+        QVERIFY(actions.contains(NodeAction::Preview));
+        QVERIFY(actions.contains(NodeAction::ExportTable));
+        QVERIFY(!actions.contains(NodeAction::TruncateTable));
+        QVERIFY(!actions.contains(NodeAction::DropSource));
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::ScyllaDb;
+        TableTask check;
+        check.node = table;
+        check.action = TableAction::Check;
+        QVERIFY(tableTaskSql(profile, check).startsWith("DESCRIBE TABLE "));
+        check.action = TableAction::CountRows;
+        QVERIFY(tableTaskSql(profile, check).endsWith(" BYPASS CACHE"));
+        check.action = TableAction::Truncate;
+        QVERIFY_EXCEPTION_THROWN(tableTaskSql(profile, check), std::runtime_error);
     }
 
     void cqlConditionalBatchImport() {

@@ -20,6 +20,8 @@
 #include "navidog/pgwire_export.hpp"
 #include "navidog/cockroach_schema_export.hpp"
 #include "navidog/cql_schema_export.hpp"
+#include "navidog/cql_indexes.hpp"
+#include "navidog/cql_views.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/query_data_source.hpp"
@@ -524,7 +526,8 @@ bool supportsTableAction(K k,A a) {
     if (k==K::Snowflake) return a!=A::Check && a!=A::Repair && a!=A::Optimize;
     if (isCqlFamily(k)) return a==A::ExportCsv || a==A::ImportCsv || a==A::ExportSql ||
         a==A::Dictionary || a==A::Truncate || a==A::GrantPrivileges || a==A::TablePrivileges ||
-        a==A::ReverseModel || a==A::CopyStructure || a==A::CopyData || a==A::GenerateData;
+        a==A::ReverseModel || a==A::CopyStructure || a==A::CopyData || a==A::GenerateData ||
+        (k==K::ScyllaDb && (a==A::Check || a==A::CountRows));
     if(a==A::GenerateData)
         return k==K::SQLite || usesPostgresJdbcBindings(k) || usesNativePostgres(k) || mysql(k) || typedTableData(k) || k==K::SQLServer;
     if(a==A::GrantPrivileges || a==A::TablePrivileges)return k!=K::SQLite;
@@ -553,6 +556,9 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     if (p.driver==K::Db2 && p.readOnly && task.action==A::ExportSql && !task.withData)
         fail("Db2 原生结构导出需要可写的诊断目录会话。");
     const bool preview = task.action == A::GenerateData && task.generation.preview;
+    if (p.driver == K::ScyllaDb && task.node.tableProperties.value("scyllaCdcLog").toBool() &&
+        (tableActionWrites(task.action) || task.action == A::ExportSql))
+        fail("ScyllaDB CDC 日志由源表生成，可导出已读取的数据。");
     if(tableActionWrites(task.action) && p.readOnly && !preview)fail("只读连接不能执行此操作");
     if((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) && p.http.enabled)
         fail("此数据库的表工具需要直连或 SSH 会话。");
@@ -641,7 +647,8 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         if (k==K::Db2) return "TRUNCATE TABLE "+table+" RESTRICT WHEN DELETE TRIGGERS IMMEDIATE";
         if(k==K::Doltgres)return "TRUNCATE TABLE "+table;
         return k==K::SQLite?"DELETE FROM "+table:"TRUNCATE TABLE "+table+(isDistributedPostgres(k) ? " RESTRICT" : navidog::usesNativePostgres(k) ? " RESTART IDENTITY" : "");
-    case A::CountRows:return QString(k==K::SQLServer?"SELECT COUNT_BIG(*) AS row_count FROM ":"SELECT COUNT(*) AS row_count FROM ")+table;
+    case A::CountRows:return QString(k==K::SQLServer?"SELECT COUNT_BIG(*) AS row_count FROM ":"SELECT COUNT(*) AS row_count FROM ")+table+
+        (k==K::ScyllaDb ? " BYPASS CACHE" : "");
     case A::Analyze:
         if (k==K::Db2) return "CALL SYSPROC.ADMIN_CMD("+literal("RUNSTATS ON TABLE "+table+" AND INDEXES ALL",k)+")";
         if (k==K::Impala) return "COMPUTE STATS "+table;
@@ -653,6 +660,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
                 literal(task.node.object,k) + ")";
         return mysql(k)?"ANALYZE TABLE "+table:k==K::SQLServer?"UPDATE STATISTICS "+table:usesOracleSql(k)?"CALL DBMS_STATS.GATHER_TABLE_STATS("+literal(task.node.schema,k)+", "+literal(task.node.object,k)+")":"ANALYZE "+table;
     case A::Check:case A::Repair:{
+        if (k==K::ScyllaDb) return "DESCRIBE TABLE "+table;
         if (k==K::Db2) return "CALL SYSPROC.REORGCHK_TB_STATS('T',"+literal(table,k)+")";
         if (k==K::Impala && task.action==A::Repair) return "ALTER TABLE "+table+" RECOVER PARTITIONS";
         if ((k==K::Hive || usesSparkObjectDialect(k)) && task.action==A::Repair) return "MSCK REPAIR TABLE "+table;
@@ -774,6 +782,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         db = connectDatabase(connection);
+        if (p.driver == K::ScyllaDb && (tableActionWrites(a) || a == A::ExportSql))
+            requireWritableCqlTable(*db, connection, task.node, cancel);
         if (cql && (a == A::Truncate || a == A::GrantPrivileges))
             readCqlDataSchema(*db, connection, task.node, cancel);
         if (impala && tableActionWrites(a) && !(a==A::GenerateData && task.generation.preview)) {
@@ -935,6 +945,29 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 fail("CSV 批量导入适用于 Firebird 的普通持久表。");
             return definition;
         };
+        if (p.driver==K::ScyllaDb && a==A::Check) {
+            const auto table = readCqlDataSchema(*db, connection, task.node, cancel);
+            const auto details = readCatalogObjectDetails(*db, connection, table.node, cancel);
+            if (details.cancelled || cancel->load()) fail("操作已停止。");
+            if (!details.error.isEmpty()) fail(details.error);
+            const auto indexes = loadCqlIndexes(*db, table.node, cancel);
+            if (indexes.cancelled || cancel->load()) fail("操作已停止。");
+            if (!indexes.error.isEmpty() || indexes.truncated)
+                fail("未能完整读取索引目录："+indexes.error);
+            const auto& keys = table.node.tableProperties;
+            out.result.columns = {"检查项", "结果"};
+            out.result.rows = {
+                {"对象", tableQualifiedName(connection, table.node)},
+                {"表 ID", table.node.key},
+                {"分区键", keys.value("cqlPartitionFields").toStringList().join(", ")},
+                {"聚簇键", keys.value("cqlClusteringFields").toStringList().join(", ")},
+                {"字段数量", table.columns.size()},
+                {"索引数量", indexes.nodes.size()},
+                {"建表定义", details.warning.isEmpty() ? QString("可读取") : details.warning}};
+            out.report = "已核对表身份、字段和索引目录。";
+            out.applied = true;
+            return out;
+        }
         if (cql && (a==A::CopyStructure || a==A::CopyData || a==A::ExportSql)) {
             const auto schema=readCqlDataSchema(*db,connection,task.node,cancel);
             const auto details=readCatalogObjectDetails(*db,connection,schema.node,cancel);
@@ -974,7 +1007,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     QByteArray cursor;
                     do {
                         if (cancel->load()) fail("操作已停止。");
-                        const auto page=db->readCqlPage("SELECT JSON * FROM "+source,{},cursor,
+                        const auto page=db->readCqlPage("SELECT JSON * FROM "+source+
+                            (p.driver==K::ScyllaDb ? " BYPASS CACHE" : ""),{},cursor,
                             {250,32*1024*1024,1024*1024},cancel);
                         if (page.result.cancelled || cancel->load()) fail("操作已停止。");
                         if (!page.result.error.isEmpty()) fail(page.result.error);
@@ -1520,7 +1554,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                         expectedColumns << field.name;
                     }
                 }
-                const auto cqlQuery = "SELECT " + projected.join(", ") + " FROM " + tableQualifiedName(p, task.node);
+                const auto cqlQuery = "SELECT " + projected.join(", ") + " FROM " + tableQualifiedName(p, task.node) +
+                    (p.driver==K::ScyllaDb ? " BYPASS CACHE" : "");
                 qint64 offset=0;bool header=false;
                 if(a==A::ExportCsv || task.withData)for(;;) {
                     QueryLimits limits;

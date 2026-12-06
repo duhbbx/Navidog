@@ -700,7 +700,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             if (!schemaFilter.isEmpty() && owner != schemaFilter) continue;
             if (scopedCatalog && !scope.second.isEmpty() && owner != scope.second) continue;
             if (profile.driver == K::SQLite && routine) continue; // Built-in SQLite functions have no database object identity.
-            if (request.excludeSystemObjects && (isSystemSchema(profile.driver, owner) ||
+            const bool cdcLog = profile.driver==K::ScyllaDb && relation && object.definition=="-- ScyllaDB CDC log";
+            if (request.excludeSystemObjects && (cdcLog || isSystemSchema(profile.driver, owner) ||
                 (profile.driver == K::SQLite && object.name.startsWith("sqlite_", Qt::CaseInsensitive)))) continue;
             CatalogNode node;
             node.kind = object.kind;
@@ -719,6 +720,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             }
             if (!relation && !routine) node.detail = object.type;
             if (cql && relation) node.key=object.type;
+            if (cdcLog) node.tableProperties["scyllaCdcLog"]=true;
             if (cql && object.kind=="index") {
                 node.key=object.name;
                 node.object=object.packageName;
@@ -805,7 +807,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     }
                     if (!fields.isEmpty()) {
                         const auto rows = dataDb->execute("SELECT " + fields.join(", ") + " FROM " +
-                            qualified(node, target.driver), {10000, 8 * 1024 * 1024, 65536}, cancel);
+                            qualified(node, target.driver) + (target.driver==K::ScyllaDb ? " BYPASS CACHE" : ""),
+                            {10000, 8 * 1024 * 1024, 65536}, cancel);
                         if (!rows.error.isEmpty()) warn(name + " / " + object.name + " · " + rows.error);
                         if (rows.truncated || rows.cellTruncated)
                             warn(name + " / " + object.name + " · 数据搜索达到读取上限，请缩小范围");

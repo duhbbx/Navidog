@@ -3,6 +3,7 @@
 #include "navidog/kyuubi_backend.hpp"
 #include <QUrl>
 #include "navidog/cql_indexes.hpp"
+#include "navidog/cql_views.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/package_members.hpp"
 #include "navidog/package_design.hpp"
@@ -367,6 +368,17 @@ CatalogResult loadCassandraCatalog(Database &db, DatabaseKind driver, const Cata
       node.tableProperties.insert("cqlColumnPosition", row.value(3));
       node.tableProperties.insert("cqlColumnType", row.value(1));
       node.tableProperties.insert("cqlColumnOrder", row.value(4));
+    }
+    if (kind == "table" && driver == DatabaseKind::ScyllaDb && node.object.endsWith("_scylla_cdc_log")) {
+      auto folder = node;
+      folder.kind = "columns";
+      const auto fields = loadCassandraCatalog(db, driver, folder, cancel);
+      if (fields.cancelled || cancel->load()) { out.cancelled = true; return out; }
+      if (fields.truncated || !fields.error.isEmpty() || fields.nodes.isEmpty() ||
+          isScyllaCdcLog(driver, node.object, fields.nodes)) {
+        node.tableProperties.insert("scyllaCdcLog", true);
+        node.detail = "CDC";
+      }
     }
     if (kind == "view" && (indexViews.contains(node.name) ||
         (!indexViewsComplete && node.name.endsWith("_index")))) {

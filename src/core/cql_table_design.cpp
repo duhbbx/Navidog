@@ -170,7 +170,8 @@ QVector<CatalogNode> tableColumns(Database& database, const ConnectionProfile& p
 bool supportsCqlTableAction(DatabaseKind driver, const CatalogNode& scope, CqlTableAction action) {
     if (!isCqlFamily(driver) || scope.schema.isEmpty() || isSystemKeyspace(scope.schema)) return false;
     if (action == CqlTableAction::Create) return scope.kind == "schema" || scope.kind == "tables";
-    return scope.kind == "table" && !QUuid(scope.key).isNull();
+    return scope.kind == "table" && !QUuid(scope.key).isNull() &&
+        !scope.tableProperties.value("scyllaCdcLog").toBool();
 }
 
 QString cqlTableSql(const ConnectionProfile& profile, const CatalogNode& scope, const CqlTableRequest& request) {
@@ -220,6 +221,7 @@ CatalogObjectChangeResult applyCqlTable(const ConnectionProfile& profile, const 
         const auto db = connectDatabase(target);
         if (request.action != CqlTableAction::Create) {
             const auto metadata = readCqlRelationMetadata(*db, scope, cancel);
+            requireWritableCqlTable(*db, target, scope, cancel);
             if (request.action == CqlTableAction::EditOptions) {
                 const auto& old = *request.previousOptions;
                 if (metadata.value("comment").toString() != old.comment ||

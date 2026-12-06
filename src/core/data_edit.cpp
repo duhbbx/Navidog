@@ -1,6 +1,7 @@
 #include "navidog/view_design.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/cql_values.hpp"
+#include "navidog/cql_views.hpp"
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/namespace_design.hpp"
@@ -222,6 +223,8 @@ TableDefinition readCqlDataTable(Database& db, const ConnectionProfile& profile,
     schema.exists = true;
     schema.node = std::move(node);
     schema.node.key = identity;
+    if (isScyllaCdcLog(profile.driver, schema.node.object, result.nodes))
+        schema.node.tableProperties["scyllaCdcLog"] = true;
     QStringList partitionFields, clusteringFields;
     QVariantMap keyOrder;
     for (const auto& item : partition) partitionFields << item.name;
@@ -286,6 +289,7 @@ QVariant cqlDataValue(const QVariant& input, const TableColumn& column) {
 
 bool canInsertCqlRow(const ConnectionProfile& profile, const TableDefinition& schema) {
     if (profile.readOnly || profile.http.enabled || schema.node.kind != "table" ||
+        schema.node.tableProperties.value("scyllaCdcLog").toBool() ||
         schema.node.schema.isEmpty() || isSystemKeyspace(schema.node.schema) || QUuid(schema.node.key).isNull())
         return false;
     bool primaryKey = false;

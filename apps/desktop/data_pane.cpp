@@ -747,7 +747,8 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
             writeTools_ << item;
     }
     if (driver_==navidog::DatabaseKind::Kylin ||
-        (navidog::isCqlFamily(driver_) && (node.kind != "table" || p.readOnly || p.http.enabled))) {
+        (navidog::isCqlFamily(driver_) && (node.kind != "table" || p.readOnly || p.http.enabled ||
+            node.tableProperties.value("scyllaCdcLog").toBool()))) {
         for (auto* write : {add, remove, commit, discard}) {
             write->hide();
             toolbarButtons.removeAll(write);

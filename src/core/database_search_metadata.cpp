@@ -60,6 +60,8 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
                 object.name=relation.name;
                 object.type=relation.key;
                 object.comments=relation.comment;
+                if (relation.tableProperties.value("scyllaCdcLog").toBool())
+                    object.definition="-- ScyllaDB CDC log";
                 auto columns=relation;
                 columns.kind="columns";
                 const auto fields=loadCatalog(db,p,columns,cancel);

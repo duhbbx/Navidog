@@ -158,7 +158,7 @@ CatalogObjectDetails readCqlRelationDetails(Database& db, const ConnectionProfil
     const auto& name = node.object;
     auto& props = details.properties;
     add(props, "名称", name);
-    add(props, "对象类型", view ? "物化视图" : "表");
+    add(props, "对象类型", node.tableProperties.value("scyllaCdcLog").toBool() ? "CDC 日志" : view ? "物化视图" : "表");
     add(props, "连接", profile.name);
     add(props, "键空间", node.schema);
     const auto entry = readCqlRelationMetadata(db, node, cancel);
@@ -962,6 +962,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         if (change != Change::Drop) fail("此对象不支持所选操作。");
         if (isSystemKeyspace(node.schema)) fail("此菜单只操作用户键空间。");
         if (node.tableProperties.value("indexStorageView").toBool()) fail("索引内部视图请通过索引管理。");
+        if (node.tableProperties.value("scyllaCdcLog").toBool()) fail("ScyllaDB CDC 日志由源表管理。");
         if (QUuid(node.key).isNull()) fail("请刷新目录并选择具有对象标识的表或物化视图。");
         return (node.kind == "view" ? "DROP MATERIALIZED VIEW " : "DROP TABLE ") + cqlRelationQualifiedName(original, node);
     }
@@ -2077,6 +2078,8 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
                 fail("对象已变化，请刷新目录后重新选择。");
             if (view)
                 verifyCqlViewStorage(*db, profile.driver, node, current.rows.front().value(1).toString(), cancel);
+            else
+                requireWritableCqlTable(*db, targetProfile, node, cancel);
         }
         if (isPackageObject(node.kind) && (profile.driver==K::IvorySql || profile.driver==K::MogDb))
             verifyPackageWriteScope(*db,profile,node,cancel);

@@ -1,6 +1,7 @@
 #include "navidog/cql_views.hpp"
 #include "navidog/namespace_design.hpp"
 
+#include <algorithm>
 #include <QJsonDocument>
 #include <QHash>
 #include <QRegularExpression>
@@ -120,6 +121,30 @@ QJsonObject readCqlRelationMetadata(Database& db, const CatalogNode& node, const
     return entry;
 }
 
+bool isScyllaCdcLog(DatabaseKind driver, const QString& name, const QVector<CatalogNode>& columns) {
+    if (driver != DatabaseKind::ScyllaDb || !name.endsWith("_scylla_cdc_log")) return false;
+    const auto match = [&](const QString& field, const QString& role, const QString& type) {
+        return std::any_of(columns.cbegin(), columns.cend(), [&](const auto& column) {
+            return column.name == field && column.tableProperties.value("cqlColumnKind") == role &&
+                column.tableProperties.value("cqlColumnType") == type;
+        });
+    };
+    return match("cdc$stream_id", "partition_key", "blob") && match("cdc$time", "clustering", "timeuuid");
+}
+
+void requireWritableCqlTable(Database& db, const ConnectionProfile& profile, const CatalogNode& table,
+                             const Cancellation& cancel) {
+    if (profile.driver != DatabaseKind::ScyllaDb || !table.object.endsWith("_scylla_cdc_log")) return;
+    auto folder = table;
+    folder.kind = "columns";
+    const auto columns = loadCatalog(db, profile, folder, cancel);
+    if (columns.cancelled || cancel->load()) fail("操作已停止。");
+    if (!columns.error.isEmpty() || columns.truncated || columns.nodes.isEmpty())
+        fail("无法确认 ScyllaDB 表类型，请刷新目录。");
+    if (isScyllaCdcLog(profile.driver, table.object, columns.nodes))
+        fail("ScyllaDB CDC 日志由源表管理，只能在数据页读取。");
+}
+
 void verifyCqlViewStorage(Database& db, DatabaseKind driver, const CatalogNode& node,
                           const QString& baseTable, const Cancellation& cancel) {
     if (node.tableProperties.value("indexStorageView").toBool())
@@ -167,6 +192,7 @@ CatalogObjectChangeResult applyCqlView(const ConnectionProfile& profile, const C
                 fail("物化视图设置已变化，请重新打开编辑。");
         } else {
             readCqlRelationMetadata(*db, request.source, cancel);
+            requireWritableCqlTable(*db, target, request.source, cancel);
             auto columns = request.source;
             columns.kind = "columns";
             const auto current = loadCatalog(*db, target, columns, cancel);

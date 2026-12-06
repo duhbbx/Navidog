@@ -230,7 +230,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
       configurationStorePath_(std::move(configurationStorePath)) {
     if (task.action == A::GenerateData) profile_.advanced.initialSql.clear();
     if (navidog::tableActionRunsInBackground(task.action)) tasks_ = navidog::ui::backgroundTasksFor(parent);
-    setObjectName("tableTaskDialog");setWindowTitle(navidog::tableActionName(task.action));resize(680,580);auto* layout=new QVBoxLayout(this);layout->setContentsMargins(20,20,20,16);layout->setSpacing(12);
+    setObjectName("tableTaskDialog");setWindowTitle(p.driver==navidog::DatabaseKind::ScyllaDb && task.action==A::Check ? "检查表目录" : navidog::tableActionName(task.action));resize(680,580);auto* layout=new QVBoxLayout(this);layout->setContentsMargins(20,20,20,16);layout->setSpacing(12);
     auto* context=new QLabel(p.name+" / "+task.node.database+(task.node.schema.isEmpty()?QString{}:" / "+task.node.schema));context->setWordWrap(true);context->setTextFormat(Qt::PlainText);context->setObjectName("muted");layout->addWidget(context);
     fields_=new QWidget;auto* form=new QFormLayout(fields_);form->setContentsMargins(0,0,0,0);form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);layout->addWidget(fields_);
     table_=new navidog::ui::Select;table_->setObjectName("taskTable");table_->setEditable(true);table_->addItem(task.node.object);table_->setEnabled(task.node.kind!="table");form->addRow("表：",table_);

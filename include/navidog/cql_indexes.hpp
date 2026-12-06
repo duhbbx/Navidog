@@ -2,10 +2,13 @@
 #include "object_management.hpp"
 
 namespace navidog {
+enum class CqlIndexKind { Secondary, StorageAttached, LocalSecondary };
+
 struct CqlIndexRequest {
     QString name, column;
     bool drop = false;
-    bool storageAttached = false;
+    CqlIndexKind kind = CqlIndexKind::Secondary;
+    QStringList partitionFields;
 };
 
 CatalogResult loadCqlIndexes(Database&, const CatalogNode&, const Cancellation&);
