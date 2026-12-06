@@ -154,7 +154,7 @@ QString dataPredicate(const TableColumn& column, K driver, const DatabaseSearchR
                       isMySqlFamily(driver) ? "CHAR CHARACTER SET utf8mb4" :
                       (isAnalyticalMySql(driver) || driver==K::DatabricksSql || driver==K::Hive || usesSparkObjectDialect(driver) || driver==K::Impala) ? "STRING" : driver == K::ClickHouse ? "String" :
                       usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) ? "VARCHAR2(4000)" :
-                      driver == K::Db2 ? "VARCHAR(32672)" : driver == K::H2 ? "VARCHAR" : "TEXT";
+                      driver == K::Db2 ? "VARCHAR(32672)" : isH2Family(driver) ? "VARCHAR" : "TEXT";
     const bool lob = usesOracleSql(driver) &&
         (column.type.compare("CLOB", Qt::CaseInsensitive) == 0 ||
          column.type.compare("NCLOB", Qt::CaseInsensitive) == 0);
@@ -254,7 +254,7 @@ bool isSystemSchema(K driver, const QString& schema) {
         return root=="sys" || root=="information_schema";
     }
     if (isTrinoFamily(driver)) return name=="system" || name=="information_schema";
-    return driver==K::H2 && name=="information_schema";
+    return isH2Family(driver) && name=="information_schema";
 }
 }
 

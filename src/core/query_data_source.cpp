@@ -251,12 +251,12 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
         if (databricks ? !databricksManagedTable(object) : !snowflakeWritableTable(object)) return {};
         return QueryDataSource{object.database,object.schema,object.object,relation.filter};
     }
-    if (profile.database.isEmpty() && kind!=K::H2 && !usesInformixObjectCatalog(kind) && kind != K::OceanBaseOracle && !usesVerifiedJdbcBaseTables(kind) && !usesSchemaOnlyJdbc(kind)) return {};
+    if (profile.database.isEmpty() && !isH2Family(kind) && !usesInformixObjectCatalog(kind) && kind != K::OceanBaseOracle && !usesVerifiedJdbcBaseTables(kind) && !usesSchemaOnlyJdbc(kind)) return {};
     const bool qualified = relation.names.size() == 2;
     constexpr QueryLimits limits{3, 16384, 4096};
     bool foldLower = usesInformixObjectCatalog(kind) || kind==K::Redshift;
     bool foldUpper = !foldLower;
-    if (kind == K::H2) {
+    if (isH2Family(kind)) {
         const auto settings = database.execute("SELECT SETTING_NAME, SETTING_VALUE FROM INFORMATION_SCHEMA.SETTINGS "
             "WHERE SETTING_NAME IN ('DATABASE_TO_UPPER','DATABASE_TO_LOWER','CASE_INSENSITIVE_IDENTIFIERS')", {8, 16384, 4096}, cancel);
         if (!settings.error.isEmpty() || settings.cancelled || settings.truncated || settings.cellTruncated)
@@ -319,7 +319,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
         result = database.executeBound(QString("SELECT TABSCHEMA, TABNAME FROM SYSCAT.TABLES "
             "WHERE TABNAME=? AND TABSCHEMA NOT IN ('SESSION','SYSIBM','SYSCAT','SYSSTAT') AND TYPE='T' "
             "AND OWNERTYPE<>'S' AND TABSCHEMA=") + (qualified ? "?" : "CURRENT SCHEMA"), bindings, limits, cancel);
-    } else if (kind == K::H2) {
+    } else if (isH2Family(kind)) {
         result = database.executeBound(QString("SELECT TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE, STORAGE_TYPE "
             "FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME=? AND (TABLE_TYPE='LOCAL TEMPORARY' OR "
             "(TABLE_SCHEMA<>'INFORMATION_SCHEMA' AND TABLE_SCHEMA=") + (qualified ? "?))" : "CURRENT_SCHEMA))"),
@@ -376,12 +376,25 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return driver==DatabaseKind::Dremio || isTrinoFamily(driver) || usesInformixObjectCatalog(driver) || usesVerifiedJdbcBaseTables(driver) || driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
+    return isH2Family(driver) || driver==DatabaseKind::Dremio || isTrinoFamily(driver) || usesInformixObjectCatalog(driver) || usesVerifiedJdbcBaseTables(driver) || driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Phoenix ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (isH2Family(driver)) {
+        if (!h2WritableBaseTable(database,node,cancel)) return {};
+        const auto row=database.executeBound(
+            "SELECT CURRENT_CATALOG,DATABASE_PATH(),DB_OBJECT_ID('TABLE',?,?)",
+            {node.schema,node.object},{2,8192,1024},cancel);
+        if (!row.error.isEmpty() || row.cancelled || row.truncated || row.cellTruncated ||
+            row.rows.size()!=1 || row.rows.front().value(0).toString().isEmpty()) return {};
+        bool valid=false;
+        const auto id=row.rows.front().value(2).toInt(&valid);
+        if (!valid || id<=0) return {};
+        const auto signature=row.rows.front().value(0).toByteArray()+'\0'+row.rows.front().value(1).toByteArray()+'\0'+QByteArray::number(id);
+        return QString::fromLatin1(QCryptographicHash::hash(signature,QCryptographicHash::Sha256).toHex());
+    }
     if (usesInformixObjectCatalog(driver)) return informixTableIdentity(database,node,cancel,driver);
     if (usesVerifiedJdbcBaseTables(driver)) return verifiedJdbcTableIdentity(database,driver,node,cancel);
     if (driver==DatabaseKind::Teradata) return teradataWritableTableId(database,node,cancel);
@@ -806,6 +819,11 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     }
     node.tableProperties["queryEditIdentity"] = identity;
     auto schema = readTableDefinition(db, profile, node, cancel, false);
+    if (isH2Family(profile.driver)) {
+        if (snapshot.truncated || queryEditTableIdentity(db,node,cancel,profile.driver)!=identity)
+            return {};
+        schema.node.tableProperties["h2Transactional"]=true;
+    }
     if (usesVerifiedJdbcBaseTables(profile.driver) && (snapshot.truncated || schema.node.key!=identity ||
             !std::all_of(schema.columns.cbegin(),schema.columns.cend(),jdbcEditableScalarColumn))) return {};
     if (profile.driver==DatabaseKind::Phoenix && (snapshot.truncated || schema.node.key!=identity ||
@@ -887,7 +905,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                                                const QueryResult* snapshot) {
     using K = DatabaseKind;
     const auto kind = profile.driver;
-    const bool directCatalog = kind == K::Firebird || kind == K::Db2 || kind == K::H2 ||
+    const bool directCatalog = kind == K::Firebird || kind == K::Db2 || isH2Family(kind) ||
         (supportsCachedQueryEditing(kind) && kind != K::SQLite && !isMySqlFamily(kind) &&
          kind != K::SQLServer && !usesPostgresResultValues(kind));
     if (profile.readOnly || cancel->load() ||

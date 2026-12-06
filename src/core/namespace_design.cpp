@@ -37,7 +37,7 @@ void identifier(const QString& name,DatabaseKind kind) {
     require(!name.trimmed().isEmpty() && !name.contains(QChar(0)),"请填写有效名称。");
     const bool pgNames = usesNativePostgres(kind) || usesPostgresDatabaseCatalogJdbc(kind);
     const bool bytes = pgNames || kind == DatabaseKind::Db2 || kind == DatabaseKind::Dameng;
-    const int max = pgNames ? 63 : kind == DatabaseKind::H2 ? 256 : (kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql) ? 255
+    const int max = pgNames ? 63 : isH2Family(kind) ? 256 : (kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql) ? 255
         : kind == DatabaseKind::SQLServer || bytes ? 128 : 64;
     require((bytes ? name.toUtf8().size() : name.size()) <= max,
         QString("名称过长；此数据库允许最多 %1 %2。").arg(max).arg(bytes ? "字节" : "字符"));
@@ -172,7 +172,7 @@ bool protectedSchema(DatabaseKind kind, const QString& name) {
     if (isCqlFamily(kind)) return isSystemKeyspace(name);
     if (kind == DatabaseKind::Db2) return upper.startsWith("SYS") || upper == "NULLID" || upper == "SQLJ";
     if (kind==DatabaseKind::Doltgres) return upper.startsWith("PG_") || upper=="INFORMATION_SCHEMA" || upper=="DOLT";
-    if (kind == DatabaseKind::H2) return upper == "INFORMATION_SCHEMA" || upper == "PUBLIC";
+    if (isH2Family(kind)) return upper == "INFORMATION_SCHEMA" || upper == "PUBLIC";
     if (kind == DatabaseKind::DuckDb)
         return upper == "MAIN" || upper == "INFORMATION_SCHEMA" || upper == "PG_CATALOG";
     if (kind == DatabaseKind::YashanDb)

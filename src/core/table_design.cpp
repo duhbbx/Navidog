@@ -109,7 +109,7 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true) {
         else if(usesOracleSql(k) || k==K::YashanDb || k==K::DuckDb)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") VIRTUAL";
         else if (k==K::Snowflake) out+=" AS ("+c.generatedExpression+")";
         else if (k==K::DatabricksSql) out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
-        else if(k==K::H2 || k==K::Firebird || k==K::Db2)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
+        else if(isH2Family(k) || k==K::Firebird || k==K::Db2)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
         else out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") "+(c.generation=="VIRTUAL" && k!=K::PostgreSQL?"VIRTUAL":"STORED");
     }else {
         if(c.autoIncrement && k!=K::SQLite) {
@@ -441,10 +441,10 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     }
     if(usesJdbcCatalog(p.driver)){
         auto target = node;
-        if ((usesPostgresTableDesignJdbc(p.driver) || p.driver == K::Db2 || p.driver == K::H2 ||
+        if ((usesPostgresTableDesignJdbc(p.driver) || p.driver == K::Db2 || isH2Family(p.driver) ||
              hasGaussDatabaseNode(p.driver)) && target.schema.isEmpty()) {
             const auto sql = p.driver == K::Db2 ? "VALUES CURRENT SCHEMA"
-                : p.driver == K::H2 ? "SELECT CURRENT_SCHEMA" : "SELECT current_schema()";
+                : isH2Family(p.driver) ? "SELECT CURRENT_SCHEMA" : "SELECT current_schema()";
             target.schema = checked(db, sql, cancel).rows.value(0).value(0).toString();
             if (target.schema.isEmpty()) fail("无法读取当前 Schema");
         }

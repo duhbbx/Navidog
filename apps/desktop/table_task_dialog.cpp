@@ -294,7 +294,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
             if ((p.driver==navidog::DatabaseKind::PolarDbX || hive || spanner || navidog::isTrinoFamily(p.driver)) &&
                 privilege=="REFERENCES") continue;
             if (p.driver==navidog::DatabaseKind::PrestoSql && privilege=="UPDATE") continue;
-            if (p.driver==navidog::DatabaseKind::H2 && !QStringList{"SELECT","INSERT","UPDATE","DELETE"}.contains(privilege)) continue;
+            if (navidog::isH2Family(p.driver) && !QStringList{"SELECT","INSERT","UPDATE","DELETE"}.contains(privilege)) continue;
             auto* check=new navidog::ui::CheckBox(privilege);
             privileges_<<check;
             if (group) group->addButton(check);

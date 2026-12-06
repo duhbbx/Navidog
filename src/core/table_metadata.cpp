@@ -644,7 +644,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         readFirebirdTableDetails(db,d,cancel);
     }else if(k==K::Db2){
         readDb2TableDetails(db,d,cancel);
-    }else if(k==K::H2){
+    }else if(isH2Family(k)){
         h2Details(db,d,cancel);
     }else if(mysql(k)){
         auto mode=q("SELECT @@SESSION.sql_mode");if(!mode.rows.isEmpty())d.sqlMode=mode.rows[0][0].toString();

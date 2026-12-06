@@ -24,7 +24,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::Doris: case K::SelectDb: return E::Doris;
     case K::StarRocks: return E::StarRocks;
     case K::ClickHouse: return E::ClickHouse;
-    case K::H2: return E::H2;
+    case K::H2: case K::H2Legacy: return E::H2;
     case K::Db2: return E::Db2;
     case K::Firebird: return E::Firebird;
     case K::Dremio: return realm==AccountRealm::Database ? E::Dremio : E::None;

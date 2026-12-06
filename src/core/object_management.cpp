@@ -408,7 +408,7 @@ ObjectRename objectRename(K driver, const QString& kind) {
             (kind == "materializedView" && driver == K::OceanBaseOracle))
             return {driver, M::OracleView};
         if (usesNativePostgres(driver) || usesGaussJdbc(driver) ||
-            (kind == "view" && (driver == K::Vertica || driver == K::H2 || driver == K::DuckDb || usesPostgresCompatibleSql(driver))))
+            (kind == "view" && (driver == K::Vertica || isH2Family(driver) || driver == K::DuckDb || usesPostgresCompatibleSql(driver))))
             return {driver, M::AlterObject};
     }
     if (kind == "column") {
@@ -851,13 +851,13 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if (usesPostgresJdbcBindings(driver)) return QStringList{"schema","table","view","materializedView","function","procedure"}.contains(kind);
     if (usesTypedPgwireValues(driver) && kind == "database") return driver!=K::HighGo && !usesGaussWireCatalog(driver) && !usesPostgresCoordinator(driver);
     if (driver == K::DuckDb) return kind=="schema" || kind=="view" || kind=="table";
-    if (driver==K::H2) return kind=="schema" || kind=="table" || kind=="view";
+    if (isH2Family(driver)) return kind=="schema" || kind=="table" || kind=="view";
     if (driver==K::Db2) return kind=="schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
-    if (driver==K::H2) return kind=="view";
+    if (isH2Family(driver)) return kind=="view";
     if (driver==K::Trino) return kind=="function";
     if (usesInformixObjectCatalog(driver)) return routine(kind) || (driver==K::GBase8s && isPackageObject(kind));
     if (driver==K::Firebird) return routine(kind) || kind=="trigger" || isPackageObject(kind);
@@ -1245,7 +1245,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         if(isPackageMember(node))return packageCompileSql(original,packageMemberBody(node));
         if(!supportsObjectCompile(original.driver,node.kind))fail("此对象不支持独立编译");
         if (isPackageObject(node.kind)) return packageCompileSql(original,node);
-        if (original.driver==K::H2 && node.kind=="view")
+        if (isH2Family(original.driver) && node.kind=="view")
             return "ALTER VIEW "+viewQualifiedName(original,node)+" RECOMPILE";
         if (original.driver==K::IvorySql && node.kind=="view")
             return "ALTER VIEW "+viewQualifiedName(original,node)+" COMPILE";
@@ -1280,7 +1280,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     const bool cascade = change == Change::DropCascade;
     if (cascade && !supportsObjectCascade(kind, node.kind)) fail("此对象不支持级联删除");
     QString sql;
-    if (kind==K::H2 && cascade && node.kind=="view") return "DROP VIEW "+tableQualifiedName(profile,node)+" CASCADE";
+    if (isH2Family(kind) && cascade && node.kind=="view") return "DROP VIEW "+tableQualifiedName(profile,node)+" CASCADE";
     if (node.kind == "table") sql = "DROP TABLE " + tableQualifiedName(profile, node);
     else if (supportsSourceDesign(kind, node.kind)) sql = sourceDropSql(original, node);
     else fail("此对象不支持删除");

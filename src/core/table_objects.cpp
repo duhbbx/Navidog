@@ -98,7 +98,7 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
     }else if(o.kind==TableObjectKind::Index && o.constraint){if(o.expression.isEmpty())fail("唯一约束需要字段");expression("("+o.expression+")",k);out+="UNIQUE ("+o.expression+")";if(usesHiveFieldDdl(k))out+=" DISABLE NOVALIDATE";}else fail("无效的约束类型");
     if ((k==K::Firebird || k==K::Db2 || k==K::Snowflake || usesPostgresTableDesignJdbc(k)) && !o.enabled)
         fail("请通过 SQL 管理该数据库约束的验证或启用状态");
-    if (k==K::H2 && !o.enabled) fail("H2 通过表级引用完整性开关控制外键状态");
+    if (isH2Family(k) && !o.enabled) fail("H2 通过表级引用完整性开关控制外键状态");
     if (k==K::DuckDb && o.kind==TableObjectKind::ForeignKey &&
         (action(o.onDelete)!="NO ACTION" || action(o.onUpdate)!="NO ACTION"))
         fail("DuckDB 外键操作请选择 NO ACTION");
@@ -266,7 +266,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
     }if(o.expression.trimmed().isEmpty())fail("请填写索引字段或表达式");expression("("+o.expression+")",k);if(k!=K::TiDB && !o.predicate.trimmed().isEmpty())expression(o.predicate,k);
     auto method=o.method.trimmed().toUpper();
     if(k==K::DuckDb && method=="ART")method.clear();if(k==K::Dameng && method=="FUNCTION-BASED NORMAL")method.clear();if(!method.isEmpty() && !QRegularExpression("^[A-Z][A-Z0-9_]*$").match(method).hasMatch())fail("索引方法格式无效");
-    auto index=quoteIdentifier(o.name,k);if(k==K::SQLite || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || k==K::H2 || k==K::Db2)index=qualifiedObject(p,d.node,o.name);
+    auto index=quoteIdentifier(o.name,k);if(k==K::SQLite || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || isH2Family(k) || k==K::Db2)index=qualifiedObject(p,d.node,o.name);
     auto table=tableQualifiedName(p,d.node);if(k==K::SQLite)table=quoteIdentifier(d.node.object,k);
     if (k == K::Dameng && method == "FULLTEXT") {
         const auto fields = parseIdentifierList(o.expression);

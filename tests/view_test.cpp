@@ -853,6 +853,13 @@ private slots:
         QCOMPARE(catalogObjectChangeSql(p,ordinary,CatalogObjectChange::DropCascade),QString(R"(DROP VIEW "owned"."normal" CASCADE)"));
         db.version="2.1.214";
         QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,p,view,cancellation()),std::runtime_error);
+        p.driver=DatabaseKind::H2Legacy;
+        const auto groups=loadCatalog(db,p,viewNode("owned",{}),cancellation());
+        QVERIFY(!supportsSourceDesign(p.driver,"materializedView"));
+        QVERIFY(!supportsMaterializedViewRefresh(p.driver));
+        QVERIFY(supportsSourceDesign(p.driver,"procedure"));
+        QCOMPARE(accountEngine(p.driver),AccountEngine::H2);
+        QCOMPARE(catalogObjectChangeSql(p,ordinary,CatalogObjectChange::Compile),QString(R"(ALTER VIEW "owned"."normal" RECOMPILE)"));
     }
     void h2DefinitionPreservesColumnAliasesAndRejectsTruncation() {
         ConnectionProfile p; p.driver=DatabaseKind::H2;

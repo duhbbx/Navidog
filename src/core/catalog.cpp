@@ -999,7 +999,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     if (n.kind=="schema") return "SELECT * FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME="+dremioString(dremioPathParts(n.schema).join('.'));
   }
   if (p.driver == DatabaseKind::QuestDb) return questDbDefinitionSql(n);
-  if (p.driver==DatabaseKind::H2 && (n.kind=="table" || n.kind=="materializedView"))
+  if ((isH2Family(p.driver) && n.kind=="table") || (p.driver==DatabaseKind::H2 && n.kind=="materializedView"))
     return h2ScriptSql(p,n,false);
   if (p.driver==DatabaseKind::Phoenix && n.kind=="function") {
     auto name=n.object;
@@ -1133,7 +1133,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
         ".sqlite_schema WHERE type='view' AND name="+sqlLiteral(n.object,p);
   if(n.kind=="view" || (p.driver == DatabaseKind::Db2 && n.kind == "materializedView")) {
     const auto schema=sqlLiteral(n.schema,p), name=sqlLiteral(n.object,p);
-    if(p.driver==DatabaseKind::H2)
+    if(isH2Family(p.driver))
       return "SELECT VIEW_DEFINITION FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA="+schema+" AND TABLE_NAME="+name;
     if(p.driver==DatabaseKind::Db2)
       return "SELECT TEXT FROM SYSCAT.VIEWS WHERE VIEWSCHEMA="+schema+" AND VIEWNAME="+name;
@@ -1208,7 +1208,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
              name + ";";
     if (p.driver == DatabaseKind::Db2)
       return "SELECT SCHEMANAME, OWNER, OWNERTYPE, CREATE_TIME, REMARKS FROM SYSCAT.SCHEMATA WHERE SCHEMANAME=" + name;
-    if (p.driver == DatabaseKind::H2)
+    if (isH2Family(p.driver))
       return "SELECT SCHEMA_NAME, SCHEMA_OWNER, DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME "
              "FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME=" + name;
     if (p.driver == DatabaseKind::Dameng)

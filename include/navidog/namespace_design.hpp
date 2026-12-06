@@ -38,7 +38,7 @@ bool supportsNamespace(DatabaseKind,NamespaceKind);
 bool isSystemKeyspace(const QString& name);
 // These engines support explicit schemas within the current connection.
 constexpr bool supportsRestrictedSchemaDdl(DatabaseKind kind) {
-    return kind == DatabaseKind::Db2 || kind == DatabaseKind::Dameng || kind == DatabaseKind::H2;
+    return kind == DatabaseKind::Db2 || kind == DatabaseKind::Dameng || isH2Family(kind);
 }
 bool protectedSchema(DatabaseKind, const QString& name);
 bool supportsDb2SchemaCascade(const QString& name);

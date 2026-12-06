@@ -559,7 +559,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields<<cnosDbLiteral(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::QuestDb) {
                     fields<<questDbInsertLiteral(value,result.columnTypes.value(column));
-                } else if (kind==DatabaseKind::H2) {
+                } else if (isH2Family(kind)) {
                     const auto type=result.columnTypes.value(column).trimmed().toUpper();
                     if (!value.isValid() || value.isNull()) fields<<"NULL";
                     else if (type=="JSON") {

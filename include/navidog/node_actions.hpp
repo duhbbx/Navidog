@@ -617,18 +617,18 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
                 actions << A::Separator;
             }
             actions << A::NewQuery << A::NewTable;
-            if (driver == DatabaseKind::Db2 || driver==DatabaseKind::H2) actions << A::DatabaseConsole;
+            if (driver == DatabaseKind::Db2 || isH2Family(driver)) actions << A::DatabaseConsole;
             if (supportsDatabaseSqlDump(driver, true)) actions << A::DumpDatabaseSql;
             return actions << A::SearchDatabase << A::Separator << A::Refresh << A::CopyName;
         }
-        if (driver==DatabaseKind::H2 && kind=="views") return {A::NewSource,A::Refresh,A::CopyName};
-        if (driver==DatabaseKind::H2 && kind=="view") {
+        if (isH2Family(driver) && kind=="views") return {A::NewSource,A::Refresh,A::CopyName};
+        if (isH2Family(driver) && kind=="view") {
             QVector<A> actions{A::Preview,A::NewQuery,A::EditSource,A::Definition,A::ObjectProperties,A::DropSource,
                 A::DropCascade,A::RenameObject,A::Refresh,A::CopyName};
             if (supportsObjectCompile(driver,kind)) actions<<A::CompileObject;
             return actions;
         }
-        if (driver==DatabaseKind::H2 && kind=="table")
+        if (isH2Family(driver) && kind=="table")
             return details({A::Preview,A::NewQuery,A::Definition,A::GenerateSql,A::AlterTable,A::RenameTable,
                 A::DropTable,A::DropCascade,A::DeleteRows,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,
                 A::DumpTable,A::Dictionary,A::MaintainTable,A::GenerateTableData,A::TablePermissions,A::TableModel,A::Refresh,A::CopyName});

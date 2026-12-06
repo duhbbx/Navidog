@@ -45,12 +45,12 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
-    return usesInformixObjectCatalog(kind) || usesVerifiedJdbcBaseTables(kind) || kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a || kind==K::Phoenix || usesSchemaOnlyJdbc(kind) ||
+    return usesInformixObjectCatalog(kind) || usesVerifiedJdbcBaseTables(kind) || kind == K::Firebird || isH2Family(kind) || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a || kind==K::Phoenix || usesSchemaOnlyJdbc(kind) ||
         usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) ||
         usesPostgresCoordinator(kind) || kind==K::Snowflake || kind==K::DatabricksSql;
 }
 bool explicitNullsLast(K kind) {
-    return usesVerifiedJdbcBaseTables(kind) || kind == K::DuckDb || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) || usesPostgresJdbcBindings(kind);
+    return usesVerifiedJdbcBaseTables(kind) || kind == K::DuckDb || isH2Family(kind) || kind == K::Db2 || usesSchemaOnlyJdbc(kind) || usesPostgresJdbcBindings(kind);
 }
 [[noreturn]] void fail(QString message){throw std::runtime_error(message.toStdString());}
 bool isNull(const QVariant& v){return !v.isValid() || v.isNull();}
@@ -1088,7 +1088,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
         const QString type = isMySqlFamily(kind) ? "CHAR" : usesOracleSql(kind) ? "VARCHAR2(4000)"
             : kind == K::SQLServer ? "NVARCHAR(MAX)" : kind == K::Firebird ? "VARCHAR(8191)"
             : kind == K::Db2 ? "VARCHAR(32672)" : (kind == K::Dameng || usesVerifiedJdbcBaseTables(kind)) ? "VARCHAR(4000)"
-            : (kind==K::DatabricksSql || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala) ? "STRING" : kind==K::SapHana ? "NVARCHAR(5000)" : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
+            : (kind==K::DatabricksSql || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala) ? "STRING" : kind==K::SapHana ? "NVARCHAR(5000)" : isH2Family(kind) || kind == K::Trino ? "VARCHAR" : "TEXT";
         return "CAST(" + column + " AS " + type + ") LIKE " + bind(args, pattern, kind) + " ESCAPE '!'";
     }
     default: fail("筛选方式无效");
@@ -1254,7 +1254,7 @@ QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, co
     }
     if (kind == K::Firebird)
         return firebirdEditRestriction(db, table.object, cancel);
-    if (kind == K::H2)
+    if (isH2Family(kind))
         return h2EditRestriction(db, table, cancel);
     if (kind == K::OceanBaseOracle) {
         if (isSystemCatalogNode(kind, table)) return "系统表只读";
@@ -2149,6 +2149,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 restriction = sqlServerEditRestriction(*db, tableQualifiedName(p, node), cancel);
             } else if (usesDriverEditTransaction(k) && node.kind == "table") {
                 restriction = driverEditRestriction(*db, k, definition.node, cancel);
+                if (isH2Family(k) && restriction.isEmpty())
+                    definition.node.tableProperties["h2Transactional"]=true;
                 if ((k==K::Snowflake || k==K::DatabricksSql) && restriction.isEmpty())
                     definition.node.tableProperties["queryEditIdentity"]=definition.node.key;
                 if ((k==K::Db2 || hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k) || k==K::HighGo || usesGaussWireCatalog(k) || usesPostgresCoordinator(k)) && restriction.isEmpty()) {
@@ -2854,7 +2856,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 if (schema.node.key.isEmpty() || !informixLoggedDatabase(*db,schema.node.database,cancel))
                     fail("Informix 提交需要日志数据库和已验证的表身份。");
                 check(*db,"SET LOCK MODE TO WAIT 5",{},cancel);
-            } else if (p.driver == K::H2)
+            } else if (isH2Family(p.driver))
                 check(*db, "SET LOCK_TIMEOUT 5000", {}, cancel);
             else if (p.driver == K::Db2)
                 check(*db, "SET CURRENT LOCK TIMEOUT = 5", {}, cancel);
@@ -2965,7 +2967,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 })) fail("通过表数据页修改 Holodesk Rowkey 可能覆盖其他行。请先迁移键值。");
             const bool transwarp=usesTranswarpWarehouse(p.driver);
             for (const auto index:change.defaulted)
-                if ((!databricks && !transwarp && !usesVerifiedJdbcBaseTables(p.driver) && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol && p.driver!=K::GBase8a && p.driver!=K::Phoenix && p.driver!=K::KwDb && !usesInformixObjectCatalog(p.driver)) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
+                if ((!databricks && !transwarp && !isH2Family(p.driver) && !usesVerifiedJdbcBaseTables(p.driver) && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol && p.driver!=K::GBase8a && p.driver!=K::Phoenix && p.driver!=K::KwDb && !usesInformixObjectCatalog(p.driver)) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
                     schema.columns.value(index).defaultExpression.isEmpty())
                     fail("待提交行的默认值选项无效。");
             if (databricks)
@@ -2982,7 +2984,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     (usesVerifiedJdbcBaseTables(p.driver) || usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || usesPostgresJdbcBindings(p.driver))
                     ? " FOR UPDATE NOWAIT" : p.driver == K::Firebird ? " WITH LOCK" : p.driver == K::Db2 ? " WITH RS USE AND KEEP UPDATE LOCKS"
                     : (usesNativePostgres(p.driver) || p.driver==K::KwDb || (isMySqlFamily(p.driver) && p.driver != K::Dolt) ||
-                        p.driver == K::H2) ? " FOR UPDATE" : "";
+                        isH2Family(p.driver)) ? " FOR UPDATE" : "";
                 auto sql = "SELECT " + cols.join(", ") + " FROM " + table + lock + " WHERE " + where + rowLock;
                 QueryLimits limit;limit.maxRows=2;auto current=check(*db,sql,args,cancel,limit);
                 if(current.truncated || current.cellTruncated || current.rows.size()!=1)fail("记录已被删除或无法唯一定位；本批修改未提交");

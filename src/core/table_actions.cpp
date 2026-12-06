@@ -664,7 +664,7 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
-    if (k==K::H2) return a!=A::Check && a!=A::Repair && a!=A::Optimize && a!=A::BuildBI;
+    if (isH2Family(k)) return a!=A::Check && a!=A::Repair && a!=A::Optimize && a!=A::BuildBI;
     if (k==K::Dremio) return a==A::Drop || a==A::Truncate || a==A::DeleteRows || a==A::CountRows ||
         a==A::CopyStructure || a==A::CopyData || a==A::Dictionary || a==A::ExportCsv ||
         a==A::ExportSql || a==A::ImportCsv || a==A::Optimize || a==A::TablePrivileges ||
@@ -779,7 +779,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         fail("HTTP 隧道不支持整批写入事务，请使用直连或 SSH");
     if((p.driver==K::SQLite && task.node.object.startsWith("sqlite_",Qt::CaseInsensitive)) || task.node.schema=="information_schema" || task.node.schema=="pg_catalog" || (navidog::usesNativePostgres(p.driver) && task.node.schema.startsWith("pg_")) || (p.driver==K::Oracle && (task.node.schema=="SYS" || task.node.schema=="SYSTEM")) || task.node.schema=="sys" || (mysql(p.driver) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(task.node.database,Qt::CaseInsensitive))) {if(tableActionWrites(task.action) && !preview)fail("不能通过此菜单修改系统表");}
     const auto table=tableQualifiedName(p,task.node);const auto k=p.driver;
-    if (k==K::H2) {
+    if (isH2Family(k)) {
         if (task.node.schema.isEmpty() || (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)))
             fail("请选择带 Schema 的 H2 用户表。");
         if (task.action==A::CopyStructure || task.action==A::CopyData) {
@@ -1456,7 +1456,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             connection.database.clear();
             connection.advanced.initialSql.clear();
         }
-        if (isTrinoFamily(p.driver) || p.driver==K::Db2 || p.driver==K::H2) connection.advanced.initialSql.clear();
+        if (isTrinoFamily(p.driver) || p.driver==K::Db2 || isH2Family(p.driver)) connection.advanced.initialSql.clear();
         if (p.driver==K::Snowflake || p.driver==K::DatabricksSql) {
             connection.database=task.node.database;
             connection.advanced.initialSql.clear();
@@ -1524,7 +1524,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         db = connectDatabase(connection);
-        if (p.driver==K::H2) {
+        if (isH2Family(p.driver)) {
             if (tableActionWrites(a) && !h2WritableBaseTable(*db,task.node,cancel))
                 fail("请选择 H2 本地存储的普通表。");
             if (a==A::ExportSql) {
@@ -2687,7 +2687,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             else if(p.driver==K::SQLServer)refSql="SELECT OBJECT_SCHEMA_NAME(referenced_object_id)+'.'+OBJECT_NAME(referenced_object_id),name FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID("+literal(tableQualifiedName(p,task.node),p.driver)+")";
             else if(p.driver==K::Db2)refSql="SELECT REFTABSCHEMA||'.'||REFTABNAME,CONSTNAME FROM SYSCAT.REFERENCES WHERE TABSCHEMA="+
                 literal(task.node.schema,p.driver)+" AND TABNAME="+literal(task.node.object,p.driver)+" ORDER BY CONSTNAME";
-            else if (p.driver==K::H2) refSql="SELECT fk.TABLE_SCHEMA||'.'||fk.TABLE_NAME,r.CONSTRAINT_NAME "
+            else if (isH2Family(p.driver)) refSql="SELECT fk.TABLE_SCHEMA||'.'||fk.TABLE_NAME,r.CONSTRAINT_NAME "
                 "FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS r JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS k "
                 "ON k.CONSTRAINT_SCHEMA=r.UNIQUE_CONSTRAINT_SCHEMA AND k.CONSTRAINT_NAME=r.UNIQUE_CONSTRAINT_NAME "
                 "JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS fk ON fk.CONSTRAINT_SCHEMA=r.CONSTRAINT_SCHEMA "
@@ -3473,7 +3473,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             const bool typedPgwireImport=(p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::KwDb);
             const bool snowflakeImport=p.driver==K::Snowflake;
             const bool databricksImport=p.driver==K::DatabricksSql;
-            const bool typed = p.driver==K::H2 || p.driver==K::QuestDb || hasAnalyticalJdbcWorkbench(p.driver) || typedTableData(p.driver) || p.driver==K::Access || p.driver==K::Spanner || p.driver==K::SapHana || sqlServerImport || typedPgwireImport ||
+            const bool typed = isH2Family(p.driver) || p.driver==K::QuestDb || hasAnalyticalJdbcWorkbench(p.driver) || typedTableData(p.driver) || p.driver==K::Access || p.driver==K::Spanner || p.driver==K::SapHana || sqlServerImport || typedPgwireImport ||
                 usesPostgresJdbcBindings(p.driver) || snowflakeImport || databricksImport;
             const bool bound = usesVerifiedJdbcBaseTables(p.driver) || usesInformixObjectCatalog(p.driver) || nativeCsv(p.driver) || typed || exactMySqlFiles;
             if (p.driver == K::Oracle) {

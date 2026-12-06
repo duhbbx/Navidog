@@ -131,9 +131,12 @@ constexpr bool usesPostgresCompatibleSql(DatabaseKind kind) {
 constexpr bool usesPostgresTableDesignJdbc(DatabaseKind kind) {
     return kind == DatabaseKind::Kingbase || kind == DatabaseKind::UxDb || kind == DatabaseKind::GaussDb;
 }
+constexpr bool isH2Family(DatabaseKind kind) {
+    return kind==DatabaseKind::H2 || kind==DatabaseKind::H2Legacy;
+}
 constexpr bool hasJdbcTableObjects(DatabaseKind kind) {
     return usesPostgresTableDesignJdbc(kind) || kind == DatabaseKind::Db2 ||
-           kind == DatabaseKind::H2 || usesGaussJdbc(kind);
+           isH2Family(kind) || usesGaussJdbc(kind);
 }
 constexpr bool hasExtendedTableDesigner(DatabaseKind kind) {
     return kind == DatabaseKind::DuckDb || kind == DatabaseKind::Firebird || kind == DatabaseKind::ClickHouse || kind==DatabaseKind::IoTDb ||
@@ -146,7 +149,7 @@ constexpr bool isSpanner(DatabaseKind kind) {
     return kind == DatabaseKind::Spanner || kind == DatabaseKind::SpannerPostgres;
 }
 constexpr bool usesJdbcCatalog(DatabaseKind kind) {
-    return kind == DatabaseKind::H2 || kind == DatabaseKind::Kingbase ||
+    return isH2Family(kind) || kind == DatabaseKind::Kingbase ||
            kind == DatabaseKind::UxDb || kind == DatabaseKind::Db2 || usesGaussJdbc(kind) ||
            kind == DatabaseKind::Ignite2 || isInterSystems(kind) || isSpanner(kind);
 }
