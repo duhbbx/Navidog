@@ -13,6 +13,7 @@ Navidog is a native database workbench built with C++ and Qt Widgets. Manage con
 
 [0.57.43 TiDB object operations and table constraints](docs/release-0.57.43.md)
 
+- [0.57.83 CUBRID collections and CrateDB objects](docs/release-0.57.83.md)
 - [0.57.82 Teradata CTAS and MonetDB Unicode](docs/release-0.57.82.md)
 - [0.57.81 Exasol hierarchies and Informix sessions](docs/release-0.57.81.md)
 - [0.57.80 Derby MERGE and Informix cross-database names](docs/release-0.57.80.md)

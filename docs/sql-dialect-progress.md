@@ -43,7 +43,7 @@
 | 31 | 阿里云 Hologres | PostgreSQL 原生协议和独立方言。支持内联表属性、存储方向、布局键、编码与数据生命周期。已接目录绑定、核心约束与版本检查。 | 补旧版 CALL 的布局语义、动态表、外表和云上验收。 |
 | 32 | MonetDB | 独立词法、Parser 和 IR。支持原始与转义字符串、十六进制 BLOB、Unicode 引用与 UESCAPE、合并表、复制表和分区成员操作。 | 补远程表、索引、分区成员生命周期和桌面官方驱动。 |
 | 33 | YDB / YQL | 独立词法、大小写敏感标识符、ANSI 字符串模式、带类型的参数作用域、行列存储和哈希分区、TTL 与目录绑定。 | 对照 YDB 26.2 验证数值类型后缀、分区主键、TTL 和 UPSERT。下一步补具名表达式、复合参数类型、二级索引及桌面驱动。 |
-| 34 | CrateDB | 独立本地前端复用兼容词法，支持嵌套对象类型、分片路由与分区、全文索引、常用建表参数和 SET／RESET。已对照 CrateDB 6.5.1 验证。 | 补查询对象字面量及下标类型、单分区操作、刷新语句、更多设置和桌面连接。 |
+| 34 | CrateDB | 独立本地前端复用兼容词法，支持嵌套对象类型、分片路由与分区、全文索引、常用建表参数和 SET／RESET，以及对象字面量、数组字段投影和未知键设置。已对照 CrateDB 6.5.1 验证。 | 补 DYNAMIC 对象的运行时字段、单分区操作、刷新语句、更多设置和桌面连接。 |
 | 35 | Apache Drill | 独立 Lexer 与 Parser，支持文件路径、可配置标识符引号、分区 CTAS、工作区、数组和对象下标及元数据查询。对照 Apache Drill 1.22.0 验证。 | 补会话引号切换、文件表函数、LATERAL、外部文件 schema 和 JDBC 桌面接入。 |
 | 36 | Azure Synapse 专用 SQL 池 | T-SQL 词法和独立建表前端，保留分布方式、存储索引、CTAS、范围边界和非强制键。支持数据库级分布开关、CTAS 查询提示和脚本内表重命名。 | 补 COPY INTO 和实际专用 SQL 池验收。 |
 | 37 | Firebolt、Firebolt Core | 共享词法与建表前端，Core 提供独立配置。支持主索引、分区、列级压缩、CTAS 部分列改名、外键类型和咨询性唯一约束。Core 已实测。 | 补生成列依赖与写入限制、STRUCT、统计列，托管版和桌面 HTTP 验收。 |
@@ -189,14 +189,14 @@
 | Apache Drill | 49 | 文件路径、反引号、工作区、查询构造、分区 CTAS、输出别名、零基下标、元数据行过滤及诊断 |
 | Apache Druid | 72 | ANSI 引号与大小写、参数、SELECT 和 VALUES 摄取、时间分区、聚簇列、覆盖谓词、UTC 半开区间及查询目录 |
 | Apache Pinot | 102 | ANSI 引号与大小写、分页、CTE、EXPLAIN、SET 和 OPTION 作用域、查询引擎语义、列角色、表属性、两种物理表、SHOW 和 DROP |
-| CUBRID | 116 | 标识符和参数、表达式分页、WITH ROLLUP、FOR UPDATE、ORDER BY FOR、USING INDEX 和 KEYLIMIT、SERIAL 定义、取值和归属变更 |
+| CUBRID | 168 | 标识符和参数、表达式分页、索引提示、SERIAL、集合元素域、构造器、成员关系与运算 |
 | SAP SQL Anywhere 17 | 114 | ANSI、方括号和反引号，字符串及变量，FIRST/TOP 和 LIMIT，UPDATE/DELETE 分页，游标并发意图、脚本内变量生命周期、临时表目录遮蔽、自动编号及计算列 |
 | ksqlDB | 108 | 流表和消息头、Kafka 主题属性、复合主键、聚合及连接窗口、EMIT、重分区、目录更新和可写列 |
 | AlloyDB / AlloyDB Omni | 53 | PostgreSQL 名称与参数、VECTOR 类型和字面量、三种距离操作符、ScaNN 键和选项的类型与版本校验 |
 | IBM Netezza Performance Server | 93 | 默认名称规则、布局、CTAS、维护和事务检查、四种时态引用、参数绑定与历史列 |
 | VoltDB / Volt Active Data | 57 | 无引号名称和参数、表和流、分区键、ASSUMEUNIQUE、TTL、导出和迁移、目录绑定与版本边界 |
 | Oracle TimesTen Classic／Scaleout | 63 | 位置和命名参数、FIRST 和 ROWS、TT 原生类型、CTAS、全局临时表、哈希索引、老化和分布策略 |
-| CrateDB | 60 | 参数与标识符、数组及对象的显式类型、分片与路由列、分区列、全文索引、表设置与源位置 |
+| CrateDB | 109 | 参数与标识符、数组与对象、分片路由、全文索引、对象键校验、字段投影与会话设置 |
 | YDB / YQL | 80 | 字符串模式、数值字面量后缀与边界、命名参数、声明作用域和类型、行列存储、哈希分区、TTL ISO 时长、UPSERT、REPLACE INTO 及目录校验 |
 | MonetDB | 89 | 原始字符串、转义、BLOB、Unicode 字面量和标识符、合并表分区、CTAS、分区成员类型与顺序检查 |
 | Hologres | 41 | PostgreSQL 名称和参数、建表属性与版本、分布键和主键约束、存储模式、属性列和原始值、ALTER 目录校验 |
@@ -741,3 +741,6 @@ ctest --test-dir build/compiler --output-on-failure
 
 - 2026-12-06 · Teradata 新增 39 条 CTAS 用例。IR 保留源表或 SELECT、数据复制、统计信息模式、SET／MULTISET、临时表范围和主索引。输出列名及类型参与脚本内后续绑定。列属性覆盖和服务端验收待补。 [CTAS 语法](https://docs.teradata.com/r/Enterprise_IntelliFlex_VMware/SQL-Data-Definition-Language-Syntax-and-Examples/Table-Statements/CREATE-TABLE-and-CREATE-TABLE-AS/CREATE-TABLE-AS-Syntax)
 - 2026-12-06 · MonetDB 新增 40 条 Unicode 用例。词法支持 U& 字符串、标识符、UESCAPE 及同一个 Unicode 字符串的相邻续段。保留源码范围和语义绑定，经 11.55.1 临时实例核对四位及六位转义、非法代理码位、空字符、注释和带引号的列名。连续多个独立 U& 字符串的隐式拼接仍待覆盖。 [MonetDB 11.33 发布说明](https://www.monetdb.org/release-notes/apr2019/)
+
+- 2026-12-06 · CUBRID 新增 52 条用例。SET、MULTISET、LIST／SEQUENCE 支持多种元素域、字面量、多列查询构造、集合运算和成员关系。IR 保留集合类别及元素域。检查已知标量的错误赋值、转换和算术，未扩展隐式元素转换。已通过 CUBRID 11.4.7 临时实例核对。 [CUBRID 11.4.7 语法源码](https://github.com/CUBRID/cubrid/blob/v11.4.7/src/parser/csql_grammar.y)
+- 2026-12-06 · CrateDB 新增 49 条用例。对象字面量及字段选取支持嵌套、数组投影、带引号键和精确类型。SET error_on_unknown_object_key 追踪会话状态；STRICT 字段始终检查，DYNAMIC 列中运行时新增键保留未知。已在 CrateDB 6.5.1 对照。 [对象和数组](https://docs.cratedb.com/projects/crate-reference/en/latest/general/ddl/data-types.html#objects) [会话设置](https://docs.cratedb.com/projects/crate-reference/en/latest/config/session.html#error-on-unknown-object-key)
