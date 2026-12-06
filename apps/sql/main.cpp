@@ -248,7 +248,8 @@ int main(int argc, char **argv) {
                  "mysql|postgresql|oracle|sqlite|sqlserver|mariadb|oceanbase|tidb|"
                  "duckdb|clickhouse|cockroachdb|doris|starrocks|yugabytedb|opengauss|h2|db2|firebird|dameng|trino|"
                  "dolt|greatsql|polardb-mysql|selectdb|timescaledb|turso|cloudflare-d1|rqlite|"
-                 "sparksql|hive|databricks-sql|googlesql|bigquery|spanner "
+                 "sparksql|hive|databricks-sql|googlesql|bigquery|spanner|spanner-postgresql|redshift|snowflake|"
+                 "impala|dremio|databend|kylin|sap-hana|phoenix|informix|vertica|teradata|exasol|questdb|influxdb3|cnosdb|tdengine|iotdb-tree|iotdb-table|cloudberry|greenplum|risingwave|materialize|ignite2|ignite3|access|iris|intersystems-cache|hsqldb|derby|kwdb|yashandb|tdsql|opentenbase|polardbx|gbase8a|gbase8s|gbase8c|xugudb|goldendb|manticoresearch|inceptor|argodb|doltgres|ivorysql|sundb|oscar|vastbase|highgo|highgo-mysql|flink|cassandra|scylladb|singlestore|hologres|monetdb|ydb|druid|firebolt|firebolt-core "
                  "[--ast|--model|--emit source-dialect|--convert "
                  "target-dialect|--optimize|--emit-plan|--evaluate [--bind number|true|false|null]...|--format] [--style file] "
                  "[--preset Readable|Compact|Expanded] [--dump-format-config] [--calcite-extensions] [--mysql-ignore-space] "
@@ -388,16 +389,19 @@ int main(int argc, char **argv) {
   }
   const auto acceptsProductVersion = [](DialectProfile profile) {
     return profile.extension != SqlExtension::None || profile.dialect == Dialect::H2 ||
-        profile.dialect == Dialect::Trino || profile.dialect == Dialect::Firebird;
+        profile.dialect == Dialect::Trino || profile.dialect == Dialect::Firebird ||
+        profile.dialect == Dialect::Pinot || profile.dialect == Dialect::Cubrid ||
+        profile.dialect == Dialect::SqlAnywhere || profile.dialect == Dialect::KsqlDb || profile.dialect == Dialect::VoltDb;
   };
   if ((options.nativeProductVersion && !acceptsProductVersion({*dialect, extension})) ||
       (targetLanguage.nativeProductVersion && (!convertDialect || !acceptsProductVersion(*convertDialect)))) {
-    std::cerr << "Product version options require H2, Trino, Firebird, or a compatibility profile on the corresponding side of conversion\n";
+    std::cerr << "Product version options require a native product version profile\n";
     return 2;
   }
-  if (extension == SqlExtension::PolarDbPostgres && options.nativeProductVersion && !options.postgresMajor)
+  if ((extension == SqlExtension::PolarDbPostgres || extension == SqlExtension::AlloyDb) && options.nativeProductVersion && !options.postgresMajor)
     options.postgresMajor = options.nativeProductVersion->major;
-  if (convertDialect && convertDialect->extension == SqlExtension::PolarDbPostgres &&
+  if (convertDialect && (convertDialect->extension == SqlExtension::PolarDbPostgres ||
+                         convertDialect->extension == SqlExtension::AlloyDb) &&
       targetLanguage.nativeProductVersion && !targetLanguage.postgresMajor)
     targetLanguage.postgresMajor = targetLanguage.nativeProductVersion->major;
   if ((options.duckDbIntegerDivision && extension != SqlExtension::DuckDb) ||

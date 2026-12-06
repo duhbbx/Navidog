@@ -1,3 +1,5 @@
+#include "aggregate_functions.hpp"
+#include "db2i.hpp"
 #include "parser.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
@@ -5,6 +7,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <iterator>
 #include <limits>
 #include <set>
@@ -99,6 +102,7 @@ void inferModelTypes(ModelSelect &query, DialectProfile profile) {
       continue;
     }
     if (e.kind == ExprKind::LikeEscape || e.kind == ExprKind::IsNull || e.kind == ExprKind::TruthTest ||
+        e.kind == ExprKind::CouchbasePresenceTest ||
         e.kind == ExprKind::PostgresJsonPredicate || e.kind == ExprKind::In ||
         e.kind == ExprKind::Between || e.kind == ExprKind::Quantified ||
         e.kind == ExprKind::Exists) {
@@ -110,6 +114,8 @@ void inferModelTypes(ModelSelect &query, DialectProfile profile) {
         e.type = ValueType::Integer;
       } else if (profile.extension == SqlExtension::DuckDb && (e.value == "/" || e.value == "//")) {
         e.type = ValueType::Unknown;
+      } else if (profile.extension == SqlExtension::EdbAdvancedServer && (e.value == "**" || e.value == "^")) {
+        e.type = ValueType::Decimal;
       } else if (e.value == "+" || e.value == "-" || e.value == "*" ||
           e.value == "/" || e.value == "%") {
         const auto a = child(0), b = child(1);
@@ -1324,18 +1330,35 @@ public:
       }
     }
   }
-  void oracleHierarchy(const ModelSelect &q) {
+  void validateHierarchy(const ModelSelect &q) {
     const auto *tree = q.hierarchy ? &*q.hierarchy : nullptr;
     const bool hierarchical = tree && tree->connectBy;
     const bool siblings = tree && tree->orderSiblingsRange.end;
+    const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
+    const bool legacyEdb = edb && featureStatus(c.dialect, c.options, SqlFeature::EdbGeneralizedHierarchy) ==
+        FeatureStatus::RequiresNewerVersion;
     if (tree && tree->startWith && !hierarchical)
       c.report(DiagnosticCode::InvalidQueryShape, tree->startWithRange, "START WITH requires CONNECT BY in the same query block");
-    if (siblings && (!hierarchical || !q.groupBy.empty() || !q.groupingSets.empty()))
+    if (siblings && (!hierarchical || (!edb && (!q.groupBy.empty() || !q.groupingSets.empty()))))
       c.report(DiagnosticCode::InvalidQueryShape, tree->orderSiblingsRange,
-               "ORDER SIBLINGS BY requires CONNECT BY and does not accept GROUP BY");
+               edb ? "ORDER SIBLINGS BY requires CONNECT BY in the same query block" :
+                     "ORDER SIBLINGS BY requires CONNECT BY and does not accept GROUP BY");
     if (hierarchical) {
       walk(q, tree->startWith, false, false, "START WITH");
       walk(q, tree->connectBy, false, false, "CONNECT BY");
+      if (edb && q.tables.empty())
+        c.report(DiagnosticCode::InvalidQueryShape, tree->connectByRange, "EDB CONNECT BY requires a FROM row source");
+      if (legacyEdb) {
+        const auto &link = expr(q, tree->connectBy);
+        const auto isPrior = [&](ExprId id) {
+          const auto &operand = expr(q, id);
+          return operand.kind == ExprKind::Unary && operand.value == "PRIOR";
+        };
+        if (link.kind != ExprKind::Binary || link.value != "=" || link.operands.size() != 2 ||
+            isPrior(link.operands[0]) == isPrior(link.operands[1]))
+          c.report(DiagnosticCode::UnsupportedVersion, tree->connectByRange,
+                   "before EPAS 14.1, CONNECT BY requires one equality with PRIOR on exactly one side");
+      }
     }
     const auto within = [](SourceRange outer, SourceRange inner) {
       return outer.end && inner.begin >= outer.begin && inner.end <= outer.end;
@@ -1354,7 +1377,7 @@ public:
       }
       return marked;
     };
-    std::vector<bool> pathAllowed, joinConditions;
+    std::vector<bool> pathAllowed, joinConditions, targetList;
     for (ExprId id = 1; id < q.expressions.size(); ++id) {
       const auto &e = q.expressions[id];
       if ((++visits & 127u) == 0) checkStop(c);
@@ -1378,6 +1401,16 @@ public:
           (pseudo && e.value != "LEVEL" && (start || connect))) {
         report(e, std::string(spelling) + (start ? " is not allowed in START WITH" : " is not allowed in CONNECT BY"));
         continue;
+      }
+      if (edb && unary && e.value == "PRIOR" && !connect) {
+        if (targetList.empty()) {
+          std::vector<ExprId> roots;
+          for (const auto &item : q.projections) roots.push_back(item.expression);
+          targetList = markOperands(std::move(roots));
+        }
+        if (!targetList[id]) report(e, "EDB PRIOR requires CONNECT BY or the hierarchical SELECT list");
+        else if (legacyEdb)
+          c.report(DiagnosticCode::UnsupportedVersion, e.origin, "PRIOR in the SELECT list requires EPAS 14.1 or later");
       }
       if ((unary || pseudo) && joinConditions.empty()) {
         std::vector<ExprId> roots;
@@ -1463,7 +1496,7 @@ public:
       mysqlTemporalOperands(q);
       checkStop(c);
       conditions(q);
-      if (c.dialect == Dialect::Oracle) oracleHierarchy(q);
+      if (c.dialect == Dialect::Oracle || c.options.extension == SqlExtension::EdbAdvancedServer) validateHierarchy(q);
       if (c.dialect == Dialect::H2) h2RowFunctions(q);
       clickHouseSamples(q);
       validateClickHouseFill(c, q);
@@ -1521,7 +1554,17 @@ public:
         walk(q, id, false, false);
       }
       walk(q, q.systemTime, false, false);
-      if (q.limitBy) for (auto id : q.limitBy->keys) walk(q, id, false, false);
+      if (q.limitBy) {
+        for (auto id : q.limitBy->keys) walk(q, id, false, false);
+        for (const auto &item : q.limitBy->order) walk(q, item.expression, false, false);
+      }
+      if (q.ddl && q.ddl->couchbaseNamespace)
+        walk(q, q.ddl->couchbaseNamespace->options, false, false);
+      if (q.ddl && q.ddl->mppLayout) walk(q, q.ddl->mppLayout->segmentation, false, false);
+      if (q.ddl && q.ddl->risingWaveWatermark)
+        walk(q, q.ddl->risingWaveWatermark->expression, false, false, "RisingWave watermark");
+      if (q.ddl && q.ddl->flinkLayout && q.ddl->flinkLayout->watermark)
+        walk(q, q.ddl->flinkLayout->watermark->expression, false, false, "Flink watermark");
       if (q.trigger && q.trigger->when) {
         walk(q, q.trigger->when, false, false);
         if (q.trigger->postgres) {
@@ -1535,10 +1578,30 @@ public:
         }
       }
       walk(q, q.having, false, true);
+      for (const auto &binding : q.couchbaseBindings) {
+        if (binding.kind == CouchbaseBindingKind::Let)
+          walk(q, binding.value, false, false);
+        else if (binding.kind == CouchbaseBindingKind::Letting)
+          walk(q, binding.value, false, true);
+      }
       for (auto id : q.groupBy)
         walk(q, id, false, false);
       for (const auto &r : q.relations)
         walk(q, r.condition, false, false);
+      if (q.target && q.target->couchbaseSource)
+        walk(q, q.target->couchbaseSource->keys, false, false);
+      for (const auto &term : q.couchbaseUpdates) {
+        walk(q, term.target, false, false);
+        walk(q, term.value, false, false);
+        walk(q, term.when, false, false);
+        for (const auto &iterator : term.iterators)
+          walk(q, iterator.input, false, false);
+      }
+      if (q.couchbaseInsert) {
+        const auto &insert = *q.couchbaseInsert;
+        for (const auto value : {insert.key, insert.value, insert.options})
+          walk(q, value, false, false);
+      }
       for (const auto &row : q.rows)
         for (auto id : row)
           walk(q, id, false, false);
@@ -1575,6 +1638,15 @@ public:
       if (c.dialect==Dialect::SQLServer) {
         for (const auto id:{q.limit,q.offset}) if (id) {
           const auto &bound=expr(q,id);
+          if (c.options.extension == SqlExtension::Babelfish && id == q.limit &&
+              q.limitSyntax == LimitSyntax::Top && q.limitUnit == RowLimitUnit::Percent) {
+            if (bound.kind == ExprKind::Null)
+              report(bound, "Babelfish TOP PERCENT requires a non-NULL value");
+            // Direct literals are range-checked by the server before evaluation.
+            if (bound.kind == ExprKind::Number && std::strtod(bound.value.c_str(), nullptr) > 100)
+              report(bound, "Babelfish TOP PERCENT literal cannot exceed 100");
+            continue;
+          }
           const auto *literal=&bound;
           bool negative=false;
           while (literal->kind==ExprKind::Unary && literal->operands.size()==1 &&
@@ -1753,22 +1825,737 @@ void validateWarehouseQualify(Compilation &c) {
                "QUALIFY requires a window function in the SELECT list or predicate");
   }
 }
+void validateFabricWarehouseQualify(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    if (!query.qualify) continue;
+    struct Reference { ExprId expression; bool inAlias; };
+    std::vector<Reference> pending{{query.qualify, false}};
+    std::vector<unsigned char> seen(query.expressions.size());
+    bool window = false;
+    while (!pending.empty()) {
+      checkStop(c);
+      const auto [id, inAlias] = pending.back();
+      pending.pop_back();
+      const auto bit = inAlias ? 2 : 1;
+      if (!id || (seen.at(id) & bit)) continue;
+      seen[id] |= bit;
+      const auto &expression = query.expressions[id];
+      if (expression.window) {
+        window = true;
+        continue;
+      }
+      if (!inAlias && builtinAggregate(expression, c.dialect))
+        c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                 "Fabric Warehouse QUALIFY requires OVER for an aggregate in its predicate");
+      if (expression.outputColumn && *expression.outputColumn < query.projections.size())
+        pending.push_back({query.projections[*expression.outputColumn].expression, true});
+      for (const auto child : expression.operands) pending.push_back({child, inAlias});
+    }
+    if (!window)
+      c.report(DiagnosticCode::InvalidQueryShape, query.expressions[query.qualify].origin,
+               "Fabric Warehouse QUALIFY must reference a window function or its projection alias");
+  }
+}
+void validateRedshift(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.qualify && query.tables.size() == 1 && query.tables.front().alias.empty() &&
+        !query.where && query.groupBy.empty() && !query.having)
+      c.report(DiagnosticCode::InvalidQueryShape, query.expressions[query.qualify].origin,
+               "Redshift requires a relation alias when QUALIFY follows FROM directly");
+    if (!query.ddl || !query.ddl->redshiftLayout) continue;
+    const auto &ddl = *query.ddl;
+    const auto &layout = *ddl.redshiftLayout;
+    if (layout.distribution && (*layout.distribution == RedshiftDistribution::Key) !=
+        layout.distributionKey.has_value())
+      c.report(DiagnosticCode::InvalidQueryShape, layout.origin,
+               "DISTSTYLE KEY and DISTKEY must be used together when DISTSTYLE is explicit");
+    std::unordered_set<std::string> declared, sortKeys;
+    for (const auto &column : ddl.definitions) declared.insert(column.name);
+    const auto checkColumn = [&](const std::string &key) {
+      if (!declared.empty() && !declared.count(key))
+        c.report(DiagnosticCode::UnknownColumn, layout.origin, "unknown Redshift table layout column: " + key);
+    };
+    if (layout.distributionKey) checkColumn(*layout.distributionKey);
+    for (const auto &key : layout.sortKeys) {
+      checkColumn(key);
+      if (!sortKeys.insert(key).second)
+        c.report(DiagnosticCode::InvalidQueryShape, layout.origin, "duplicate Redshift sort key: " + key);
+    }
+  }
+}
+void validateSpannerPostgres(Compilation &c) {
+  using Action = ConflictClause::Action;
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.kind == StatementKind::Create && query.ddl && query.ddl->object == ObjectKind::Table) {
+      const auto primary = [](const auto &constraints) {
+        return std::any_of(constraints.begin(), constraints.end(),
+                           [](const auto &constraint) { return constraint.kind == ConstraintKind::PrimaryKey; });
+      };
+      const auto &ddl = *query.ddl;
+      if (!primary(ddl.constraints) && std::none_of(ddl.definitions.begin(), ddl.definitions.end(),
+              [&](const auto &column) { return primary(column.constraints); }))
+        c.report(DiagnosticCode::InvalidQueryShape, query.origin, "Spanner CREATE TABLE requires a primary key");
+    }
+    const auto *table = query.targetTable ? query.tables[*query.targetTable].definition.get() : nullptr;
+    if (query.kind == StatementKind::Update && table && table->primaryKeyKnown)
+      for (const auto &assignment : query.assignments)
+        for (const auto id : assignment.targets) {
+          const auto &column = query.expressions.at(id);
+          if (!column.name.empty() &&
+              std::find(table->primaryKey.begin(), table->primaryKey.end(), column.name.back()) != table->primaryKey.end())
+            c.report(DiagnosticCode::InvalidQueryShape, column.origin, "Spanner cannot update primary-key columns");
+        }
+    if (query.conflicts.empty()) continue;
+    const auto &conflict = query.conflicts.front();
+    if (table && table->primaryKeyKnown && !table->primaryKey.empty() && !conflict.targets.empty()) {
+      const std::set<std::string> key(table->primaryKey.begin(), table->primaryKey.end());
+      std::set<std::string> selected;
+      for (const auto &target : conflict.targets) {
+        const auto &name = query.expressions.at(target.expression).name;
+        if (!name.empty()) selected.insert(name.back());
+      }
+      if (selected != key || selected.size() != conflict.targets.size())
+        c.report(DiagnosticCode::InvalidQueryShape, conflict.origin,
+                 "Spanner ON CONFLICT must target all primary-key columns");
+    }
+    if (conflict.action != Action::Update) continue;
+    std::set<std::string> assigned;
+    for (const auto &assignment : conflict.assignments) {
+      if (assignment.targets.empty()) continue;
+      const auto &input = query.expressions.at(assignment.value);
+      const auto &target = query.expressions.at(assignment.targets.front());
+      const bool sameExcluded = assignment.targets.size() == 1 && !target.name.empty() &&
+          input.kind == ExprKind::Name && input.name.size() == 2 &&
+          input.name.front() == "excluded" && input.name.back() == target.name.back();
+      if (!sameExcluded)
+        c.report(DiagnosticCode::InvalidQueryShape, input.origin,
+                 "Spanner ON CONFLICT assignments must use the same column of EXCLUDED");
+      if (!target.name.empty()) assigned.insert(target.name.back());
+    }
+    if (!query.columns.empty() && assigned != std::set<std::string>(query.columns.begin(), query.columns.end()))
+      c.report(DiagnosticCode::InvalidQueryShape, conflict.origin,
+               "Spanner ON CONFLICT DO UPDATE must assign every inserted column");
+  }
+}
+void validateYashanTables(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.kind != StatementKind::Create || !query.ddl || !query.ddl->yashanTable) continue;
+    const auto &ddl = *query.ddl;
+    const auto &table = *ddl.yashanTable;
+    const auto report = [&](SourceRange origin, std::string message) {
+      c.report(DiagnosticCode::InvalidQueryShape, origin, std::move(message));
+    };
+    if (table.organization == YashanTableOrganization::Lsc && ddl.temporary)
+      report(table.organizationOrigin, "YashanDB temporary tables cannot use LSC storage");
+    if (table.organization && *table.organization != YashanTableOrganization::Lsc) {
+      if (!table.sortColumns.empty()) report(table.sortOrigin, "YashanDB table sorting requires LSC storage");
+      if (!table.maintenance.empty()) report(table.maintenance.front().origin, "YashanDB maintenance options require LSC storage");
+    }
+    std::set<std::string_view> columns, seen;
+    for (const auto &column : ddl.definitions) columns.insert(column.name);
+    for (std::size_t i = 0; i < table.sortColumns.size(); ++i) {
+      checkStop(c);
+      const auto &column = table.sortColumns[i];
+      const auto origin = table.sortColumnOrigins[i];
+      if (!seen.insert(column).second)
+        report(origin, "duplicate YashanDB sort column: " + column);
+      else if (!columns.empty() && !columns.count(column))
+        c.report(DiagnosticCode::UnknownColumn, origin, "unknown YashanDB sort column: " + column);
+    }
+  }
+}
+
+void validateKwDbTables(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.kind != StatementKind::Create || !query.ddl || !query.ddl->kwDbTimeSeriesTable) continue;
+    const auto &ddl = *query.ddl;
+    const auto &table = *ddl.kwDbTimeSeriesTable;
+    const auto report = [&](SourceRange origin, std::string message) {
+      c.report(DiagnosticCode::InvalidQueryShape, origin, std::move(message));
+    };
+    if (ddl.definitions.size() < 2)
+      report(table.origin, "KWDB time-series tables require a timestamp and another data column");
+    if (!ddl.definitions.empty()) {
+      const auto &time = ddl.definitions.front();
+      const auto type = resolveDeclaredType(time.type, c.model.sourceProfile()).type;
+      if (type.family != TypeFamily::Timestamp || type.arrayDimensions || time.nullable != false)
+        report(time.origin, "the first KWDB data column must be a non-null timestamp");
+    }
+    if (table.tags.size() > 128) report(table.origin, "KWDB permits at most 128 tags per table");
+    if (table.primaryTags.size() > 4) report(table.origin, "KWDB permits at most four primary tags per table");
+    std::set<std::string_view> columns, seen;
+    for (const auto &column : ddl.definitions) columns.insert(column.name);
+    using Column = BasicColumnSpec<std::string, std::vector<std::string>>;
+    std::map<std::string_view, const Column *> tags;
+    for (const auto &tag : table.tags) {
+      checkStop(c);
+      if (columns.count(tag.name) || !tags.emplace(tag.name, &tag).second)
+        report(tag.origin, "duplicate KWDB data or tag column: " + tag.name);
+      const auto type = resolveDeclaredType(tag.type, c.model.sourceProfile()).type;
+      const auto name = asciiUpper(tag.type.name.back());
+      if (type.family == TypeFamily::Timestamp || type.arrayDimensions || name == "NVARCHAR" || name == "GEOMETRY")
+        report(tag.origin, "this data type is unavailable for KWDB tags: " + name);
+    }
+    for (std::size_t i = 0; i < table.primaryTags.size(); ++i) {
+      checkStop(c);
+      const auto &name = table.primaryTags[i];
+      const auto origin = table.primaryTagOrigins[i];
+      const auto tag = tags.find(name);
+      if (!seen.insert(name).second) {
+        report(origin, "duplicate KWDB primary tag: " + name);
+      } else if (tag == tags.end()) {
+        c.report(DiagnosticCode::UnknownColumn, origin, "unknown KWDB primary tag: " + name);
+      } else {
+        const auto type = resolveDeclaredType(tag->second->type, c.model.sourceProfile()).type;
+        if (tag->second->nullable != false)
+          report(origin, "KWDB primary tags must be declared NOT NULL");
+        if (type.family == TypeFamily::Floating || type.family == TypeFamily::VarBinary)
+          report(origin, "floating-point and variable binary types are unavailable for KWDB primary tags");
+        if (type.family == TypeFamily::VarCharacter && type.length && *type.length > 128)
+          report(origin, "KWDB variable character primary tags permit at most 128 bytes");
+      }
+    }
+  }
+}
+
+void validateEmbeddedJavaTables(Compilation &c) {
+  const bool derby = c.dialect == Dialect::Derby;
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.kind != StatementKind::Create || !query.ddl || query.ddl->object != ObjectKind::Table) continue;
+    const auto &ddl = *query.ddl;
+    bool hasIdentity = false;
+    for (const auto &column : ddl.definitions) {
+      checkStop(c);
+      if (column.identity == IdentityKind::None) continue;
+      const auto report = [&](SourceRange range, std::string message) {
+        c.report(DiagnosticCode::InvalidQueryShape, range, std::move(message));
+      };
+      if (std::exchange(hasIdentity, true)) report(column.origin, "only one identity column is permitted per table");
+      const auto type = resolveDeclaredType(column.type, c.dialect);
+      const bool integer = type.type.family == TypeFamily::Integer && !type.type.arrayDimensions;
+      const bool decimal = !derby && type.type.family == TypeFamily::Decimal &&
+          type.type.scale.value_or(0) == 0 && !type.type.arrayDimensions;
+      if (!integer && !decimal && type.type.family != TypeFamily::Unknown)
+        report(column.origin, derby ? "Derby identity columns require SMALLINT, INTEGER or BIGINT" :
+              "HyperSQL identity columns require an integer or a decimal with zero scale");
+      const auto parse = [&](ExprId id) -> std::optional<std::int64_t> {
+        const auto &value = query.expressions.at(id);
+        const auto &magnitude = value.kind == ExprKind::Unary ? query.expressions.at(value.operands.front()) : value;
+        const auto number = value.kind == ExprKind::Unary && value.value == "-" ? "-" + magnitude.value : magnitude.value;
+        std::int64_t parsed = 0;
+        const auto end = number.data() + number.size();
+        const auto result = std::from_chars(number.data(), end, parsed);
+        if (result.ec == std::errc{} && result.ptr == end) return parsed;
+        report(value.origin, "identity sequence option is outside the signed 64-bit range");
+        return {};
+      };
+      if (column.identityStart) {
+        if (const auto start = parse(column.identityStart); start && integer && type.type.bits && *type.type.bits < 64) {
+          const auto limit = std::int64_t{1} << (*type.type.bits - 1);
+          if (*start < -limit || *start >= limit)
+            report(query.expressions.at(column.identityStart).origin, "identity start is outside the column type range");
+        }
+      }
+      if (column.identityIncrement) {
+        if (const auto step = parse(column.identityIncrement); derby && step == 0)
+          report(query.expressions.at(column.identityIncrement).origin, "Derby identity increment cannot be zero");
+      }
+    }
+  }
+}
+
+void validateIgniteZone(Compilation &c, const ModelStatement &query) {
+  const auto &zone = *query.ddl->igniteZone;
+  const bool creating = query.kind == StatementKind::Create;
+  const bool altering = query.kind == StatementKind::Alter;
+  if (creating && (zone.storageProfiles.empty() ||
+      std::all_of(zone.storageProfiles.begin(), zone.storageProfiles.end(),
+                  [](const auto &profile) { return profile.name.empty(); })))
+    c.report(DiagnosticCode::InvalidQueryShape, zone.origin, "Ignite CREATE ZONE requires storage profiles");
+  if (altering && !zone.storageProfiles.empty())
+    c.report(DiagnosticCode::InvalidQueryShape, zone.storageProfiles.front().origin,
+             "Ignite ALTER ZONE cannot change storage profiles");
+  using Parameter = IgniteZoneParameter;
+  std::set<Parameter> seen;
+  std::optional<std::int64_t> replicas = creating ? std::optional<std::int64_t>{1} : std::nullopt;
+  const IgniteZoneOption *quorum = nullptr;
+  for (const auto &option : zone.options) {
+    checkStop(c);
+    const auto parameter = igniteZoneParameterName(option.kind);
+    const auto report = [&](std::string message) {
+      c.report(DiagnosticCode::InvalidQueryShape, option.origin, std::move(message));
+    };
+    if (!seen.insert(option.kind).second) {
+      report(std::string("duplicate Ignite zone parameter: ") + parameter);
+      continue;
+    }
+    if (altering && (option.kind == Parameter::Partitions || option.kind == Parameter::Consistency)) {
+      report(std::string("Ignite ALTER ZONE cannot change ") + parameter);
+      continue;
+    }
+    if (option.kind == Parameter::Consistency) {
+      const auto &mode = std::get<std::string>(option.value);
+      if (mode != "STRONG_CONSISTENCY" && mode != "HIGH_AVAILABILITY")
+        report("Ignite consistency mode must be STRONG_CONSISTENCY or HIGH_AVAILABILITY");
+    }
+    if (option.kind == Parameter::Replicas) {
+      if (const auto *value = std::get_if<std::int64_t>(&option.value)) replicas = *value;
+      else replicas = std::numeric_limits<std::int32_t>::max();
+    }
+    if (option.kind == Parameter::Quorum) quorum = &option;
+    if (const auto *value = std::get_if<std::int64_t>(&option.value)) {
+      const auto min = option.kind == Parameter::ScaleUp || option.kind == Parameter::ScaleDown ? 0 : 1;
+      const auto max = option.kind == Parameter::Partitions ? 65000 : std::numeric_limits<std::int32_t>::max();
+      if (*value < min || *value > max)
+        report(std::string(parameter) + " must be between " + std::to_string(min) + " and " + std::to_string(max));
+    }
+  }
+  if (quorum && replicas && *replicas >= 1 && *replicas <= std::numeric_limits<std::int32_t>::max()) {
+    const auto value = std::get<std::int64_t>(quorum->value);
+    const auto min = std::min<std::int64_t>(2, *replicas);
+    const auto max = std::max(min, (*replicas + 1) / 2);
+    if (value >= 1 && (value < min || value > max))
+      c.report(DiagnosticCode::InvalidQueryShape, quorum->origin,
+               "Ignite quorum size must be between " + std::to_string(min) +
+               " and " + std::to_string(max) + " for the supplied replica count");
+  }
+}
+
+void validateIgniteIndex(Compilation &c, const ModelStatement &query) {
+  std::set<std::string_view> columns;
+  for (const auto &key : query.ddl->keys) {
+    checkStop(c);
+    const auto &expression = query.expressions.at(key.expression);
+    if (!columns.insert(expression.name.front()).second)
+      c.report(DiagnosticCode::DuplicateAlias, expression.origin,
+               "duplicate Ignite index column: " + expression.name.front());
+  }
+}
+
+void validateIgniteTables(Compilation &c) {
+  const bool legacy = c.dialect == Dialect::Ignite2;
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.ddl && query.ddl->igniteZone) validateIgniteZone(c, query);
+    if (query.ddl && query.ddl->igniteIndex) validateIgniteIndex(c, query);
+    if (query.kind != StatementKind::Create || !query.ddl || query.ddl->object != ObjectKind::Table) continue;
+    const auto &ddl = *query.ddl;
+    using Constraint = BasicConstraint<std::string, std::vector<std::string>>;
+    const Constraint *primary = nullptr;
+    const auto report = [&](SourceRange origin, std::string message) {
+      c.report(DiagnosticCode::InvalidQueryShape, origin, std::move(message));
+    };
+    const auto constraint = [&](const Constraint &item) {
+      if (item.kind != ConstraintKind::PrimaryKey) {
+        report(item.origin, "Ignite CREATE TABLE supports PRIMARY KEY as its table constraint");
+      } else if (primary) {
+        report(item.origin, "Ignite CREATE TABLE accepts a single primary key");
+      } else {
+        primary = &item;
+      }
+    };
+    for (const auto &item : ddl.constraints) constraint(item);
+    std::set<std::string_view> columns;
+    for (const auto &column : ddl.definitions) {
+      checkStop(c);
+      if (!columns.insert(column.name).second)
+        report(column.origin, "duplicate Ignite column: " + column.name);
+      if (legacy && (column.name == "_KEY" || column.name == "_VAL"))
+        report(column.origin, "Ignite 2 reserves the _KEY and _VAL columns");
+      for (const auto &item : column.constraints) constraint(item);
+    }
+    if (!primary) {
+      report(query.origin, "Ignite CREATE TABLE requires a primary key");
+      continue;
+    }
+    std::set<std::string_view> key;
+    for (const auto &column : primary->columns) {
+      if (!columns.count(column))
+        c.report(DiagnosticCode::UnknownColumn, primary->origin, "unknown Ignite primary-key column: " + column);
+      else if (!key.insert(column).second)
+        report(primary->origin, "duplicate Ignite primary-key column: " + column);
+    }
+    if (legacy && key.size() == columns.size())
+      report(primary->origin, "Ignite 2 CREATE TABLE requires at least one non-key column");
+    if (!ddl.igniteTable) continue;
+    const auto &layout = *ddl.igniteTable;
+    for (const auto &option : layout.cacheOptions) {
+      if (option.name != "AFFINITY_KEY") continue;
+      auto name = option.value;
+      const bool quoted = name.size() > 1 && name.front() == '\'' && name.back() == '\'';
+      if (quoted) name = name.substr(1, name.size() - 2);
+      if (!quoted && !columns.count(name)) name = asciiUpper(name);
+      if (!columns.count(name))
+        c.report(DiagnosticCode::UnknownColumn, option.origin, "unknown Ignite 2 affinity column: " + name);
+      else if (!key.count(name))
+        report(option.origin, "Ignite 2 affinity column must be part of the primary key: " + name);
+    }
+    std::set<std::string_view> seen;
+    for (std::size_t i = 0; i < layout.colocation.size(); ++i) {
+      const auto &name = layout.colocation[i];
+      const auto range = layout.colocationOrigins[i];
+      if (!columns.count(name))
+        c.report(DiagnosticCode::UnknownColumn, range, "unknown Ignite 3 colocation column: " + name);
+      else if (!key.count(name))
+        report(range, "Ignite 3 colocation column must be part of the primary key: " + name);
+      else if (!seen.insert(name).second)
+        report(range, "duplicate Ignite 3 colocation column: " + name);
+    }
+  }
+}
+
+void validateIoTDbTables(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.kind != StatementKind::Create || !query.ddl || query.ddl->object != ObjectKind::Table) continue;
+    std::unordered_set<std::string> seen;
+    bool hasTime = false;
+    for (const auto &column : query.ddl->definitions) {
+      checkStop(c);
+      if (!seen.insert(column.name).second)
+        c.report(DiagnosticCode::InvalidQueryShape, column.origin,
+                 "IoTDB column names must be distinct: " + column.name);
+      const auto type = column.type.name.empty() ? std::string{} : asciiUpper(column.type.name.back());
+      if (column.iotDbRole == IoTDbColumnRole::Time) {
+        if (hasTime)
+          c.report(DiagnosticCode::InvalidQueryShape, column.origin, "IoTDB tables have a single time column");
+        if (type != "TIMESTAMP")
+          c.report(DiagnosticCode::InvalidQueryShape, column.origin, "IoTDB TIME columns require TIMESTAMP");
+        if (column.name != "time" && c.options.nativeProductVersion && !c.options.nativeProductVersion->couldMeet(2, 0, 8))
+          c.report(DiagnosticCode::UnsupportedVersion, column.origin, "IoTDB custom time column names require 2.0.8 or later");
+        hasTime = true;
+      } else if ((column.iotDbRole == IoTDbColumnRole::Tag || column.iotDbRole == IoTDbColumnRole::Attribute) &&
+                 type != "STRING") {
+        c.report(DiagnosticCode::InvalidQueryShape, column.origin, "IoTDB TAG and ATTRIBUTE columns require STRING");
+      }
+    }
+  }
+}
+
+std::optional<long double> tdengineNanosecondFactor(char unit) {
+  switch (unit) {
+  case 'b': return 1;
+  case 'u': return 1000;
+  case 'a': return 1000000;
+  case 's': return 1000000000;
+  case 'm': return 60000000000.0L;
+  case 'h': return 3600000000000.0L;
+  case 'd': return 86400000000000.0L;
+  case 'w': return 604800000000000.0L;
+  default: return {};
+  }
+}
+
+void validateTdengine(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.ddl && query.ddl->tdengineSuperTable) {
+      const auto &ddl = *query.ddl;
+      if (ddl.definitions.size() < 2 || ddl.tdengineTags.empty())
+        c.report(DiagnosticCode::InvalidQueryShape, query.origin,
+                 "TDengine supertables require a timestamp, a data column and a tag");
+      if (!ddl.definitions.empty()) {
+        const auto &timestamp = ddl.definitions.front();
+        if (timestamp.type.name.size() != 1 || asciiUpper(timestamp.type.name.front()) != "TIMESTAMP")
+          c.report(DiagnosticCode::InvalidQueryShape, timestamp.origin,
+                   "the first TDengine supertable column must be TIMESTAMP");
+      }
+      std::unordered_set<std::string> names;
+      for (const auto &column : ddl.definitions) names.insert(asciiUpper(column.name));
+      for (const auto &tag : ddl.tdengineTags) {
+        checkStop(c);
+        if (!names.insert(asciiUpper(tag.name)).second)
+          c.report(DiagnosticCode::InvalidQueryShape, tag.origin,
+                   "TDengine tags and data columns must have distinct names");
+      }
+    }
+
+    const bool window = query.tdengineWindow && query.tdengineWindow->interval.has_value();
+    bool aggregate = false;
+    for (const auto &expression : query.expressions) {
+      checkStop(c);
+      if (expression.kind != ExprKind::Call || expression.name.empty()) continue;
+      if (expression.value == "KEYWORD" &&
+          (expression.name.front() == "_WSTART" || expression.name.front() == "_WEND" ||
+           expression.name.front() == "_WDURATION")) {
+        if (!window)
+          c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                   "TDengine window columns require an interval window");
+      } else if (const auto builtin = builtinOperator(c.dialect, expression.name, expression.nameQuoted,
+                                                     expression.argumentCount())) {
+        aggregate |= builtin->kind == RoutineKind::Aggregate;
+      } else {
+        aggregate = true; // An unresolved UDF may be an aggregate.
+      }
+    }
+    if (!window) continue;
+    const auto &options = *query.tdengineWindow;
+    const auto interval = *options.interval;
+    if (!aggregate)
+      c.report(DiagnosticCode::InvalidQueryShape, options.origin,
+               "TDengine INTERVAL requires an aggregate expression");
+    const auto intervalFactor = tdengineNanosecondFactor(interval.unit);
+    if (options.sliding) {
+      const auto sliding = *options.sliding;
+      const auto factor = tdengineNanosecondFactor(sliding.unit);
+      if (!factor || (intervalFactor && sliding.amount * *factor > interval.amount * *intervalFactor))
+        c.report(DiagnosticCode::InvalidQueryShape, sliding.origin,
+                 "TDengine SLIDING requires a fixed duration no larger than the interval");
+    }
+    if (options.offset) {
+      const auto offset = *options.offset;
+      const auto factor = tdengineNanosecondFactor(offset.unit);
+      if ((offset.unit == interval.unit && offset.amount >= interval.amount) ||
+          (intervalFactor && factor && offset.amount * *factor >= interval.amount * *intervalFactor))
+        c.report(DiagnosticCode::InvalidQueryShape, offset.origin,
+                 "TDengine interval offset must be smaller than the interval");
+    }
+    if (!options.fillMode.empty() && options.fillMode != "NONE" && !query.where &&
+        query.tables.size() == 1 && !query.tables.front().query)
+      c.report(DiagnosticCode::InvalidQueryShape, options.origin,
+               "TDengine FILL requires a bounded timestamp range");
+  }
+}
+
+void validateCnosDbTables(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.kind != StatementKind::Create || !query.ddl || query.ddl->object != ObjectKind::Table)
+      continue;
+    const auto &ddl = *query.ddl;
+    if (ddl.definitions.empty()) continue;
+    std::unordered_set<std::string> names{"time"};
+    const auto fieldStart = 1 + ddl.cnosDbTags.size();
+    for (std::size_t i = 1; i < ddl.definitions.size(); ++i) {
+      checkStop(c);
+      const auto &column = ddl.definitions[i];
+      if (!names.insert(column.name).second) {
+        c.report(DiagnosticCode::InvalidQueryShape, column.origin,
+                 "CnosDB field, tag and implicit time names must be distinct: " + column.name);
+        continue;
+      }
+      if (i < fieldStart) continue;
+      const auto &declaration = column.type;
+      const auto type = declaration.name.empty() ? std::string{} : asciiUpper(declaration.name.back());
+      if (declaration.name.size() != 1 || (!declaration.nameQuoted.empty() && declaration.nameQuoted.front()) ||
+          !declaration.arguments.empty() || declaration.arrayDimensions ||
+          (type != "BIGINT" && type != "DOUBLE" && type != "BOOLEAN" && type != "STRING")) {
+        c.report(DiagnosticCode::InvalidQueryShape, declaration.origin,
+                 "CnosDB fields use BIGINT, BIGINT UNSIGNED, DOUBLE, BOOLEAN or STRING");
+        continue;
+      }
+      if (type != "BIGINT" && !declaration.modifiers.empty())
+        c.report(DiagnosticCode::InvalidQueryShape, declaration.origin,
+                 "CnosDB UNSIGNED applies to BIGINT fields");
+      if (!column.cnosDbCodec) continue;
+      const auto &codec = column.cnosDbCodec->name;
+      const bool compatible = codec == "DEFAULT" || codec == "NULL" ||
+          (type == "BIGINT" && (codec == "DELTA" || codec == "QUANTILE")) ||
+          (type == "DOUBLE" && (codec == "GORILLA" || codec == "QUANTILE")) ||
+          (type == "BOOLEAN" && codec == "BITPACK") ||
+          (type == "STRING" && (codec == "GZIP" || codec == "BZIP" || codec == "SNAPPY" ||
+                                codec == "ZSTD" || codec == "ZLIB"));
+      if (!compatible)
+        c.report(DiagnosticCode::InvalidQueryShape, column.cnosDbCodec->origin,
+                 "CnosDB encoding " + codec + " is unavailable for " + type);
+    }
+  }
+}
+
+void validateQuestDbQueries(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (!query.questDbLatest && !query.questDbSample) continue;
+    const TableDefinition *table = nullptr;
+    if (query.tables.size() == 1 && !query.tables.front().query)
+      table = query.tables.front().definition.get();
+    if (query.questDbSample && table && table->questDbTimestamp && table->questDbTimestamp->empty())
+      c.report(DiagnosticCode::InvalidQueryShape, query.questDbSample->origin,
+               "QuestDB SAMPLE BY requires a designated timestamp");
+    if (!query.questDbLatest) continue;
+    const auto &latest = *query.questDbLatest;
+    const auto &timestamp = query.expressions.at(latest.timestamp);
+    const auto &timestampType = c.model.types.get(timestamp.sqlType);
+    if ((timestampType.family != TypeFamily::Unknown && timestampType.family != TypeFamily::Timestamp) ||
+        timestampType.arrayDimensions) {
+      c.report(DiagnosticCode::InvalidQueryShape, timestamp.origin,
+               "QuestDB LATEST ON requires TIMESTAMP or TIMESTAMP_NS");
+    } else if (table && table->questDbTimestamp &&
+               (table->questDbTimestamp->empty() || asciiUpper(*table->questDbTimestamp) != asciiUpper(timestamp.name.back()))) {
+      c.report(DiagnosticCode::InvalidQueryShape, timestamp.origin,
+               "QuestDB LATEST ON must use the table's designated timestamp");
+    }
+    for (const auto key : latest.keys) {
+      const auto &expression = query.expressions.at(key);
+      const auto &type = c.model.types.get(expression.sqlType);
+      if (type.arrayDimensions || type.family == TypeFamily::Decimal || type.family == TypeFamily::Binary ||
+          type.family == TypeFamily::VarBinary || type.family == TypeFamily::Bytes)
+        c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                 "QuestDB LATEST ON keys cannot use array, decimal or binary types");
+    }
+  }
+}
+
+void validateInfluxGapFill(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (query.where || query.tables.size() != 1 || query.tables.front().query) continue;
+    for (const auto &expression : query.expressions) {
+      if (expression.kind == ExprKind::Call && expression.name.size() == 1 &&
+          asciiUpper(expression.name.front()) == "DATE_BIN_GAPFILL")
+        c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                 "InfluxDB date_bin_gapfill requires lower and upper time bounds");
+    }
+  }
+}
+
+void validatePhoenixUpsert(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (!query.nativeUpsert || query.insertSource != InsertSource::Values) continue;
+    for (const auto &row : query.rows) {
+      auto pending = row;
+      while (!pending.empty()) {
+        checkStop(c);
+        const auto id = pending.back();
+        pending.pop_back();
+        const auto &value = query.expressions.at(id);
+        if (value.kind == ExprKind::Name || value.kind == ExprKind::Default ||
+            value.kind == ExprKind::Star || value.query || value.window) {
+          c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                   "Phoenix UPSERT VALUES requires constant expressions or bind parameters");
+          continue;
+        }
+        pending.insert(pending.end(), value.operands.begin(), value.operands.end());
+      }
+    }
+    if (!query.target || !query.target->definition || !query.target->definition->primaryKeyKnown) continue;
+    const auto &definition = *query.target->definition;
+    for (const auto &arm : query.conflicts)
+      for (const auto &assignment : arm.assignments)
+        for (const auto target : assignment.targets) {
+          checkStop(c);
+          const auto &column = query.expressions.at(target);
+          if (!column.name.empty() &&
+              std::find(definition.primaryKey.begin(), definition.primaryKey.end(), column.name.back()) !=
+                  definition.primaryKey.end())
+            c.report(DiagnosticCode::InvalidQueryShape, column.origin,
+                     "Phoenix ON DUPLICATE KEY UPDATE cannot assign a primary key column");
+        }
+  }
+}
+void validateDatabendClustering(Compilation &c) {
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    if (!query.ddl || !query.ddl->lakehouseLayout) continue;
+    const auto &ddl = *query.ddl;
+    const auto &layout = *ddl.lakehouseLayout;
+    if (layout.clustering.empty()) continue;
+    if (!ddl.engine.empty() && ddl.engine != "FUSE")
+      c.report(DiagnosticCode::InvalidQueryShape, layout.origin, "Databend clustering requires the FUSE table engine");
+    if (layout.clusteringMethod == LakehouseClustering::Hilbert &&
+        (layout.clustering.size() < 2 || layout.clustering.size() > 5))
+      c.report(DiagnosticCode::InvalidQueryShape, layout.origin, "Databend HILBERT clustering requires two to five dimensions");
+    for (const auto key : layout.clustering) {
+      std::vector<ExprId> pending{key};
+      std::unordered_set<ExprId> seen;
+      bool hasColumn = false, invalid = false;
+      while (!pending.empty()) {
+        checkStop(c);
+        const auto id = pending.back();
+        pending.pop_back();
+        if (!id || !seen.insert(id).second) continue;
+        const auto &expression = query.expressions.at(id);
+        hasColumn |= expression.kind == ExprKind::Name;
+        invalid |= expression.kind == ExprKind::Subquery || expression.kind == ExprKind::Exists ||
+                   expression.kind == ExprKind::Parameter || bool(expression.window);
+        pending.insert(pending.end(), expression.operands.begin(), expression.operands.end());
+      }
+      if (!hasColumn || invalid)
+        c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(key).origin,
+                 "Databend clustering keys must use table columns without parameters, windows or subqueries");
+    }
+  }
+}
 } // namespace
 void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingOrder) {
   Semantics(c).run();
+  if (isDb2ForI(c.options.extension)) validateDb2iRecordNumbers(c);
   validateGroupingSemantics(c);
   validateMySqlReadNesting(c, bindingOrder);
   if (c.options.extension == SqlExtension::TimescaleDb) validateTimescaleContinuousAggregates(c);
-  if (c.options.extension == SqlExtension::Dolt) validateDoltHistoricalWrites(c);
-  if (isWarehouseSql(c.dialect)) validateWarehouseQualify(c);
+  if (c.options.extension == SqlExtension::Dolt || c.options.extension == SqlExtension::Doltgres)
+    validateDoltHistoricalWrites(c);
+  if (isWarehouseSql(c.dialect) || c.dialect == Dialect::Snowflake ||
+      c.dialect == Dialect::Dremio || c.dialect == Dialect::Teradata) validateWarehouseQualify(c);
+  if (c.options.extension == SqlExtension::FabricWarehouse) validateFabricWarehouseQualify(c);
+  if (c.options.extension == SqlExtension::Redshift) validateRedshift(c);
+  if (c.options.extension == SqlExtension::SpannerPostgres) validateSpannerPostgres(c);
+  if (c.dialect == Dialect::Databend) validateDatabendClustering(c);
+  if (c.dialect == Dialect::Phoenix) validatePhoenixUpsert(c);
+  if (c.dialect == Dialect::CnosDb) validateCnosDbTables(c);
+  if (c.dialect == Dialect::InfluxDb3) validateInfluxGapFill(c);
+  if (c.dialect == Dialect::IoTDbTable) validateIoTDbTables(c);
+  if (c.dialect == Dialect::Tdengine) validateTdengine(c);
+  if (isIgniteSql(c.dialect)) validateIgniteTables(c);
+  if (c.options.extension == SqlExtension::SingleStore) validateSingleStoreLayouts(c);
+  if (isEmbeddedJavaSql(c.dialect)) validateEmbeddedJavaTables(c);
+  if (c.options.extension == SqlExtension::YashanDb) validateYashanTables(c);
+  if (c.options.extension == SqlExtension::KwDb) validateKwDbTables(c);
+  if (c.options.extension == SqlExtension::GBase8s) validateGBase8sLayouts(c);
+  if (c.options.extension == SqlExtension::XuguDb) validateXuguPartitions(c);
+  if (c.options.extension == SqlExtension::GoldenDb) validateGoldenDistribution(c);
+  if (c.options.extension == SqlExtension::SunDb) validateSunDbLayouts(c);
+  if (c.options.extension == SqlExtension::Vastbase) validateVastbaseLayouts(c);
+  if (c.options.extension == SqlExtension::Oscar) validateOscarIndexNames(c);
+  if (c.options.extension == SqlExtension::ManticoreSearch) validateManticore(c);
+  if (c.options.extension == SqlExtension::Inceptor || c.options.extension == SqlExtension::ArgoDb)
+    validateTranswarpLayouts(c);
+  if (c.options.extension == SqlExtension::TdSql || c.options.extension == SqlExtension::OpenTenBase ||
+      c.options.extension == SqlExtension::PolarDbX) validateShardLayouts(c);
 }
 void validateTypedDialectSemantics(Compilation &c) {
+  if (c.dialect == Dialect::CouchbaseSql) validateCouchbaseSqlPagination(c);
+  if (c.options.extension == SqlExtension::Vitess) validateVitessBinds(c);
+  if (c.options.extension == SqlExtension::AuroraDsql) validateAuroraDsqlStorage(c);
+  if (c.dialect == Dialect::Flink) validateFlinkLayouts(c);
+  if (c.dialect == Dialect::Ydb) validateYdbNumericLiterals(c);
+  if (c.dialect == Dialect::Cassandra) validateCqlSemantics(c);
+  if (c.options.extension == SqlExtension::GBase8s)
+    for (const auto &query : c.model.queries) {
+      checkStop(c);
+      if (!query.ddl || !query.ddl->gbase8sLayout || !query.ddl->gbase8sLayout->fragmentation) continue;
+      for (const auto &entry : query.ddl->gbase8sLayout->fragmentation->entries) {
+        if (!entry.predicate) continue;
+        const auto &value = query.expressions.at(entry.predicate);
+        const auto &type = c.model.types.get(value.sqlType);
+        if (type.family != TypeFamily::Unknown && (type.family != TypeFamily::Boolean || type.arrayDimensions))
+          c.report(DiagnosticCode::InvalidQueryShape, value.origin, "GBase 8s fragment expression must be a predicate");
+      }
+    }
+  if (c.options.extension == SqlExtension::RisingWave)
+    for (const auto &query : c.model.queries) {
+      checkStop(c);
+      if (!query.ddl || !query.ddl->risingWaveWatermark) continue;
+      const auto &value = query.expressions.at(query.ddl->risingWaveWatermark->expression);
+      const auto &type = c.model.types.get(value.sqlType);
+      if (type.family != TypeFamily::Unknown && type.family != TypeFamily::Null &&
+          (type.family != TypeFamily::Timestamp || type.arrayDimensions))
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                 "RisingWave watermark expression must return a timestamp");
+    }
   validateCockroachHistoricalReads(c);
   if (hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::MySqlSpecialIndex))
     Semantics(c).validateMySqlSpecialIndexes();
   if (hasFeatureGrammar(c.model.sourceProfile(), SqlFeature::MySqlFullTextSearch))
     Semantics(c).validateMySqlFullTextSearches();
   if (c.dialect == Dialect::H2) validateH2TypedTables(c);
+  if (c.dialect == Dialect::QuestDb) validateQuestDbQueries(c);
   if (c.options.extension == SqlExtension::DuckDb) validateDuckDbLambdas(c);
   if (c.dialect == Dialect::SQLite) validateSqliteJsonWalks(c);
   if (c.dialect == Dialect::PostgreSQL) {

@@ -1,0 +1,71 @@
+catalog music <<SQL
+CREATE TABLE artists (artist_id bigint NOT NULL PRIMARY KEY, caption varchar);
+CREATE TABLE albums (artist_id bigint NOT NULL, album_id bigint NOT NULL, caption varchar, PRIMARY KEY (artist_id, album_id));
+SQL
+case parameter-and-case-folding valid catalog=music <<SQL
+SELECT a.Artist_ID, a.caption FROM Artists AS a WHERE a.artist_id = $1;
+SQL
+case missing-query-column semantic-error UnknownColumn catalog=music <<SQL
+SELECT a.missing FROM artists a;
+SQL
+case update-with-returning valid catalog=music <<SQL
+UPDATE artists SET caption = 'new' WHERE artist_id = 1 RETURNING artist_id, caption;
+SQL
+case update-primary-key semantic-error InvalidQueryShape catalog=music <<SQL
+UPDATE artists SET artist_id = 2 WHERE artist_id = 1;
+SQL
+case delete-with-returning valid catalog=music <<SQL
+DELETE FROM artists WHERE artist_id = 1 RETURNING *;
+SQL
+case update-with-join unsupported catalog=music <<SQL
+UPDATE artists SET caption = albums.caption FROM albums WHERE artists.artist_id = albums.artist_id;
+SQL
+case conflict-primary-key valid catalog=music <<SQL
+INSERT INTO artists (artist_id, caption) VALUES (1, 'new')
+ON CONFLICT (artist_id) DO UPDATE SET artist_id = excluded.artist_id, caption = excluded.caption
+RETURNING caption;
+SQL
+case conflict-do-nothing valid catalog=music <<SQL
+INSERT INTO artists (artist_id) VALUES (1) ON CONFLICT DO NOTHING;
+SQL
+case conflict-predicate unsupported catalog=music <<SQL
+INSERT INTO artists (artist_id, caption) VALUES (1, 'new')
+ON CONFLICT (artist_id) DO UPDATE SET artist_id = excluded.artist_id, caption = excluded.caption WHERE true;
+SQL
+case missing-conflict-key-component semantic-error InvalidQueryShape catalog=music <<SQL
+INSERT INTO albums (artist_id, album_id, caption) VALUES (1, 2, 'new')
+ON CONFLICT (artist_id) DO NOTHING;
+SQL
+case conflict-updates-only-same-input semantic-error InvalidQueryShape catalog=music <<SQL
+INSERT INTO artists (artist_id, caption) VALUES (1, 'new')
+ON CONFLICT (artist_id) DO UPDATE SET artist_id = excluded.artist_id, caption = 'different';
+SQL
+case conflict-missing-assignment semantic-error InvalidQueryShape catalog=music <<SQL
+INSERT INTO artists (artist_id, caption) VALUES (1, 'new')
+ON CONFLICT (artist_id) DO UPDATE SET caption = excluded.caption;
+SQL
+case interleave-with-cascade valid catalog=music <<SQL
+CREATE TABLE tracks (artist_id bigint NOT NULL, track_id bigint NOT NULL, PRIMARY KEY (artist_id, track_id))
+INTERLEAVE IN PARENT artists ON DELETE CASCADE;
+SQL
+case interleave-without-referential-check valid catalog=music <<SQL
+CREATE TABLE tracks (artist_id bigint NOT NULL, track_id bigint NOT NULL, PRIMARY KEY (artist_id, track_id))
+INTERLEAVE IN artists;
+SQL
+case interleave-parent-key-order semantic-error InvalidQueryShape catalog=music <<SQL
+CREATE TABLE tracks (artist_id bigint NOT NULL, track_id bigint NOT NULL, PRIMARY KEY (track_id, artist_id))
+INTERLEAVE IN PARENT artists;
+SQL
+case interleave-parent-key-type semantic-error InvalidQueryShape catalog=music <<SQL
+CREATE TABLE tracks (artist_id text NOT NULL, track_id bigint NOT NULL, PRIMARY KEY (artist_id, track_id))
+INTERLEAVE IN PARENT artists;
+SQL
+case interleave-missing-parent semantic-error UnknownTable catalog=music <<SQL
+CREATE TABLE tracks (artist_id bigint PRIMARY KEY) INTERLEAVE IN PARENT nonexistent;
+SQL
+case interleave-on-delete-requires-parent syntax-error InvalidQueryShape <<SQL
+CREATE TABLE tracks (artist_id bigint PRIMARY KEY) INTERLEAVE IN artists ON DELETE CASCADE;
+SQL
+case table-requires-primary-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE tracks (artist_id bigint);
+SQL

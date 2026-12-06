@@ -1,0 +1,89 @@
+catalog district <<SQL
+CREATE TABLE events (id INTEGER, qty INTEGER);
+SQL
+case database-buffered-log-and-nls valid <<SQL
+CREATE DATABASE navidog_character WITH BUFFERED LOG NLSCASE INSENSITIVE;
+SQL
+case database-unbuffered-log valid <<SQL
+CREATE DATABASE navidog_log IN rootdbs WITH LOG;
+SQL
+case database-ansi-log valid <<SQL
+CREATE DATABASE navidog_ansi WITH LOG MODE ANSI NLSCASE SENSITIVE;
+SQL
+case database-without-log valid <<SQL
+CREATE DATABASE navidog_standalone;
+SQL
+case bad-database-logging-mode syntax-error <<SQL
+CREATE DATABASE navidog_wrong WITH BUFFERED MODE ANSI;
+SQL
+case raw-table-dbspace-lock valid <<SQL
+CREATE RAW TABLE events (id INTEGER, qty INTEGER CHECK(qty > 0)) IN rootdbs LOCK MODE ROW;
+SQL
+case standard-table-page-lock valid <<SQL
+CREATE STANDARD TABLE events (id INTEGER PRIMARY KEY, qty INTEGER) IN rootdbs LOCK MODE PAGE;
+SQL
+case raw-inline-primary-key semantic-error InvalidQueryShape <<SQL
+CREATE RAW TABLE events (id INTEGER PRIMARY KEY);
+SQL
+case raw-table-unique-key semantic-error InvalidQueryShape <<SQL
+CREATE RAW TABLE events (id INTEGER, UNIQUE (id));
+SQL
+case round-robin-valid valid <<SQL
+CREATE TABLE events (id INTEGER, qty INTEGER) FRAGMENT BY ROUND ROBIN IN rootdbs, dbspace2;
+SQL
+case expression-and-remainder valid <<SQL
+CREATE TABLE events (id INTEGER, qty INTEGER)
+FRAGMENT BY EXPRESSION PARTITION low id < 10 IN rootdbs, PARTITION other REMAINDER IN rootdbs
+LOCK MODE ROW;
+SQL
+case in-list-in-fragment-filter valid <<SQL
+CREATE TABLE events (id INTEGER, qty INTEGER)
+FRAGMENT BY EXPRESSION PARTITION small id IN (1, 2) OR qty > 3 IN rootdbs,
+  PARTITION other REMAINDER IN rootdbs;
+SQL
+case parenthesized-fragment-filter valid <<SQL
+CREATE TABLE events (id INTEGER, qty INTEGER)
+FRAGMENT BY EXPRESSION PARTITION small (id NOT IN (1, 2) AND qty > 3) IN rootdbs,
+  PARTITION other REMAINDER IN rootdbs;
+SQL
+case missing-predicate-column semantic-error UnknownColumn <<SQL
+CREATE TABLE events (id INTEGER)
+FRAGMENT BY EXPRESSION PARTITION low missing < 10 IN rootdbs, PARTITION other REMAINDER IN rootdbs;
+SQL
+case expression-fragment-requires-predicate semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INTEGER)
+FRAGMENT BY EXPRESSION PARTITION low id + 10 IN rootdbs, PARTITION other REMAINDER IN rootdbs;
+SQL
+case single-fragment semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INTEGER) FRAGMENT BY ROUND ROBIN IN rootdbs;
+SQL
+case repeated-fragment-dbspace semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INTEGER) FRAGMENT BY ROUND ROBIN IN rootdbs, rootdbs;
+SQL
+case repeated-fragment-name semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INTEGER)
+FRAGMENT BY EXPRESSION PARTITION same id < 10 IN rootdbs, PARTITION same REMAINDER IN otherdbs;
+SQL
+case misplaced-remainder semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INTEGER)
+FRAGMENT BY EXPRESSION PARTITION other REMAINDER IN rootdbs, PARTITION low id < 10 IN rootdbs;
+SQL
+case duplicate-remainder semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INTEGER)
+FRAGMENT BY EXPRESSION PARTITION first REMAINDER IN rootdbs, PARTITION second REMAINDER IN rootdbs;
+SQL
+case storage-clauses-exclusive syntax-error <<SQL
+CREATE TABLE events (id INTEGER) IN rootdbs FRAGMENT BY ROUND ROBIN IN rootdbs, otherdbs;
+SQL
+case malformed-lock-mode syntax-error <<SQL
+CREATE TABLE events (id INTEGER) LOCK MODE BLOCK;
+SQL
+case select-skip-first valid catalog=district <<SQL
+SELECT SKIP 2 FIRST 3 id, qty FROM events ORDER BY id;
+SQL
+case nested-membership-still-requires-parentheses syntax-error catalog=district <<SQL
+SELECT id FROM events WHERE id IN rootdbs;
+SQL
+case raw-foreign-key semantic-error InvalidQueryShape catalog=district <<SQL
+CREATE RAW TABLE dependent (id INTEGER REFERENCES events(id));
+SQL

@@ -10,16 +10,27 @@
 
 namespace navidog::sql::compiler {
 namespace {
-constexpr unsigned mask(Dialect d) {
+using DialectMask = std::uint64_t;
+static_assert(static_cast<unsigned>(Dialect::Count) <= std::numeric_limits<DialectMask>::digits);
+constexpr DialectMask mask(Dialect d) {
   const auto index = static_cast<unsigned>(d);
-  return index < std::numeric_limits<unsigned>::digits ? 1u << index : 0u;
+  return index < std::numeric_limits<DialectMask>::digits ? DialectMask{1} << index : 0;
 }
-constexpr unsigned PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
+constexpr DialectMask PG=mask(Dialect::PostgreSQL), ORA=mask(Dialect::Oracle),
  SS=mask(Dialect::SQLServer), SQ=mask(Dialect::SQLite),
  TI=mask(Dialect::TiDB), OB=mask(Dialect::OceanBase),
  H2=mask(Dialect::H2), DB2=mask(Dialect::Db2), FB=mask(Dialect::Firebird), TR=mask(Dialect::Trino),
- WH=mask(Dialect::SparkSql)|mask(Dialect::GoogleSql),
- MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2|WH;
+ SP=mask(Dialect::SparkSql), CB=mask(Dialect::CouchbaseSql),
+ WH=mask(Dialect::SparkSql)|mask(Dialect::GoogleSql)|mask(Dialect::Snowflake)|
+    mask(Dialect::Impala)|mask(Dialect::Dremio)|mask(Dialect::Databend),
+ KY=mask(Dialect::Kylin), HA=mask(Dialect::SapHana), PH=mask(Dialect::Phoenix),
+ IFX=mask(Dialect::Informix), VE=mask(Dialect::Vertica), TD=mask(Dialect::Teradata), EX=mask(Dialect::Exasol),
+ QU=mask(Dialect::QuestDb), INF=mask(Dialect::InfluxDb3), CN=mask(Dialect::CnosDb),
+ TSDB=mask(Dialect::Tdengine), IOT=mask(Dialect::IoTDbTable)|mask(Dialect::IoTDbTree),
+ IG=mask(Dialect::Ignite2)|mask(Dialect::Ignite3),
+ AC=mask(Dialect::Access), IS=mask(Dialect::Iris)|mask(Dialect::Cache),
+ EJ=mask(Dialect::HsqlDb)|mask(Dialect::Derby), CU=mask(Dialect::Cubrid), SA=mask(Dialect::SqlAnywhere), KS=mask(Dialect::KsqlDb), NZ=mask(Dialect::Netezza), VT=mask(Dialect::VoltDb),
+ MY=mask(Dialect::MySQL)|mask(Dialect::MariaDB)|OB|TI, ALL=PG|ORA|SS|SQ|MY|H2|WH|KY|HA|PH|IFX|VE|TD|EX|QU|INF|CN|TSDB|IOT|IG|AC|IS|EJ;
 constexpr auto many=std::numeric_limits<std::size_t>::max();
 std::shared_ptr<const SqlType> nativeType(TypeFamily family, std::string opaque = {}) {
   SqlType type;
@@ -82,19 +93,19 @@ const TableDefinition *yugabyteTablePropertiesResult(const LanguageOptions &) {
   }();
   return &shape;
 }
-struct Entry { OperatorInfo info; unsigned dialects; bool nativeQualified; };
+struct Entry { OperatorInfo info; DialectMask dialects; bool nativeQualified; };
 using Entries = std::vector<Entry>;
 const std::unordered_map<std::string, Entries> &registry() {
   static const auto entries = [] {
     std::unordered_map<std::string, Entries> out;
-    const auto insert = [&](OperatorInfo info, unsigned dialects, bool qualified) {
+    const auto insert = [&](OperatorInfo info, DialectMask dialects, bool qualified) {
       auto &variants = out[info.name];
       for (const auto &variant : variants)
         if ((variant.dialects & dialects) && variant.info.nativeProfile == info.nativeProfile)
           throw std::logic_error("overlapping SQL builtin profiles for " + info.name);
       variants.push_back({std::move(info), dialects, qualified});
     };
-    const auto add = [&](const char *name, RoutineKind kind, unsigned dialects,
+    const auto add = [&](const char *name, RoutineKind kind, DialectMask dialects,
                          std::size_t lo, std::size_t hi, ValueType type = ValueType::Unknown,
                          bool first = false, bool common = false, bool qualified = true,
                          FunctionVolatility volatility = FunctionVolatility::Immutable) {
@@ -110,18 +121,25 @@ const std::unordered_map<std::string, Entries> &registry() {
       insert(std::move(info), dialects, qualified);
     };
     const auto agg=RoutineKind::Aggregate, scalar=RoutineKind::Scalar, win=RoutineKind::Window;
-    add("GROUPING",scalar,PG|ORA|SS|MY,1,64,ValueType::Integer,false,false,false);
-    add("COUNT",agg,ALL|DB2|FB|TR,1,1,ValueType::Integer);
+    add("GROUPING",scalar,PG|ORA|SS|MY|KY,1,64,ValueType::Integer,false,false,false);
+    add("COUNT",agg,(ALL & ~QU)|DB2|FB|TR|CU|SA|KS|NZ|VT|CB,1,1,ValueType::Integer);
+    for (const auto *name : {"ROWNUM", "INST_NUM", "GROUPBY_NUM", "ORDERBY_NUM"})
+      add(name,scalar,CU,0,0,ValueType::Integer,false,false,false);
+    add("COUNT",agg,QU,0,1,ValueType::Integer);
     add("COUNT_BIG",agg,SS|DB2,1,1,ValueType::Integer);
+    add("%SQLUPPER",scalar,IS,1,1,ValueType::String,false,false,false);
+    add("%EXACT",scalar,IS,1,1,ValueType::String,false,false,false);
     add("TIDB_VERSION",scalar,TI,0,0,ValueType::String,false,false,false);
     add("H2VERSION",scalar,H2,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
+    add("CURRENT_SCHEMA",scalar,H2,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
     add("RANDOM_UUID",scalar,H2,0,1,ValueType::Unknown,false,false,false,FunctionVolatility::Volatile);
     add("TIDB_CURRENT_TSO",scalar,TI,0,0,ValueType::Integer,false,false,false,FunctionVolatility::Volatile);
     add("OB_VERSION",scalar,OB,0,0,ValueType::String,false,false,false);
     for (auto name : {"DATABASE", "SCHEMA"})
       add(name, scalar, MY, 0, 0, ValueType::String, false, false, false, FunctionVolatility::Stable);
-    for(auto name:{"SUM","MIN","MAX"})add(name,agg,ALL|DB2|FB|TR,1,1,ValueType::Unknown,true);
-    add("AVG",agg,ALL|DB2|FB|TR,1,1,ValueType::Decimal);
+    for(auto name:{"SUM","MIN","MAX"})add(name,agg,ALL|DB2|FB|TR|CU|SA|KS|NZ|VT|CB,1,1,ValueType::Unknown,true);
+    add("LIST",agg,SA,1,2,ValueType::String);
+    add("AVG",agg,ALL|DB2|FB|TR|CU|SA|KS|NZ|VT|CB,1,1,ValueType::Decimal);
     add("TOTAL",agg,SQ,1,1,ValueType::Decimal);
     for(auto name:{"STDDEV","STDDEV_POP","STDDEV_SAMP","VARIANCE","VAR_POP","VAR_SAMP"})
       add(name,agg,PG|ORA|MY,1,1,ValueType::Decimal);
@@ -134,11 +152,28 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("GROUP_CONCAT",agg,MY|SQ,1,many,ValueType::String);
     add("LISTAGG",agg,ORA,1,2,ValueType::String);
     add("LIST",agg,FB,1,2);
+    add("NOW",scalar,VT,0,0,ValueType::Unknown,false,false,false,FunctionVolatility::Stable);
+    for (const auto *name : {"EARLIEST_BY_OFFSET", "LATEST_BY_OFFSET"})
+      add(name, agg, KS, 1, 3);
+    for (const auto *name : {"COLLECT_LIST", "COLLECT_SET"})
+      add(name, agg, KS | SP, 1, 1);
+    add("MAP", scalar, SP, 0, many);
+    add("NAMED_STRUCT", scalar, SP, 0, many);
+    add("COUNT_DISTINCT", agg, KS, 1, 1, ValueType::Integer);
     add("GEN_ID",scalar,FB,2,2,ValueType::Integer,false,false,false,FunctionVolatility::Volatile);
     add("RDB$GET_CONTEXT",scalar,FB,2,2,ValueType::String,false,false,false,FunctionVolatility::Stable);
     add("IIF",scalar,FB,3,3);
     for (auto name : {"ARRAY_AGG", "JSON_AGG", "JSONB_AGG", "XMLAGG"})
       add(name, agg, PG, 1, 1);
+    add("ARRAY_AGG", agg, CB, 1, 1);
+    add("ARRAY_LENGTH", scalar, CB, 1, 1, ValueType::Integer, false, false, false);
+    add("META", scalar, CB, 0, 1, ValueType::Unknown, false, false, false, FunctionVolatility::Stable);
+    add("UUID", scalar, CB, 0, 0, ValueType::String, false, false, false, FunctionVolatility::Volatile);
+    add("RANDOM", scalar, CB, 0, 1, ValueType::Decimal, false, false, false, FunctionVolatility::Volatile);
+    for (const auto *name : {"NOW_MILLIS", "NOW_STR", "NOW_UTC"})
+      add(name, scalar, CB, 0, 1, ValueType::Unknown, false, false, false, FunctionVolatility::Stable);
+    for (const auto *name : {"CLOCK_MILLIS", "CLOCK_STR", "CLOCK_UTC"})
+      add(name, scalar, CB, 0, 1, ValueType::Unknown, false, false, false, FunctionVolatility::Volatile);
     for (auto name : {"JSON_OBJECT_AGG", "JSONB_OBJECT_AGG"})
       add(name, agg, PG, 2, 2);
     add("MODE",agg,PG,1,1,ValueType::Unknown,true);
@@ -202,20 +237,35 @@ const std::unordered_map<std::string, Entries> &registry() {
     for(auto name:{"LEFT","RIGHT"})add(name,scalar,PG|MY|SS|FB,2,2,ValueType::String);
     add("IFNULL",scalar,MY|SQ,2,2,ValueType::Unknown,false,true);
     add("IF",scalar,MY,3,3,ValueType::Unknown,false,true);
-    add("NVL",scalar,ORA,2,2,ValueType::Unknown,false,true);
-    add("NVL2",scalar,ORA,3,3);
-    add("DECODE",scalar,ORA,3,many);
+    add("NVL",scalar,H2|ORA|mask(Dialect::MariaDB),2,2,ValueType::Unknown,false,true);
+    add("NVL2",scalar,H2|ORA|mask(Dialect::MariaDB),3,3);
+    add("DECODE",scalar,ORA|H2,3,many);
+    add("HEXTORAW",scalar,H2,1,1,ValueType::String,false,false,true);
+    add("RAWTOHEX",scalar,H2,1,1,ValueType::String,false,false,true);
+    add("DECODE",scalar,mask(Dialect::MariaDB),2,2,ValueType::Binary);
+    add("SYSDATE",scalar,mask(Dialect::MariaDB),0,1,ValueType::Unknown,false,false,false,FunctionVolatility::Volatile);
     add("SYS_CONNECT_BY_PATH",scalar,ORA,2,2,ValueType::String,false,false,false,
         FunctionVolatility::Stable);
     add("ISNULL",scalar,SS,2,2,ValueType::Unknown,true);
     for(auto name:{"TO_CHAR","TO_DATE","TO_NUMBER"})add(name,scalar,PG|ORA,1,3);
-    for(auto name:{"GREATEST","LEAST"})add(name,scalar,PG|ORA|MY,1,many,ValueType::Unknown,false,true,false);
+    for(auto name:{"GREATEST","LEAST"})add(name,scalar,PG|ORA|MY|H2,1,many,ValueType::Unknown,false,true,false);
     for(auto name:{"DATE_TRUNC","EXTRACT","SPLIT_PART"})add(name,scalar,PG,1,3);
     for(auto name:{"DATE_FORMAT","DATE_ADD","DATE_SUB","ADDDATE","SUBDATE"})add(name,scalar,MY,2,2);
     for (auto name : {"DAY", "DAYOFMONTH", "DAYOFWEEK", "DAYOFYEAR", "HOUR", "MICROSECOND",
                       "MINUTE", "MONTH", "QUARTER", "SECOND", "TO_DAYS", "TO_SECONDS", "WEEKDAY", "YEAR"})
       add(name,scalar,MY,1,1,ValueType::Integer);
-    add("DATEDIFF",scalar,MY,2,2,ValueType::Integer);
+    add("DATEDIFF",scalar,MY|KY,2,2,ValueType::Integer);
+    add("DAYOFWEEK",scalar,KY,1,1,ValueType::Integer);
+    add("DAYS_BETWEEN",scalar,HA,2,2,ValueType::Integer);
+    add("TO_NVARCHAR",scalar,HA,1,2,ValueType::String);
+    add("REGEXP_SUBSTR",scalar,PH,2,3,ValueType::String);
+    add("HASH",scalar,VE,1,many,ValueType::Integer);
+    add("DATE_BIN",scalar,INF|CN,2,3);
+    add("DATE_BIN_GAPFILL",scalar,INF,2,3);
+    add("LOCF",scalar,INF,1,1,ValueType::Unknown,true);
+    add("INTERPOLATE",scalar,INF,1,1,ValueType::Unknown,true);
+    for (auto name : {"SELECTOR_FIRST", "SELECTOR_LAST", "SELECTOR_MIN", "SELECTOR_MAX"})
+      add(name,agg,INF,2,2);
     add("YEARWEEK",scalar,MY,1,2,ValueType::Integer);
     for (auto name : {"CEIL", "CEILING", "FLOOR", "TIME_TO_SEC"}) add(name,scalar,MY,1,1);
     add("MOD",scalar,MY|ORA,2,2);
@@ -311,6 +361,26 @@ const std::unordered_map<std::string, Entries> &registry() {
     constexpr DialectProfile openGauss{Dialect::PostgreSQL, SqlExtension::OpenGauss};
     constexpr DialectProfile timescale{Dialect::PostgreSQL, SqlExtension::TimescaleDb};
     constexpr DialectProfile turso{Dialect::SQLite, SqlExtension::Turso};
+    constexpr DialectProfile manticore{Dialect::MySQL, SqlExtension::ManticoreSearch};
+    SqlType processingTimestamp;
+    processingTimestamp.family = TypeFamily::Timestamp;
+    processingTimestamp.timeZone = TimeZoneKind::Local;
+    processingTimestamp.precision = 3;
+    addProfile({Dialect::Flink}, "PROCTIME", scalar, 0, 0, volatileCall,
+               std::make_shared<const SqlType>(std::move(processingTimestamp)), false);
+    constexpr DialectProfile oscar{Dialect::Oracle, SqlExtension::Oscar};
+    addProfile(oscar, "VERSION", scalar, 0, 0, FunctionVolatility::Stable,
+               nativeType(TypeFamily::String), false);
+    constexpr DialectProfile doltgres{Dialect::PostgreSQL, SqlExtension::Doltgres};
+    addProfile(doltgres, "HASHOF", scalar, 1, 1, FunctionVolatility::Stable,
+               nativeType(TypeFamily::String), true);
+    addProfile(doltgres, "DOLT_COMMIT", scalar, 1, 64, volatileCall,
+               nativeType(TypeFamily::String), false);
+    addProfile(doltgres, "DOLT_BRANCH", scalar, 1, 64, volatileCall, integer, false);
+    addProfile(doltgres, "DOLT_CHECKOUT", scalar, 1, 64, volatileCall, {}, false);
+    addProfile(manticore, "MATCH", scalar, 1, 1, FunctionVolatility::Stable,
+               nativeType(TypeFamily::Boolean), false);
+    addProfile(manticore, "WEIGHT", scalar, 0, 0, FunctionVolatility::Stable, integer, false);
     addProfile(timescale, "TIME_BUCKET", scalar, 2, 5, FunctionVolatility::Immutable, {}, true);
     const auto binary = nativeType(TypeFamily::Binary);
     const auto real = nativeType(TypeFamily::Floating);
@@ -340,6 +410,29 @@ const std::unordered_map<std::string, Entries> &registry() {
     addProfile(openGauss, "WORKING_VERSION_NUM", scalar, 0, 0, volatileCall, int32, true);
     addProfile(openGauss, "INSTR", scalar, 2, 4, FunctionVolatility::Immutable, int32, true,
                {*text, *text, *int32, *int32});
+
+    constexpr DialectProfile mariaOracle{Dialect::MariaDB, SqlExtension::MariaDbOracle};
+    addProfile(mariaOracle, "DECODE", scalar, 3, many, FunctionVolatility::Immutable, {}, false);
+
+    addProfile({Dialect::H2}, "ROWNUM", scalar, 0, 0, FunctionVolatility::Volatile, integer, false);
+    constexpr DialectProfile h2Oracle{Dialect::H2, SqlExtension::H2Oracle};
+    addProfile(h2Oracle, "SYSDATE", scalar, 0, 0, FunctionVolatility::Stable, {}, false);
+    addProfile(h2Oracle, "SYSTIMESTAMP", scalar, 0, 1, FunctionVolatility::Stable, {}, false);
+    addProfile(h2Oracle, "HEXTORAW", scalar, 1, 1, FunctionVolatility::Immutable,
+               {}, true);
+
+    constexpr DialectProfile edb{Dialect::PostgreSQL, SqlExtension::EdbAdvancedServer};
+    SqlType edbSystemDate;
+    edbSystemDate.family = TypeFamily::Timestamp;
+    edbSystemDate.precision = 0;
+    edbSystemDate.timeZone = TimeZoneKind::Without;
+    edbSystemDate.nullability = Nullability::NotNull;
+    addProfile(edb, "SYSDATE", scalar, 0, 0, FunctionVolatility::Stable,
+               std::make_shared<const SqlType>(edbSystemDate), false);
+    addProfile(edb, "NVL", scalar, 2, 2, FunctionVolatility::Immutable, {}, false);
+    addProfile(edb, "NVL2", scalar, 3, 3, FunctionVolatility::Immutable, {}, false);
+    addProfile(edb, "DECODE", scalar, 3, many, FunctionVolatility::Immutable, {}, false);
+    addProfile(edb, "SYS_CONNECT_BY_PATH", scalar, 2, 2, FunctionVolatility::Immutable, text, false);
 
     constexpr DialectProfile dameng{Dialect::Oracle, SqlExtension::Dameng};
     auto nullableInteger = *integer;
@@ -609,7 +702,9 @@ std::optional<OperatorInfo> builtinOperator(DialectProfile profile,
   const bool nativeSchema = qualified && ((dialect == Dialect::PostgreSQL && name[0] == "pg_catalog") ||
                                            (dialect == Dialect::Db2 && name[0] == "SYSIBM"));
   if (qualified && !nativeSchema) return {};
-  const auto *entry = operatorVariant(profile, uppercaseName);
+  const auto *entry = profile.extension == SqlExtension::EdbAdvancedServer && uppercaseName == "DECODE" &&
+      (qualified || arguments == 2) ? operatorVariant({dialect, SqlExtension::None}, uppercaseName)
+                                  : operatorVariant(profile, uppercaseName);
   if (!entry || (qualified && !entry->nativeQualified)) return {};
   auto out = entry->info;
   if (dialect == Dialect::SQLServer && sqlServerExactPercentile(out.name)) {

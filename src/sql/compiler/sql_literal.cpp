@@ -3,6 +3,8 @@
 #include "parser.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include <algorithm>
+#include <charconv>
+#include <limits>
 
 namespace navidog::sql::compiler {
 namespace {
@@ -24,8 +26,8 @@ std::optional<std::pair<std::uint32_t, std::size_t>> unicodeEscape(std::string_v
   }
   return std::pair{point, width};
 }
-PostgresStringEscape utf8Escape(std::uint32_t point, std::size_t width) {
-  PostgresStringEscape result;
+DecodedStringEscape utf8Escape(std::uint32_t point, std::size_t width) {
+  DecodedStringEscape result;
   result.encodedWidth = width;
   if (point <= 0x7f) {
     result.decodedWidth = 1;
@@ -42,6 +44,86 @@ PostgresStringEscape utf8Escape(std::uint32_t point, std::size_t width) {
   return result;
 }
 } // namespace
+
+std::optional<std::string> decodeH2UnicodeQuote(std::string_view text, std::string_view escape, Compilation &c) {
+  std::string decoded;
+  decoded.reserve(text.size());
+  const auto point = [](std::string_view digits) -> std::optional<std::uint32_t> {
+    std::uint32_t value = 0;
+    for (const auto ch : digits) {
+      const int digit = hexDigit(ch);
+      if (digit < 0) return {};
+      value = value * 16 + static_cast<std::uint32_t>(digit);
+    }
+    return value;
+  };
+  std::size_t cancellation = 0;
+  for (std::size_t position = 0; position < text.size();) {
+    if (position >= cancellation) {
+      checkStop(c);
+      cancellation = position + 4096;
+    }
+    if (text.substr(position, escape.size()) != escape) {
+      decoded += text[position++];
+      continue;
+    }
+    position += escape.size();
+    if (text.substr(position, escape.size()) == escape) {
+      decoded += escape;
+      position += escape.size();
+      continue;
+    }
+    const bool wide = position < text.size() && text[position] == '+';
+    if (wide) ++position;
+    const auto width = wide ? 6u : 4u;
+    if (text.size() - position < width) return {};
+    auto value = point(text.substr(position, width));
+    position += width;
+    if (!value) return {};
+    if (*value >= 0xd800 && *value <= 0xdbff && !wide) {
+      if (text.substr(position, escape.size()) != escape) return {};
+      position += escape.size();
+      if (text.size() - position < 4) return {};
+      const auto low = point(text.substr(position, 4));
+      if (!low || *low < 0xdc00 || *low > 0xdfff) return {};
+      *value = 0x10000 + ((*value - 0xd800) << 10) + (*low - 0xdc00);
+      position += 4;
+    }
+    if (*value > 0x10ffff || (*value >= 0xd800 && *value <= 0xdfff)) return {};
+    const auto utf8 = utf8Escape(*value, width);
+    decoded.append(utf8.bytes.data(), utf8.decodedWidth);
+  }
+  return decoded;
+}
+
+bool googleSqlHexIntegerPrefix(std::string_view text) {
+  return text.size() >= 2 && text.front() == '0' && (text[1] == 'x' || text[1] == 'X');
+}
+
+bool googleSqlIntegerToken(std::string_view text) {
+  if (!text.empty() && (text.front() == '+' || text.front() == '-')) text.remove_prefix(1);
+  return !text.empty() && (googleSqlHexIntegerPrefix(text) || text.find_first_of(".eE") == text.npos);
+}
+
+std::optional<std::int64_t> googleSqlInteger(std::string_view text, bool leadingMinus) {
+  bool negative = leadingMinus;
+  if (!text.empty() && (text.front() == '+' || text.front() == '-')) {
+    if (leadingMinus) return {};
+    negative = text.front() == '-';
+    text.remove_prefix(1);
+  }
+  const bool hex = googleSqlHexIntegerPrefix(text);
+  if (hex) text.remove_prefix(2);
+  if (text.empty()) return {};
+  std::uint64_t magnitude = 0;
+  const auto *end = text.data() + text.size();
+  const auto result = std::from_chars(text.data(), end, magnitude, hex ? 16 : 10);
+  constexpr auto max = std::uint64_t{std::numeric_limits<std::int64_t>::max()};
+  if (result.ec != std::errc{} || result.ptr != end || magnitude > max + negative) return {};
+  if (magnitude > max) return std::numeric_limits<std::int64_t>::min();
+  const auto value = static_cast<std::int64_t>(magnitude);
+  return negative ? -value : value;
+}
 
 bool validFirebirdCharsetName(std::string_view name) {
   return !name.empty() &&
@@ -109,7 +191,7 @@ std::optional<std::size_t> firebirdStringContinuation(std::string_view text, std
   return {};
 }
 
-std::optional<PostgresStringEscape> decodePostgresStringEscape(std::string_view text) {
+std::optional<DecodedStringEscape> decodePostgresStringEscape(std::string_view text, bool allowZero) {
   if (text.size() < 2 || text.front() != '\\') return {};
   const auto ch = text[1];
   if (ch == 'u' || ch == 'U') {
@@ -122,7 +204,7 @@ std::optional<PostgresStringEscape> decodePostgresStringEscape(std::string_view 
       point = 0x10000 + ((point - 0xd800) << 10) + (second->first - 0xdc00);
       width += second->second;
     }
-    if (!point || point > 0x10ffff || (point >= 0xdc00 && point <= 0xdfff)) return {};
+    if ((!point && !allowZero) || point > 0x10ffff || (point >= 0xdc00 && point <= 0xdfff)) return {};
     return utf8Escape(point, width);
   }
   std::size_t width = 2;
@@ -147,8 +229,77 @@ std::optional<PostgresStringEscape> decodePostgresStringEscape(std::string_view 
     default: break;
     }
   }
-  if (!byte) return {};
-  return PostgresStringEscape{width, 1, {static_cast<char>(byte)}};
+  if (!byte && !allowZero) return {};
+  return DecodedStringEscape{width, 1, {static_cast<char>(byte)}};
+}
+
+std::optional<DecodedStringEscape> decodeCouchbaseSqlEscape(std::string_view text) {
+  if (text.size() < 2 || text.front() != '\\') return {};
+  auto value = text[1];
+  switch (value) {
+  case 'u': {
+    const auto first = unicodeEscape(text);
+    if (!first) return {};
+    auto [point, width] = *first;
+    if (point >= 0xd800 && point <= 0xdbff) {
+      const auto tail = text.substr(width);
+      const auto second = tail.size() >= 2 && tail[1] == 'u' ? unicodeEscape(tail) : std::nullopt;
+      if (second && second->first >= 0xdc00 && second->first <= 0xdfff) {
+        point = 0x10000 + ((point - 0xd800) << 10) + (second->first - 0xdc00);
+        width += second->second;
+      }
+    }
+    if (point >= 0xd800 && point <= 0xdfff) point = 0xfffd;
+    return utf8Escape(point, width);
+  }
+  case 'b': value = '\b'; break;
+  case 'f': value = '\f'; break;
+  case 'n': value = '\n'; break;
+  case 'r': value = '\r'; break;
+  case 't': value = '\t'; break;
+  case '\\': case '"': case '\'': case '/': break;
+  default: return {};
+  }
+  return DecodedStringEscape{2, 1, {value}};
+}
+
+std::optional<DecodedStringEscape> decodeGoogleSqlEscape(std::string_view text, bool bytes) {
+  if (text.size() < 2 || text.front() != '\\') return {};
+  const char marker = text[1];
+  if (marker == 'u' || marker == 'U') {
+    const auto value = unicodeEscape(text);
+    if (bytes || !value || value->first > 0x10ffff ||
+        (value->first >= 0xd800 && value->first <= 0xdfff)) return {};
+    return utf8Escape(value->first, value->second);
+  }
+  if (marker == 'x' || marker == 'X') {
+    if (text.size() < 4) return {};
+    const auto high = hexDigit(text[2]);
+    const auto low = hexDigit(text[3]);
+    if (high < 0 || low < 0) return {};
+    const auto byte = static_cast<std::uint32_t>((high << 4) | low);
+    if (!bytes) return utf8Escape(byte, 4);
+    return DecodedStringEscape{4, 1, {static_cast<char>(byte)}};
+  }
+  if (marker >= '0' && marker <= '3') {
+    if (text.size() < 4 || text[2] < '0' || text[2] > '7' || text[3] < '0' || text[3] > '7') return {};
+    const auto byte = static_cast<std::uint32_t>((marker - '0') * 64 + (text[2] - '0') * 8 + text[3] - '0');
+    if (!bytes) return utf8Escape(byte, 4);
+    return DecodedStringEscape{4, 1, {static_cast<char>(byte)}};
+  }
+  char value = marker;
+  switch (marker) {
+  case 'a': value = '\a'; break;
+  case 'b': value = '\b'; break;
+  case 'f': value = '\f'; break;
+  case 'n': value = '\n'; break;
+  case 'r': value = '\r'; break;
+  case 't': value = '\t'; break;
+  case 'v': value = '\v'; break;
+  case '\\': case '\'': case '"': case '`': case '?': break;
+  default: return {};
+  }
+  return DecodedStringEscape{2, 1, {value}};
 }
 
 std::optional<SqlLiteralMap> SqlLiteralMap::create(
@@ -165,7 +316,7 @@ std::optional<SqlLiteralMap> SqlLiteralMap::create(
   map.size = decodedSize;
   std::size_t opening = 1, closing = 1;
   const auto initial = text.front();
-  if (initial == '\'' || (initial == '"' && mysql && !options.mysqlAnsiQuotes)) {
+  if (initial == '\'' || (initial == '"' && mysql && !options.mysqlAnsiIdentifiers())) {
     map.quote = initial;
     map.backslash = mysql && !options.mysqlNoBackslashEscapes;
   } else if (dialect == Dialect::PostgreSQL && initial == '$') {

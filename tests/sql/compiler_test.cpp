@@ -140,6 +140,3132 @@ void warehouseSqlFrontends() {
   const auto &widened = google->model.types.get(projection(*google, 3).sqlType);
   CHECK(widened.family == TypeFamily::Floating && widened.bits == 64 && widened.arrayDimensions == 1);
   CHECK(google->source.slice(read.expressions.at(array.operands.back()).origin) == "r'\\d+'");
+
+  const auto literals = compile(Dialect::GoogleSql,
+      R"sql(SELECT '\xE9\U0001F600', b'\000' /* joined */ B'\377', r'\u00E9',
+                   DATE '20\x32\x36' '-12-05', '\u0000';)sql", options);
+  success(*literals);
+  CHECK(projection(*literals, 0).value == "é😀");
+  const auto &bytes = projection(*literals, 1);
+  CHECK(bytes.kind == ExprKind::BinaryLiteral && bytes.value == "00FF");
+  CHECK(literals->source.slice(bytes.origin) == R"sql(b'\000' /* joined */ B'\377')sql");
+  const auto &bytesType = literals->model.types.get(bytes.sqlType);
+  CHECK(bytesType.family == TypeFamily::Bytes && bytesType.length == 2 && bytesType.lengthUnit == LengthUnit::Bytes);
+  CHECK(projection(*literals, 2).value == R"(\u00E9)");
+  CHECK(projection(*literals, 3).value == "2026-12-05");
+  CHECK(projection(*literals, 4).value == std::string(1, '\0'));
+
+  const auto arrayConstructors = compile(Dialect::GoogleSql,
+      "SELECT ARRAY<INT64>[], ARRAY<STRUCT<id INT64, label STRING>>[(1,'x')], "
+      "STRUCT(1 AS id, 'x'), ARRAY(SELECT STRUCT(2 AS id));", options);
+  success(*arrayConstructors);
+  const auto &empty = arrayConstructors->model.types.get(projection(*arrayConstructors, 0).sqlType);
+  CHECK(empty.family == TypeFamily::Integer && empty.bits == 64 && empty.arrayDimensions == 1);
+  const auto &declared = projection(*arrayConstructors, 1);
+  CHECK(declared.kind == ExprKind::ArrayConstructor && declared.castType);
+  CHECK(arrayConstructors->source.slice(declared.origin) == "ARRAY<STRUCT<id INT64, label STRING>>[(1,'x')]");
+  const auto &records = arrayConstructors->model.types.get(declared.sqlType);
+  CHECK(records.arrayDimensions == 1 && records.structured);
+  CHECK((records.structured->names == std::vector<std::string>{"id", "label"}));
+  CHECK(records.structured->fields.at(0).family == TypeFamily::Integer);
+  CHECK(records.structured->fields.at(1).family == TypeFamily::String);
+  const auto &row = arrayConstructors->model.types.get(projection(*arrayConstructors, 2).sqlType);
+  CHECK(row.structured && (row.structured->names == std::vector<std::string>{"id", ""}));
+  const auto &subquery = arrayConstructors->model.types.get(projection(*arrayConstructors, 3).sqlType);
+  CHECK(subquery.arrayDimensions == 1 && subquery.structured && subquery.structured->names.front() == "id");
+  CHECK(dumpAST(*arrayConstructors).find("\"arrayType\":") != std::string::npos);
+  CHECK(dumpModel(*arrayConstructors).find("\"arrayType\":") != std::string::npos);
+
+  const auto integerLiterals = compile(Dialect::GoogleSql,
+      "SELECT 0x5e2, - /* minimum */ 0x8000000000000000, 5e2;", options);
+  success(*integerLiterals);
+  const auto &hex = projection(*integerLiterals, 0);
+  const auto &minimum = projection(*integerLiterals, 1);
+  CHECK(hex.kind == ExprKind::Number && hex.value == "0x5e2");
+  CHECK(minimum.kind == ExprKind::Number && minimum.value == "-0x8000000000000000");
+  CHECK(integerLiterals->source.slice(minimum.origin) == "- /* minimum */ 0x8000000000000000");
+  CHECK(integerLiterals->model.types.get(hex.sqlType).family == TypeFamily::Integer);
+  CHECK(integerLiterals->model.types.get(minimum.sqlType).bits == 64);
+  CHECK(integerLiterals->model.types.get(projection(*integerLiterals, 2).sqlType).family == TypeFamily::Floating);
+
+  options.extension = SqlExtension::Spanner;
+  const auto spanner = compile(Dialect::GoogleSql,
+      "CREATE TABLE Accounts (id INT64, region STRING(12) NOT NULL) PRIMARY KEY (id DESC, region ASC); "
+      "SELECT id, region FROM Accounts;", options);
+  success(*spanner);
+  const auto &ddl = *spanner->model.at(spanner->model.roots.at(0) - 1).ddl;
+  CHECK(ddl.constraints.size() == 1);
+  const auto &key = ddl.constraints.front();
+  CHECK(key.kind == ConstraintKind::PrimaryKey && (key.columns == std::vector<std::string>{"id", "region"}));
+  CHECK((key.spannerKeyDescending == std::vector<std::optional<bool>>{true, false}));
+  CHECK(spanner->source.slice(key.origin) == "PRIMARY KEY (id DESC, region ASC)");
+  CHECK(dumpAST(*spanner).find("\"spannerKeyDescending\":[true,false]") != std::string::npos);
+  CHECK(dumpModel(*spanner).find("\"spannerKeyDescending\":[true,false]") != std::string::npos);
+  const auto &readSpanner = spanner->model.at(spanner->model.roots.at(1) - 1);
+  CHECK(readSpanner.tables.front().definition && readSpanner.projections.size() == 2);
+  const auto &types = spanner->model.types;
+  CHECK(types.get(readSpanner.expressions.at(readSpanner.projections[0].expression).sqlType).nullability == Nullability::Nullable);
+  CHECK(types.get(readSpanner.expressions.at(readSpanner.projections[1].expression).sqlType).nullability == Nullability::NotNull);
+}
+void athenaExternalTables() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Athena;
+  const auto compiled = compile(Dialect::Trino, R"sql(
+    CREATE EXTERNAL TABLE `_source` (
+      amount FLOAT, payload BINARY, items MAP<STRING,ARRAY<STRUCT<label:STRING,quantity:INT>>>
+    )
+    PARTITIONED BY (region STRING)
+    ROW FORMAT DELIMITED FIELDS TERMINATED BY '\001' ESCAPED BY '\\'
+    STORED AS TEXTFILE LOCATION 's3://example/data/'
+    TBLPROPERTIES ('classification'='tsv');
+    SELECT amount, payload, items, region, 'b\t' AS pattern FROM "_source";
+  )sql", options);
+  success(*compiled);
+  const auto &ddl = *compiled->model.at(compiled->model.roots.front() - 1).ddl;
+  CHECK(ddl.athenaTable && ddl.definitions.size() == 4);
+  const auto &table = *ddl.athenaTable;
+  CHECK(table.external && table.dataColumns == 3 && table.partitions.size() == 1);
+  CHECK(table.partitions.front().column == "region");
+  CHECK(table.delimiters.size() == 2 && table.delimiters.front().value == std::string(1, '\1'));
+  CHECK(table.delimiters.at(1).value == "\\");
+  CHECK(table.storageFormat == "TEXTFILE" && table.tableProperties.at(0).key == "classification");
+  CHECK(compiled->source.slice(table.locationOrigin) == "'s3://example/data/'");
+  const auto &read = compiled->model.at(compiled->model.roots.at(1) - 1);
+  const auto &columns = read.tables.at(0).definition->columns;
+  CHECK(columns.size() == 4 && columns.at(3).name == "region");
+  CHECK(columns.at(0).sqlType->family == TypeFamily::Floating && columns.at(0).sqlType->bits == 32);
+  CHECK(valueCategory(*columns.at(1).sqlType) == ValueType::Binary);
+  const auto &map = *columns.at(2).sqlType->structured;
+  CHECK(map.kind == StructuredTypeKind::Map && map.fields.at(1).arrayDimensions == 1);
+  CHECK((map.fields.at(1).structured->names == std::vector<std::string>{"label", "quantity"}));
+  CHECK(read.expressions.at(read.projections.back().expression).value == "b\\t");
+  CHECK(dumpAST(*compiled).find("\"athenaTable\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"athenaTable\":") != std::string::npos);
+}
+void auroraDsqlIndexesAndReads() {
+  const auto profile = parseDialectProfile("aurora-dsql");
+  CHECK(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::AuroraDsql);
+  CHECK(analysisOnlyProfile(*profile));
+  LanguageOptions options;
+  options.extension = profile->extension;
+  options.describeQueryOutput = true;
+  const auto index = compile(profile->dialect,
+      "CREATE UNIQUE INDEX ASYNC IF NOT EXISTS by_key ON app.jobs ((lower(label)) NULLS FIRST) "
+      "INCLUDE (category) NULLS NOT DISTINCT WHERE enabled;", options);
+  success(*index);
+  const auto &ddl = index->model.at(index->model.roots.front() - 1).ddl;
+  CHECK(ddl && ddl->auroraDsqlAsync && ddl->unique && ddl->ifNotExists);
+  CHECK(index->source.slice(*ddl->auroraDsqlAsync) == "ASYNC");
+  CHECK(ddl->keys.at(0).nulls == "FIRST" && ddl->postgresIndexNullsDistinct == false);
+  CHECK(ddl->includeColumns == std::vector<std::string>{"category"});
+  CHECK(index->queryOutput && index->queryOutput->columns.size() == 1);
+  CHECK(index->queryOutput->columns.front().name == "job_id");
+  CHECK(index->queryOutput->columns.front().type == ValueType::String);
+  CHECK(dumpAST(*index).find("\"auroraDsqlAsync\":") != std::string::npos);
+  CHECK(dumpModel(*index).find("\"auroraDsqlAsync\":") != std::string::npos);
+  const auto read = compile(profile->dialect,
+      "CREATE TABLE app.jobs (id INT PRIMARY KEY, state TEXT); "
+      "SELECT j.id FROM app.jobs AS j FOR KEY SHARE OF j;", options);
+  success(*read);
+  const auto &query = read->model.at(read->model.roots.back() - 1);
+  CHECK(query.rowLocks.size() == 1 && query.rowLocks.front().strength == RowLockStrength::KeyShare);
+  CHECK(query.rowLocks.front().checkAtCommit);
+  CHECK(query.rowLocks.front().targets == std::vector<std::vector<std::string>>{{"j"}});
+  CHECK(dumpAST(*read).find("\"checkAtCommit\":true") != std::string::npos);
+  CHECK(dumpModel(*read).find("\"checkAtCommit\":true") != std::string::npos);
+}
+void auroraDsqlColumnStorageAndFacets() {
+  LanguageOptions options;
+  options.extension = SqlExtension::AuroraDsql;
+  const auto compiled = compile(Dialect::PostgreSQL, R"sql(
+    CREATE TABLE app.jobs (id UUID STORAGE PLAIN, label TEXT STORAGE EXTERNAL, price NUMERIC);
+    ALTER TABLE app.jobs ADD COLUMN discount DECIMAL;
+    SELECT price, discount, CAST(9.5 AS NUMERIC) FROM app.jobs;
+  )sql", options);
+  success(*compiled);
+  const auto &roots = compiled->model.roots;
+  const auto &table = *compiled->model.at(roots.front() - 1).ddl;
+  const auto &storage = table.definitions.at(1).auroraDsqlStorage;
+  CHECK(storage && storage->mode == AuroraDsqlStorageMode::External);
+  CHECK(compiled->source.slice(storage->origin) == "STORAGE EXTERNAL");
+  const auto &read = compiled->model.at(roots.back() - 1);
+  const auto columnType = [&](std::size_t i) -> const SqlType & {
+    return compiled->model.types.get(read.expressions.at(read.projections.at(i).expression).sqlType);
+  };
+  CHECK(columnType(0).precision == 18 && columnType(0).scale == 6);
+  CHECK(columnType(1).precision == 18 && columnType(1).scale == 6);
+  CHECK(!columnType(2).precision && !columnType(2).scale);
+  CHECK(dumpAST(*compiled).find("\"auroraDsqlStorage\":{\"mode\":\"EXTERNAL\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"auroraDsqlStorage\":{\"mode\":\"EXTERNAL\"") != std::string::npos);
+}
+void auroraDsqlSequenceOptionsAndIdentity() {
+  LanguageOptions options;
+  options.extension = SqlExtension::AuroraDsql;
+  const auto compiled = compile(Dialect::PostgreSQL, R"sql(
+    CREATE TABLE app.jobs (
+      id BIGINT GENERATED BY DEFAULT AS IDENTITY
+        (SEQUENCE NAME app.job_ids CACHE 65536 START WITH 99 INCREMENT 2 NO CYCLE)
+    );
+    CREATE SEQUENCE app.batch_ids CACHE 1 AS BIGINT OWNED BY app.jobs.id;
+    ALTER SEQUENCE app.batch_ids RESTART;
+    SELECT id FROM app.jobs;
+  )sql", options);
+  success(*compiled);
+  const auto &roots = compiled->model.roots;
+  const auto &ddl = *compiled->model.at(roots.front() - 1).ddl;
+  const auto &column = ddl.definitions.front();
+  CHECK(column.identity == IdentityKind::GeneratedByDefault);
+  const auto &identity = column.auroraDsqlIdentity;
+  CHECK(identity && (identity->identitySequenceName == std::vector<std::string>{"app", "job_ids"}));
+  CHECK(identity->identityOptions.size() == 4 && column.identityStart && column.identityIncrement);
+  const auto &table = compiled->model.at(roots.back() - 1).tables.front().definition;
+  CHECK(table && table->columns.front().sqlType->nullability == Nullability::NotNull);
+  const auto &sequence = *compiled->model.at(roots.at(1) - 1).ddl;
+  CHECK(sequence.auroraDsqlSequence && sequence.auroraDsqlSequence->explicitBigint);
+  CHECK((sequence.auroraDsqlSequence->ownedBy == std::vector<std::string>{"app", "jobs", "id"}));
+  const auto &alter = *compiled->model.at(roots.at(2) - 1).ddl;
+  CHECK((alter.sequenceOptions == SequenceOptions{{SequenceOptionKind::Restart, 0}}));
+  CHECK(dumpAST(*compiled).find("\"auroraDsqlIdentity\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"auroraDsqlSequence\":") != std::string::npos);
+}
+void auroraDsqlConstraintValidationJobs() {
+  LanguageOptions options;
+  options.extension = SqlExtension::AuroraDsql;
+  options.describeQueryOutput = true;
+  ScriptContext session(Dialect::PostgreSQL, nullptr, {});
+  const auto apply = [&](std::string sql) {
+    auto changed = compile(Dialect::PostgreSQL, std::move(sql), options, &session);
+    success(*changed);
+    for (const auto root : changed->model.roots) CHECK(!session.observe(changed->model, root));
+    return changed;
+  };
+  apply("CREATE TABLE app.jobs (id BIGINT, label TEXT);");
+  const auto pending = apply("ALTER TABLE app.jobs ADD CONSTRAINT positive CHECK(id>0) NOT VALID;");
+  const auto &created = pending->model.at(pending->model.roots.front() - 1).ddl->actions.front();
+  CHECK(created.kind == AlterKind::AddConstraint && created.constraint && created.constraint->auroraDsql);
+  CHECK(pending->source.slice(*created.constraint->auroraDsql->notValid) == "NOT VALID");
+  const auto known = session.findTable({}, {"app", "jobs"});
+  CHECK(known && known->auroraDsqlConstraintsComplete);
+  CHECK(known->auroraDsqlConstraints && known->auroraDsqlConstraints->size() == 1);
+  CHECK(known->auroraDsqlConstraints->front().validated == false);
+  const auto async = apply("ALTER TABLE ASYNC ONLY app.jobs VALIDATE CONSTRAINT positive;");
+  const auto &request = *async->model.at(async->model.roots.front() - 1).ddl;
+  CHECK(request.auroraDsqlAsync && request.postgresAlterScope == PgAlterTableScope::Only);
+  CHECK(request.actions.front().kind == AlterKind::ValidateConstraint);
+  CHECK(request.actions.front().name == "positive");
+  CHECK(async->queryOutput && async->queryOutput->columns.front().name == "job_id");
+  const auto submitted = session.findTable({}, {"app", "jobs"});
+  CHECK(submitted && !submitted->auroraDsqlConstraints->front().validated);
+  CHECK(dumpAST(*pending).find("\"notValid\":") != std::string::npos);
+  CHECK(dumpModel(*async).find("\"auroraDsqlAsync\":") != std::string::npos);
+}
+void auroraDsqlTransactionState() {
+  LanguageOptions options;
+  options.extension = SqlExtension::AuroraDsql;
+  const auto read = compile(Dialect::PostgreSQL,
+      "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET CONSTRAINTS app.known, other_key IMMEDIATE; COMMIT;",
+      options);
+  success(*read);
+  const auto &roots = read->model.roots;
+  const auto &begin = *read->model.at(roots.front() - 1).transaction;
+  CHECK(begin.snapshotAtBegin && begin.isolation == TransactionIsolation::RepeatableRead);
+  const auto &setting = *read->model.at(roots.at(1) - 1).transaction;
+  CHECK(setting.action == TransactionAction::SetConstraintTiming && setting.constraintsDeferred == false);
+  CHECK((setting.constraintNames == std::vector<std::vector<std::string>>{{"app", "known"}, {"other_key"}}));
+  CHECK(dumpAST(*read).find("\"snapshotAtBegin\":true") != std::string::npos);
+  CHECK(dumpModel(*read).find("\"constraintMode\":\"immediate\"") != std::string::npos);
+
+  ScriptContext session(Dialect::PostgreSQL, nullptr, {});
+  const auto submit = [&](std::string sql) {
+    const auto parsed = compile(Dialect::PostgreSQL, std::move(sql), options);
+    success(*parsed);
+    return session.observe(parsed->model, parsed->model.roots.front());
+  };
+  CHECK(!submit("BEGIN;"));
+  CHECK(!submit("CREATE TABLE app.rollback_test(id INT);"));
+  const auto rejected = submit("INSERT INTO app.rollback_test VALUES (1);");
+  CHECK(rejected && rejected->code == DiagnosticCode::InvalidQueryShape);
+  CHECK(!submit("COMMIT;"));
+  CHECK(!session.findTable({}, {"app", "rollback_test"}));
+  CHECK(!submit("BEGIN;"));
+  CHECK(!submit("CREATE TABLE app.committed(id INT);"));
+  CHECK(!submit("COMMIT;"));
+  CHECK(session.findTable({}, {"app", "committed"}));
+}
+void couchbaseSqlJsonAndProjection() {
+  const auto profile = parseDialectProfile("couchbase");
+  CHECK(profile && profile->dialect == Dialect::CouchbaseSql && analysisOnlyProfile(*profile));
+  CHECK(parseDialectProfile("n1ql") == profile && parseDialectProfile("couchbase-sql++") == profile);
+  const auto result = compile(profile->dialect, R"sql(
+    SELECT DISTINCT VALUE {
+      "item": [{"field": 1}, MISSING][0].field,
+      "absent": MISSING IS NOT NULL,
+      "head": [1,2,3][:2],
+      "label": '\u4e2d\uD83D\uDE80'
+    } OFFSET 0 LIMIT 4;
+  )sql");
+  success(*result);
+  const auto &query = result->model.at(result->model.roots.front() - 1);
+  CHECK(query.couchbaseProjection == CouchbaseProjectionMode::Value && query.distinct);
+  CHECK(query.limit && query.offset);
+  const auto &object = query.expressions.at(query.projections.front().expression);
+  CHECK(object.kind == ExprKind::CouchbaseObject && object.operands.size() == 8);
+  const auto &field = query.expressions.at(object.operands.at(1));
+  CHECK(field.kind == ExprKind::CouchbaseField && field.name == std::vector<std::string>{"field"});
+  const auto &missingTest = query.expressions.at(object.operands.at(3));
+  CHECK(missingTest.kind == ExprKind::CouchbasePresenceTest && missingTest.value == "IS NOT NULL");
+  const auto &missing = query.expressions.at(missingTest.operands.front());
+  CHECK(missing.kind == ExprKind::CouchbaseMissing && result->model.types.get(missing.sqlType).flavor == "missing");
+  const auto &slice = query.expressions.at(object.operands.at(5));
+  CHECK(slice.kind == ExprKind::CouchbaseSlice && slice.value == "[:end]" && slice.operands.size() == 2);
+  const auto &literal = query.expressions.at(object.operands.at(7));
+  CHECK(literal.value == "中🚀");
+  CHECK(dumpAST(*result).find("\"couchbaseProjection\":\"value\"") != std::string::npos);
+  CHECK(dumpModel(*result).find("\"couchbaseProjection\":\"value\"") != std::string::npos);
+}
+void couchbaseSqlDocumentScope() {
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"probe", "catalog", "products", {{"Name", ValueType::String}}});
+  const auto compiled = compile(Dialect::CouchbaseSql, R"sql(
+    SELECT p.Name, p.absent, part.sku
+    FROM default:`probe`.`catalog`.products p USE KEYS ["p1"]
+    LEFT OUTER FLATTEN p.parts AS part;
+  )sql", {}, &catalog);
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
+  CHECK(query.tables.size() == 2);
+  const auto &keyspace = query.tables.front();
+  CHECK(keyspace.couchbaseSource && keyspace.couchbaseSource->keys && keyspace.couchbaseSource->nameSpace == "default");
+  CHECK(keyspace.definition && !keyspace.definition->complete);
+  const auto &unnest = *query.tables.back().couchbaseSource;
+  CHECK(unnest.kind == CouchbaseSourceKind::Unnest && unnest.flatten && unnest.expression);
+  CHECK(query.relations.back().join == JoinKind::Left && query.relations.back().implicitLateral);
+  const auto expression = [&](std::size_t index) -> const ModelExpression & {
+    return query.expressions.at(query.projections.at(index).expression);
+  };
+  CHECK(expression(0).binding && expression(0).binding->table == 0 && expression(0).type == ValueType::String);
+  CHECK(!expression(1).binding && expression(1).couchbaseName && expression(1).couchbaseName->firstField == 1);
+  CHECK(expression(2).couchbaseName && expression(2).couchbaseName->firstField == 1 &&
+        expression(2).couchbaseName->index == 1);
+  const auto relative = compile(Dialect::CouchbaseSql,
+      "SELECT RAW P.Name FROM `probe`.`catalog`.products p;", {}, &catalog);
+  success(*relative);
+  const auto &single = relative->model.at(relative->model.roots.front() - 1);
+  const auto &field = single.expressions.at(single.projections.front().expression);
+  CHECK(field.couchbaseName && field.couchbaseName->firstField == 0 && !field.binding);
+  CHECK(dumpAST(*compiled).find("\"couchbaseSource\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"couchbaseFieldBinding\":") != std::string::npos);
+}
+void couchbaseSqlGroupingScope() {
+  const auto lexical = compile(Dialect::CouchbaseSql, R"sql(
+    SELECT RAW (SELECT base AS b, tax AS t)
+    LET base=1, tax=base+2;
+  )sql");
+  success(*lexical);
+  const auto &root = lexical->model.at(lexical->model.roots.front() - 1);
+  CHECK(root.couchbaseBindings.size() == 2);
+  CHECK(root.couchbaseBindings[0].kind == CouchbaseBindingKind::Let);
+  CHECK(lexical->source.slice(root.couchbaseBindings[0].origin) == "base=1");
+  const auto &projection = root.expressions.at(root.projections.front().expression);
+  CHECK(projection.query);
+  CHECK(lexical->model.types.get(projection.sqlType).flavor == "json-array");
+  const auto &nested = lexical->model.at(projection.query - 1);
+  const auto &base = nested.expressions.at(nested.projections.front().expression);
+  CHECK(base.couchbaseName && base.couchbaseName->kind == CouchbaseNameBinding::Kind::Variable);
+  CHECK(base.couchbaseName->scope == root.id && base.couchbaseName->index == 0);
+  CHECK(lexical->model.types.get(base.sqlType).family == TypeFamily::Integer);
+  CHECK(dumpAST(*lexical).find("\"couchbaseBindings\":") != std::string::npos);
+  CHECK(dumpModel(*lexical).find("\"couchbaseVariableBinding\":") != std::string::npos);
+
+  const auto grouped = compile(Dialect::CouchbaseSql, R"sql(
+    SELECT key_number, row_group, count_rows FROM [1,2] AS n
+    WHERE count_rows IS MISSING
+    GROUP BY n AS key_number GROUP AS row_group
+    LETTING count_rows=COUNT(*) HAVING count_rows>0 ORDER BY 99;
+  )sql");
+  success(*grouped);
+  const auto &query = grouped->model.at(grouped->model.roots.front() - 1);
+  CHECK(query.couchbaseBindings.size() == 3);
+  CHECK(query.couchbaseBindings[0].kind == CouchbaseBindingKind::GroupKey);
+  CHECK(query.couchbaseBindings[0].value == query.groupBy.at(0));
+  CHECK(query.couchbaseBindings[1].kind == CouchbaseBindingKind::GroupRows);
+  CHECK(query.couchbaseBindings[2].kind == CouchbaseBindingKind::Letting);
+  const auto &where = query.expressions.at(query.expressions.at(query.where).operands.front());
+  CHECK(where.couchbaseName && where.couchbaseName->kind == CouchbaseNameBinding::Kind::Document);
+  CHECK(where.couchbaseName->firstField == 0);
+  const auto &rows = query.expressions.at(query.projections.at(1).expression);
+  CHECK(grouped->model.types.get(rows.sqlType).arrayDimensions == 1);
+  CHECK(!query.expressions.at(query.orderBy.front().expression).outputColumn);
+}
+void couchbaseDocumentInserts() {
+  const auto compiled = compile(Dialect::CouchbaseSql, R"sql(
+    UPSERT INTO default:`bucket`.`scope`.documents d (PRIMARY KEY docid, VALUE payload, OPTIONS opt)
+    SELECT "s-1" AS docid, {"n":1} AS payload, {"expiration":0} AS opt
+    RETURNING RAW d.n;
+  )sql");
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
+  CHECK(query.kind == StatementKind::Insert && query.insertSource == InsertSource::Query);
+  CHECK(query.couchbaseInsert && query.couchbaseInsert->upsert && query.couchbaseInsert->primaryKeyword);
+  CHECK(query.target && query.target->couchbaseSource &&
+        query.target->couchbaseSource->nameSpace == "default");
+  CHECK(query.returning.size() == 1 && query.couchbaseReturning == CouchbaseProjectionMode::Raw);
+  const auto &command = *query.couchbaseInsert;
+  CHECK(command.key && command.value && command.options);
+  const auto &key = query.expressions.at(command.key);
+  CHECK(key.binding && key.binding->scope == query.id);
+  CHECK(query.tables.at(key.binding->table).query == query.source);
+  CHECK(compiled->model.types.get(key.sqlType).family == TypeFamily::String);
+  const auto &readBack = query.expressions.at(query.returning.front().expression);
+  CHECK(readBack.couchbaseName && readBack.couchbaseName->index == query.targetTable);
+  CHECK(dumpAST(*compiled).find("\"couchbaseInsert\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"couchbaseReturning\":\"raw\"") != std::string::npos);
+}
+void couchbaseDocumentUpdates() {
+  const auto compiled = compile(Dialect::CouchbaseSql, R"sql(
+    UPDATE default:`bucket`.`scope`.documents d USE PRIMARY KEYS ["d-1"]
+    SET part.note=position FOR position:item IN d.items FOR part WITHIN item.children WHEN part.valid END
+    UNSET d.old_field
+    WHERE part IS MISSING RETURNING RAW part;
+  )sql");
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
+  CHECK(query.kind == StatementKind::Update && query.target && query.target->couchbaseSource);
+  CHECK(query.target->couchbaseSource->keys && query.target->couchbaseSource->primaryKeysKeyword);
+  CHECK(query.couchbaseUpdates.size() == 2);
+  const auto &set = query.couchbaseUpdates.front();
+  CHECK(set.kind == CouchbaseUpdateKind::Set && set.iterators.size() == 2 && set.when);
+  CHECK(set.iterators[0].position && set.iterators[1].within && set.iterators[1].startsGroup);
+  const auto &secondInput = query.expressions.at(set.iterators[1].input);
+  CHECK(secondInput.couchbaseName && secondInput.couchbaseName->index == set.iterators[0].item);
+  const auto &position = query.expressions.at(set.value);
+  CHECK(position.couchbaseName && position.couchbaseName->kind == CouchbaseNameBinding::Kind::Variable &&
+        position.couchbaseName->index == *set.iterators[0].position);
+  CHECK(query.couchbaseUpdates.back().kind == CouchbaseUpdateKind::Unset);
+  const auto &returned = query.expressions.at(query.returning.front().expression);
+  CHECK(returned.couchbaseName && returned.couchbaseName->kind == CouchbaseNameBinding::Kind::Document);
+  CHECK(dumpAST(*compiled).find("\"iterationPosition\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"iterators\":[") != std::string::npos);
+}
+void couchbaseCollectionCatalog() {
+  const auto dialect = Dialect::CouchbaseSql;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "testing", "old_doc", {{"sku", ValueType::Integer}}});
+  catalog.tables.push_back({"other_app", "testing", "old_doc", {{"sku", ValueType::Integer}}});
+  const NameResolutionContext context{"app", "testing", dialect};
+  const auto compiled = compile(dialect, R"sql(
+    DROP SCOPE app.testing IF EXISTS;
+    CREATE SCOPE IF NOT EXISTS app.testing;
+    CREATE COLLECTION new_docs WITH {"maxTTL":0};
+    SELECT RAW d.new_field FROM app.testing.new_docs AS d;
+    SELECT RAW d.sku FROM other_app.testing.old_doc AS d;
+  )sql", {}, &catalog, context);
+  success(*compiled);
+  const auto &scope = *compiled->model.at(compiled->model.roots.at(1) - 1).ddl;
+  CHECK(scope.couchbaseNamespace->object == CouchbaseNamespaceObject::Scope);
+  CHECK(scope.couchbaseNamespace->guard == CouchbaseExistencePlacement::Prefix);
+  CHECK(compiled->source.slice(scope.couchbaseNamespace->nameOrigin) == "app.testing");
+  const auto &collection = *compiled->model.at(compiled->model.roots.at(2) - 1).ddl;
+  CHECK(collection.couchbaseNamespace->options);
+  CHECK(compiled->model.at(compiled->model.roots.at(2) - 1).transactionEffect == TransactionEffect::ForbiddenInTransaction);
+  const auto &read = compiled->model.at(compiled->model.roots.at(3) - 1);
+  CHECK(read.tables.at(0).definition && !read.tables.at(0).definition->arityKnown);
+  CHECK(dumpAST(*compiled).find("\"couchbaseNamespace\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"existenceGuard\":\"prefix\"") != std::string::npos);
+
+  const auto stale = compile(dialect, R"sql(
+    DROP SCOPE app.testing IF EXISTS;
+    CREATE SCOPE app.testing;
+    SELECT RAW sku FROM app.testing.old_doc;
+  )sql", {}, &catalog, context);
+  CHECK(has(*stale, DiagnosticCode::UnknownTable));
+  const auto duplicate = compile(dialect,
+      "CREATE COLLECTION app.testing.new_docs; CREATE COLLECTION app.testing.new_docs;");
+  CHECK(has(*duplicate, DiagnosticCode::InvalidQueryShape));
+  const auto dropped = compile(dialect,
+      "DROP COLLECTION app.testing.old_doc IF EXISTS; SELECT RAW d.sku FROM app.testing.old_doc d;");
+  CHECK(has(*dropped, DiagnosticCode::UnknownTable));
+  LanguageOptions older;
+  older.nativeProductVersion = parseEngineVersion("7.2");
+  CHECK(has(*compile(dialect,
+      "CREATE COLLECTION app.testing.new_docs WITH {\"maxTTL\":0};", older), DiagnosticCode::UnsupportedVersion));
+}
+void couchbaseIndexCatalog() {
+  const auto dialect = Dialect::CouchbaseSql;
+  const auto compiled = compile(dialect, R"sql(
+    CREATE SCOPE app.test_space;
+    CREATE COLLECTION app.test_space.items;
+    CREATE COLLECTION app.test_space.other_items;
+    CREATE INDEX shared_idx IF NOT EXISTS ON default:app.test_space.items
+      (items.price DESC INCLUDE MISSING) PARTITION BY HASH(META().id)
+      WHERE price>0 USING GSI WITH {"defer_build":true};
+    CREATE INDEX shared_idx ON app.test_space.other_items (price);
+    BUILD INDEX ON app.test_space.items (["shared_idx"], shared_idx) USING GSI;
+    DROP INDEX shared_idx ON app.test_space.items;
+    DROP COLLECTION app.test_space.items;
+    CREATE COLLECTION app.test_space.items;
+    CREATE INDEX shared_idx ON app.test_space.items (price);
+    SELECT RAW p.price FROM app.test_space.items p USE INDEX (shared_idx, USING FTS) WHERE p.price>1;
+  )sql");
+  success(*compiled);
+  const auto &create = compiled->model.at(compiled->model.roots.at(3) - 1);
+  CHECK(create.ddl && create.ddl->couchbaseIndex);
+  const auto &index = *create.ddl->couchbaseIndex;
+  CHECK(index.action == CouchbaseIndexAction::Create && index.nameSpace == "default");
+  CHECK(index.includeMissing.size() == 1 && index.includeMissing.front().first == 0 && index.options);
+  CHECK(index.hashPartitionKeys.size() == 1 && create.ddl->predicate);
+  CHECK(create.ddl->keys.front().descending);
+  const auto &key = create.expressions.at(create.ddl->keys.front().expression);
+  CHECK(key.couchbaseName && key.couchbaseName->kind == CouchbaseNameBinding::Kind::Document);
+  const auto &build = compiled->model.at(compiled->model.roots.at(5) - 1).ddl->couchbaseIndex;
+  CHECK(build->build.size() == 2 && std::holds_alternative<ExprId>(build->build.front().value));
+  const auto &query = compiled->model.at(compiled->model.roots.back() - 1);
+  const auto &hints = *query.tables.at(0).couchbaseSource->indexes;
+  CHECK(hints[0].name == "shared_idx" && !hints[1].name && hints[1].engine == CouchbaseIndexEngine::Fts);
+  CHECK(dumpAST(*compiled).find("\"hashPartitionKeys\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"useIndexes\":") != std::string::npos);
+  const auto stale = compile(dialect,
+      "DROP INDEX old_idx IF EXISTS ON app.test_space.items; "
+      "BUILD INDEX ON app.test_space.items (old_idx);");
+  CHECK(has(*stale, DiagnosticCode::InvalidQueryShape));
+}
+void vitessRoutingAndBindParameters() {
+  const auto profile = parseDialectProfile("vitess");
+  CHECK(profile && profile->dialect == Dialect::MySQL && profile->extension == SqlExtension::Vitess);
+  CHECK(parseDialectProfile("vtgate") == profile && analysisOnlyProfile(*profile));
+  LanguageOptions options;
+  options.extension = profile->extension;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"commerce", "commerce", "records",
+                            {{"record_id", ValueType::Integer}, {"label", ValueType::String}}});
+  const auto source = R"sql(
+    USE `commerce:80-@replica|west-az.1-42`;
+    SELECT record_id, :label.value, :1 FROM records WHERE record_id IN ::ids;
+    USE `commerce[AB-cd]@primary`;
+    INSERT INTO records(record_id,label) VALUES ::rows;
+  )sql";
+  const auto compiled = compile(profile->dialect, source, options, &catalog);
+  success(*compiled);
+  const auto &route = compiled->model.at(compiled->model.roots.at(0) - 1);
+  CHECK(route.vitessTarget && route.vitessTarget->destination == VitessDestination::Shard);
+  CHECK(route.vitessTarget->shard == "80-" && route.vitessTarget->tablet == VitessTablet::Replica);
+  CHECK(route.vitessTarget->tabletCell == "west-az.1" && route.vitessTarget->tabletUid == 42);
+  const auto &select = compiled->model.at(compiled->model.roots.at(1) - 1);
+  CHECK(select.context.vitessTarget == route.vitessTarget && select.context.database == "commerce");
+  const auto &column = select.expressions.at(select.projections.at(0).expression);
+  const auto &parameter = select.expressions.at(select.projections.at(1).expression);
+  const auto &offset = select.expressions.at(select.projections.at(2).expression);
+  CHECK(column.binding && parameter.kind == ExprKind::Parameter && parameter.value == ":label.value");
+  CHECK(offset.kind == ExprKind::VitessOffset && offset.value == "1");
+  const auto &predicate = select.expressions.at(select.where);
+  CHECK(predicate.kind == ExprKind::In && select.expressions.at(predicate.operands.back()).value == "::ids");
+  const auto &insert = compiled->model.at(compiled->model.roots.at(3) - 1);
+  CHECK(insert.vitessRows && insert.rows.empty() && insert.insertSource == InsertSource::Values);
+  CHECK(insert.expressions.at(insert.vitessRows).value == "::rows");
+  CHECK(insert.context.vitessTarget->destination == VitessDestination::KeyRange);
+  CHECK(insert.context.vitessTarget->low == "ab" && insert.context.vitessTarget->high == "cd");
+  CHECK(dumpAST(*compiled).find("\"vitessRows\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"vitessSessionTarget\":") != std::string::npos);
+
+  const auto transaction = compile(profile->dialect,
+      "USE commerce; BEGIN; USE `commerce:0@replica|zone1-100`; ROLLBACK; SELECT 1;", options);
+  CHECK(transaction->syntaxValid && has(*transaction, DiagnosticCode::InvalidQueryShape));
+  CHECK(transaction->model.at(transaction->model.roots.back() - 1).context.vitessTarget->written == "commerce");
+  const auto wrongRoute = compile(profile->dialect,
+      "USE `commerce@rdonly`; DELETE FROM records WHERE record_id=1;", options);
+  CHECK(wrongRoute->syntaxValid && has(*wrongRoute, DiagnosticCode::InvalidQueryShape));
+  const auto conflictingBind = compile(profile->dialect,
+      "SELECT :id, (SELECT 1 WHERE 1 IN ::id);", options);
+  CHECK(conflictingBind->syntaxValid && has(*conflictingBind, DiagnosticCode::InvalidQueryShape));
+  success(*compile(profile->dialect, "SELECT :id; SELECT 1 WHERE 1 IN ::id;", options));
+  CHECK(!compile(Dialect::MySQL, "SELECT 1 WHERE 1 IN ::ids;")->ok());
+}
+void vitessVSchemaLifecycle() {
+  const auto profile = *parseDialectProfile("vitess");
+  LanguageOptions options;
+  options.extension = profile.extension;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"commerce", "commerce", "records",
+                            {{"tenant_id", ValueType::Integer}, {"name", ValueType::String}}});
+  const auto source = R"sql(
+    USE commerce;
+    ALTER VSCHEMA CREATE VINDEX search_by_tenant USING xxhash WITH threshold=2, source=product.keys;
+    ALTER VSCHEMA ON records ADD VINDEX search_by_tenant (TENANT_ID);
+    ALTER VSCHEMA ADD SEQUENCE product.id_seq;
+    ALTER VSCHEMA ON records ADD AUTO_INCREMENT tenant_id USING product.id_seq;
+  )sql";
+  const auto compiled = compile(profile.dialect, source, options, &catalog);
+  success(*compiled);
+  const auto &index = compiled->model.at(compiled->model.roots.at(1) - 1);
+  CHECK(index.vitessVSchema && index.vitessVSchema->action == VitessVSchemaAction::CreateVindex);
+  CHECK(index.transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
+  CHECK(index.context.database == "commerce" && index.vitessVSchema->indexType == "xxhash");
+  CHECK(index.vitessVSchema->parameters.size() == 2);
+  CHECK(index.vitessVSchema->parameters.at(0).kind == VitessVindexValueKind::Integer);
+  const auto &identifier = index.vitessVSchema->parameters.at(1);
+  CHECK(identifier.kind == VitessVindexValueKind::Identifier);
+  CHECK(identifier.identifier == (std::vector<std::string>{"product", "keys"}));
+  CHECK(compiled->source.slice(identifier.origin) == "source=product.keys");
+  const auto &mapping = compiled->model.at(compiled->model.roots.at(4) - 1);
+  CHECK(mapping.vitessVSchema->sequence == (std::vector<std::string>{"product", "id_seq"}));
+  CHECK(dumpAST(*compiled).find("\"vitessVSchema\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"action\":\"add-auto-increment\"") != std::string::npos);
+
+  const auto missingColumn = compile(profile.dialect,
+      "USE commerce; ALTER VSCHEMA ON records ADD VINDEX old_index (typo);", options, &catalog);
+  CHECK(missingColumn->syntaxValid && has(*missingColumn, DiagnosticCode::UnknownColumn));
+  CHECK(missingColumn->source.slice(missingColumn->diagnostics.front().range) == "typo");
+  success(*compile(profile.dialect,
+      "USE commerce; ALTER VSCHEMA ON future_table ADD VINDEX provisioned_index (tenant_id);", options, &catalog));
+  const auto mismatch = compile(profile.dialect, R"sql(
+    USE commerce;
+    ALTER VSCHEMA CREATE VINDEX route_key USING xxhash;
+    USE product;
+    ALTER VSCHEMA CREATE VINDEX route_key USING numeric;
+    USE commerce;
+    ALTER VSCHEMA ON records ADD VINDEX route_key (tenant_id) USING numeric;
+    ALTER VSCHEMA ON records ADD VINDEX route_key (tenant_id) USING xxhash;
+  )sql", options, &catalog);
+  CHECK(mismatch->syntaxValid && mismatch->diagnostics.size() == 1);
+  CHECK(has(*mismatch, DiagnosticCode::InvalidQueryShape));
+  CHECK(!compile(Dialect::MySQL, "ALTER VSCHEMA ADD TABLE commerce.records;")->ok());
+}
+void vitessInspectionAndExplain() {
+  const auto profile = *parseDialectProfile("vitess");
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const auto source = R"sql(
+    USE commerce;
+    SHOW VSCHEMA VINDEXES ON commerce.orders;
+    SHOW VITESS_TABLETS WHERE intentionally_unresolved='PRIMARY';
+    SHOW VITESS_MIGRATIONS FROM commerce WHERE MIGRATION_STATUS='ready' AND rows_copied>10;
+    VEXPLAIN KEYS DELETE FROM orders WHERE id=1;
+    VEXPLAIN /*vt+ EXECUTE_DML_QUERIES */ QUERIES DELETE FROM orders WHERE id=1;
+    VEXPLAIN TRACE DELETE FROM orders WHERE id=1;
+  )sql";
+  const auto compiled = compile(profile.dialect, source, options);
+  success(*compiled);
+  const auto query = [&](std::size_t root) -> const ModelStatement & {
+    return compiled->model.at(compiled->model.roots.at(root) - 1);
+  };
+  const auto &vindexes = query(1);
+  CHECK(vindexes.vitessShow && vindexes.vitessShow->kind == VitessShowKind::VSchemaVindexes);
+  CHECK(vindexes.vitessShow->table == (std::vector<std::string>{"commerce", "orders"}));
+  CHECK(vindexes.tables.front().definition->columns.front().name == "Columns");
+  const auto &tablets = query(2);
+  CHECK(tablets.vitessShow->filterIgnored && tablets.vitessShow->filter && !tablets.where);
+  const auto &migration = query(3);
+  CHECK(migration.vitessShow->route->keyspace == "commerce");
+  CHECK(migration.where && migration.vitessShow->filter == migration.where);
+  CHECK(std::count_if(migration.expressions.begin(), migration.expressions.end(),
+      [](const auto &expression) { return expression.kind == ExprKind::Name && expression.binding; }) == 2);
+  const auto &keys = query(4);
+  CHECK(keys.vitessExplain && keys.vitessExplain->mode == VitessExplainMode::Keys && !keys.vitessExplain->executes());
+  CHECK(keys.tables.front().definition->columns.front().name == "ColumnUsage");
+  CHECK(compiled->model.at(keys.source - 1).kind == StatementKind::Delete);
+  const auto &queries = query(5);
+  CHECK(queries.vitessExplain->allowDml && queries.vitessExplain->executes());
+  CHECK(queries.transactionEffect == TransactionEffect::Dynamic);
+  CHECK(queries.tables.front().definition->columns.size() == 4);
+  CHECK(compiled->source.slice(*queries.vitessExplain->executeDmlDirective) == "/*vt+ EXECUTE_DML_QUERIES */");
+  CHECK(query(6).vitessExplain->executes() && !query(6).vitessExplain->allowDml);
+  CHECK(dumpModel(*compiled).find("\"filterIgnored\":true") != std::string::npos);
+  CHECK(dumpAST(*compiled).find("\"mode\":\"QUERIES\"") != std::string::npos);
+  CHECK(!compile(Dialect::MySQL, "VEXPLAIN PLAN SELECT 1;")->ok());
+}
+void vitessSequenceAllocation() {
+  const auto profile = *parseDialectProfile("vitess");
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const auto sql = R"sql(
+    ALTER VSCHEMA ADD SEQUENCE product.orders_seq;
+    SELECT SQL_NO_CACHE NEXT :batch.count VALUES FOR product.orders_seq;
+    VEXPLAIN PLAN SELECT NEXT VALUE FROM product.orders_seq;
+    VEXPLAIN QUERIES SELECT NEXT 2 VALUES FROM product.orders_seq;
+  )sql";
+  const auto compiled = compile(profile.dialect, sql, options);
+  success(*compiled);
+  const auto &read = compiled->model.at(compiled->model.roots.at(1) - 1);
+  CHECK(read.vitessSequence && read.vitessSequence->cache == VitessSequenceCache::NoCache);
+  CHECK(read.vitessSequence->forSpelling && !read.vitessSequence->implicitCount);
+  CHECK(read.transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
+  const auto &count = read.expressions.at(read.vitessSequence->count);
+  CHECK(count.kind == ExprKind::Parameter && count.value == ":batch.count");
+  const auto &countType = compiled->model.types.get(count.sqlType);
+  CHECK(countType.family == TypeFamily::Integer && countType.bits == 64 && countType.unsignedInteger == false);
+  const auto &nextval = read.expressions.at(read.projections.front().expression);
+  CHECK(nextval.kind == ExprKind::VitessSequenceValue && nextval.operands.front() == read.vitessSequence->count);
+  CHECK(compiled->source.slice(nextval.origin) == "NEXT :batch.count VALUES");
+  const auto &plan = compiled->model.at(compiled->model.roots.at(2) - 1);
+  CHECK(!plan.vitessExplain->executes() && plan.transactionEffect == TransactionEffect::PreservesTransaction);
+  CHECK(compiled->model.at(plan.source - 1).vitessSequence->implicitCount);
+  const auto &observed = compiled->model.at(compiled->model.roots.back() - 1);
+  CHECK(observed.vitessExplain->executes() && observed.transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
+  CHECK(dumpModel(*compiled).find("\"kind\":\"vitessSequenceValue\"") != std::string::npos);
+  const auto wrongTable = compile(profile.dialect,
+      "ALTER VSCHEMA ADD TABLE product.items; VEXPLAIN PLAN SELECT NEXT VALUE FROM product.items;", options);
+  CHECK(wrongTable->syntaxValid && has(*wrongTable, DiagnosticCode::InvalidQueryShape));
+  CHECK(!compile(Dialect::MySQL, "SELECT NEXT VALUE FROM product.orders_seq;")->ok());
+}
+void db2iSystemAndSqlNames() {
+  const auto profile = *parseDialectProfile("db2i");
+  const auto system = *parseDialectProfile("db2i-system");
+  CHECK(profile.dialect == Dialect::Db2 && profile.extension == SqlExtension::Db2ForI);
+  CHECK(system.dialect == Dialect::Db2 && system.extension == SqlExtension::Db2ForISystem);
+  CHECK(parseDialectProfile("ibmi") == profile && analysisOnlyProfile(system));
+  LanguageOptions options;
+  options.extension = system.extension;
+  const auto sql = R"sql(
+    CREATE TABLE APP/ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME @ORDHIST (
+      CUSTOMER_IDENTIFIER FOR COLUMN CUST_ID BIGINT NOT NULL,
+      ORDER_TOTAL FOR COLUMN TOTAL DECIMAL(12, 2)
+    ) RCDFMT "ORDERFMT" NOT VOLATILE;
+    SELECT x.CUSTOMER_IDENTIFIER, x.CUST_ID, TOTAL / 2 FROM APP/@ORDHIST AS x;
+    SELECT ORDER_TOTAL FROM APP/ORDER_ACTIVITY_HISTORY;
+  )sql";
+  const auto compiled = compile(system.dialect, sql, options);
+  success(*compiled);
+  const auto &ddl = *compiled->model.at(compiled->model.roots.front() - 1).ddl;
+  CHECK(ddl.db2iObject && ddl.db2iObject->systemName->name == "@ORDHIST");
+  CHECK(ddl.db2iObject->recordFormat->name == "ORDERFMT");
+  CHECK(ddl.db2iObject->recordFormat->delimited && ddl.db2iObject->volatileTable == false);
+  CHECK(compiled->source.slice(ddl.db2iObject->recordFormat->origin) == "\"ORDERFMT\"");
+  CHECK(ddl.definitions.front().db2iSystemColumn->name == "CUST_ID");
+  const auto &query = compiled->model.at(compiled->model.roots.at(1) - 1);
+  CHECK(query.tables.front().name == (std::vector<std::string>{"APP", "@ORDHIST"}));
+  CHECK(query.tables.front().definition->name == "ORDER_ACTIVITY_HISTORY");
+  const auto &longName = query.expressions.at(query.projections.at(0).expression);
+  const auto &physicalName = query.expressions.at(query.projections.at(1).expression);
+  CHECK(longName.binding && physicalName.binding && longName.binding->column == physicalName.binding->column);
+  CHECK(query.expressions.at(query.projections.at(2).expression).value == "/");
+  CHECK(dumpAST(*compiled).find("\"db2iSystemColumn\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"recordFormat\":") != std::string::npos);
+  options.extension = profile.extension;
+  CHECK(!compile(profile.dialect, "SELECT ID FROM APP/ORDERS;", options)->ok());
+  CHECK(!compile(Dialect::Db2,
+      "CREATE TABLE APP.ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (ID INT);")->ok());
+}
+void db2iRecordNumbersAndLibraryList() {
+  const auto profile = *parseDialectProfile("db2i-system");
+  LanguageOptions options;
+  options.extension = profile.extension;
+  NameResolutionContext context;
+  context.database = "IBMIRDB";
+  context.db2iLibraryList = std::make_shared<const std::vector<std::string>>(
+      std::vector<std::string>{"WEST", "EAST"});
+  context.db2iCurrentLibrary = "EAST";
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"IBMIRDB", "WEST", "ORDERS", {{"WEST_CODE", ValueType::Integer}}});
+  catalog.tables.push_back({"IBMIRDB", "EAST", "ORDERS", {{"EAST_CODE", ValueType::Integer}}});
+  const auto sql = R"sql(
+    SELECT RRN(o), WEST_CODE FROM ORDERS o;
+    SET CURRENT SCHEMA EAST;
+    SELECT EAST_CODE FROM ORDERS;
+    SET CURRENT SCHEMA DEFAULT;
+    SELECT WEST_CODE FROM ORDERS;
+    CREATE TABLE ORDER_LINE_HISTORY FOR SYSTEM NAME HIST (ROW_ID INT);
+    SELECT RRN(HIST), ROW_ID FROM HIST;
+  )sql";
+  const auto compiled = compile(profile.dialect, sql, options, &catalog, context);
+  success(*compiled);
+  const auto query = [&](std::size_t index) -> const ModelStatement & {
+    return compiled->model.at(compiled->model.roots.at(index) - 1);
+  };
+  CHECK(query(0).context.db2iLibraryLookup && query(0).tables.front().definition->schema == "WEST");
+  const auto &record = query(0).expressions.at(query(0).projections.front().expression);
+  CHECK(record.kind == ExprKind::Db2iRelativeRecordNumber && record.rowBinding);
+  CHECK(record.rowBinding->scope == query(0).id && record.rowBinding->table == 0);
+  const auto &recordType = compiled->model.types.get(record.sqlType);
+  CHECK(recordType.family == TypeFamily::Decimal && recordType.precision == 15 && recordType.scale == 0);
+  CHECK(recordType.nullability == Nullability::Nullable);
+  CHECK(!query(2).context.db2iLibraryLookup && query(2).tables.front().definition->schema == "EAST");
+  CHECK(query(3).db2Schema->kind == Db2SchemaValueKind::Default && query(3).db2Schema->value == "*LIBL");
+  CHECK(query(4).context.db2iLibraryLookup && query(4).tables.front().definition->schema == "WEST");
+  CHECK(query(6).tables.front().definition->name == "ORDER_LINE_HISTORY");
+  CHECK(query(6).tables.front().definition->schema == "EAST");
+  CHECK(dumpModel(*compiled).find("\"db2iLibraryLookup\":true") != std::string::npos);
+  CHECK(dumpAST(*compiled).find("\"kind\":\"db2iRelativeRecordNumber\"") != std::string::npos);
+
+  const auto stale = compile(profile.dialect, R"sql(
+    CREATE TABLE ORDER_LINE_HISTORY FOR SYSTEM NAME HIST (ROW_ID INT);
+    DROP TABLE HIST;
+    SELECT ROW_ID FROM EAST/HIST;
+  )sql", options, &catalog, context);
+  CHECK(stale->syntaxValid && has(*stale, DiagnosticCode::UnknownTable));
+  const auto unknown = compile(profile.dialect, "SELECT WEST_CODE FROM ORDERS;", options, &catalog);
+  success(*unknown);
+  CHECK(!unknown->model.at(unknown->model.roots.front() - 1).tables.front().definition);
+
+  options.extension = SqlExtension::Db2ForI;
+  context.db2iDefaultSchema = "WEST";
+  const auto defaultSql = compile(profile.dialect, "SET SCHEMA EAST; SET SCHEMA DEFAULT; SELECT WEST_CODE FROM ORDERS;",
+                                  options, &catalog, context);
+  success(*defaultSql);
+  CHECK(defaultSql->model.at(defaultSql->model.roots.back() - 1).context.schema == "WEST");
+}
+void db2iLabelMetadata() {
+  const auto profile = *parseDialectProfile("db2-for-i-system");
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const auto sql = R"sql(
+    CREATE TABLE APP/ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (
+      CUSTOMER_IDENTIFIER FOR COLUMN CUST_ID BIGINT,
+      ORDER_AMOUNT FOR COLUMN ORDAMT DECIMAL(12, 2)
+    );
+    LABEL ON TABLE APP/ORDHIST IS 'Orders';
+    LABEL ON APP/ORDHIST (CUST_ID IS 'Customer', ORDAMT TEXT IS 'Order total');
+  )sql";
+  const auto compiled = compile(profile.dialect, sql, options);
+  success(*compiled);
+  const auto &object = compiled->model.at(compiled->model.roots.at(1) - 1);
+  CHECK(object.db2iLabel && object.db2iLabel->entries.front().style == Db2iLabelStyle::ObjectText);
+  const auto &label = *compiled->model.at(compiled->model.roots.at(2) - 1).db2iLabel;
+  CHECK(label.table == (std::vector<std::string>{"APP", "ORDHIST"}));
+  CHECK(label.entries.size() == 2);
+  const auto &first = label.entries.front();
+  CHECK(first.style == Db2iLabelStyle::ColumnHeading && first.column == "CUST_ID");
+  CHECK(first.resolvedColumn == "CUSTOMER_IDENTIFIER");
+  CHECK(compiled->source.slice(first.columnOrigin) == "CUST_ID");
+  CHECK(compiled->source.slice(first.textOrigin) == "'Customer'");
+  CHECK(label.entries.back().style == Db2iLabelStyle::ColumnText);
+  CHECK(label.entries.back().resolvedColumn == "ORDER_AMOUNT");
+  CHECK(dumpAST(*compiled).find("\"db2iLabel\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"resolvedColumn\":\"ORDER_AMOUNT\"") != std::string::npos);
+
+  MemoryCatalog catalog;
+  catalog.tables.push_back({{}, "SESSION", "TEMP_ORDERS", {{"ID", ValueType::Integer}}});
+  catalog.tables.back().sessionTemporary = true;
+  const auto rejected = compile(profile.dialect, "LABEL ON TABLE SESSION/TEMP_ORDERS IS 'Temporary';", options, &catalog);
+  CHECK(rejected->syntaxValid && has(*rejected, DiagnosticCode::InvalidQueryShape));
+  CHECK(!compile(Dialect::Db2, "LABEL ON TABLE APP.ORDERS IS 'Orders';")->ok());
+}
+void db2zStorageProfile() {
+  const auto profile = parseDialectProfile("db2-for-zos");
+  CHECK(profile && profile->dialect == Dialect::Db2 && profile->extension == SqlExtension::Db2ForZos);
+  CHECK(parseDialectProfile("db2zos") == profile);
+  CHECK(analysisOnlyProfile(*profile));
+  LanguageOptions options;
+  options.extension = profile->extension;
+  const auto sql = R"sql(
+    CREATE STOGROUP storage_group VOLUMES ('ABC001') VCAT CAT;
+    CREATE DATABASE #WRK AS WORKFILE FOR DB2A BUFFERPOOL BP32K STOGROUP storage_group;
+    ALTER DATABASE APPS CCSID 1140;
+  )sql";
+  const auto compiled = compile(profile->dialect, sql, options);
+  success(*compiled);
+  const auto &source = *compiled->statements.at(1).db2zStorage;
+  const auto &model = *compiled->model.at(compiled->model.roots.at(1) - 1).db2zStorage;
+  CHECK(model.name.name == "#WRK");
+  CHECK(source.origin.begin == model.origin.begin && source.origin.end == model.origin.end);
+  const auto &workFile = std::get<Db2zDatabaseOptions>(model.options);
+  CHECK(workFile.workFile && workFile.storageGroup->name == "STORAGE_GROUP");
+  CHECK(compiled->source.slice(workFile.member->origin) == "DB2A");
+  CHECK(workFile.bufferPool->name == "BP32K");
+  CHECK(std::get<Db2zDatabaseOptions>(compiled->model.at(2).db2zStorage->options).ccsid->number == 1140);
+  CHECK(dumpAST(*compiled).find("\"object\":\"stogroup\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"ccsid\":{\"number\":1140") != std::string::npos);
+  CHECK(!compile(Dialect::Db2, "CREATE DATABASE WRK AS WORKFILE FOR DB2A;")->ok());
+  CHECK(!compile(profile->dialect, "CREATE STOGROUP SG ON '/var/app';", options)->ok());
+}
+void db2zTableSpaceProfile() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Db2ForZos;
+  const auto sql = R"sql(
+    CREATE TABLESPACE ORDERS IN COMMERCE USING STOGROUP HISTSTORE PRIQTY 8000 NUMPARTS 2
+        (PARTITION 2 DSSIZE 6G TRACKMOD NO COMPRESS YES HUFFMAN)
+        SEGSIZE 8 PAGENUM RELATIVE LOCKMAX SYSTEM;
+    ALTER TABLESPACE COMMERCE.ORDERS ALTER PARTITION 2 DSSIZE 12 G;
+  )sql";
+  const auto compiled = compile(Dialect::Db2, sql, options);
+  success(*compiled);
+  const auto &first = *compiled->model.at(compiled->model.roots.at(0) - 1).db2zStorage;
+  const auto &space = std::get<Db2zTableSpaceOptions>(first.options);
+  CHECK(first.name.name == "ORDERS" && space.database->name == "COMMERCE");
+  CHECK(space.layout == Db2zSpaceLayout::Range && space.pageNumbering->value == Db2zPageNumbering::Relative);
+  CHECK(space.lockMax && !space.lockMax->value);
+  CHECK(space.tuning.allocation->target.name == "HISTSTORE");
+  CHECK(space.tuning.primaryKilobytes->value == 8000);
+  CHECK(space.partitions.size() == 1 && space.partitions.front().number.value == 2);
+  const auto &tuning = space.partitions.front().tuning;
+  CHECK(compiled->source.slice(tuning.dataSetGigabytes->origin) == "6G");
+  CHECK(tuning.compression->value == Db2zCompression::Huffman && !tuning.trackMod->value);
+  const auto &second = *compiled->model.at(compiled->model.roots.at(1) - 1).db2zStorage;
+  const auto &altered = std::get<Db2zTableSpaceOptions>(second.options).partitions.front().tuning;
+  CHECK(compiled->source.slice(altered.dataSetGigabytes->origin) == "12 G");
+  CHECK(dumpModel(*compiled).find("\"layout\":\"range\"") != std::string::npos);
+  CHECK(dumpAST(*compiled).find("\"dataSetGigabytes\":{\"value\":6") != std::string::npos);
+
+  options.nativeProductVersion = EngineVersion{12};
+  const auto unsupported = compile(Dialect::Db2, "CREATE TABLESPACE TMP IN DSNDB07 FOR DGTT;", options);
+  CHECK(has(*unsupported, DiagnosticCode::UnsupportedVersion));
+  CHECK(!compile(Dialect::Db2, "CREATE TABLESPACE TMP IN DSNDB07 FOR DGTT;")->ok());
+}
+void db2zTablePlacement() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Db2ForZos;
+  const auto compiled = compile(Dialect::Db2, R"sql(
+    CREATE DATABASE SALESD;
+    CREATE TABLESPACE SALESTS IN SALESD CCSID UNICODE;
+    CREATE TABLE APP.ORDERS (ID INT) IN SALESD.SALESTS CCSID UNICODE
+        DATA CAPTURE CHANGES WITH RESTRICT ON DROP;
+    ALTER TABLE APP.ORDERS DROP RESTRICT ON DROP;
+    SELECT ID FROM APP.ORDERS;
+    DROP TABLESPACE SALESD.SALESTS;
+  )sql", options);
+  success(*compiled);
+  const auto &created = *compiled->model.at(compiled->model.roots.at(2) - 1).ddl->db2zTable;
+  CHECK(created.location->kind == Db2zTableLocation::Kind::TableSpace);
+  CHECK(created.location->database->name == "SALESD" && created.location->target->name == "SALESTS");
+  CHECK(compiled->source.slice(created.location->origin) == "IN SALESD.SALESTS");
+  CHECK(created.dataCapture->value && created.restrictOnDrop->value);
+  const auto &select = compiled->model.at(compiled->model.roots.at(4) - 1);
+  const auto &bound = *select.tables.front().definition;
+  CHECK(bound.schema == "APP" && bound.name == "ORDERS");
+  CHECK(bound.db2zTable && !bound.db2zTable->restrictOnDrop->value);
+  CHECK(dumpAST(*compiled).find("\"db2zTable\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"restrictOnDrop\":{\"value\":false") != std::string::npos);
+}
+void mariaDbOracleQueryProfile() {
+  const auto profile = parseDialectProfile("mariadb-oracle");
+  CHECK(profile && profile->dialect == Dialect::MariaDB && profile->extension == SqlExtension::MariaDbOracle);
+  CHECK(parseDialectProfile("mariadb-oracle-mode") == profile);
+  CHECK(analysisOnlyProfile(*profile));
+  LanguageOptions options;
+  options.extension = profile->extension;
+  auto compiled = compile(profile->dialect,
+      R"sql(SELECT 1||2-3 AS "answer", 'x'||NULL, NULL||NULL, '' IS NULL FROM DUAL;)sql", options);
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
+  CHECK(query.tables.empty() && query.mariaDbDual && compiled->source.slice(*query.mariaDbDual) == "DUAL");
+  CHECK(query.projections.front().alias == "answer");
+  const auto &difference = projection(*compiled);
+  CHECK(difference.kind == ExprKind::Binary && difference.value == "-");
+  CHECK(query.expressions.at(difference.operands.front()).value == "CONCAT");
+  const auto &concatText = compiled->model.types.get(projection(*compiled, 1).sqlType);
+  CHECK(concatText.family == TypeFamily::VarCharacter && concatText.nullability == Nullability::NotNull);
+  CHECK(compiled->model.types.get(projection(*compiled, 2).sqlType).nullability == Nullability::Nullable);
+
+  compiled = compile(profile->dialect, "SELECT 1 UNION SELECT 2 INTERSECT SELECT 2;", options);
+  success(*compiled);
+  const auto &set = *compiled->model.at(compiled->model.roots.front() - 1).setOperation;
+  CHECK(set.kind == SetKind::Intersect);
+  CHECK(compiled->model.at(set.left - 1).setOperation->kind == SetKind::Union);
+  compiled = compile(profile->dialect, "SELECT 1 MINUS ALL SELECT 2;", options);
+  success(*compiled);
+  const auto &minus = *compiled->model.at(compiled->model.roots.front() - 1).setOperation;
+  CHECK(minus.kind == SetKind::Except && minus.all);
+
+  auto base = compile(Dialect::MariaDB, R"sql(SELECT "answer", 1||2;)sql");
+  success(*base);
+  CHECK(projection(*base).kind == ExprKind::String);
+  CHECK(projection(*base, 1).value == "OR");
+  options.nativeProductVersion = EngineVersion{10, 5};
+  CHECK(has(*compile(profile->dialect, "SELECT 1 MINUS SELECT 2;", options), DiagnosticCode::UnsupportedVersion));
+}
+
+void mariaDbOracleDeclaredTypes() {
+  const auto profile = *parseDialectProfile("mariadb-oracle");
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const auto compiled = compile(profile.dialect, R"sql(
+    CREATE TABLE tt (n NUMBER, n2 NUMBER(65,38), ts DATE, v VARCHAR2(16),
+                     bin RAW(4), big_text CLOB, big_blob BLOB, tiny BLOB(100),
+                     wide RAW(65536), empty_width NUMBER(0,0));
+    ALTER TABLE tt ADD COLUMN modified_at DATE;
+    SELECT n, n2, ts, v, bin, big_text, big_blob, tiny, wide, empty_width, CAST(ts AS DATE), modified_at FROM tt;
+  )sql", options);
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.back() - 1);
+  const auto type = [&](std::size_t i) -> const SqlType & {
+    return compiled->model.types.get(query.expressions.at(query.projections.at(i).expression).sqlType);
+  };
+  CHECK(type(0).family == TypeFamily::Floating && type(0).bits == 64);
+  CHECK(type(1).family == TypeFamily::Decimal && type(1).precision == 65 && type(1).scale == 38);
+  CHECK(type(2).family == TypeFamily::Timestamp && type(2).flavor == "datetime");
+  CHECK(type(3).family == TypeFamily::VarCharacter && type(3).length == 16);
+  CHECK(type(4).family == TypeFamily::VarBinary && type(4).length == 4);
+  CHECK(type(5).flavor == "LONGTEXT" && type(6).flavor == "LONGBLOB");
+  CHECK(type(7).flavor == "TINYBLOB" && type(8).flavor == "MEDIUMBLOB");
+  CHECK(type(9).precision == 10 && type(9).scale == 0);
+  CHECK(type(10).family == TypeFamily::Date);
+  CHECK(type(11).family == TypeFamily::Timestamp && type(11).flavor == "datetime");
+}
+void babelfishQueryProfile() {
+  const auto profile = parseDialectProfile("babelfish");
+  CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::Babelfish);
+  CHECK(parseDialectProfile("babelfish-tsql") == profile);
+  CHECK(analysisOnlyProfile(*profile));
+  LanguageOptions options;
+  options.extension = profile->extension;
+  options.nativeProductVersion = parseEngineVersion("5.4.0");
+  const auto compiled = compile(profile->dialect, R"sql(
+    CREATE TABLE dbo.accounts ([primary id] INT NOT NULL, balance DECIMAL(12,2));
+    SET BABELFISH_SHOWPLAN_ALL ON;
+    SELECT TOP (CAST(12.5 AS DECIMAL(4,1))) PERCENT "primary id" FROM dbo.accounts;
+    SET BABELFISH_SHOWPLAN_ALL OFF;
+    SET BABELFISH_STATISTICS PROFILE ON;
+  )sql", options);
+  success(*compiled);
+  const auto &roots = compiled->model.roots;
+  CHECK(roots.size() == 5);
+  const auto &estimated = *compiled->model.at(roots.at(1) - 1).sqlServerSet;
+  CHECK(estimated.enabled && estimated.options == std::vector{SqlServerSetOption::BabelfishShowplanAll});
+  const auto &top = compiled->model.at(roots.at(2) - 1);
+  CHECK(top.limitSyntax == LimitSyntax::Top && top.limitUnit == RowLimitUnit::Percent);
+  const auto &bound = top.expressions.at(top.limit);
+  CHECK(bound.kind == ExprKind::Cast && compiled->model.types.get(bound.sqlType).precision == 4);
+  CHECK(compiled->source.slice(bound.origin) == "CAST(12.5 AS DECIMAL(4,1))");
+  CHECK(top.tables.front().definition && top.tables.front().definition->columns.size() == 2);
+  const auto &actual = *compiled->model.at(roots.back() - 1).sqlServerSet;
+  CHECK(actual.enabled && actual.options == std::vector{SqlServerSetOption::BabelfishStatisticsProfile});
+  CHECK(dumpAST(*compiled).find("\"unit\":\"percent\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"limitUnit\":\"percent\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("BABELFISH_STATISTICS PROFILE") != std::string::npos);
+}
+void babelfishBatchContext() {
+  const DialectProfile profile{Dialect::SQLServer, SqlExtension::Babelfish};
+  LanguageOptions options;
+  options.extension = profile.extension;
+  ScriptContext session(profile.dialect, nullptr, {});
+  const auto configure = compile(profile.dialect,
+      "EXEC sys.sp_babelfish_configure @option_value='IGNORE', @option_name='escape_hatch_rowversion';",
+      options, &session);
+  success(*configure);
+  const auto root = configure->model.roots.front();
+  const auto &execution = configure->model.at(root - 1).sqlServerExecute;
+  CHECK(execution && execution->babelfishRowversion);
+  const auto &setting = *execution->babelfishRowversion;
+  CHECK(setting.mode == BabelfishRowversionMode::Ignore && !setting.serverScope);
+  CHECK(configure->source.slice(setting.origin) == "'IGNORE'");
+  CHECK(dumpAST(*configure).find("\"babelfishRowversion\":{\"mode\":\"ignore\"") != std::string::npos);
+  CHECK(dumpModel(*configure).find("\"babelfishRowversion\":{\"mode\":\"ignore\"") != std::string::npos);
+  CHECK(!session.observe(configure->model, root));
+  const auto early = compile(profile.dialect, "SELECT CAST(1 AS TIMESTAMP);", options, &session);
+  CHECK(early->syntaxValid && !early->ok());
+  session.sqlServerBatchBoundary();
+  const auto typed = compile(profile.dialect, R"sql(
+    CREATE TABLE dbo.events (id INT, revision SYS.ROWVERSION);
+    DECLARE @revision [ROWVERSION];
+    SELECT r.revision, CAST(1 AS TIMESTAMP), @revision FROM dbo.events AS r;
+  )sql", options, &session);
+  success(*typed);
+  const auto &query = typed->model.at(typed->model.roots.back() - 1);
+  CHECK(query.tables.front().definition && query.tables.front().definition->columns.size() == 2);
+  CHECK(!query.tables.front().definition->columns.back().writable);
+  for (const auto &projection : query.projections) {
+    const auto &type = typed->model.types.get(query.expressions.at(projection.expression).sqlType);
+    CHECK(type.family == TypeFamily::Binary && type.length == 8 && type.lengthUnit == LengthUnit::Bytes);
+    CHECK(type.flavor == "rowversion");
+  }
+}
+void sapIqTypesAndStorage() {
+  const auto profile = parseDialectProfile("sap-iq");
+  CHECK(profile && profile->dialect == Dialect::SqlAnywhere && profile->extension == SqlExtension::SapIq);
+  CHECK(parseDialectProfile("sybase-iq") == profile);
+  LanguageOptions options;
+  options.extension = profile->extension;
+  const auto compiled = compile(profile->dialect, R"sql(
+    CREATE TABLE owner.products (
+      [order id] UNSIGNED BIGINT NOT NULL,
+      category VARCHAR(30) IQ UNIQUE (40000000),
+      estimate DECIMAL, amount NUMERIC(110,49),
+      source_value LONG BINARY, created_at SMALLDATETIME
+    ) DISABLE RLV STORE IN [analytic store];
+    SELECT TOP 5 START AT 2 [order id], category, estimate, amount, source_value, created_at
+    FROM owner.products ORDER BY [order id];
+  )sql", options);
+  success(*compiled);
+  CHECK(compiled->model.roots.size() == 2);
+  const auto &table = *compiled->model.at(compiled->model.roots.front() - 1).ddl;
+  CHECK(table.sapIqRlvStore == false && table.tablespace == "analytic store");
+  CHECK(table.definitions.at(1).sapIqCardinality && table.definitions.at(1).constraints.empty());
+  CHECK(table.definitions.at(1).sapIqCardinality->distinctValues == 40000000);
+  CHECK(compiled->source.slice(table.definitions.at(1).sapIqCardinality->origin) == "IQ UNIQUE (40000000)");
+  const auto &query = compiled->model.at(compiled->model.roots.back() - 1);
+  CHECK(query.limitSyntax == LimitSyntax::SqlAnywhereTop && query.sqlAnywhereStartAt);
+  const auto columnType = [&](std::size_t i) -> const SqlType & {
+    return compiled->model.types.get(query.expressions.at(query.projections.at(i).expression).sqlType);
+  };
+  CHECK(columnType(0).bits == 64 && columnType(0).unsignedInteger == true);
+  CHECK(columnType(1).length == 30 && columnType(1).lengthUnit == LengthUnit::Bytes);
+  CHECK(columnType(2).precision == 126 && columnType(2).scale == 38);
+  CHECK(columnType(3).precision == 110 && columnType(3).scale == 49);
+  CHECK(columnType(4).family == TypeFamily::Bytes && columnType(4).flavor == "LONG BINARY");
+  CHECK(columnType(5).family == TypeFamily::Timestamp && columnType(5).precision == 6);
+  CHECK(dumpAST(*compiled).find("\"sapIqCardinality\":{\"distinctValues\":40000000") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"sapIqRlvStore\":false") != std::string::npos);
+}
+void sapIqIndexDescriptor() {
+  LanguageOptions options;
+  options.extension = SqlExtension::SapIq;
+  const auto compiled = compile(Dialect::SqlAnywhere, R"sql(
+    CREATE TABLE owner.products (sku INTEGER, label VARCHAR(128));
+    CREATE WD INDEX words ON owner.products (label) IN [keyword store]
+      NOTIFY 0 DELIMITED BY ' .' LIMIT 80 DELIMITED BY ', ' LIMIT 20;
+    CREATE UNIQUE INDEX product_sku ON owner.products (sku);
+  )sql", options);
+  success(*compiled);
+  const auto &word = compiled->model.at(compiled->model.roots.at(1) - 1);
+  CHECK(word.ddl && word.ddl->sapIqIndex);
+  const auto &index = *word.ddl->sapIqIndex;
+  CHECK(index.kind == SapIqIndexKind::Word && index.explicitKind);
+  CHECK(index.notifyRows == 0 && index.wordLimit == 20 && index.delimiters == ", ");
+  CHECK(word.ddl->tablespace == "keyword store");
+  CHECK(compiled->source.slice(index.origin).find("WD INDEX words") == 0);
+  const auto &column = word.expressions.at(word.ddl->keys.front().expression);
+  CHECK(column.binding && column.binding->column == 1);
+  const auto &implicit = *compiled->model.at(compiled->model.roots.back() - 1).ddl;
+  CHECK(implicit.unique && implicit.sapIqIndex && implicit.sapIqIndex->kind == SapIqIndexKind::HighGroup);
+  CHECK(!implicit.sapIqIndex->explicitKind);
+  CHECK(dumpAST(*compiled).find("\"sapIqIndex\":{\"kind\":\"WD\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"wordLimit\":20") != std::string::npos);
+}
+void yellowbrickPartitionLayout() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Yellowbrick;
+  const auto compiled = compile(Dialect::PostgreSQL, R"sql(
+    CREATE TABLE events (
+      sale_id BIGINT NOT NULL, event_date DATE NOT NULL, customer_id INT, sales_region VARCHAR(8)
+    ) DISTRIBUTE ON (sale_id) CLUSTER ON (event_date)
+    PARTITION BY (RANGE (event_date BETWEEN DATE '2020-01-01' AND DATE '2020-12-31' EACH INTERVAL '1 day'),
+                  HASH (customer_id WITH 120 PARTITIONS, IS NULL));
+    CREATE TABLE summarized (buyer, region) AS SELECT customer_id, sales_region FROM events WITH NO DATA
+      PARTITION BY (HASH (buyer WITH 100 PARTITIONS, IS NULL));
+    SELECT buyer, region FROM summarized;
+  )sql", options);
+  success(*compiled);
+  const auto &roots = compiled->model.roots;
+  CHECK(roots.size() == 3);
+  const auto &create = compiled->model.at(roots.front() - 1);
+  const auto &layout = *create.ddl->yellowbrickLayout;
+  CHECK(layout.partitions.size() == 2);
+  const auto &range = layout.partitions.at(0);
+  CHECK(range.column == "event_date" && !range.buckets && !range.nulls && !range.outside);
+  CHECK(create.expressions.at(range.start).kind == ExprKind::TypedLiteral);
+  CHECK(create.expressions.at(range.start).value == "2020-01-01");
+  CHECK(create.expressions.at(range.step).kind == ExprKind::Interval);
+  CHECK(compiled->source.slice(create.expressions.at(range.step).origin) == "INTERVAL '1 day'");
+  const auto &hash = layout.partitions.at(1);
+  CHECK(hash.column == "customer_id" && hash.buckets == 120 && hash.nulls);
+  CHECK(compiled->source.slice(hash.origin) == "HASH (customer_id WITH 120 PARTITIONS, IS NULL)");
+  const auto &ctas = compiled->model.at(roots.at(1) - 1);
+  CHECK(ctas.ddl->yellowbrickLayout->partitions.front().column == "buyer");
+  const auto &read = compiled->model.at(roots.back() - 1);
+  CHECK(read.tables.at(0).definition->columns.at(0).sqlType->bits == 32);
+  CHECK(dumpAST(*compiled).find("\"partitions\":[{") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"partitions\":[{") != std::string::npos);
+}
+void yellowbrickTableLayout() {
+  const auto profile = parseDialectProfile("yellowbrick");
+  CHECK(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::Yellowbrick);
+  LanguageOptions options;
+  options.extension = profile->extension;
+  const auto compiled = compile(profile->dialect, R"sql(
+    CREATE TABLE sales (
+      id BIGINT PRIMARY KEY, account VARCHAR(ANY) UNIQUE, shipped DATE, amount DECIMAL
+    ) DISTRIBUTE ON (id) CLUSTER ON (account, shipped);
+    CREATE TEMP TABLE recent_sales (sales_id, buyer, recent_amount) ON COMMIT DELETE ROWS AS
+      SELECT id, account, amount FROM sales WITH NO DATA DISTRIBUTE ON (sales_id) SORT ON (buyer);
+    SELECT sales_id, buyer, recent_amount FROM recent_sales;
+  )sql", options);
+  success(*compiled);
+  const auto &roots = compiled->model.roots;
+  CHECK(roots.size() == 3);
+  const auto &ddl = *compiled->model.at(roots.front() - 1).ddl;
+  CHECK(ddl.yellowbrickLayout && ddl.yellowbrickLayout->placement == MppPlacement::Hash);
+  CHECK(ddl.yellowbrickLayout->distributionColumn == "id" && ddl.yellowbrickLayout->clustered);
+  CHECK((ddl.yellowbrickLayout->orderColumns == std::vector<std::string>{"account", "shipped"}));
+  CHECK(ddl.definitions.at(0).constraints.front().notEnforced);
+  CHECK(ddl.definitions.at(1).constraints.front().notEnforced);
+  CHECK(compiled->source.slice(ddl.yellowbrickLayout->distributionOrigin) == "DISTRIBUTE ON (id)");
+
+  const auto &ctas = compiled->model.at(roots.at(1) - 1);
+  CHECK(ctas.source && ctas.ddl->temporary && ctas.ddl->onCommit == "DELETE ROWS");
+  CHECK(ctas.ddl->withNoData && ctas.ddl->yellowbrickLayout->withData == false);
+  CHECK(ctas.ddl->yellowbrickLayout->distributionColumn == "sales_id");
+  const auto &read = compiled->model.at(roots.back() - 1);
+  const auto &table = *read.tables.front().definition;
+  CHECK(table.columns.size() == 3 && table.columns.at(1).name == "buyer");
+  CHECK(table.columns.at(1).sqlType->length == 64'000);
+  CHECK(table.columns.at(1).sqlType->lengthUnit == LengthUnit::Bytes);
+  CHECK(table.columns.at(2).sqlType->precision == 18 && table.columns.at(2).sqlType->scale == 0);
+  CHECK(dumpAST(*compiled).find("\"yellowbrickLayout\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"yellowbrickLayout\":") != std::string::npos);
+}
+void sapAseSelectIntoAndTypes() {
+  LanguageOptions options;
+  options.extension = SqlExtension::SapAse;
+  const auto compiled = compile(Dialect::SQLServer, R"sql(
+    CREATE TABLE dbo.invoice (id UNSIGNED BIGINT PRIMARY KEY, posted BIGDATETIME, code UNIVARCHAR(24))
+      LOCK DATAROWS;
+    SELECT TOP 3 id, posted, code, CAST('03:15:33.812345' AS BIGTIME) AS latest
+      INTO dbo.invoice_copy ON audit_segment LOCK DATAPAGES WITH DML_LOGGING=MINIMAL
+      FROM dbo.invoice ORDER BY id;
+    ALTER TABLE dbo.invoice_copy ADD created_at BIGDATETIME;
+    ALTER TABLE dbo.invoice LOCK ALLPAGES;
+    SELECT copy.id, copy.posted, copy.code, copy.latest, copy.created_at
+      FROM dbo.invoice_copy copy JOIN dbo.invoice origin ON copy.id=origin.id;
+  )sql", options);
+  success(*compiled);
+  const auto &roots = compiled->model.roots;
+  CHECK(roots.size() == 5);
+  const auto &into = compiled->model.at(roots.at(1) - 1);
+  CHECK(into.kind == StatementKind::Create && into.ddl && into.ddl->sapAseSelectInto && into.source);
+  CHECK(into.ddl->sapAseSelectInto->segment == "audit_segment");
+  CHECK(into.ddl->sapAseSelectInto->logging == SapAseDmlLogging::Minimal);
+  CHECK(compiled->source.slice(into.ddl->sapAseSelectInto->origin).find("INTO dbo.invoice_copy") == 0);
+  const auto &query = compiled->model.at(into.source - 1);
+  CHECK(query.limitSyntax == LimitSyntax::Top && query.orderBy.size() == 1);
+  CHECK(into.derivedTableDefinition && into.derivedTableDefinition->columns.size() == 4);
+
+  const auto &select = compiled->model.at(roots.back() - 1);
+  const auto &copy = *select.tables.at(0).definition;
+  CHECK(copy.sapAseLockScheme == SapAseLockScheme::DataPages && copy.columns.size() == 5);
+  const auto &id = *copy.columns.at(0).sqlType;
+  CHECK(id.family == TypeFamily::Integer && id.bits == 64 && id.unsignedInteger == true);
+  const auto &posted = *copy.columns.at(1).sqlType;
+  CHECK(posted.family == TypeFamily::Timestamp && posted.precision == 6);
+  const auto &code = *copy.columns.at(2).sqlType;
+  CHECK(code.family == TypeFamily::VarCharacter && code.length == 24 && code.lengthUnit == LengthUnit::Utf16CodeUnits);
+  const auto &latest = *copy.columns.at(3).sqlType;
+  CHECK(latest.family == TypeFamily::Time && latest.precision == 6);
+  CHECK(copy.columns.at(4).sqlType->family == TypeFamily::Timestamp);
+  const auto &source = *select.tables.at(1).definition;
+  CHECK(source.sapAseLockScheme == SapAseLockScheme::AllPages && source.primaryKeyKnown);
+  CHECK(source.primaryKey.size() == 1 && source.primaryKey.front() == "id");
+  CHECK(dumpAST(*compiled).find("\"sapAseSelectInto\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"sapAseSelectInto\":") != std::string::npos);
+}
+void sapAseProfile() {
+  const auto profile = parseDialectProfile("sap-ase");
+  CHECK(profile && profile->dialect == Dialect::SQLServer && profile->extension == SqlExtension::SapAse);
+  CHECK(parseDialectProfile("sybase-ase") == profile);
+  LanguageOptions options;
+  options.extension = profile->extension;
+  const auto compiled = compile(profile->dialect, R"sql(
+    SELECT "a ""quoted"" string" AS message;
+    SET QUOTED_IDENTIFIER ON;
+    CREATE TABLE "order report" ("order number" INT) LOCK DATAROWS;
+    SELECT TOP 4294967295 "order number" FROM "order report" AT ISOLATION REPEATABLE READ;
+    SELECT "order number" FROM "order report" ORDER BY "order number" ROWS OFFSET 2 LIMIT 5;
+    ALTER TABLE "order report" LOCK DATAPAGES;
+  )sql", options);
+  success(*compiled);
+  const auto &roots = compiled->model.roots;
+  CHECK(roots.size() == 6);
+  const auto &literal = compiled->model.at(roots.front() - 1);
+  CHECK(literal.expressions.at(literal.projections.front().expression).value == "a \"quoted\" string");
+  CHECK(!literal.context.sqlServerQuotedIdentifier.value_or(true));
+  const auto &table = *compiled->model.at(roots.at(2) - 1).ddl;
+  CHECK(table.sapAseTableLock && table.sapAseTableLock->scheme == SapAseLockScheme::DataRows);
+  const auto &top = compiled->model.at(roots.at(3) - 1);
+  CHECK(top.context.sqlServerQuotedIdentifier.value_or(false));
+  CHECK(top.limitSyntax == LimitSyntax::Top && top.expressions.at(top.limit).value == "4294967295");
+  CHECK(top.sapAseIsolation && top.sapAseIsolation->level == 2 && !top.sapAseIsolation->numeric);
+  CHECK(compiled->source.slice(top.sapAseIsolation->origin) == "AT ISOLATION REPEATABLE READ");
+  const auto &paged = compiled->model.at(roots.at(4) - 1);
+  CHECK(paged.limitSyntax == LimitSyntax::SapAseRows);
+  CHECK(paged.expressions.at(paged.limit).value == "5" && paged.expressions.at(paged.offset).value == "2");
+  const auto &alter = *compiled->model.at(roots.at(5) - 1).ddl;
+  CHECK(alter.sapAseTableLock && alter.sapAseTableLock->scheme == SapAseLockScheme::DataPages);
+  CHECK(dumpAST(*compiled).find("\"sapAseIsolation\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"sapAseTableLock\":") != std::string::npos);
+
+  LanguageOptions quoted = options;
+  quoted.sapAseQuotedIdentifier = true;
+  success(*compile(profile->dialect, "CREATE TABLE \"order report\" (id INT);", quoted));
+}
+void athenaPartitionMaintenance() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Athena;
+  const auto compiled = compile(Dialect::Trino, R"sql(
+    CREATE EXTERNAL TABLE source_events (id BIGINT)
+    PARTITIONED BY (region STRING, day_id INT) LOCATION 's3://example/events/';
+    ALTER TABLE source_events ADD IF NOT EXISTS PARTITION (region="eu", day_id=-5)
+    LOCATION 's3://example/events/region=eu/day_id=-5/' PARTITION (region='us', day_id=7);
+    ALTER TABLE source_events DROP IF EXISTS PARTITION (region='eu');
+    MSCK REPAIR TABLE source_events;
+    SELECT region, day_id FROM source_events;
+  )sql", options);
+  success(*compiled);
+  const auto &roots = compiled->model.roots;
+  CHECK(roots.size() == 5);
+  const auto &add = compiled->model.at(roots.at(1) - 1);
+  const auto &partitions = *add.ddl->athenaPartitionChange;
+  CHECK(partitions.action == AthenaPartitionAction::Add && partitions.guarded);
+  CHECK(partitions.partitions.size() == 2);
+  const auto &first = partitions.partitions.front();
+  CHECK(first.keys.size() == 2 && first.keys.at(1).column == "day_id");
+  CHECK(first.location == "s3://example/events/region=eu/day_id=-5/");
+  CHECK(compiled->source.slice(first.keys.at(1).origin) == "day_id=-5");
+  CHECK(add.expressions.at(first.keys.at(0).value).value == "eu");
+  CHECK(add.expressions.at(first.keys.at(1).value).kind == ExprKind::Unary);
+  const auto &drop = *compiled->model.at(roots.at(2) - 1).ddl->athenaPartitionChange;
+  CHECK(drop.action == AthenaPartitionAction::Drop && drop.guarded);
+  const auto &repair = compiled->model.at(roots.at(3) - 1);
+  CHECK(repair.kind == StatementKind::AthenaRepairTable);
+  CHECK(repair.ddl->athenaPartitionChange->action == AthenaPartitionAction::Repair);
+  const auto &read = compiled->model.at(roots.back() - 1);
+  const auto &table = *read.tables.at(0).definition;
+  CHECK(table.columns.size() == 3 && table.athenaLayout);
+  CHECK((table.athenaLayout->partitionColumns == std::vector<std::string>{"region", "day_id"}));
+  CHECK(dumpAST(*compiled).find("\"athenaPartitionChange\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"athenaPartitionChange\":") != std::string::npos);
+}
+void athenaUnload() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Athena;
+  const auto compiled = compile(Dialect::Trino,
+      "CREATE TABLE source_events AS SELECT 1 AS id, 'ea' AS region WITH NO DATA; "
+      "UNLOAD (SELECT id, region FROM source_events WHERE id > 0) TO 's3://example-export/events/' "
+      "WITH (format='PARQUET', partitioned_by=ARRAY['region']);", options);
+  success(*compiled);
+  const auto &command = compiled->model.at(compiled->model.roots.at(1) - 1);
+  CHECK(command.kind == StatementKind::AthenaUnload && command.athenaUnload && command.source);
+  const auto &unload = *command.athenaUnload;
+  CHECK(unload.destination == "s3://example-export/events/");
+  CHECK(compiled->source.slice(unload.destinationOrigin) == "'s3://example-export/events/'");
+  CHECK(unload.properties.size() == 2 && unload.properties.at(1).name == "partitioned_by");
+  const auto &partitioned = command.expressions.at(unload.properties.at(1).value);
+  CHECK(partitioned.kind == ExprKind::ArrayConstructor && partitioned.operands.size() == 1);
+  const auto &source = compiled->model.at(command.source - 1);
+  CHECK(source.where && source.expressions.at(source.projections.at(1).expression).binding);
+  CHECK(dumpAST(*compiled).find("\"athenaUnload\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"athenaUnload\":") != std::string::npos);
+}
+void athenaCtas() {
+  const auto profile = parseDialectProfile("athena");
+  CHECK(profile && profile->dialect == Dialect::Trino && profile->extension == SqlExtension::Athena);
+  LanguageOptions options;
+  options.extension = profile->extension;
+  options.nativeProductVersion = parseEngineVersion("3");
+  const auto compiled = compile(profile->dialect,
+      "CREATE TABLE analytics.metrics WITH (table_type='ICEBERG', is_external=false, "
+      "location='s3://example/metrics/', partitioning=ARRAY['day(day_value)','bucket(id, 16)']) "
+      "AS SELECT DATE '2026-01-02' AS day_value, 39 AS id WITH NO DATA; "
+      "SELECT id, day_value FROM analytics.metrics;", options);
+  success(*compiled);
+  const auto &definition = compiled->model.at(compiled->model.roots.front() - 1);
+  CHECK(definition.ddl && definition.ddl->trino && definition.ddl->withNoData);
+  CHECK(definition.ddl->trino->withData == false);
+  CHECK(definition.ddl->trino->properties.size() == 4);
+  const auto &layout = definition.ddl->trino->properties.at(3);
+  CHECK(layout.name == "partitioning");
+  CHECK(compiled->source.slice(layout.origin) == "partitioning=ARRAY['day(day_value)','bucket(id, 16)']");
+  const auto &transforms = definition.expressions.at(layout.value);
+  CHECK(transforms.kind == ExprKind::ArrayConstructor && transforms.operands.size() == 2);
+  const auto &read = compiled->model.at(compiled->model.roots.at(1) - 1);
+  CHECK(read.tables.front().definition && read.tables.front().definition->columns.size() == 2);
+  CHECK(read.expressions.at(read.projections.front().expression).binding);
+  CHECK(dumpModel(*compiled).find("\"dialectProfile\":\"athena\"") != std::string::npos);
+}
+void sparkTypedLiterals() {
+  const auto compiled = compile(Dialect::SparkSql,
+      "SELECT - /* tiny */ 128y, -32768S, -2147483648, -9223372036854775808L, "
+      "9223372036854775808, 0123.4500BD, 1e-3BD, 1e3BD, 2.0F, 2e0, X 'abc';");
+  success(*compiled);
+  const auto type = [&](std::size_t column) -> const SqlType & {
+    return compiled->model.types.get(projection(*compiled, column).sqlType);
+  };
+  CHECK(type(0).bits == 8 && type(1).bits == 16 && type(2).bits == 32 && type(3).bits == 64);
+  CHECK(compiled->source.slice(projection(*compiled, 0).origin) == "- /* tiny */ 128y");
+  CHECK(type(4).family == TypeFamily::Decimal && type(4).precision == 19 && type(4).scale == 0);
+  CHECK(type(5).family == TypeFamily::Decimal && type(5).precision == 7 && type(5).scale == 4);
+  CHECK(type(6).precision == 3 && type(6).scale == 3 && type(7).precision == 4 && type(7).scale == 0);
+  CHECK(type(8).family == TypeFamily::Floating && type(8).bits == 32);
+  CHECK(type(9).family == TypeFamily::Floating && type(9).bits == 64);
+  const auto &hex = projection(*compiled, 10);
+  CHECK(hex.kind == ExprKind::BinaryLiteral && hex.value == "0ABC" && type(10).length == 2);
+  CHECK(compiled->source.slice(hex.origin) == "X 'abc'");
+
+  LanguageOptions hive;
+  hive.extension = SqlExtension::Hive;
+  const auto dialect = compile(Dialect::SparkSql, "SELECT 123.4500BD, 1.25F, 9D, -128Y;", hive);
+  CHECK(has(*dialect, DiagnosticCode::InvalidQueryShape));
+  const auto &types = dialect->model.types;
+  const auto &decimal = types.get(projection(*dialect, 0).sqlType);
+  CHECK(decimal.precision == 5 && decimal.scale == 2);
+  const auto &number = types.get(projection(*dialect, 1).sqlType);
+  CHECK(number.family == TypeFamily::Decimal);
+  CHECK(types.get(projection(*dialect, 2).sqlType).bits == 64);
+}
+void sparkTableFunctions() {
+  const auto compiled = compile(Dialect::SparkSql,
+      "SELECT t.id, e.pos, e.col FROM range(2) t "
+      "LEFT JOIN LATERAL posexplode(array(t.id,5L)) e ON e.pos > 0;");
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
+  const auto &range = *query.tables.at(0).sparkGenerator;
+  CHECK(range.syntax.kind == SparkGeneratorKind::Range);
+  CHECK(range.syntax.site == SparkGeneratorSite::TableReference);
+  const auto &explode = *query.tables.at(1).sparkGenerator;
+  CHECK((explode.argumentTables == std::vector<std::size_t>{0}));
+  CHECK(explode.syntax.site == SparkGeneratorSite::TableReference && explode.syntax.kind == SparkGeneratorKind::PosExplode);
+  CHECK(query.tables.at(1).sourceLateralKeyword);
+  const auto &join = query.relations.back();
+  CHECK(join.join == JoinKind::Left && join.lateral && join.sourceLateralKeyword && join.condition);
+  CHECK(compiled->source.slice(query.expressions.at(join.condition).origin) == "e.pos > 0");
+  CHECK(compiled->source.slice(explode.syntax.origin) == "LATERAL posexplode(array(t.id,5L))");
+  const auto &types = compiled->model.types;
+  const auto &id = types.get(projection(*compiled, 0).sqlType);
+  CHECK(id.family == TypeFamily::Integer && id.bits == 64 && id.nullability == Nullability::NotNull);
+  const auto &position = types.get(projection(*compiled, 1).sqlType);
+  CHECK(position.family == TypeFamily::Integer && position.bits == 32 && position.nullability == Nullability::Nullable);
+  CHECK(dumpModel(*compiled).find("\"site\":\"table-reference\"") != std::string::npos);
+
+  const auto named = compile(Dialect::SparkSql, "SELECT col FROM explode(collection => array(1));");
+  success(*named);
+  const auto &root = named->model.at(named->model.roots.front() - 1);
+  const auto &arg = root.expressions.at(root.tables.front().sparkGenerator->syntax.arguments.front());
+  CHECK(arg.kind == ExprKind::NamedArgument && (arg.name == std::vector<std::string>{"collection"}));
+  CHECK(named->model.types.get(projection(*named).sqlType).family == TypeFamily::Integer);
+}
+void sparkTupleGenerators() {
+  const auto compiled = compile(Dialect::SparkSql,
+      "SELECT st.col0, st.col1, j.c0, j.c1 FROM (SELECT '{\"a\":1}' AS doc, 'a' AS k) t "
+      "LATERAL VIEW stack(1+1, 'title', 2L, NULL, 4L) st "
+      "LATERAL VIEW json_tuple(t.doc, t.k, 'missing') j;");
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
+  const auto &stack = *query.tables.at(1).sparkGenerator;
+  CHECK(stack.syntax.kind == SparkGeneratorKind::Stack && stack.syntax.arguments.size() == 5);
+  CHECK(query.tables.at(2).sparkGenerator->syntax.kind == SparkGeneratorKind::JsonTuple);
+  const auto &types = compiled->model.types;
+  CHECK(types.get(projection(*compiled, 0).sqlType).family == TypeFamily::String);
+  const auto &number = types.get(projection(*compiled, 1).sqlType);
+  CHECK(number.family == TypeFamily::Integer && number.bits == 64 && number.nullability == Nullability::Nullable);
+  for (const auto index : {2u, 3u}) {
+    const auto &property = types.get(projection(*compiled, index).sqlType);
+    CHECK(property.family == TypeFamily::String && property.nullability == Nullability::Nullable);
+  }
+  const auto &input = *query.tables.at(2).definition;
+  CHECK(input.complete && input.arityKnown && input.columns.size() == 2);
+  CHECK(input.columns.at(0).name == "c0" && input.columns.at(1).name == "c1");
+}
+void sparkGenerators() {
+  const auto compiled = compile(Dialect::SparkSql,
+      "SELECT p.pos, p.key, p.value, q.pos FROM (SELECT map('a',1) AS entries) t "
+      "LATERAL VIEW posexplode(t.entries) p "
+      "LATERAL VIEW OUTER posexplode(array(p.value)) q;");
+  success(*compiled);
+  const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
+  CHECK(query.tables.size() == 3 && query.relations.size() == 5);
+  CHECK(query.relations.back().implicitLateral && query.relations.back().join == JoinKind::Left);
+  const auto &source = *query.tables.at(2).sparkGenerator;
+  CHECK(source.syntax.kind == SparkGeneratorKind::PosExplode && source.syntax.outer);
+  CHECK((source.argumentTables == std::vector<std::size_t>{0, 1}));
+  CHECK(compiled->source.slice(source.syntax.origin) == "LATERAL VIEW OUTER posexplode(array(p.value)) q");
+  const auto &argument = query.expressions.at(source.syntax.arguments.front());
+  const auto &boundValue = query.expressions.at(argument.operands.front());
+  CHECK(boundValue.binding && boundValue.binding->table == 1 && boundValue.binding->column == 2);
+  const auto &types = compiled->model.types;
+  const auto &position = types.get(projection(*compiled, 0).sqlType);
+  CHECK(position.family == TypeFamily::Integer && position.bits == 32 && position.nullability == Nullability::NotNull);
+  CHECK(types.get(projection(*compiled, 1).sqlType).family == TypeFamily::String);
+  CHECK(types.get(projection(*compiled, 2).sqlType).family == TypeFamily::Integer);
+  CHECK(types.get(projection(*compiled, 3).sqlType).nullability == Nullability::Nullable);
+  CHECK(dumpAST(*compiled).find("\"sparkGenerator\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"sparkGenerator\":") != std::string::npos);
+
+  const auto records = compile(Dialect::SparkSql,
+      "SELECT item.code, item.label FROM (SELECT 1 AS id) t "
+      "LATERAL VIEW inline(array(struct(t.id AS code, 'x' AS label))) item;");
+  success(*records);
+  CHECK(records->model.types.get(projection(*records).sqlType).family == TypeFamily::Integer);
+  CHECK(records->model.types.get(projection(*records, 1).sqlType).family == TypeFamily::String);
+}
+void googleSqlValueSources() {
+  LanguageOptions options;
+  options.extension = SqlExtension::BigQuery;
+  const auto sql = "SELECT elem, elem.a, idx FROM (SELECT 1 AS id) src "
+                   "LEFT JOIN UNNEST([STRUCT(2 AS a, 'x' AS b)]) elem WITH OFFSET AS idx ON src.id < 0;";
+  const auto parsed = compile(Dialect::GoogleSql, sql, options);
+  success(*parsed);
+  const auto &query = parsed->model.at(parsed->model.roots.front() - 1);
+  const auto &join = query.relations.back();
+  CHECK(join.join == JoinKind::Left && join.lateral && join.condition);
+  CHECK(parsed->source.slice(query.expressions.at(join.condition).origin) == "src.id < 0");
+  const auto &table = query.tables.back();
+  CHECK(table.googleSqlUnnest && table.definition);
+  const auto &unnest = *table.googleSqlUnnest;
+  CHECK(!unnest.syntax.implicit && unnest.syntax.withOffset && unnest.syntax.offsetAlias == "idx");
+  CHECK(unnest.argumentTables == std::vector<std::size_t>{0} && unnest.offsetColumn == 2);
+  CHECK(table.definition->columns.size() == 3 && table.definition->columns[1].name == "b");
+  CHECK(parsed->source.slice(unnest.syntax.origin) == "UNNEST([STRUCT(2 AS a, 'x' AS b)]) elem WITH OFFSET AS idx");
+  const auto &record = projection(*parsed);
+  CHECK(record.rowBinding && record.rowBinding->table == 1);
+  const auto &types = parsed->model.types;
+  const auto &row = types.get(record.sqlType);
+  CHECK(row.structured && (row.structured->names == std::vector<std::string>{"a", "b"}));
+  CHECK(row.nullability == Nullability::Nullable);
+  const auto &field = projection(*parsed, 1);
+  CHECK(field.binding && field.binding->column == 0 && types.get(field.sqlType).bits == 64);
+  const auto &offset = projection(*parsed, 2);
+  CHECK(offset.binding && offset.binding->column == 2);
+  CHECK(types.get(offset.sqlType).family == TypeFamily::Integer && types.get(offset.sqlType).bits == 64);
+  CHECK(types.get(offset.sqlType).nullability == Nullability::Nullable);
+  CHECK(dumpAST(*parsed).find("\"googleSqlUnnest\":") != std::string::npos);
+  CHECK(dumpModel(*parsed).find("\"offsetAlias\":\"idx\"") != std::string::npos);
+
+  const auto indexed = compile(Dialect::GoogleSql, "SELECT offset FROM UNNEST([0xA,0xE]) e WITH OFFSET;", options);
+  success(*indexed);
+  CHECK(indexed->model.types.get(projection(*indexed).sqlType).nullability == Nullability::NotNull);
+
+  const auto implicit = compile(Dialect::GoogleSql,
+      "SELECT n, i, 'abc' NOT IN UNNEST([]) "
+      "FROM (SELECT [1,2] AS nums) src, src.nums n WITH OFFSET i;", options);
+  success(*implicit);
+  const auto &implicitQuery = implicit->model.at(implicit->model.roots.front() - 1);
+  const auto &native = *implicitQuery.tables.back().googleSqlUnnest;
+  CHECK(native.syntax.implicit && native.syntax.offsetAlias == "i");
+  const auto &path = implicitQuery.expressions.at(native.syntax.expression);
+  CHECK(path.binding && path.binding->table == 0);
+  CHECK(implicit->source.slice(path.origin) == "src.nums");
+  CHECK(implicit->model.types.get(projection(*implicit).sqlType).family == TypeFamily::Integer);
+  const auto &membership = projection(*implicit, 2);
+  CHECK(membership.kind == ExprKind::In && membership.value == "NOT IN UNNEST");
+  const auto &boolean = implicit->model.types.get(membership.sqlType);
+  CHECK(boolean.family == TypeFamily::Boolean && boolean.nullability == Nullability::NotNull);
+
+  const auto values = compile(Dialect::GoogleSql,
+      "SELECT ARRAY(SELECT AS STRUCT r.*, i FROM UNNEST([STRUCT(2 AS a, 'x' AS b)]) r WITH OFFSET i), "
+      "(SELECT AS STRUCT 1 AS id, [2,3] AS nums), "
+      "ARRAY(SELECT AS STRUCT 1 AS id UNION ALL SELECT AS STRUCT 2.5 AS renamed);", options);
+  success(*values);
+  const auto &array = projection(*values, 0);
+  const auto &schema = *values->model.at(array.query - 1).googleSqlValueTable;
+  CHECK(schema.syntax.mode == GoogleSqlSelectAs::Struct && schema.fields.size() == 3);
+  CHECK(schema.fields[0].bindings.size() == 1 && schema.fields[2].expression);
+  CHECK(values->source.slice(schema.syntax.origin) == "AS STRUCT");
+  const auto &typesValue = values->model.types;
+  const auto &arrayValue = typesValue.get(array.sqlType);
+  CHECK(arrayValue.arrayDimensions == 1 && arrayValue.structured);
+  CHECK((arrayValue.structured->names == std::vector<std::string>{"a", "b", "i"}));
+  CHECK(arrayValue.structured->fields[0].family == TypeFamily::Integer);
+  CHECK(arrayValue.structured->fields[1].family == TypeFamily::String);
+  CHECK(arrayValue.structured->fields[2].family == TypeFamily::Integer);
+  CHECK(typesValue.get(schema.rowType).arrayDimensions == 0);
+  CHECK(typesValue.get(schema.rowType).nullability == Nullability::NotNull);
+
+  const auto &scalar = typesValue.get(projection(*values, 1).sqlType);
+  CHECK(scalar.structured && scalar.structured->fields[1].arrayDimensions == 1);
+  CHECK(scalar.nullability == Nullability::Nullable);
+  const auto &merged = typesValue.get(projection(*values, 2).sqlType);
+  CHECK(merged.arrayDimensions == 1 && merged.structured && merged.structured->names.front() == "id");
+  CHECK(merged.structured->fields.front().family == TypeFamily::Floating);
+  CHECK(dumpAST(*values).find("\"googleSqlValueTable\":{\"mode\":\"struct\"") != std::string::npos);
+  CHECK(dumpModel(*values).find("\"rowType\":") != std::string::npos);
+}
+void cloudSqlFrontends() {
+  const auto redshift = parseDialectProfile("redshift");
+  const auto spanner = parseDialectProfile("spanner-postgresql");
+  const auto snowflake = parseDialectProfile("snowflake");
+  CHECK(redshift && redshift->dialect == Dialect::PostgreSQL && redshift->extension == SqlExtension::Redshift);
+  CHECK(spanner && spanner->dialect == Dialect::PostgreSQL && spanner->extension == SqlExtension::SpannerPostgres);
+  CHECK(snowflake && snowflake->dialect == Dialect::Snowflake);
+
+  LanguageOptions options;
+  options.extension = redshift->extension;
+  const auto layout = compile(redshift->dialect,
+      "CREATE TABLE orders (Order_Id BIGINT, \"Account\" BIGINT) BACKUP NO "
+      "DISTSTYLE KEY DISTKEY (\"Account\") INTERLEAVED SORTKEY (Order_Id) ENCODE AUTO;", options);
+  success(*layout);
+  const auto &redshiftDdl = layout->model.at(0).ddl;
+  CHECK(redshiftDdl && redshiftDdl->redshiftLayout);
+  const auto &keys = *redshiftDdl->redshiftLayout;
+  CHECK(keys.distribution == RedshiftDistribution::Key && keys.distributionKey == "account");
+  CHECK(keys.sortStyle == RedshiftSortStyle::Interleaved && keys.sortKeys == std::vector<std::string>{"order_id"});
+  CHECK(keys.backup == false && keys.automaticEncoding);
+  CHECK(layout->source.slice(keys.origin) == "BACKUP NO DISTSTYLE KEY DISTKEY (\"Account\") INTERLEAVED SORTKEY (Order_Id) ENCODE AUTO");
+  CHECK(dumpAST(*layout).find("\"sortStyle\":\"INTERLEAVED\"") != std::string::npos);
+  CHECK(dumpModel(*layout).find("\"sortStyle\":\"INTERLEAVED\"") != std::string::npos);
+
+  options.extension = spanner->extension;
+  const auto interleaved = compile(spanner->dialect,
+      "CREATE TABLE child (id BIGINT PRIMARY KEY) INTERLEAVE IN PARENT public.parent ON DELETE CASCADE;", options);
+  success(*interleaved);
+  const auto &parent = interleaved->model.at(0).ddl->spannerInterleave;
+  CHECK(parent && parent->enforceParent && parent->onDelete == ReferenceAction::Cascade);
+  CHECK((parent->parent == std::vector<std::string>{"public", "parent"}));
+  CHECK(dumpModel(*interleaved).find("\"spannerInterleave\"") != std::string::npos);
+
+  const auto retention = compile(spanner->dialect,
+      "CREATE TABLE messages (id BIGINT PRIMARY KEY, expires TIMESTAMPTZ) "
+      "TTL INTERVAL '0.049 year 24:00:00' ON expires; "
+      "ALTER TABLE messages ALTER TTL INTERVAL 'P2D' ON expires; "
+      "DROP TABLE messages;", options);
+  success(*retention);
+  const auto &policy = *retention->model.front().ddl->spannerTtl;
+  CHECK(policy.action == SpannerTtlAction::Create && policy.column == "expires");
+  CHECK(policy.days == 31);
+  CHECK(retention->source.slice(policy.intervalOrigin) == "'0.049 year 24:00:00'");
+  CHECK(retention->model.at(1).ddl->spannerTtl->action == SpannerTtlAction::Alter);
+  CHECK(retention->model.at(1).ddl->spannerTtl->days == 2);
+  const auto indexOnChild = compile(spanner->dialect,
+      "CREATE INDEX indexed ON app.child(id) INTERLEAVE IN app.parent WHERE id IS NOT NULL;", options);
+  success(*indexOnChild);
+  const auto &indexPlacement = *indexOnChild->model.front().ddl->spannerIndexInterleave;
+  CHECK(indexPlacement.parent == (std::vector<std::string>{"app", "parent"}));
+  CHECK(dumpModel(*indexOnChild).find("\"spannerIndexInterleave\":") != std::string::npos);
+
+  const auto path = compile(snowflake->dialect,
+      "SELECT e.payload:Metrics.\"daily total\"[0] AS Amount, $$a;\\d+$$ AS message, "
+      "CAST(1 AS NUMBER(18,2)) AS n FROM events AS e;");
+  success(*path);
+  const auto &query = path->model.at(0);
+  const auto &index = projection(*path);
+  CHECK(index.kind == ExprKind::Subscript && index.value == "[]");
+  const auto &secondKey = query.expressions.at(index.operands.front());
+  const auto &firstKey = query.expressions.at(secondKey.operands.front());
+  CHECK(secondKey.value == "." && query.expressions.at(secondKey.operands.back()).value == "daily total");
+  CHECK(firstKey.value == ":" && query.expressions.at(firstKey.operands.back()).value == "Metrics");
+  CHECK((query.expressions.at(firstKey.operands.front()).name == std::vector<std::string>{"E", "PAYLOAD"}));
+  CHECK(path->model.types.get(index.sqlType).opaqueName == std::vector<std::string>{"VARIANT"});
+  CHECK(projection(*path, 1).value == "a;\\d+");
+  const auto &number = path->model.types.get(projection(*path, 2).sqlType);
+  CHECK(number.family == TypeFamily::Decimal && number.precision == 18 && number.scale == 2);
+}
+void lakehouseSqlFrontends() {
+  const auto impala = compile(Dialect::Impala,
+      "CREATE TABLE events (id BIGINT) PARTITIONED BY (`Year_Id` SMALLINT) "
+      "SORT BY (id) STORED AS PARQUET LOCATION 'file:///warehouse/events';");
+  success(*impala);
+  const auto &impalaDdl = impala->model.at(0).ddl;
+  CHECK(impalaDdl && impalaDdl->lakehouseLayout);
+  const auto &files = *impalaDdl->lakehouseLayout;
+  CHECK(files.fileFormat == "PARQUET" && files.location == "file:///warehouse/events");
+  CHECK(impalaDdl->definitions.size() == 2 && impalaDdl->definitions.back().name == "year_id");
+  CHECK(files.partitions.front().column == "year_id" && files.localSort == std::vector<std::string>{"id"});
+
+  const auto dremio = compile(Dialect::Dremio,
+      "CREATE TABLE trips (id BIGINT, started TIMESTAMP) PARTITION BY (DAY(started), BUCKET(16,id)) LOCALSORT BY (id);");
+  success(*dremio);
+  const auto &iceberg = *dremio->model.at(0).ddl->lakehouseLayout;
+  CHECK(iceberg.partitions.size() == 2);
+  CHECK(iceberg.partitions[0].transform == LakehouseTransform::Day);
+  CHECK(iceberg.partitions[1].transform == LakehouseTransform::Bucket && iceberg.partitions[1].size == 16);
+  CHECK(dremio->source.slice(iceberg.partitions[1].origin) == "BUCKET(16,id)");
+  CHECK(dumpAST(*dremio).find("\"transform\":\"BUCKET\"") != std::string::npos);
+  CHECK(dumpModel(*dremio).find("\"transform\":\"BUCKET\"") != std::string::npos);
+
+  const auto databend = compile(Dialect::Databend,
+      "CREATE TABLE events (id UINT64, ts TIMESTAMP) ENGINE = FUSE CLUSTER BY (to_date(ts),id);");
+  success(*databend);
+  const auto &table = databend->model.at(0);
+  CHECK(table.ddl && table.ddl->lakehouseLayout && table.ddl->engine == "FUSE");
+  CHECK(table.ddl->lakehouseLayout->clusteringMethod == LakehouseClustering::Linear);
+  const auto &cluster = table.ddl->lakehouseLayout->clustering;
+  CHECK(cluster.size() == 2 && table.expressions.at(cluster.back()).binding);
+  CHECK(table.expressions.at(cluster.front()).kind == ExprKind::Call);
+
+  const auto literal = compile(Dialect::Databend, "SELECT 3::UINT64, $$a;b$$, 'a\\qb', 'a\\tb';");
+  success(*literal);
+  const auto &unsignedNumber = literal->model.types.get(projection(*literal).sqlType);
+  CHECK(unsignedNumber.family == TypeFamily::Integer && unsignedNumber.bits == 64 && unsignedNumber.unsignedInteger == true);
+  CHECK(projection(*literal, 1).value == "a;b");
+  CHECK(projection(*literal, 2).value == "a\\qb");
+  CHECK(projection(*literal, 3).value == "a\tb");
+}
+void enterpriseSqlFrontends() {
+  const auto hana = compile(Dialect::SapHana,
+      "UPSERT app.events PARTITION (2) (id) VALUES (?) WITH PRIMARY KEY;");
+  success(*hana);
+  const auto &upsert = hana->model.at(0);
+  CHECK(upsert.nativeUpsert && upsert.nativeUpsert->mode == NativeUpsertMode::HanaPrimaryKey);
+  CHECK(upsert.nativeUpsert->partition == 2 && !upsert.replaceExisting);
+  CHECK(hana->source.slice(upsert.nativeUpsert->origin) ==
+        "UPSERT app.events PARTITION (2) (id) VALUES (?) WITH PRIMARY KEY");
+  CHECK(dumpAST(*hana).find("hana-primary-key") != std::string::npos);
+  CHECK(dumpModel(*hana).find("hana-primary-key") != std::string::npos);
+
+  const auto hanaType = compile(Dialect::SapHana, "SELECT CAST('2025-01-01 00:00:00' AS SECONDDATE) FROM DUMMY;");
+  success(*hanaType);
+  const auto &secondDate = hanaType->model.types.get(projection(*hanaType).sqlType);
+  CHECK(secondDate.family == TypeFamily::Timestamp && secondDate.precision == 0);
+
+  const auto phoenix = compile(Dialect::Phoenix,
+      "CREATE TABLE events (id UNSIGNED_LONG PRIMARY KEY) SALT_BUCKETS=0, IMMUTABLE_ROWS=false SPLIT ON (10, ?);");
+  success(*phoenix);
+  const auto &table = phoenix->model.at(0);
+  CHECK(table.ddl && table.ddl->phoenixLayout);
+  const auto &layout = *table.ddl->phoenixLayout;
+  CHECK(layout.saltBuckets == 0 && layout.immutableRows == false && layout.splitPoints.size() == 2);
+  CHECK(table.expressions.at(layout.splitPoints.back()).kind == ExprKind::Parameter);
+  CHECK(dumpModel(*phoenix).find("\"saltBuckets\":0") != std::string::npos);
+  CHECK(dumpAST(*phoenix).find("\"immutableRows\":false") != std::string::npos);
+
+  const auto kylin = compile(Dialect::Kylin, "SELECT 1 AS amount OFFSET 2 ROWS FETCH FIRST 3 ROWS ONLY;");
+  success(*kylin);
+  const auto &query = kylin->model.at(0);
+  CHECK(query.limitSyntax == LimitSyntax::Fetch && query.projections.front().alias == "AMOUNT");
+  CHECK(query.expressions.at(query.limit).value == "3" && query.expressions.at(query.offset).value == "2");
+}
+void mppAndInformixFrontends() {
+  const auto informix = compile(Dialect::Informix,
+      "CREATE TEMP TABLE events (id SERIAL8) WITH NO LOG; SELECT SKIP 1 FIRST ? id FROM events;");
+  success(*informix);
+  CHECK(informix->source.slice(*informix->model.at(0).ddl->informixNoLog) == "WITH NO LOG");
+  const auto &paged = informix->model.at(1);
+  CHECK(paged.limitSyntax == LimitSyntax::InformixProjection);
+  CHECK(paged.expressions.at(paged.limit).kind == ExprKind::Parameter);
+  CHECK(paged.expressions.at(paged.offset).value == "1");
+
+  const auto vertica = compile(Dialect::Vertica,
+      "SELECT item, total FROM events LIMIT 2 OVER (PARTITION BY kind ORDER BY total DESC NULLS LAST);");
+  success(*vertica);
+  const auto &grouped = *vertica->model.at(0).limitBy;
+  CHECK(grouped.keys.size() == 1 && grouped.order.size() == 1 && grouped.order.front().descending);
+  CHECK(grouped.order.front().nulls == "LAST" && vertica->model.at(0).limit == 0);
+  CHECK(vertica->model.at(0).expressions.at(grouped.order.front().expression).name == std::vector<std::string>{"total"});
+  CHECK(dumpModel(*vertica).find("\"limitBy\":{") != std::string::npos);
+
+  const auto teradata = compile(Dialect::Teradata,
+      "CREATE SET TABLE events (id BIGINT PRIMARY KEY, shard BIGINT) UNIQUE PRIMARY INDEX pi_events(shard);");
+  success(*teradata);
+  const auto &ddl = *teradata->model.at(0).ddl;
+  CHECK(ddl.teradataMultiset == false && ddl.mppLayout);
+  CHECK(ddl.mppLayout->primaryIndex == TeradataPrimaryIndex::Unique);
+  CHECK(ddl.mppLayout->primaryIndexName == "pi_events");
+  CHECK(ddl.mppLayout->distributionColumns == std::vector<std::string>{"shard"});
+
+  const auto exasol = compile(Dialect::Exasol,
+      "CREATE TABLE events (shard INT, day_id DATE, DISTRIBUTE BY shard, PARTITION BY day_id);");
+  success(*exasol);
+  const auto &keys = *exasol->model.at(0).ddl->mppLayout;
+  CHECK(keys.distributionColumns == std::vector<std::string>{"SHARD"});
+  CHECK(keys.partitionColumns == std::vector<std::string>{"DAY_ID"});
+}
+void timeSeriesSqlFrontends() {
+  const auto quest = compile(Dialect::QuestDb, "CREATE TABLE ticks (code SYMBOL, ts TIMESTAMP_NS, v DOUBLE) "
+      "TIMESTAMP(ts) PARTITION BY DAY; SELECT ts, AVG(v) FROM ticks SAMPLE BY 5m FILL(0) ALIGN TO CALENDAR;");
+  success(*quest);
+  const auto &storage = *quest->model.at(0).ddl->questDbTable;
+  CHECK(storage.partition == QuestDbPartition::Day && storage.timestamp == "ts");
+  const auto &query = quest->model.at(1);
+  const auto &sample = *query.questDbSample;
+  CHECK(sample.amount == 5 && sample.unit == 'm' && sample.alignment == QuestDbSampleAlignment::Calendar);
+  CHECK(sample.fill.size() == 1 && sample.fill.front().kind == QuestDbFillKind::Value);
+  CHECK(query.expressions.at(sample.fill.front().value).value == "0");
+  CHECK(quest->source.slice(sample.origin) == "SAMPLE BY 5m FILL(0) ALIGN TO CALENDAR");
+  CHECK(dumpAST(*quest).find("\"questDbSample\":") != std::string::npos);
+
+  const auto influx = compile(Dialect::InfluxDb3,
+      "SELECT selector_last(CAST(4 AS BIGINT), TIMESTAMP '2026-01-01 00:00:00')['value'], $measure;");
+  success(*influx);
+  const auto &selected = projection(*influx);
+  CHECK(selected.kind == ExprKind::Subscript);
+  const auto &valueType = influx->model.types.get(selected.sqlType);
+  CHECK(valueType.family == TypeFamily::Integer && valueType.bits == 64);
+  const auto &row = influx->model.at(0).expressions.at(selected.operands.front());
+  const auto &rowType = influx->model.types.get(row.sqlType);
+  CHECK((rowType.structured && rowType.structured->names == std::vector<std::string>{"time", "value"}));
+  CHECK(projection(*influx, 1).kind == ExprKind::Parameter && projection(*influx, 1).value == "$measure");
+
+  const auto cnos = compile(Dialect::CnosDb,
+      "CREATE TABLE sensors (count_id BIGINT UNSIGNED CODEC(DELTA), TAGS(station)); "
+      "SELECT time, station, count_id FROM sensors;");
+  success(*cnos);
+  const auto &ddl = *cnos->model.at(0).ddl;
+  CHECK(ddl.cnosDbTags == std::vector<std::string>{"station"});
+  CHECK(ddl.definitions.size() == 3 && ddl.definitions.front().name == "time");
+  CHECK(ddl.definitions.back().cnosDbCodec && ddl.definitions.back().cnosDbCodec->name == "DELTA");
+  const auto &read = cnos->model.at(1);
+  CHECK(cnos->model.types.get(read.expressions.at(read.projections.back().expression).sqlType).unsignedInteger == true);
+  CHECK(dumpModel(*cnos).find("\"cnosDbTags\":[\"station\"]") != std::string::npos);
+}
+void telemetrySqlFrontends() {
+  const auto tdengine = compile(Dialect::Tdengine,
+      "CREATE STABLE s (ts TIMESTAMP, v FLOAT) TAGS (site VARCHAR(16)); "
+      "CREATE TABLE s1 USING s (site) TAGS ('east'); "
+      "SELECT _wstart, AVG(v) FROM s1 PARTITION BY site INTERVAL(1h,10m) SLIDING(30m);");
+  success(*tdengine);
+  const auto &stable = *tdengine->model.at(0).ddl;
+  CHECK(stable.tdengineSuperTable && stable.tdengineTags.size() == 1);
+  CHECK(stable.tdengineTags.front().name == "site");
+  const auto &child = tdengine->model.at(1);
+  CHECK(child.ddl->tdengineSubtable->columns == std::vector<std::string>{"site"});
+  CHECK(child.expressions.at(child.ddl->tdengineSubtable->values.front()).value == "east");
+  const auto &query = tdengine->model.at(2);
+  const auto &window = *query.tdengineWindow;
+  CHECK(window.interval->amount == 1 && window.interval->unit == 'h');
+  CHECK(window.offset->amount == 10 && window.sliding->amount == 30);
+  CHECK(query.expressions.at(window.keys.front()).binding);
+  CHECK(tdengine->model.types.get(query.expressions.at(query.projections.front().expression).sqlType).family ==
+        TypeFamily::Timestamp);
+  CHECK(dumpModel(*tdengine).find("\"tdengineWindow\":") != std::string::npos);
+
+  const auto iotdb = compile(Dialect::IoTDbTable,
+      "CREATE TABLE sensors (site TAG, location ATTRIBUTE, reading INT32) WITH (TTL=3600); "
+      "SELECT time, reading FROM sensors;");
+  success(*iotdb);
+  const auto &table = *iotdb->model.at(0).ddl;
+  CHECK(table.iotDbTtl->milliseconds == 3600 && table.definitions.size() == 4);
+  CHECK(table.definitions[0].iotDbRole == IoTDbColumnRole::Time && table.definitions[0].name == "time");
+  CHECK(table.definitions[1].iotDbRole == IoTDbColumnRole::Tag && table.definitions[1].type.name.front() == "string");
+  CHECK(table.definitions[2].iotDbRole == IoTDbColumnRole::Attribute);
+  CHECK(table.definitions[3].iotDbRole == IoTDbColumnRole::Field);
+  CHECK(dumpModel(*iotdb).find("\"milliseconds\":3600") != std::string::npos);
+}
+void streamingSqlFrontends() {
+  const auto cloud = *parseDialectProfile("cloudberry");
+  LanguageOptions options;
+  options.extension = cloud.extension;
+  const auto distribution = compile(cloud.dialect,
+      "CREATE TABLE sales (id BIGINT) DISTRIBUTED BY (id pg_catalog.int8_ops); "
+      "CREATE TABLE copied AS SELECT id FROM sales WITH NO DATA DISTRIBUTED RANDOMLY;", options);
+  success(*distribution);
+  const auto &hash = *distribution->model.at(0).ddl->mppLayout;
+  CHECK(hash.placement == MppPlacement::Hash);
+  CHECK(hash.distributionColumns == std::vector<std::string>{"id"});
+  CHECK(hash.distributionOperatorClasses.front() == (std::vector<std::string>{"pg_catalog", "int8_ops"}));
+  const auto &copy = *distribution->model.at(1).ddl;
+  CHECK(copy.withNoData && copy.mppLayout->placement == MppPlacement::Random);
+
+  options.extension = SqlExtension::RisingWave;
+  const auto risingwave = compile(Dialect::PostgreSQL,
+      "CREATE TABLE events (ts TIMESTAMP, v INTEGER, WATERMARK FOR ts AS ts - INTERVAL '5 seconds') APPEND ONLY; "
+      "CREATE MATERIALIZED VIEW m AS SELECT SUM(v) AS total FROM events EMIT ON UPDATE;",
+      options);
+  success(*risingwave);
+  const auto &table = risingwave->model.at(0);
+  CHECK(table.ddl->risingWaveAppendOnly && table.ddl->risingWaveWatermark->column == "ts");
+  const auto &watermark = table.expressions.at(table.ddl->risingWaveWatermark->expression);
+  CHECK(table.expressions.at(watermark.operands.front()).binding);
+  CHECK(risingwave->model.at(1).ddl->risingWaveEmit == RisingWaveEmit::OnUpdate);
+  CHECK(dumpModel(*risingwave).find("\"risingWaveEmit\":\"ON UPDATE\"") != std::string::npos);
+
+  options.extension = SqlExtension::Materialize;
+  const auto materialize = compile(Dialect::PostgreSQL,
+      "CREATE MATERIALIZED VIEW m (id) IN CLUSTER \"Compute\" WITH (ASSERT NOT NULL id) AS SELECT 7;",
+      options);
+  success(*materialize);
+  const auto &view = *materialize->model.at(0).ddl->materializeView;
+  CHECK(view.cluster == "Compute" && view.assertNotNull.front().name == "id");
+}
+void greenplumPhysicalTableModel() {
+  const auto profile = *parseDialectProfile("greenplum");
+  CHECK(profile.extension == SqlExtension::Greenplum);
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const auto model = compile(profile.dialect,
+      "CREATE TABLE events (id BIGINT, note TEXT ENCODING (compresstype=zlib, compresslevel=3), "
+      "CONSTRAINT not_checked FOREIGN KEY (id) REFERENCES existing(id)) "
+      "USING ao_column WITH (blocksize=16384) DISTRIBUTED BY (id); "
+      "CREATE TABLE copy_events (event_id) AS SELECT id, note FROM events DISTRIBUTED BY (event_id); "
+      "SELECT event_id, note FROM copy_events;", options);
+  success(*model);
+  const auto &table = *model->model.front().ddl;
+  CHECK(table.definitions.at(1).mppEncoding->compression == MppCompressionMethod::Zlib);
+  CHECK(table.mppStorage->accessMethod == (std::vector<std::string>{"ao_column"}));
+  CHECK(table.mppStorage->encoding->blockSize == 16384);
+  CHECK(table.mppStorage->relOptions.size() == 1);
+  CHECK(table.constraints.front().notEnforced);
+  const auto &select = model->model.at(model->model.roots.back() - 1);
+  CHECK(select.tables.front().definition->columns.at(1).name == "note");
+  CHECK(dumpModel(*model).find("\"compressionLevel\":3") != std::string::npos);
+  CHECK(!compile(Dialect::PostgreSQL, "CREATE TABLE t (id INT) DISTRIBUTED BY (id)")->ok());
+}
+void igniteSqlFrontends() {
+  const auto legacy = compile(Dialect::Ignite2,
+      "CREATE TABLE example (id INT, city INT, label VARCHAR, PRIMARY KEY (id, city)) "
+      "WITH \"BACKUPS=1,AFFINITY_KEY=city,CACHE_NAME=MixedCase\"; "
+      "SELECT TOP 2 COUNT(*) FROM example WHERE city = ?;");
+  success(*legacy);
+  const auto &legacyTable = *legacy->model.at(0).ddl;
+  const auto &cache = legacyTable.igniteTable->cacheOptions;
+  CHECK(legacyTable.name.front() == "EXAMPLE" && cache.size() == 3);
+  CHECK(cache[1].name == "AFFINITY_KEY" && cache[2].value == "MixedCase");
+  CHECK(legacy->model.at(1).limitSyntax == LimitSyntax::Top);
+  const auto &select = legacy->model.at(1);
+  const auto &where = select.expressions.at(select.where);
+  CHECK(select.expressions.at(where.operands.back()).kind == ExprKind::Parameter);
+
+  const auto modern = compile(Dialect::Ignite3,
+      "CREATE TABLE data (id INT, tenant INT, PRIMARY KEY USING SORTED (id DESC, tenant ASC)) "
+      "COLOCATE BY (tenant) ZONE \"Default\" STORAGE PROFILE 'default';");
+  success(*modern);
+  const auto &ddl = *modern->model.at(0).ddl;
+  CHECK(ddl.igniteTable->colocation == std::vector<std::string>{"TENANT"});
+  CHECK(ddl.igniteTable->zone == "Default" && ddl.igniteTable->storageProfile == "default");
+  const auto &index = *ddl.constraints.front().ignitePrimaryKey;
+  CHECK(index.method == IgnitePrimaryIndex::Sorted);
+  CHECK(index.descending == (std::vector<std::optional<bool>>{true, false}));
+  CHECK(dumpModel(*modern).find("\"ignitePrimaryKey\":{\"method\":\"SORTED\"") != std::string::npos);
+
+  const auto zones = compile(Dialect::Ignite3, R"S(
+      CREATE ZONE app."EventZone" (PARTITIONS 16, REPLICAS ALL, AUTO SCALE UP OFF)
+      STORAGE PROFILES ['default', 'with, comma'];
+      ALTER ZONE IF EXISTS app."EventZone" RENAME TO renamed;
+      ALTER ZONE renamed SET DEFAULT;
+      DROP ZONE IF EXISTS renamed;
+  )S");
+  success(*zones);
+  const auto &createZone = *zones->model.at(0).ddl;
+  CHECK(createZone.object == ObjectKind::IgniteZone);
+  CHECK(createZone.name == (std::vector<std::string>{"APP", "EventZone"}));
+  CHECK(createZone.igniteZone->storageProfiles.at(1).name == "with, comma");
+  const auto &options = createZone.igniteZone->options;
+  CHECK(options.front().kind == IgniteZoneParameter::Partitions);
+  CHECK(std::get<std::int64_t>(options.front().value) == 16);
+  CHECK(std::get<IgniteZoneKeywordValue>(options.at(1).value) == IgniteZoneKeywordValue::All);
+  CHECK(std::get<IgniteZoneKeywordValue>(options.at(2).value) == IgniteZoneKeywordValue::Off);
+  CHECK(zones->model.at(1).ddl->igniteZone->renameTo == "RENAMED");
+  CHECK(zones->model.at(2).ddl->igniteZone->makeDefault);
+  CHECK(zones->model.at(3).ddl->ifExists);
+  CHECK(dumpModel(*zones).find("\"igniteZone\":") != std::string::npos);
+
+  const auto legacyIndex = compile(Dialect::Ignite2,
+      "CREATE INDEX ON app.events (origin DESC) PARALLEL 0 INLINE_SIZE 80;");
+  success(*legacyIndex);
+  const auto &built = *legacyIndex->model.front().ddl;
+  CHECK(built.name.empty() && built.indexedTable == (std::vector<std::string>{"APP", "EVENTS"}));
+  CHECK(built.igniteIndex->inlineSize == 80 && built.igniteIndex->parallel == 0);
+  const auto distributed = compile(Dialect::Ignite3,
+      "CREATE INDEX sorted ON app.events USING SORTED (origin DESC NULLS FIRST); "
+      "CREATE INDEX hashed ON app.events USING HASH (tenant);");
+  success(*distributed);
+  CHECK(distributed->model.front().ddl->keys.front().descending);
+  CHECK(distributed->model.front().ddl->keys.front().nulls == "FIRST");
+  CHECK(distributed->model.at(1).ddl->igniteIndex->kind == IgniteSecondaryIndexKind::Hash);
+}
+void accessAndInterSystemsFrontends() {
+  const auto access = compile(Dialect::Access,
+      "CREATE TABLE [History] ([Id] COUNTER PRIMARY KEY, [Posted At] DATETIME, [Amount] CURRENCY); "
+      "SELECT TOP 25 PERCENT [Amount] FROM [history] WHERE [Posted At] >= #2026-12-03# ORDER BY [Amount] DESC; "
+      "SELECT DISTINCTROW [Amount] FROM [History];");
+  success(*access);
+  const auto &q = access->model.at(1);
+  CHECK(q.limitUnit == RowLimitUnit::Percent && q.limitWithTies);
+  const auto &numeric = access->model.types.get(q.expressions.at(q.projections.front().expression).sqlType);
+  CHECK(numeric.family == TypeFamily::Decimal && numeric.scale == 4 && numeric.precision == 19);
+  const auto &date = q.expressions.at(q.expressions.at(q.where).operands.back());
+  CHECK(date.kind == ExprKind::TypedLiteral && date.value == "2026-12-03");
+  CHECK(access->model.types.get(date.sqlType).family == TypeFamily::Timestamp);
+  CHECK(access->model.at(2).accessDistinctRow);
+
+  const auto iris = compile(Dialect::Iris,
+      "CREATE TABLE SQLUser.Employees (Name VARCHAR(64), City VARCHAR(64)); "
+      "SELECT %NOLOCK DISTINCT BY (City) Name FROM SQLUser.Employees WHERE Name %STARTSWITH 'Al';");
+  success(*iris);
+  const auto &read = iris->model.at(1);
+  CHECK(read.irisNoLock && read.irisDistinctBy && read.distinctOn.size() == 1);
+  CHECK(read.expressions.at(read.distinctOn.front()).binding);
+  const auto &predicate = read.expressions.at(read.where);
+  CHECK(predicate.value == "%STARTSWITH" && iris->model.types.get(predicate.sqlType).family == TypeFamily::Boolean);
+  CHECK(dumpModel(*iris).find("\"irisNoLock\":") != std::string::npos);
+}
+void embeddedJavaFrontends() {
+  const auto hyper = compile(Dialect::HsqlDb,
+      "CREATE CACHED TABLE store (id INT GENERATED BY DEFAULT AS IDENTITY (START WITH 2, INCREMENT BY 3, CYCLE), amount INT); "
+      "CREATE TABLE copies (renamed, total) AS (SELECT id, amount FROM store) WITH DATA; "
+      "SELECT LIMIT 2 5 total FROM copies ORDER BY renamed;");
+  success(*hyper);
+  const auto &store = *hyper->model.at(0).ddl;
+  CHECK(store.hsqlTableStorage == HsqlTableStorage::Cached);
+  CHECK(store.definitions.front().identityCycle == true);
+  const auto &copy = *hyper->model.at(1).ddl;
+  CHECK(!copy.withNoData && copy.columns == (std::vector<std::string>{"RENAMED", "TOTAL"}));
+  const auto &slice = hyper->model.queries.at(hyper->model.roots.at(2) - 1);
+  CHECK(slice.limitSyntax == LimitSyntax::HsqlPrefix);
+  CHECK(slice.expressions.at(slice.limit).value == "5" && slice.expressions.at(slice.offset).value == "2");
+  CHECK(slice.expressions.at(slice.projections.front().expression).binding);
+  CHECK(dumpModel(*hyper).find("\"hsqlTableStorage\":\"CACHED\"") != std::string::npos);
+
+  const auto derby = compile(Dialect::Derby,
+      "CREATE TABLE source_table (id INT GENERATED ALWAYS AS IDENTITY (INCREMENT BY 2, NO CYCLE), "
+      "payload VARCHAR(80) FOR BIT DATA); "
+      "CREATE TABLE cloned (keyid, data) AS SELECT id, payload FROM source_table WITH NO DATA; "
+      "SELECT data FROM cloned ORDER BY keyid FETCH FIRST ROW ONLY;");
+  success(*derby);
+  CHECK(derby->model.at(0).ddl->definitions.front().identityCycle == false);
+  CHECK(derby->model.at(1).ddl->withNoData);
+  const auto &read = derby->model.queries.at(derby->model.roots.at(2) - 1);
+  const auto &binary = derby->model.types.get(read.expressions.at(read.projections.front().expression).sqlType);
+  CHECK(binary.family == TypeFamily::VarBinary && binary.length == 80);
+}
+void domesticSqlFrontends() {
+  LanguageOptions options;
+  options.extension = SqlExtension::YashanDb;
+  const auto yashan = compile(Dialect::Oracle,
+      "CREATE TABLE telemetry (id INT, description VARCHAR2(32)) ORGANIZATION LSC "
+      "ORDER BY (id, description) NULLS LAST DESC SCOL DISABLE COMPACT TRANSFORM; "
+      "ALTER TABLE telemetry ENABLE COMPACT;", options);
+  success(*yashan);
+  const auto &storage = *yashan->model.at(0).ddl->yashanTable;
+  CHECK(storage.organization == YashanTableOrganization::Lsc);
+  CHECK(storage.sortColumns == (std::vector<std::string>{"ID", "DESCRIPTION"}));
+  CHECK(storage.sortDescending == true && storage.sortNullsFirst == false && storage.sortScol);
+  CHECK(storage.maintenance.size() == 2 && !storage.maintenance.front().enable);
+  const auto &change = yashan->model.at(1).ddl->yashanTable->maintenance.front();
+  CHECK(change.action == YashanMaintenance::Compact && change.enable);
+
+  options.extension = SqlExtension::KwDb;
+  const auto kw = compile(Dialect::PostgreSQL,
+      "CREATE TS DATABASE telemetry RETENTIONS 50 d PARTITION INTERVAL 2 day; "
+      "CREATE TABLE readings (ts TIMESTAMPTZ NOT NULL, value REAL) "
+      "TAGS (device_id INTEGER NOT NULL, station VARCHAR(64)) PRIMARY TAGS (device_id) RETENTIONS 30d WITH HASH(256); "
+      "SELECT station FROM readings WHERE device_id = $1;", options);
+  success(*kw);
+  const auto &database = *kw->model.at(0).ddl->kwDbTimeSeriesDatabase;
+  CHECK(database.retention->amount == 50 && database.retention->unit == KwDbRetentionUnit::Day);
+  CHECK(database.partitionInterval->amount == 2);
+  const auto &table = *kw->model.at(1).ddl->kwDbTimeSeriesTable;
+  CHECK(table.primaryTags == std::vector<std::string>{"device_id"});
+  CHECK(table.tags.size() == 2 && table.retention->amount == 30 && table.hashSize == 256);
+  CHECK(dumpModel(*kw).find("\"kwDbTimeSeriesTable\":") != std::string::npos);
+  const auto &read = kw->model.at(2);
+  CHECK(read.expressions.at(read.projections.front().expression).binding);
+}
+void shardSqlFrontends() {
+  LanguageOptions options;
+  options.extension = SqlExtension::TdSql;
+  const auto tdsql = compile(Dialect::MySQL,
+      "CREATE TABLE orders (tenant INT, order_id INT, PRIMARY KEY (tenant, order_id)) SHARDKEY=tenant; "
+      "CREATE TABLE shared (id INT, value VARCHAR(20)) SHARDKEY=noshardkey_allset;", options);
+  success(*tdsql);
+  const auto &tenant = *tdsql->model.at(0).ddl->sharding;
+  CHECK(tenant.placement == ShardPlacement::Hash && tenant.key == "tenant");
+  CHECK(tdsql->model.at(1).ddl->sharding->placement == ShardPlacement::Broadcast);
+
+  options.extension = SqlExtension::OpenTenBase;
+  const auto open = compile(Dialect::PostgreSQL,
+      "CREATE TABLE orders (tenant INT, order_id INT, PRIMARY KEY (tenant, order_id)) "
+      "DISTRIBUTE BY SHARD (tenant) TO GROUP default_group;", options);
+  success(*open);
+  const auto &layout = *open->model.at(0).ddl->sharding;
+  CHECK(layout.placement == ShardPlacement::Shard && layout.key == "tenant" && layout.group == "default_group");
+  CHECK(open->model.sourceProfile().extension == SqlExtension::OpenTenBase);
+
+  options.extension = SqlExtension::PolarDbX;
+  const auto polar = compile(Dialect::MySQL,
+      "CREATE TABLE orders (tenant INT, order_id INT, created DATE) "
+      "DBPARTITION BY RANGE_HASH(tenant, order_id, 4) TBPARTITION BY MM(created) TBPARTITIONS 12 "
+      "LOCALITY='dn=fixture';", options);
+  success(*polar);
+  const auto &drds = *polar->model.at(0).ddl->drdsLayout;
+  CHECK(drds.database->algorithm == "RANGE_HASH" && drds.database->argument == 4);
+  CHECK(drds.database->columns == (std::vector<std::string>{"tenant", "order_id"}));
+  CHECK(drds.table->algorithm == "MM" && drds.tablePartitions == 12);
+  CHECK(drds.locality == "dn=fixture");
+  CHECK(dumpModel(*polar).find("\"drdsLayout\":") != std::string::npos);
+  const auto autoPartition = compile(Dialect::MySQL,
+      "CREATE DATABASE app PARTITION_MODE='partitioning' DEFAULT_SINGLE='off'; "
+      "CREATE PARTITION TABLE app.orders (id INT PRIMARY KEY, created DATE, detail VARCHAR(24), "
+      "UNIQUE GLOBAL KEY g_created(created) COVERING(detail) "
+      "PARTITION BY RANGE(TO_DAYS(created)) "
+      "(PARTITION historical VALUES LESS THAN (TO_DAYS('2026-01-01')), "
+      "PARTITION current VALUES LESS THAN (MAXVALUE))) PARTITION BY KEY(id);", options);
+  success(*autoPartition);
+  const auto &database = *autoPartition->model.at(0).ddl->polarDbXDatabase;
+  CHECK(database.mode == PolarDbXDatabaseMode::Auto && database.defaultSingle == false);
+  const auto &table = autoPartition->model.at(1);
+  CHECK(table.ddl->polarDbXPartitionPrefix);
+  CHECK(table.ddl->partition->method == PartitionMethod::Key);
+  const auto &secondary = table.ddl->tableIndexes.front();
+  CHECK(secondary.unique && secondary.polarDbX->kind == PolarDbXIndexKind::Global);
+  CHECK(secondary.polarDbX->coveringColumns == std::vector<std::string>{"detail"});
+  const auto &indexPartition = *secondary.polarDbX->partition;
+  CHECK(indexPartition.method == PartitionMethod::Range);
+  const auto &partitionKey = table.expressions.at(indexPartition.keyExpression);
+  CHECK(partitionKey.kind == ExprKind::Call);
+  CHECK(table.expressions.at(partitionKey.operands.front()).binding);
+  CHECK(table.expressions.at(indexPartition.definitions.front().values.front().front().expression).kind == ExprKind::Call);
+  CHECK(indexPartition.definitions.back().values.front().front().maximum);
+  CHECK(dumpModel(*autoPartition).find("\"polarDbXIndex\":") != std::string::npos);
+}
+void singleStoreSqlFrontend() {
+  const auto profile = parseDialectProfile("singlestore");
+  CHECK(profile && profile->dialect == Dialect::MySQL && profile->extension == SqlExtension::SingleStore);
+  LanguageOptions options;
+  options.extension = profile->extension;
+  const auto result = compile(profile->dialect,
+      "CREATE TABLE warehouse.events (tenant BIGINT, code BIGINT, logged DATETIME(6) SERIES TIMESTAMP, "
+      "PRIMARY KEY(tenant, code), SHARD KEY `routing` (tenant) METADATA_ONLY, "
+      "SORT KEY `lookup` (logged DESC, code ASC), COLUMN GROUP docs(*)) AUTOSTATS_SAMPLING=ON; "
+      "CREATE ROWSTORE GLOBAL TEMPORARY TABLE scratch (id BIGINT PRIMARY KEY, SHARD KEY(id));", options);
+  success(*result);
+  const auto &ddl = *result->model.front().ddl;
+  CHECK(ddl.definitions.at(2).singleStoreSeriesTimestamp);
+  const auto &layout = *ddl.singleStoreLayout;
+  CHECK(layout.shard->name == "routing" && layout.shard->metadataOnly);
+  CHECK(layout.shard->columns == std::vector<std::string>{"tenant"});
+  CHECK(layout.sort->descending == (std::vector<std::optional<bool>>{true, false}));
+  CHECK(layout.columnGroupName == "docs" && layout.options.front().value == "ON");
+  const auto &temporary = *result->model.at(1).ddl;
+  CHECK(temporary.temporary && temporary.globalTemporary && temporary.singleStoreLayout->rowstore);
+  CHECK(dumpModel(*result).find("\"singleStoreLayout\":") != std::string::npos);
+}
+void fireboltPhysicalTableModel() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Firebolt;
+  const auto result = compile(Dialect::PostgreSQL,
+      "CREATE DIMENSION TABLE events (id BIGINT, ts TIMESTAMPNTZ, labels ARRAY(ARRAY(TEXT))) "
+      "PRIMARY INDEX id PARTITION BY DATE_TRUNC('day', ts) WITH (index_granularity=256); "
+      "ALTER TABLE events SET PRIMARY INDEX (ts,id); CREATE TABLE snapshot CLONE events;", options);
+  success(*result);
+  const auto &table = result->model.front();
+  const auto &layout = *table.ddl->fireboltTable;
+  CHECK(layout.kind == FireboltTableKind::Dimension);
+  CHECK(layout.primaryIndex == std::vector<std::string>{"id"});
+  CHECK(layout.primaryIndexAction == FireboltPrimaryIndexAction::Define);
+  CHECK(table.expressions.at(layout.partitions.front()).name == std::vector<std::string>{"date_trunc"});
+  CHECK(table.expressions.at(layout.options.front().expression).value == "256");
+  CHECK(table.ddl->definitions.at(2).type.arrayDimensions == 2);
+  const auto &alter = *result->model.at(1).ddl->fireboltTable;
+  CHECK(alter.primaryIndexAction == FireboltPrimaryIndexAction::Replace);
+  CHECK(alter.primaryIndex == (std::vector<std::string>{"ts", "id"}));
+  CHECK(result->model.at(2).ddl->fireboltTable->clone);
+  CHECK(result->model.at(2).ddl->likeTable == std::vector<std::string>{"events"});
+  CHECK(dumpModel(*result).find("\"fireboltTable\":") != std::string::npos);
+  success(*compile(Dialect::PostgreSQL, "SELECT 1 AS " + std::string(255, 'x'), options));
+  CHECK(!compile(Dialect::PostgreSQL, "SELECT 1 AS " + std::string(256, 'x'), options)->ok());
+}
+void fireboltCoreCatalogModel() {
+  const auto profile = *parseDialectProfile("firebolt-core");
+  CHECK(profile.extension == SqlExtension::FireboltCore);
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const auto result = compile(profile.dialect,
+      "CREATE TABLE parent (id BIGINT UNIQUE, note TEXT COMPRESSION zstd COMPRESSION_LEVEL 3); "
+      "CREATE TABLE child (id BIGINT, FOREIGN KEY(id) REFERENCES parent(id) NOT ENFORCED); "
+      "CREATE TABLE snapshot (item) AS SELECT id,note FROM parent; SELECT note FROM snapshot;", options);
+  success(*result);
+  const auto &parent = *result->model.front().ddl;
+  CHECK(parent.definitions.at(1).fireboltCompression->codec == "ZSTD");
+  CHECK(parent.definitions.at(1).fireboltCompression->level == 3);
+  CHECK(parent.definitions.front().constraints.front().notEnforced);
+  const auto &child = *result->model.at(result->model.roots.at(1) - 1).ddl;
+  CHECK(child.constraints.front().notEnforced && child.constraints.front().referencedColumns.size() == 1);
+  const auto &select = result->model.at(result->model.roots.back() - 1);
+  CHECK(select.tables.front().definition->columns.at(1).name == "note");
+  CHECK(dumpModel(*result).find("\"fireboltCompression\":") != std::string::npos);
+}
+void fabricWarehouseStorageModel() {
+  constexpr auto dialect = Dialect::SQLServer;
+  const DialectProfile profile{dialect, SqlExtension::FabricWarehouse};
+  CHECK(parseDialectProfile("fabric-warehouse") == profile);
+  CHECK(parseDialectProfile("microsoft-fabric-warehouse") == profile);
+  CHECK(analysisOnlyProfile(profile));
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const auto create = compile(dialect,
+      "CREATE TABLE dbo.Events (Id BIGINT IDENTITY, EventTime DATETIME2(4), "
+      "Label VARCHAR(64)) WITH (CLUSTER BY (EventTime, Label));", options);
+  if (!create->ok()) throw std::runtime_error(create->diagnostics.front().message);
+  CHECK(create->statements.front().ddl->fabricWarehouseTable->clusteringColumns.size() == 2);
+  const auto &ddl = *create->model.front().ddl;
+  CHECK(ddl.fabricWarehouseTable->storage == FabricWarehouseTableStorage::Warehouse);
+  CHECK(ddl.fabricWarehouseTable->clusteringColumns == (std::vector<std::string>{"EventTime", "Label"}));
+  CHECK(create->source.slice(ddl.fabricWarehouseTable->clusteringOrigins.front()) == "EventTime");
+  CHECK(dumpModel(*create).find("\"fabricWarehouseTable\"") != std::string::npos);
+  const auto sql = "CREATE TABLE dbo.Facts (Id INT NOT NULL, NextId INT); "
+      "ALTER TABLE dbo.Facts ADD CONSTRAINT pk_facts PRIMARY KEY NONCLUSTERED (Id) NOT ENFORCED; "
+      "SELECT id FROM dbo.Facts;";
+  CHECK(!checkSqlScript(dialect, sql, options).ok());
+  options.sqlServerCaseSensitiveIdentifiers = false;
+  CHECK(checkSqlScript(dialect, sql, options).ok());
+  CHECK(compile(dialect, "SELECT CAST('sample' AS NVARCHAR(20));", options)->ok());
+  CHECK(!compile(dialect, "CREATE TABLE dbo.Facts AS SELECT CAST('sample' AS NVARCHAR(20)) AS sample;", options)->ok());
+}
+void fabricWarehouseQueryModel() {
+  constexpr auto dialect = Dialect::SQLServer;
+  LanguageOptions options;
+  options.extension = SqlExtension::FabricWarehouse;
+  const std::string source = "FROM (VALUES (1, 3), (2, 9)) AS input(id, score) "
+      "SELECT id, ROW_NUMBER() OVER (ORDER BY score DESC) AS ranking "
+      "QUALIFY ranking <= 2 ORDER BY ALL DESC OFFSET 0 ROWS;";
+  const auto parsed = compile(dialect, source, options);
+  if (!parsed->ok()) throw std::runtime_error(parsed->diagnostics.front().message);
+  const auto &model = parsed->model.front();
+  CHECK(model.fabricWarehouseFromFirst && parsed->source.slice(*model.fabricWarehouseFromFirst) == "FROM");
+  CHECK(model.fabricWarehouseOrderAll && model.fabricWarehouseOrderAll->descending == true);
+  CHECK(parsed->source.slice(model.fabricWarehouseOrderAll->origin) == "ORDER BY ALL DESC");
+  CHECK(model.offset && model.orderBy.empty());
+  CHECK(model.expressions.at(model.expressions.at(model.qualify).operands.front()).outputColumn == 1);
+  CHECK(model.expressions.at(model.projections[1].expression).window.has_value());
+  CHECK(!compile(dialect, source)->ok());
+}
+void edbCompatibilityModel() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  constexpr DialectProfile profile{dialect, SqlExtension::EdbAdvancedServer};
+  CHECK(parseDialectProfile("epas") == profile);
+  CHECK(analysisOnlyProfile(profile));
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const auto script = compile(dialect,
+      "CREATE TABLE default_date (event_time DATE); "
+      "BEGIN; SET LOCAL edb_redwood_date = on; "
+      "SAVEPOINT s; SET LOCAL edb_redwood_date = off; ROLLBACK TO s; "
+      "CREATE TABLE scoped_date (event_time DATE); "
+      "SELECT event_time FROM scoped_date; COMMIT; "
+      "CREATE TABLE after_tx (event_time DATE); "
+      "SELECT event_time FROM after_tx; "
+      "SELECT CAST('2026-12-06 08:00:00' AS DATE), GREATEST(1,NULL), "
+      "'prefix' || NULL; "
+      "SET edb_redwood_strings = on; SET edb_redwood_greatest_least = off; "
+      "SELECT SYSDATE, GREATEST(1,NULL), 'prefix' || NULL; "
+      "RESET ALL; SELECT SYSDATE, GREATEST(1,NULL);", options);
+  success(*script);
+  std::vector<const ModelStatement *> queries;
+  for (const auto root : script->model.roots) {
+    const auto &statement = script->model.at(root - 1);
+    if (statement.kind == StatementKind::Select) queries.push_back(&statement);
+  }
+  CHECK(queries.size() == 5);
+  const auto type = [&](std::size_t query, std::size_t column) {
+    const auto &select = *queries.at(query);
+    return script->model.types.get(select.expressions.at(select.projections.at(column).expression).sqlType);
+  };
+  CHECK(type(0, 0).family == TypeFamily::Timestamp && type(0, 0).precision == 0);
+  CHECK(type(1, 0).family == TypeFamily::Date);
+  CHECK(type(2, 0).family == TypeFamily::Timestamp && type(2, 0).precision == 0);
+  CHECK(type(2, 1).nullability == Nullability::Nullable);
+  CHECK(type(2, 2).nullability == Nullability::Nullable);
+  CHECK(type(3, 0).family == TypeFamily::Timestamp && type(3, 0).precision == 0);
+  CHECK(type(3, 1).nullability == Nullability::NotNull);
+  CHECK(type(3, 2).nullability == Nullability::NotNull);
+  CHECK(type(4, 1).nullability == Nullability::Nullable);
+
+  const auto large = compile(dialect, "CREATE TABLE payloads (raw_data LONG RAW);", options);
+  success(*large);
+  CHECK(large->source.slice(large->model.front().ddl->definitions.front().type.origin) == "LONG RAW");
+  const auto decode = compile(dialect, "SELECT decode('41','hex'), decode(1,1,'A');", options);
+  success(*decode);
+  CHECK(decode->model.types.get(projection(*decode).sqlType).family == TypeFamily::Bytes);
+}
+void edbLexicalRoutineModel() {
+  LanguageOptions options;
+  options.extension = SqlExtension::EdbAdvancedServer;
+  constexpr auto dialect = Dialect::PostgreSQL;
+  const auto power = compile(dialect, "SELECT 2 + 3 ** 4 ^ 2 * 5;", options);
+  success(*power);
+  const auto &root = projection(*power);
+  const auto &expressions = power->model.front().expressions;
+  CHECK(root.value == "+");
+  const auto &product = expressions.at(root.operands[1]);
+  CHECK(product.value == "*");
+  const auto &outerPower = expressions.at(product.operands[0]);
+  CHECK(outerPower.value == "^");
+  const auto &innerPower = expressions.at(outerPower.operands[0]);
+  CHECK(innerPower.value == "**" && power->source.slice(innerPower.origin) == "3 ** 4");
+  CHECK(!compile(dialect, "SELECT 3 ** 4;")->ok());
+
+  const std::string sql = "CREATE FUNCTION event_copy(Value# VARCHAR2) RETURN DATE LANGUAGE SQL "
+      "RETURN CAST(Value# AS DATE);";
+  const auto routine = compileRoutine(dialect, sql, options);
+  if (!routine.ok()) throw std::runtime_error(routine.diagnostics.front().message);
+  CHECK(routine.ast.postgresBody == PostgresRoutineBody::SqlReturn);
+  const auto parameter = routine.ast.parameters.front();
+  CHECK(routine.ast.symbols.at(parameter).name == "value#");
+  const auto &body = routine.model.nodes.at(routine.ast.body).code;
+  CHECK(body.roots.size() == 1);
+  const auto &returnQuery = body.at(body.roots.front() - 1);
+  const auto &cast = returnQuery.expressions.at(returnQuery.projections.front().expression);
+  CHECK(returnQuery.expressions.at(cast.operands.front()).localSymbol == parameter);
+  CHECK(body.types.get(cast.sqlType).precision == 0);
+  const auto signature = routineSignature(routine.ast);
+  CHECK(signature.sqlType->family == TypeFamily::Timestamp && signature.sqlType->timeZone == TimeZoneKind::Without);
+  CHECK(!compileRoutine(dialect, sql).ok());
+}
+void edbSynonymAndDatabaseLinkModel() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  LanguageOptions options;
+  options.extension = SqlExtension::EdbAdvancedServer;
+  MemoryCatalog catalog;
+  const auto parsed = compile(dialect,
+      "CREATE TABLE accounting.invoices (id NUMBER(10), amount NUMERIC(12,2)); "
+      "CREATE PUBLIC SYNONYM current_invoices FOR accounting.invoices; "
+      "BEGIN; DROP PUBLIC SYNONYM current_invoices; ROLLBACK; "
+      "SELECT i.amount FROM public.current_invoices i; "
+      "CREATE PUBLIC DATABASE LINK \"Warehouse\" CONNECT TO reader IDENTIFIED BY 'private-value' "
+      "USING postgres_fdw 'private-connection'; "
+      "ALTER DATABASE LINK local_link OWNER TO SESSION_USER; "
+      "SELECT r.external_amount FROM accounting.invoices@\"Warehouse\" r;", options, &catalog);
+  success(*parsed);
+  const auto at = [&](std::size_t statement) -> const ModelStatement & {
+    return parsed->model.at(parsed->model.roots.at(statement) - 1);
+  };
+  CHECK(at(1).transactionEffect == TransactionEffect::TransactionalDdl);
+  const auto &query = at(5);
+  CHECK(query.tables.front().oracleSynonym == OracleSynonymResolution::Resolved);
+  CHECK(query.tables.front().definition->name == "invoices");
+  CHECK(query.expressions.at(query.projections.front().expression).binding->column == 1);
+  CHECK(at(6).oracleDatabaseLink->name == "Warehouse");
+  CHECK(at(6).oracleDatabaseLink->edbConnector == EdbDatabaseLinkConnector::PostgresFdw);
+  CHECK(at(6).transactionEffect == TransactionEffect::TransactionalDdl);
+  CHECK(at(7).oracleDatabaseLink->edbOwner->kind == EdbDatabaseLinkOwnerKind::SessionUser);
+  const auto &remote = at(8).tables.front();
+  CHECK(remote.oracleDatabaseLink && remote.oracleDatabaseLink->name == "Warehouse");
+  CHECK(parsed->source.slice(remote.oracleDatabaseLink->origin) == "@\"Warehouse\"");
+  CHECK(!remote.definition && !at(8).catalogChecked);
+  for (const auto &dump : {dumpAST(*parsed), dumpModel(*parsed)}) {
+    CHECK(dump.find("private-value") == std::string::npos);
+    CHECK(dump.find("private-connection") == std::string::npos);
+    CHECK(dump.find("\"edbConnector\":\"postgres_fdw\"") != std::string::npos);
+  }
+}
+void edbHierarchicalQueryModel() {
+  constexpr auto dialect = Dialect::PostgreSQL;
+  LanguageOptions options;
+  options.extension = SqlExtension::EdbAdvancedServer;
+  MemoryCatalog catalog;
+  const auto sql = "CREATE TABLE org.tree (id INTEGER NOT NULL, parent_id INTEGER, level VARCHAR(10)); "
+      "SELECT t.id, LEVEL AS depth, PRIOR t.id AS parent, CONNECT_BY_ROOT t.id AS root, t.level "
+      "FROM org.tree t START WITH t.parent_id IS NULL "
+      "CONNECT BY NOCYCLE PRIOR t.id = t.parent_id AND LEVEL <= 8 ORDER SIBLINGS BY t.id DESC; "
+      "SELECT level FROM org.tree;";
+  const auto result = compile(dialect, sql, options, &catalog);
+  success(*result);
+  const auto &read = result->model.at(result->model.roots.at(1) - 1);
+  const auto &tree = *read.hierarchy;
+  CHECK(tree.noCycle && result->source.slice(tree.startWithRange) == "START WITH t.parent_id IS NULL");
+  CHECK(result->source.slice(tree.orderSiblingsRange) == "ORDER SIBLINGS BY t.id DESC");
+  CHECK(read.orderBy.size() == 1 && read.orderBy.front().descending);
+  const auto &level = read.expressions.at(read.projections[1].expression);
+  const auto &parent = read.expressions.at(read.projections[2].expression);
+  const auto &root = read.expressions.at(read.projections[3].expression);
+  CHECK(level.kind == ExprKind::HierarchyValue && level.value == "LEVEL");
+  CHECK(result->model.types.get(level.sqlType).bits == 32);
+  CHECK(parent.value == "PRIOR" && result->model.types.get(parent.sqlType).nullability == Nullability::Nullable);
+  const auto &rootColumn = read.expressions.at(root.operands.front());
+  CHECK(root.value == "CONNECT_BY_ROOT" && rootColumn.binding && rootColumn.binding->column == 0);
+  const auto &ordinary = result->model.at(result->model.roots.at(2) - 1);
+  const auto &ordinaryLevel = ordinary.expressions.at(ordinary.projections.front().expression);
+  CHECK(ordinaryLevel.kind == ExprKind::Name && ordinaryLevel.binding && ordinaryLevel.binding->column == 2);
+  CHECK(!compile(dialect, sql, {}, &catalog)->ok());
+}
+void h2CompatibilityModel() {
+  constexpr auto dialect = Dialect::H2;
+  constexpr DialectProfile oracle{dialect, SqlExtension::H2Oracle};
+  constexpr DialectProfile strict{dialect, SqlExtension::H2Strict};
+  CHECK(parseDialectProfile("h2-oracle") == oracle && parseDialectProfile("h2-strict") == strict);
+  CHECK(analysisOnlyProfile(oracle) && analysisOnlyProfile(strict));
+  LanguageOptions options;
+  options.extension = oracle.extension;
+  const auto result = compile(dialect,
+      "CREATE TABLE item (d DATE, title VARCHAR2(20 BYTE), payload RAW(24), price NUMBER);"
+      "SELECT d, title, payload, price FROM item;"
+      "SELECT '', U&'\\+01F600', X'00 ff', 0x80000000, 0x8000000000000000, DATE '2026-06-05', "
+      "'name'||NULL, SYSDATE, SYSTIMESTAMP(4), HEXTORAW('6162'), CAST('' AS CHAR(10)) FROM DUAL;"
+      "CREATE SEQUENCE s AS SMALLINT; SELECT NEXT VALUE FOR PUBLIC.s, s.NEXTVAL;"
+      "CREATE SEQUENCE ds; SELECT ds.NEXTVAL FROM DUAL;", options);
+  success(*result);
+  const auto query = [&](std::size_t i) -> const auto & {
+    return result->model.at(result->model.roots.at(i) - 1);
+  };
+  const auto expr = [&](std::size_t i, std::size_t column) -> const auto & {
+    return query(i).expressions.at(query(i).projections.at(column).expression);
+  };
+  const auto type = [&](std::size_t i, std::size_t column) -> const auto & {
+    return result->model.types.get(expr(i, column).sqlType);
+  };
+  CHECK(type(1, 0).family == TypeFamily::Timestamp && type(1, 0).precision == 0);
+  CHECK(type(1, 1).family == TypeFamily::VarCharacter && type(1, 1).length == 20 &&
+        type(1, 1).lengthUnit == LengthUnit::Utf16CodeUnits);
+  CHECK(type(1, 2).family == TypeFamily::VarBinary && type(1, 2).length == 24);
+  CHECK(type(1, 3).family == TypeFamily::Floating && type(1, 3).precision == 40);
+  CHECK(result->ast.expression(result->statements.at(2).projections.front().expression).kind == ExprKind::String);
+  CHECK(expr(2, 0).kind == ExprKind::Null && type(2, 0).family == TypeFamily::Null);
+  CHECK(result->source.slice(expr(2, 0).origin) == "''");
+  CHECK(expr(2, 1).value == "😀" && type(2, 1).length == 2);
+  CHECK(expr(2, 2).kind == ExprKind::BinaryLiteral && expr(2, 2).value == "00FF");
+  CHECK(type(2, 3).family == TypeFamily::Integer && type(2, 3).bits == 64);
+  CHECK(type(2, 4).family == TypeFamily::Numeric && type(2, 4).scale == 0);
+  CHECK(type(2, 5).family == TypeFamily::Date);
+  CHECK(type(2, 6).nullability == Nullability::NotNull && type(2, 6).length == 4);
+  CHECK(type(2, 7).family == TypeFamily::Timestamp && type(2, 7).precision == 0 &&
+        type(2, 7).timeZone == TimeZoneKind::Without);
+  CHECK(type(2, 8).family == TypeFamily::Timestamp && type(2, 8).precision == 4 &&
+        type(2, 8).timeZone == TimeZoneKind::With);
+  CHECK(type(2, 9).family == TypeFamily::VarBinary && type(2, 9).length == 2);
+  CHECK(type(2, 10).nullability == Nullability::Nullable);
+  CHECK(query(2).tables.front().definition->columns.empty());
+  CHECK(expr(4, 0).kind == ExprKind::SequenceValue && expr(4, 1).kind == ExprKind::SequenceValue);
+  CHECK(type(4, 0).bits == 16 && type(4, 1).bits == 16);
+  CHECK(type(6, 0).family == TypeFamily::Decimal && type(6, 0).precision == 19);
+  const auto regular = compile(dialect, "SELECT '', CAST('2026-06-05' AS DATE), NULL IN ();");
+  success(*regular);
+  CHECK(projection(*regular).kind == ExprKind::String);
+  CHECK(regular->model.types.get(projection(*regular, 1).sqlType).family == TypeFamily::Date);
+  CHECK(regular->model.types.get(projection(*regular, 2).sqlType).nullability == Nullability::NotNull);
+
+  const auto session = compile(dialect,
+      "CREATE SCHEMA studio; BEGIN; SET SCHEMA studio; CREATE TABLE item(label VARCHAR2(20)); "
+      "ROLLBACK; CREATE SEQUENCE ids AS SMALLINT; SELECT item.label, ids.NEXTVAL, CURRENT_SCHEMA FROM item;",
+      options);
+  success(*session);
+  const auto selected = [&](std::size_t i) -> const auto & {
+    return session->model.at(session->model.roots.at(i) - 1);
+  };
+  CHECK(selected(0).transactionEffect == TransactionEffect::ImplicitCommit);
+  CHECK(selected(2).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
+  CHECK(selected(3).transactionEffect == TransactionEffect::ImplicitCommit);
+  CHECK(selected(6).context.schema == "STUDIO");
+  CHECK(selected(6).tables.front().definition->schema == "STUDIO");
+  const auto &sequence = selected(6).expressions.at(selected(6).projections.at(1).expression);
+  CHECK(sequence.kind == ExprKind::SequenceValue && session->model.types.get(sequence.sqlType).bits == 16);
+
+  const auto columns = compile(dialect,
+      "CREATE TABLE item(d VARCHAR(19)); ALTER TABLE item ALTER COLUMN d SET DATA TYPE DATE; "
+      "ALTER TABLE item ALTER COLUMN d SET NOT NULL; SELECT d FROM item;", options);
+  success(*columns);
+  const auto &select = columns->model.at(columns->model.roots.back() - 1);
+  const auto &date = columns->model.types.get(select.expressions.at(select.projections.front().expression).sqlType);
+  CHECK(date.family == TypeFamily::Timestamp && date.precision == 0 && date.nullability == Nullability::NotNull);
+  const auto typedTable = compile(dialect, "SELECT d FROM TABLE(d DATE=ARRAY['2026-06-05 12:00:00']);", options);
+  success(*typedTable);
+  const auto &typedDate = typedTable->model.types.get(projection(*typedTable).sqlType);
+  CHECK(typedDate.family == TypeFamily::Timestamp && typedDate.precision == 0);
+  const auto rowNumber = compile(dialect, "SELECT ROWNUM, ROWNUM() FROM SYSTEM_RANGE(1,3);", options);
+  success(*rowNumber);
+  CHECK(rowNumber->model.types.get(projection(*rowNumber).sqlType).bits == 64);
+  CHECK(projection(*rowNumber).routineVolatility == FunctionVolatility::Volatile);
+}
+void mysqlNdbStorageModel() {
+  constexpr auto dialect = Dialect::MySQL;
+  constexpr DialectProfile profile{dialect, SqlExtension::MySqlNdb};
+  CHECK(parseDialectProfile("mysql-ndb") == profile && parseDialectProfile("ndbcluster") == profile);
+  CHECK(analysisOnlyProfile(profile));
+  LanguageOptions options;
+  options.extension = profile.extension;
+  const std::string write = "CREATE TABLE customer_docs (id INT PRIMARY KEY, owner VARCHAR(20), "
+      "payload BLOB COMMENT 'NDB_COLUMN=BLOB_INLINE_SIZE=240,MAX_BLOB_PART_SIZE', INDEX owner_key(owner(5))) "
+      "ENGINE=NDB COMMENT='owner docs NDB_TABLE=READ_BACKUP=1,PARTITION_BALANCE=FOR_RP_BY_NODE' "
+      "PARTITION BY KEY(id);";
+  const auto parsed = compile(dialect, write, options);
+  success(*parsed);
+  const auto &syntax = *parsed->statements.front().ddl;
+  const auto &query = parsed->model.front();
+  const auto &ddl = *query.ddl;
+  CHECK(syntax.mysqlNdbTable->readBackup == true && ddl.mysqlNdbTable->readBackup == true);
+  CHECK(ddl.mysqlNdbTable->partitionBalance == MySqlNdbPartitionBalance::PrimaryByNode);
+  CHECK(parsed->source.slice(ddl.mysqlNdbTable->origin) ==
+        "'owner docs NDB_TABLE=READ_BACKUP=1,PARTITION_BALANCE=FOR_RP_BY_NODE'");
+  const auto &blob = *ddl.definitions.at(2).mysqlNdbBlob;
+  CHECK(blob.inlineBytes == 240 && blob.maximumPartSize == true);
+  CHECK(parsed->source.slice(blob.origin) == "'NDB_COLUMN=BLOB_INLINE_SIZE=240,MAX_BLOB_PART_SIZE'");
+  CHECK(syntax.tableIndexes.front().keys.front().prefixLength != 0);
+  const auto &key = ddl.tableIndexes.front().keys.front();
+  CHECK(!key.prefixLength && key.mysqlNdbIgnoredPrefix);
+  CHECK(parsed->source.slice(query.expressions.at(key.mysqlNdbIgnoredPrefix).origin) == "5");
+  CHECK(dumpModel(*parsed).find("\"mysqlNdbIgnoredPrefix\":") != std::string::npos);
+  CHECK(dumpAST(*parsed).find("\"partitionBalance\":\"FOR_RP_BY_NODE\"") != std::string::npos);
+
+  const auto hash = compile(dialect, "CREATE TABLE t(id INT PRIMARY KEY) ENGINE=NDB PARTITION BY HASH(id);", options);
+  success(*hash);
+  CHECK(hash->model.front().ddl->mysqlNdbTable->deprecatedPartitioning);
+  const auto other = compile(dialect, "CREATE TABLE t(id INT PRIMARY KEY) ENGINE=InnoDB COMMENT='NDB_TABLE=UNKNOWN=1';", options);
+  success(*other);
+  CHECK(!other->model.front().ddl->mysqlNdbTable);
+  CHECK(!compile(dialect, write)->model.front().ddl->mysqlNdbTable);
+
+  const auto catalog = compile(dialect,
+      "CREATE TABLE t(id INT PRIMARY KEY, name VARCHAR(20)) ENGINE=InnoDB;"
+      "ALTER TABLE t ENGINE=NDB COMMENT='NDB_TABLE=READ_BACKUP=1';"
+      "ALTER TABLE t ADD COLUMN payload BLOB COMMENT 'NDB_COLUMN=BLOB_INLINE_SIZE=15';"
+      "ALTER TABLE t ADD KEY alter_key(name(6));"
+      "CREATE INDEX ndb_key ON t(name(7));"
+      "CREATE TABLE copy_t LIKE t; SELECT name FROM copy_t;"
+      "ALTER TABLE t ENGINE=InnoDB; CREATE UNIQUE INDEX native_key ON t(name(8));", options);
+  success(*catalog);
+  const auto compiled = [&](std::size_t i) -> const auto & {
+    return catalog->model.at(catalog->model.roots.at(i) - 1);
+  };
+  CHECK(catalog->statements.at(1).ddl->mysqlNdbTable->readBackup == true);
+  CHECK(compiled(2).ddl->actions.front().column->mysqlNdbBlob->inlineBytes == 15);
+  const auto &alterKey = compiled(3).ddl->actions.front().index->keys.front();
+  CHECK(!alterKey.prefixLength && alterKey.mysqlNdbIgnoredPrefix);
+  const auto &ndbKey = compiled(4).ddl->keys.front();
+  CHECK(catalog->statements.at(4).ddl->keys.front().prefixLength);
+  CHECK(!ndbKey.prefixLength && ndbKey.mysqlNdbIgnoredPrefix);
+  CHECK(catalog->source.slice(compiled(4).expressions.at(ndbKey.mysqlNdbIgnoredPrefix).origin) == "7");
+  CHECK(compiled(6).tables.front().definition->mysqlNdbEngine == true);
+  CHECK(compiled(8).ddl->keys.front().prefixLength && !compiled(8).ddl->keys.front().mysqlNdbIgnoredPrefix);
+}
+void synapseDedicatedTableModel() {
+  LanguageOptions options;
+  options.extension = SqlExtension::SynapseDedicated;
+  const auto statements = compile(Dialect::SQLServer,
+      "CREATE TABLE [warehouse].[Audit] (id BIGINT NOT NULL PRIMARY KEY NONCLUSTERED NOT ENFORCED, "
+      "tenant INT, day_id INT) WITH (DISTRIBUTION=HASH(tenant,id), CLUSTERED COLUMNSTORE INDEX ORDER(day_id), "
+      "PARTITION (day_id RANGE RIGHT FOR VALUES (20260101,20260201))); "
+      "SELECT id FROM [warehouse].[Audit];", options);
+  success(*statements);
+  const auto &table = statements->model.front();
+  const auto &layout = *table.ddl->synapseTable;
+  CHECK(layout.distribution == SynapseDistribution::Hash);
+  CHECK(layout.distributionKeys == (std::vector<std::string>{"tenant", "id"}));
+  CHECK(layout.storage == SynapseStorage::Columnstore && layout.indexKeys.at(0).column == "day_id");
+  CHECK(layout.partition && layout.partition->right && layout.partition->column == "day_id");
+  CHECK(table.expressions.at(layout.partition->boundaries.at(0)).value == "20260101");
+  CHECK(table.ddl->definitions.at(0).constraints.at(0).notEnforced);
+  const auto &query = statements->model.at(statements->model.roots.at(1) - 1);
+  CHECK(query.tables.at(0).definition && query.tables.at(0).definition->primaryKey.empty());
+  CHECK(dumpModel(*statements).find("\"synapseTable\":") != std::string::npos);
+
+  const std::string example = "CREATE TABLE t(a INTEGER,b INT) WITH (DISTRIBUTION=HASH(a,b));";
+  options.synapseMultiColumnDistribution = false;
+  CHECK(!compile(Dialect::SQLServer, example, options)->ok());
+  options.synapseMultiColumnDistribution = true;
+  success(*compile(Dialect::SQLServer, example, options));
+  CHECK(!compile(Dialect::SQLServer, example)->ok());
+
+  const auto batch = compile(Dialect::SQLServer,
+      "ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL=50; "
+      "CREATE TABLE dist_source WITH (DISTRIBUTION=HASH(a,b)) AS "
+      "SELECT 1 AS a, 2 AS b OPTION (MAXDOP 3); RENAME OBJECT dist_source TO moved; "
+      "SELECT b FROM moved;", options);
+  success(*batch);
+  CHECK(batch->model.front().synapseCompatibility->level == 50);
+  const auto &ctas = batch->model.at(batch->model.roots.at(1) - 1);
+  CHECK(ctas.context.synapseMultiColumnDistribution == true);
+  CHECK(ctas.ddl->synapseTable->maxDop == 3 && ctas.ddl->synapseTable->maxDopOrigin);
+  const auto &renamed = batch->model.at(batch->model.roots.at(3) - 1);
+  CHECK(renamed.tables.at(0).definition && renamed.tables.at(0).definition->columns.at(1).name == "b");
+}
+void drillWorkspaceAndFilesModel() {
+  const auto result = compile(Dialect::Drill,
+      "USE DFS.TMP; CREATE TABLE `Folder/Outcome` (a) PARTITION BY (A) AS SELECT 1 AS x; "
+      "SELECT a FROM `Folder/Outcome`; SHOW TABLES IN dfs.tmp WHERE table_name = 'outcome';");
+  success(*result);
+  CHECK(result->model.front().drillCommand->workspace == (std::vector<std::string>{"dfs", "tmp"}));
+  const auto &ddl = result->model.at(result->model.roots.at(1) - 1);
+  CHECK(ddl.context.database == "dfs" && ddl.context.schema == "tmp");
+  CHECK(ddl.ddl->name == std::vector<std::string>{"Folder/Outcome"});
+  CHECK(ddl.ddl->drillTable->partitions == std::vector<std::string>{"A"});
+  const auto &read = result->model.at(result->model.roots.at(2) - 1);
+  CHECK(read.tables.at(0).definition && read.tables.at(0).definition->columns.at(0).name == "a");
+  CHECK(read.expressions.at(read.projections.front().expression).binding);
+  const auto &show = result->model.at(result->model.roots.at(3) - 1);
+  CHECK(show.drillCommand->kind == DrillCommandKind::ShowTables && show.where);
+  const auto &filter = show.expressions.at(show.where);
+  CHECK(show.expressions.at(filter.operands.front()).binding);
+  CHECK(dumpModel(*result).find("\"drillCommand\":") != std::string::npos);
+
+  LanguageOptions mode;
+  mode.drillIdentifierQuote = DrillIdentifierQuote::DoubleQuote;
+  success(*compile(Dialect::Drill, "SELECT 1 AS \"double quote\"", mode));
+  CHECK(!compile(Dialect::Drill, "SELECT 1 AS `backtick`", mode)->ok());
+  mode.drillIdentifierQuote = DrillIdentifierQuote::Bracket;
+  success(*compile(Dialect::Drill, "SELECT 1 AS [bracket identifier]", mode));
+  CHECK(!compile(Dialect::Drill, "SELECT 1 AS \"double quote\"", mode)->ok());
+}
+void crateDbTableModel() {
+  LanguageOptions options;
+  options.extension = SqlExtension::CrateDb;
+  const auto result = compile(Dialect::PostgreSQL,
+      "CREATE TABLE doc.events (id BIGINT, title TEXT INDEX USING FULLTEXT WITH (analyzer='simple'), "
+      "tags ARRAY(ARRAY(TEXT)), attributes OBJECT(STRICT) AS (day DATE, label TEXT), "
+      "INDEX search USING FULLTEXT (title, attributes['label'])) "
+      "PARTITIONED BY (attributes['day']) CLUSTERED BY (id) INTO 2 SHARDS "
+      "WITH (number_of_replicas='0-all');", options);
+  success(*result);
+  const auto &query = result->model.front();
+  CHECK(query.ddl->name == (std::vector<std::string>{"doc", "events"}));
+  const auto &layout = *query.ddl->crateTable;
+  CHECK(layout.routing->column == "id" && layout.shards == 2 && layout.clusterOrigin);
+  CHECK(layout.partitions.front().column == "attributes" &&
+        layout.partitions.front().fields == std::vector<std::string>{"day"});
+  CHECK(layout.fullTextIndexes.front().columns.at(1).fields == std::vector<std::string>{"label"});
+  CHECK(query.ddl->definitions.at(1).crateIndex->analyzer == "simple");
+  CHECK(query.ddl->definitions.at(2).type.arrayDimensions == 2);
+  const auto &object = query.ddl->definitions.at(3).type;
+  CHECK(object.structured && object.modifiers == std::vector<std::string>{"STRICT"});
+  CHECK(query.expressions.at(layout.settings.front().expression).value == "0-all");
+  CHECK(dumpModel(*result).find("\"crateTable\":") != std::string::npos);
+}
+void ydbTableAndParameterModel() {
+  const auto result = compile(Dialect::Ydb,
+      "DECLARE $Id AS Uint64?; DECLARE $Id AS Uint32; SELECT $Id; "
+      "CREATE TABLE audit (Created Timestamp NOT NULL, Id Uint64 NOT NULL, PRIMARY KEY(Created,Id)) "
+      "PARTITION BY HASH(Id) WITH (STORE=COLUMN, AUTO_PARTITIONING_MIN_PARTITIONS_COUNT=8, "
+      "TTL=Interval('PT2H5.5S') ON Created);");
+  success(*result);
+  CHECK(result->model.at(0).ydbDeclaration->optional);
+  const auto &read = result->model.at(2);
+  const auto &bound = read.expressions.at(read.projections.front().expression);
+  const auto &type = result->model.types.get(bound.sqlType);
+  CHECK(type.family == TypeFamily::Integer && type.bits == 64 && type.unsignedInteger == true);
+  CHECK(type.nullability == Nullability::Nullable);
+  const auto &layout = *result->model.at(3).ddl->ydbTable;
+  CHECK(layout.storage == YdbStorage::Column && layout.partitions == std::vector<std::string>{"Id"});
+  CHECK(layout.settings.at(1).integer == 8 && layout.ttl->column == "Created");
+  CHECK(layout.ttl->tiers.front().microseconds == 7205500000ULL);
+  const auto dump = dumpModel(*result);
+  CHECK(dump.find("\"ydbDeclaration\":") != std::string::npos);
+  CHECK(dump.find("\"ydbTable\":") != std::string::npos);
+}
+void monetDbMergeTableModel() {
+  const auto result = compile(Dialect::MonetDb,
+      "CREATE MERGE TABLE audit (id INT, event_date DATE) PARTITION BY RANGE ON(event_date); "
+      "ALTER TABLE audit ADD TABLE archived AS PARTITION FROM RANGE MINVALUE "
+      "TO DATE '2026-07-01' WITH NULL VALUES;");
+  success(*result);
+  const auto &table = result->model.front();
+  const auto &layout = *table.ddl->monetDbTable;
+  CHECK(layout.kind == MonetDbTableKind::Merge && layout.strategy == MonetDbPartitionStrategy::Range);
+  CHECK(layout.namedColumn && table.expressions.at(layout.key).binding);
+  CHECK(table.expressions.at(layout.key).name == std::vector<std::string>{"event_date"});
+  const auto &link = *result->model.at(1).ddl->monetDbLink;
+  CHECK(link.action == MonetDbTableAction::Add && link.bound == MonetDbPartitionBound::Range);
+  CHECK(!link.lower && link.upper && link.withNullValues);
+  CHECK(link.relation == std::vector<std::string>{"archived"});
+  const auto strings = compile(Dialect::MonetDb, R"sql(SELECT R'	', E'	', X'0 0';)sql");
+  success(*strings);
+  const auto &query = strings->model.front();
+  CHECK(query.expressions.at(query.projections.at(0).expression).value == "\t");
+  CHECK(query.expressions.at(query.projections.at(1).expression).value == "	");
+  CHECK(query.expressions.at(query.projections.at(2).expression).value == "00");
+}
+void hologresTableOptions() {
+  const auto dialect = parseDialectProfile("hologres");
+  CHECK(dialect && dialect->dialect == Dialect::PostgreSQL && dialect->extension == SqlExtension::Hologres);
+  LanguageOptions options;
+  options.extension = dialect->extension;
+  const auto result = compile(dialect->dialect,
+      "CREATE TABLE events (id BIGINT PRIMARY KEY, category TEXT) "
+      "WITH (orientation='row,column', distribution_key='id', clustering_key='id:desc', "
+      "dictionary_encoding_columns='category:auto', time_to_live_in_seconds='3153600000');", options);
+  success(*result);
+  const auto &properties = *result->model.front().ddl->hologresProperties;
+  CHECK(properties.size() == 5 && properties[0].orientation == HologresOrientation::Hybrid);
+  CHECK(properties[1].columns.at(0).name == "id");
+  CHECK(properties[2].columns.at(0).mode == HologresColumnMode::Descending);
+  CHECK(properties[3].columns.at(0).mode == HologresColumnMode::Auto);
+  CHECK(properties[4].ttlSeconds == 3153600000ULL);
+  CHECK(result->source.slice(properties[3].valueOrigin) == "'category:auto'");
+  CHECK(dumpModel(*result).find("\"hologresProperties\":") != std::string::npos);
+}
+void gBaseSqlFrontends() {
+  LanguageOptions options;
+  options.extension = SqlExtension::GBase8a;
+  const auto analytic = compile(Dialect::MySQL,
+      "CREATE TABLE events (id BIGINT) DISTRIBUTED BY ('id'); "
+      "CREATE TABLE dimension (name VARCHAR(24)) REPLICATED;", options);
+  success(*analytic);
+  const auto &hash = *analytic->model.at(0).ddl->mppLayout;
+  CHECK(hash.placement == MppPlacement::Hash && (hash.distributionColumns == std::vector<std::string>{"id"}));
+  CHECK(analytic->model.at(1).ddl->mppLayout->placement == MppPlacement::Replicated);
+  options.extension = SqlExtension::GBase8s;
+  const auto transactional = compile(Dialect::Informix,
+      "CREATE DATABASE fixture IN rootdbs WITH BUFFERED LOG NLSCASE INSENSITIVE; "
+      "CREATE STANDARD TABLE events (id INT) FRAGMENT BY EXPRESSION "
+      "PARTITION a id IN (1, 2) IN rootdbs, PARTITION b REMAINDER IN rootdbs LOCK MODE ROW;", options);
+  success(*transactional);
+  const auto &db = *transactional->model.at(0).ddl->gbase8sLayout;
+  CHECK(db.logging == GBase8sDatabaseLogging::Buffered && db.nlsCaseInsensitive == true && db.dbspace == "rootdbs");
+  const auto &tableQuery = transactional->model.at(1);
+  const auto &table = *tableQuery.ddl->gbase8sLayout;
+  CHECK(table.tableKind == GBase8sTableKind::Standard && table.lockMode == GBase8sLockMode::Row);
+  const auto &entries = table.fragmentation->entries;
+  CHECK(entries.size() == 2 && entries[0].name == "a" && entries[1].remainder && entries[1].dbspace == "rootdbs");
+  const auto &predicate = tableQuery.expressions.at(entries[0].predicate);
+  CHECK(predicate.kind == ExprKind::In);
+  CHECK(tableQuery.expressions.at(predicate.operands.front()).binding.has_value());
+  CHECK(dumpModel(*transactional).find("\"fragmentation\":") != std::string::npos);
+}
+void ioTDbTreeFrontend() {
+  constexpr auto dialect = Dialect::IoTDbTree;
+  const auto compiled = compile(dialect,
+      "CREATE DATABASE root.Forge; "
+      "CREATE ALIGNED TIMESERIES root.Forge.floor.device(Temperature(celsius) INT64 ENCODING=RLE, Active BOOLEAN); "
+      "INSERT INTO root.Forge.floor.device(time, Temperature, Active) ALIGNED VALUES(1, 21, true); "
+      "SELECT Temperature, celsius FROM root.Forge.floor.device WHERE time < 2026-12-05T12:00:00.123+08:00; "
+      "SELECT * FROM root.Forge.** LIMIT 4 SLIMIT 3 SOFFSET 0 ALIGN BY DEVICE; "
+      "SHOW DEVICES root.Forge.** WITH DATABASE; "
+      "DELETE TIMESERIES root.Forge.floor.device.Temperature; "
+      "SELECT Temperature, Active FROM root.Forge.floor.device;");
+  success(*compiled);
+  const auto &tree = *compiled->model.at(1).ddl->iotDbTree;
+  CHECK(tree.aligned && tree.measurements[0].name == "Temperature");
+  CHECK(tree.measurements[0].alias == "celsius" && tree.measurements[0].encoding == "RLE");
+  CHECK(compiled->model.at(2).iotDbAlignedWrite);
+  const auto &before = compiled->model.at(3);
+  CHECK(before.tables[0].name == (std::vector<std::string>{"root", "Forge", "floor", "device"}));
+  CHECK(before.expressions.at(before.projections[0].expression).binding);
+  CHECK(before.expressions.at(before.projections[1].expression).binding);
+  CHECK(compiled->model.types.get(before.expressions.at(before.projections[0].expression).sqlType).bits == 64);
+  const auto &date = before.expressions.at(before.expressions.at(before.where).operands[1]);
+  CHECK(date.kind == ExprKind::TypedLiteral && date.value == "2026-12-05T12:00:00.123+08:00");
+  const auto &wild = compiled->model.at(4);
+  CHECK(wild.tables[0].iotDbWildcards == std::vector<std::size_t>{2});
+  CHECK(wild.iotDbRead->alignment == IoTDbTreeAlignment::Device);
+  CHECK(wild.iotDbRead->seriesLimit == 3 && wild.iotDbRead->seriesOffset == 0);
+  CHECK(compiled->model.at(5).iotDbCommand->kind == IoTDbTreeCommandKind::ShowDevices);
+  CHECK(compiled->model.at(5).iotDbCommand->withDatabase);
+  const auto &after = compiled->model.at(7);
+  CHECK(!after.expressions.at(after.projections[0].expression).binding);
+  CHECK(after.expressions.at(after.projections[1].expression).binding);
+  CHECK(dumpModel(*compiled).find("\"iotDbWildcards\":[2]") != std::string::npos);
+}
+void xuguAndGBase8cFrontends() {
+  LanguageOptions options;
+  options.extension = SqlExtension::XuguDb;
+  const auto xugu = compile(Dialect::Oracle,
+      "CREATE TABLE logs (id INT, created DATETIME) "
+      "PARTITION BY RANGE(created) INTERVAL 5 DAY PARTITIONS (early VALUES LESS THAN('2025-01-01 00:00:00')); "
+      "CREATE TABLE sites (id INT, city VARCHAR(40)) PARTITION BY LIST(city) PARTITIONS (('Chengdu'),(OTHERVALUES)) "
+      "SUBPARTITION BY HASH(id) SUBPARTITIONS 4; "
+      "INSERT INTO sites (id, city) VALUES (1,'Chengdu')(2,'Wuhan'); "
+      "SELECT id FROM sites SUBPARTITION (first_part);", options);
+  success(*xugu);
+  const auto &dated = xugu->model.at(0);
+  const auto &range = dated.ddl->xuguPartitions->primary;
+  CHECK(range.method == PartitionMethod::Range && range.keys == std::vector<std::string>{"CREATED"});
+  CHECK(range.interval && range.interval->amount == 5 && range.interval->unit == IntervalUnit::Day);
+  CHECK(range.entries[0].name == "EARLY");
+  CHECK(dated.expressions.at(range.entries[0].values[0]).value == "2025-01-01 00:00:00");
+  const auto &list = *xugu->model.at(1).ddl->xuguPartitions;
+  CHECK(list.primary.entries[1].boundary == XuguPartitionBoundary::OtherValues);
+  CHECK(list.secondary && list.secondary->count == 4);
+  CHECK(xugu->model.at(2).rows.size() == 2);
+  const auto &scan = xugu->model.at(3).tables[0];
+  CHECK(scan.xuguSubpartition && scan.partitionSelection == std::vector<std::string>{"FIRST_PART"});
+  CHECK(dumpModel(*xugu).find("\"xuguSubpartition\":true") != std::string::npos);
+
+  options.extension = SqlExtension::GBase8c;
+  const auto gbase = compile(Dialect::PostgreSQL,
+      "CREATE TABLE orders (id INT, qty BIGINT) WITH (orientation=column) COMPRESS "
+      "DISTRIBUTE BY HASH(id,qty) TO GROUP default_group; "
+      "ALTER TABLE orders DISTRIBUTE BY MODULO (qty) TO NODE (dn1,dn2);", options);
+  success(*gbase);
+  const auto &table = *gbase->model.at(0).ddl;
+  CHECK(table.gbase8cStorage->orientation == GBase8cOrientation::Column && table.gbase8cStorage->compressed == true);
+  CHECK(table.mppLayout->targetGroup == "default_group");
+  CHECK(table.mppLayout->distributionColumns == (std::vector<std::string>{"id", "qty"}));
+  const auto &alter = *gbase->model.at(1).ddl->mppLayout;
+  CHECK(alter.placement == MppPlacement::Modulo);
+  CHECK(alter.targetNodes == (std::vector<std::string>{"dn1", "dn2"}));
+}
+void goldenDbAndManticoreFrontends() {
+  LanguageOptions options;
+  options.extension = SqlExtension::GoldenDb;
+  const auto golden = compile(Dialect::MySQL,
+      "CREATE TABLE archive (id INT PRIMARY KEY, tag VARCHAR(30), GLOBAL UNIQUE INDEX uq_tag(tag)) "
+      "DISTRIBUTED BY RANGE(id)(older VALUES LESS THAN(100), current_group VALUES LESS THAN(MAXVALUE)); "
+      "CREATE GLOBAL INDEX search_tag ON archive(tag);", options);
+  success(*golden);
+  const auto &ddl = *golden->model.at(0).ddl;
+  CHECK(ddl.tableIndexes[0].global && ddl.tableIndexes[0].unique);
+  const auto &distribution = *ddl.goldenDistribution;
+  CHECK(distribution.range && distribution.keys == std::vector<std::string>{"id"});
+  CHECK(distribution.shards[0].group == "older" && distribution.shards[1].maximum);
+  CHECK(golden->model.at(0).expressions.at(distribution.shards[0].bound[0]).value == "100");
+  CHECK(golden->model.at(1).ddl->globalIndex);
+  CHECK(dumpModel(*golden).find("\"globalIndex\":true") != std::string::npos);
+
+  options.extension = SqlExtension::ManticoreSearch;
+  const auto search = compile(Dialect::MySQL,
+      "CREATE TABLE posts (title TEXT, tag STRING ATTRIBUTE INDEXED, content TEXT STORED) morphology='stem_en'; "
+      "SELECT id, WEIGHT() FROM posts WHERE MATCH('@title navidog') "
+      "OPTION ranker=expr('sum(lcs)'), max_matches=100, field_weights=(title=10); SHOW META LIKE 'total%';", options);
+  success(*search);
+  const auto &fields = search->model.at(0).ddl->definitions;
+  CHECK(fields[0].manticoreText->stored && fields[0].manticoreText->indexed);
+  CHECK(fields[1].manticoreText->attribute && !fields[1].manticoreText->stored);
+  const auto &query = search->model.at(1);
+  CHECK(query.expressions.at(query.projections[0].expression).binding);
+  CHECK(search->model.types.get(query.expressions.at(query.projections[1].expression).sqlType).bits == 64);
+  CHECK(query.expressions.at(query.where).value == "MANTICORE_MATCH");
+  CHECK(query.manticoreOptions->size() == 3);
+  CHECK((query.manticoreOptions->at(2).weights ==
+         std::vector<std::pair<std::string, std::uint64_t>>{{"title", 10}}));
+  CHECK(search->model.at(2).inspection->kind == InspectionKind::ManticoreMeta);
+  CHECK(dumpModel(*search).find("\"manticoreOptions\":") != std::string::npos);
+}
+void transwarpSqlFrontends() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Inceptor;
+  const auto inceptor = compile(Dialect::SparkSql,
+      "CREATE TABLE logs (tenant INT, id BIGINT, note STRING COMMENT 'text') PARTITIONED BY (day DATE) "
+      "CLUSTERED BY (tenant) SORTED BY (id DESC) INTO 8 BUCKETS STORED AS HOLODESK "
+      "TBLPROPERTIES ('holodesk.storage.format'='row', 'holodesk.rowkey'='tenant,id'); "
+      "ALTER TABLE logs ADD SECONDARY INDEX(note); SELECT day FROM logs;", options);
+  success(*inceptor);
+  const auto &layout = *inceptor->model.at(0).ddl->transwarpLayout;
+  CHECK(layout.format == "HOLODESK" && layout.bucketCount == 8);
+  CHECK(layout.rowKey == (std::vector<std::string>{"tenant", "id"}));
+  CHECK(layout.order[0].column == "id" && layout.order[0].descending);
+  CHECK(layout.partitionColumns[0].name == "day");
+  CHECK(inceptor->model.at(1).ddl->transwarpSecondaryIndex->column == "note");
+  const auto &select = inceptor->model.at(2);
+  const auto &projected = select.expressions.at(select.projections[0].expression);
+  CHECK(projected.binding);
+  CHECK(inceptor->model.types.get(projected.sqlType).family == TypeFamily::Date);
+
+  options.extension = SqlExtension::ArgoDb;
+  const auto argo = compile(Dialect::SparkSql,
+      "CREATE EXTERNAL TABLE events (event_id BIGINT) STORED AS CSVFILE "
+      "LOCATION '/datasets/events.csv' TBLPROPERTIES ('field.delim'='|'); "
+      "CREATE TABLE expiring (id BIGINT) STORED AS HOLODESK TBLPROPERTIES ('argodb.ttl'='3600');", options);
+  success(*argo);
+  const auto &external = *argo->model.at(0).ddl->transwarpLayout;
+  CHECK(external.external && external.location == "/datasets/events.csv");
+  CHECK(argo->model.at(1).ddl->transwarpLayout->properties[0].value == "3600");
+  CHECK(dumpModel(*argo).find("\"transwarpLayout\":") != std::string::npos);
+}
+void doltgresAndIvorySqlFrontends() {
+  constexpr auto pg = Dialect::PostgreSQL;
+  LanguageOptions options;
+  options.extension = SqlExtension::Doltgres;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "public", "tracks", {{"id", ValueType::Integer}}, true, true});
+  auto historical = compile(pg, "SELECT old_column FROM tracks AS OF SYSTEM TIME 'HEAD~'; "
+                                "DESCRIBE tracks AS OF 'HEAD~';", options, &catalog, {"app", "public", pg});
+  success(*historical);
+  const auto &query = historical->model.at(0);
+  const auto &revision = *query.tables[0].doltRevision;
+  CHECK(revision.explicitSystemTime && !revision.ignoredOnCte);
+  CHECK(!query.tables[0].definition);
+  CHECK(query.expressions.at(revision.expression).value == "HEAD~");
+  const auto &describe = historical->model.at(1);
+  CHECK(!describe.inspection->doltRevision->explicitSystemTime);
+  CHECK(describe.expressions.at(describe.inspection->doltRevision->expression).value == "HEAD~");
+  CHECK(dumpModel(*historical).find("\"explicitSystemTime\":true") != std::string::npos);
+
+  options.extension = SqlExtension::IvorySql;
+  auto ivory = compile(pg, "SET ivorysql.compatible_mode=oracle; "
+      "CREATE TABLE prices(total NUMBER(9,2), label VARCHAR2(12)); "
+      "SELECT total, label FROM prices; SELECT SYSDATE, SYSTIMESTAMP, 1::NUMBER(70,2) FROM dual; "
+      "BEGIN; SET LOCAL ivorysql.compatible_mode=pg; SELECT 4::sys.NUMBER(8,1); ROLLBACK; "
+      "SELECT dummy FROM dual; RESET ivorysql.compatible_mode; SELECT 1;", options);
+  success(*ivory);
+  const auto &model = ivory->model;
+  const auto type = [&](std::size_t queryIndex, std::size_t projectionIndex) -> const SqlType & {
+    const auto &select = model.at(queryIndex);
+    return model.types.get(select.expressions.at(select.projections.at(projectionIndex).expression).sqlType);
+  };
+  CHECK(type(2, 0).family == TypeFamily::Decimal && type(2, 0).precision == 9 && type(2, 0).scale == 2);
+  CHECK(type(2, 1).family == TypeFamily::VarCharacter && type(2, 1).length == 12);
+  CHECK(type(3, 0).family == TypeFamily::Date && type(3, 1).family == TypeFamily::Timestamp);
+  CHECK(type(3, 2).precision == 70);
+  CHECK(model.at(6).context.ivorySqlMode == IvorySqlMode::PostgreSQL && type(6, 0).precision == 8);
+  CHECK(model.at(8).context.ivorySqlMode == IvorySqlMode::Oracle);
+  CHECK(model.at(10).context.ivorySqlMode == IvorySqlMode::PostgreSQL);
+}
+void sunDbAndOscarFrontends() {
+  constexpr auto dialect = Dialect::Oracle;
+  LanguageOptions options;
+  options.extension = SqlExtension::SunDb;
+  auto sunDb = compile(dialect,
+      "CREATE TABLE sales (site VARCHAR(40), PRIMARY KEY(site)) SHARDING BY LIST(site) "
+      "SHARD producers VALUES IN ('north', 'west') AT CLUSTER GROUP g1, "
+      "SHARD other VALUES IN (DEFAULT) AT CLUSTER GROUP g2; ALTER TABLE sales REBALANCE;", options);
+  success(*sunDb);
+  const auto &create = sunDb->model.at(0);
+  const auto &placement = *create.ddl->sunDbLayout;
+  CHECK(placement.placement == SunDbPlacement::List && !placement.clusterWide);
+  CHECK(placement.keys == std::vector<std::string>{"SITE"});
+  CHECK(placement.shards.at(0).group == "G1");
+  CHECK(create.expressions.at(placement.shards.at(0).values.at(1)).value == "west");
+  CHECK(placement.shards.at(1).boundary == SunDbBoundary::Default);
+  CHECK(sunDb->model.at(1).ddl->sunDbLayout->placement == SunDbPlacement::Rebalance);
+  CHECK(dumpModel(*sunDb).find("\"placement\":\"LIST\"") != std::string::npos);
+
+  options.extension = SqlExtension::Oscar;
+  auto oscar = compile(dialect,
+      "CREATE TABLESPACE archive DATAFILE '/data/archive.dbf' SIZE 100M AUTOEXTEND ON NEXT 10M; SELECT version();",
+      options);
+  success(*oscar);
+  const auto &storage = *oscar->model.at(0).oracleStorage;
+  CHECK(storage.action == OracleStorageAction::Create && storage.name == "ARCHIVE");
+  CHECK(storage.files.at(0).name == "/data/archive.dbf");
+  CHECK(storage.files.at(0).size->bytes() == 100 * 1024 * 1024);
+  CHECK(storage.files.at(0).autoextend->next->bytes() == 10 * 1024 * 1024);
+  const auto &select = oscar->model.at(1);
+  const auto &result = select.expressions.at(select.projections.at(0).expression);
+  CHECK(oscar->model.types.get(result.sqlType).family == TypeFamily::String);
+}
+void vastbaseAndHighGoFrontends() {
+  LanguageOptions options;
+  options.extension = SqlExtension::Vastbase;
+  const auto vastbase = compile(Dialect::PostgreSQL,
+      "CREATE TABLE prices (id INT DELTA, price NUMBER(48,2), label VARCHAR2(80) DICTIONARY, "
+      "PARTIAL CLUSTER KEY(id)) WITH (ORIENTATION=COLUMN, COMPRESSION='no'); "
+      "SELECT price, label FROM prices;", options);
+  success(*vastbase);
+  const auto &ddl = *vastbase->model.at(0).ddl;
+  CHECK(ddl.vastbaseLayout->orientation == TableStorageOrientation::Column);
+  CHECK(ddl.vastbaseLayout->clusterKey == std::vector<std::string>{"id"});
+  CHECK(ddl.vastbaseLayout->parameters.at(1).value == "no");
+  CHECK(ddl.definitions.at(2).vastbaseCompression == VastbaseColumnCompression::Dictionary);
+  const auto &query = vastbase->model.at(1);
+  const auto &price = query.expressions.at(query.projections.at(0).expression);
+  const auto &label = query.expressions.at(query.projections.at(1).expression);
+  CHECK(price.binding && label.binding);
+  CHECK(vastbase->model.types.get(price.sqlType).precision == 48);
+  CHECK(vastbase->model.types.get(label.sqlType).length == 80);
+  CHECK(vastbase->model.types.get(label.sqlType).lengthUnit == LengthUnit::Bytes);
+  CHECK(dumpModel(*vastbase).find("\"vastbaseCompression\":\"DICTIONARY\"") != std::string::npos);
+
+  options.extension = SqlExtension::HighGoMySql;
+  constexpr auto mysql = Dialect::MySQL;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "sales", "orders", {{"item", ValueType::String}}, true, true});
+  catalog.tables.push_back({"app", "archive", "orders", {{"closed", ValueType::Unknown}}, true, true});
+  const auto highgo = compile(mysql,
+      "USE sales; SELECT item FROM orders; USE archive; SELECT closed FROM orders; SELECT item FROM sales.orders;",
+      options, &catalog, {"app", "public", mysql});
+  success(*highgo);
+  const auto &program = highgo->model;
+  CHECK(program.at(0).useSchema == "sales" && program.at(2).useSchema == "archive");
+  CHECK(program.at(1).context.schema == "sales" && program.at(1).context.database == "app");
+  CHECK(program.at(3).context.schema == "archive" && program.at(3).context.database == "app");
+  CHECK(program.at(1).tables.at(0).definition->schema == "sales");
+  CHECK(program.at(3).tables.at(0).definition->schema == "archive");
+  CHECK(program.at(4).tables.at(0).definition->schema == "sales");
+  CHECK(dumpModel(*highgo).find("\"useSchema\":\"archive\"") != std::string::npos);
+
+  const NameResolutionContext names{"app", "public", mysql};
+  ScriptContext session(mysql, &catalog, names);
+  const auto use = compile(mysql, "USE archive;", options, &session, names);
+  success(*use);
+  CHECK(!session.observe(use->model, use->model.roots.front()));
+  const auto next = compile(mysql, "SELECT closed FROM orders;", options, &session, names);
+  success(*next);
+  CHECK(next->model.at(0).context.schema == "archive");
+}
+void flinkFrontend() {
+  const auto compiled = compile(Dialect::Flink,
+      "CREATE TABLE Events (Id BIGINT, EventTime TIMESTAMP_LTZ(3), OffsetId BIGINT METADATA FROM 'offset' VIRTUAL, "
+      "Processing AS PROCTIME(), WATERMARK FOR EventTime AS EventTime - INTERVAL '5' SECOND, "
+      "PRIMARY KEY(Id) NOT ENFORCED) WITH ('connector'='kafka', 'topic'='events'); "
+      "SELECT Id, OffsetId FROM Events;");
+  success(*compiled);
+  const auto &create = compiled->model.at(0);
+  const auto &ddl = *create.ddl;
+  CHECK(ddl.name == std::vector<std::string>{"Events"});
+  CHECK(ddl.flinkLayout->watermark->column == "EventTime");
+  CHECK(ddl.flinkLayout->options.at(1).value == "events");
+  CHECK(ddl.constraints.at(0).notEnforced);
+  CHECK(ddl.definitions.at(2).flinkMetadata->virtualColumn && ddl.definitions.at(2).flinkMetadata->key == "offset");
+  const auto &call = create.expressions.at(ddl.definitions.at(3).generated);
+  const auto &clock = compiled->model.types.get(call.sqlType);
+  CHECK(clock.family == TypeFamily::Timestamp && clock.timeZone == TimeZoneKind::Local && clock.precision == 3);
+  const auto &read = compiled->model.at(1);
+  CHECK(read.tables.at(0).definition->columns.at(2).writable == false);
+  CHECK(read.expressions.at(read.projections.at(1).expression).binding);
+  CHECK(dumpModel(*compiled).find("\"notEnforced\":true") != std::string::npos);
+}
+void cubridSerialAndQueryModel() {
+  const auto result = compile(Dialect::Cubrid,
+      "CREATE SERIAL sales.batch START WITH 9999999999999999999999 "
+      "INCREMENT BY 2 CACHE 5; "
+      "CREATE TABLE route (id INT, qty INT); "
+      "SELECT sales.batch.NEXT_VALUE, SERIAL_CURRENT_VALUE(sales.batch), id "
+      "FROM route USING INDEX NONE ORDER BY id LIMIT 2, 4 FOR UPDATE;");
+  success(*result);
+  const auto &serial = *result->model.front().ddl;
+  CHECK(serial.cubridSerial.has_value());
+  CHECK(serial.name == (std::vector<std::string>{"sales", "batch"}));
+  CHECK(serial.sequenceOptions.size() == 3);
+  const auto &query = result->model.at(result->model.roots.back() - 1);
+  const auto &value = query.expressions.at(query.projections.front().expression);
+  CHECK(value.kind == ExprKind::SequenceValue && value.value == "NEXT");
+  CHECK(result->model.types.get(value.sqlType).precision == 38);
+  CHECK(query.cubridIndexHints->mode == CubridIndexMode::None);
+  CHECK(query.limitSyntax == LimitSyntax::CommaLimit && query.rowLocks.size() == 1);
+  CHECK(dumpAST(*result).find("\"cubridSerial\":") != std::string::npos);
+  CHECK(dumpModel(*result).find("\"cubridIndexHints\":") != std::string::npos);
+
+  LanguageOptions options;
+  options.cubridAnsiQuotes = false;
+  const auto text = compile(Dialect::Cubrid, "SELECT \"literal\";", options);
+  success(*text);
+  const auto &queryWithText = text->model.front();
+  CHECK(queryWithText.expressions.at(queryWithText.projections.front().expression).kind == ExprKind::String);
+
+  const auto page = compile(Dialect::Cubrid,
+      "CREATE TABLE route (id INT, qty INT); "
+      "UPDATE route SET qty=qty+1 USING INDEX idx(+) KEYLIMIT 2, (4*3), spare "
+      "ORDER BY id FOR qty > 0 LIMIT (1 + 2*3);");
+  success(*page);
+  const auto &update = page->model.at(page->model.roots.back() - 1);
+  CHECK(update.orderBy.size() == 1 && update.cubridOrderFilter);
+  const auto &force = update.cubridIndexHints->indexes.front();
+  CHECK(update.cubridIndexHints->indexes.size() == 2);
+  CHECK(force.disposition == CubridIndexDisposition::Force);
+  CHECK(update.expressions.at(force.keyLimit.offset).value == "2");
+  CHECK(update.expressions.at(force.keyLimit.count).value == "*");
+  CHECK(update.expressions.at(update.limit).value == "+");
+  CHECK(dumpModel(*page).find("\"cubridOrderFilter\":") != std::string::npos);
+}
+void sqlAnywherePagingAndScopeModel() {
+  const auto result = compile(Dialect::SqlAnywhere,
+      "CREATE TABLE sales.stock (id INT, quantity INT); "
+      "CREATE VARIABLE PageSize INTEGER = 10; "
+      "SET QUOTED_IDENTIFIER OFF; "
+      "SELECT TOP (pagesize - 1) START AT 3 ID, \"A\\x42\" AS label "
+      "FROM SALES.Stock ORDER BY ID FOR UPDATE BY LOCK;");
+  success(*result);
+  const auto &declaration = result->model.at(result->model.roots.at(1) - 1);
+  CHECK(declaration.sqlAnywhereVariable->action == SqlAnywhereVariableAction::Create);
+  CHECK(declaration.sqlAnywhereVariable->type->name.front() == "INTEGER");
+  const auto &select = result->model.at(result->model.roots.back() - 1);
+  const auto &count = select.expressions.at(select.limit);
+  const auto &variable = select.expressions.at(count.operands.front());
+  const auto &offset = select.expressions.at(select.offset);
+  CHECK(select.limitSyntax == LimitSyntax::SqlAnywhereTop && count.value == "-");
+  CHECK(variable.kind == ExprKind::Variable && variable.localSymbol && variable.type == ValueType::Integer);
+  CHECK(offset.kind == ExprKind::Binary && offset.operands.front() == select.sqlAnywhereStartAt);
+  CHECK(select.expressions.at(offset.operands.back()).value == "1");
+  CHECK(select.sqlAnywhereCursor->mode == SqlAnywhereCursorMode::Lock && select.rowLocks.empty());
+  CHECK(select.expressions.at(select.projections.back().expression).value == "AB");
+  CHECK(dumpModel(*result).find("\"sqlAnywhereStartAt\":") != std::string::npos);
+  CHECK(dumpAST(*result).find("\"sqlAnywhereSetting\":") != std::string::npos);
+}
+void ksqlStreamWindowModel() {
+  const auto result = compile(Dialect::KsqlDb,
+      "CREATE STREAM orders (shop BIGINT KEY, trace BYTES HEADER('Trace-ID'), amount INT) "
+      "WITH (KAFKA_TOPIC='order-events', VALUE_FORMAT='JSON'); "
+      "SELECT shop, COUNT(*) AS item_count FROM orders "
+      "WINDOW w HOPPING (SIZE 4 MINUTES, ADVANCE BY 30 SECONDS, RETENTION 1 DAY, "
+      "GRACE PERIOD 0 MILLISECONDS) GROUP BY shop EMIT FINAL LIMIT 20;");
+  success(*result);
+  const auto &ddl = *result->model.front().ddl;
+  CHECK(ddl.ksqlSource->kind == KsqlSourceKind::Stream);
+  CHECK(ddl.ksqlSource->properties.front().value == "order-events");
+  CHECK(ddl.definitions.front().ksqlColumn->role == KsqlColumnRole::Key);
+  CHECK(ddl.definitions.at(1).ksqlColumn->header == "Trace-ID");
+  const auto &query = result->model.at(result->model.roots.back() - 1);
+  CHECK(query.ksqlQuery->emission == KsqlEmitMode::Final);
+  const auto &window = *query.ksqlQuery->window;
+  CHECK(window.name == "W" && window.kind == KsqlWindowKind::Hopping);
+  CHECK(window.size.value == 4 && window.size.unit == KsqlTimeUnit::Minute);
+  CHECK(window.advance->value == 30 && window.advance->unit == KsqlTimeUnit::Second);
+  CHECK(window.grace->value == 0 && query.limit);
+  CHECK(query.tables.front().definition->ksqlSource->kind == KsqlSourceKind::Stream);
+  CHECK(query.tables.front().definition->columns.back().hidden);
+  CHECK(dumpModel(*result).find("\"ksqlQuery\":") != std::string::npos);
+  CHECK(dumpAST(*result).find("\"ksqlColumn\":") != std::string::npos);
+}
+void pinotTableModel() {
+  const auto result = compile(Dialect::Pinot,
+      "CREATE TABLE analytics.Events (id LONG NOT NULL, tags STRING DIMENSION ARRAY, "
+      "ts LONG DATETIME FORMAT 'EPOCH|MILLISECONDS' GRANULARITY 'MILLISECONDS') "
+      "PRIMARY KEY (id) TABLE_TYPE=OFFLINE PROPERTIES ('timeColumnName'='ts'); "
+      "SHOW CREATE TABLE analytics.Events TYPE OFFLINE; SELECT id,tags FROM analytics.Events_OFFLINE;");
+  success(*result);
+  const auto &table = *result->model.front().ddl;
+  CHECK(table.pinotTable->type == PinotTableType::Offline);
+  CHECK(table.pinotTable->properties.front().value == "ts");
+  CHECK(table.definitions.at(1).pinot->multiValue && table.definitions.at(1).type.arrayDimensions == 1);
+  CHECK(table.definitions.at(2).pinot->role == PinotColumnRole::DateTime);
+  CHECK(result->model.at(result->model.roots.at(1) - 1).inspection->pinotTableType == PinotTableType::Offline);
+  const auto &query = result->model.at(result->model.roots.back() - 1);
+  CHECK(query.tables.front().definition->database == "analytics");
+  CHECK(query.tables.front().definition->columns.at(0).sqlType->bits == 64);
+  CHECK(query.tables.front().definition->columns.at(1).sqlType->arrayDimensions == 1);
+  CHECK(dumpAST(*result).find("\"pinotTable\":") != std::string::npos);
+  CHECK(dumpModel(*result).find("\"pinotTableType\":\"OFFLINE\"") != std::string::npos);
+}
+void pinotRequestOptionsModel() {
+  const auto result = compile(Dialect::Pinot,
+      "SET useMultistageEngine=true; SET timeoutMs=1000; "
+      "EXPLAIN PLAN FOR SELECT 1 OPTION(useMultistageEngine=false,maxExecutionThreads=2); SELECT 2;");
+  success(*result);
+  const auto &setting = result->model.front();
+  const auto &explain = result->model.at(result->model.roots.at(2) - 1);
+  const auto &next = result->model.at(result->model.roots.back() - 1);
+  CHECK(setting.kind == StatementKind::PinotSetOption);
+  CHECK(setting.pinotOptions->front().kind == PinotOptionValue::Boolean);
+  CHECK(explain.pinotMultiStage == true);
+  CHECK(explain.pinotEffectiveOptions->size() == 3);
+  CHECK(explain.pinotEffectiveOptions->at(1).value == "1000");
+  CHECK(result->model.at(explain.source - 1).pinotOptions->front().value == "false");
+  CHECK(!next.pinotMultiStage && !next.pinotEffectiveOptions);
+  CHECK(dumpAST(*result).find("\"pinotOptions\":[") != std::string::npos);
+  CHECK(dumpModel(*result).find("\"pinotMultiStage\":true") != std::string::npos);
+}
+void druidIngestionModel() {
+  const auto result = compile(Dialect::Druid,
+      "INSERT INTO events SELECT TIMESTAMP '2026-12-01 00:00:00' AS __time, 1 AS n "
+      "PARTITIONED BY TIME_FLOOR(__time, 'P1D') CLUSTERED BY n; "
+      "REPLACE INTO events OVERWRITE WHERE __time >= TIMESTAMP '2026-12-01 00:00:00' "
+      "AND __time < TIMESTAMP '2026-12-02 00:00:00' SELECT __time, n AS item FROM events "
+      "PARTITIONED BY DAY CLUSTERED BY 2; SELECT n,item FROM events;");
+  success(*result);
+  const auto &first = result->model.front();
+  const auto &load = *first.druidIngestion;
+  CHECK(load.overwrite == DruidOverwriteMode::Append && load.granularitySyntax == DruidGranularitySyntax::TimeFloor);
+  CHECK(load.granularity == "P1D" && load.clusteredBy.size() == 1);
+  CHECK(first.targetReference->name.front() == "events");
+  const auto &replace = result->model.at(result->model.roots.at(1) - 1);
+  CHECK(replace.replaceExisting && replace.druidIngestion->overwrite == DruidOverwriteMode::Filter);
+  CHECK(replace.expressions.at(replace.druidIngestion->overwriteWhere).value == "AND");
+  const auto &interval = replace.druidIngestion->overwriteIntervals->front();
+  CHECK(interval.startMillis == 1796083200000LL && interval.endMillis == 1796169600000LL);
+  CHECK(dumpModel(*result).find("\"overwriteIntervals\":[") != std::string::npos);
+  CHECK(dumpModel(*result).find("\"granularity\":\"P1D\"") != std::string::npos);
+}
+void cqlKeyspaceCatalogModel() {
+  MemoryCatalog catalog;
+  catalog.objects.push_back({CatalogObjectKind::Schema, "", "", "legacy"});
+  catalog.tables.push_back({"", "legacy", "entries", {{"old_note", ValueType::String}}});
+  LanguageOptions scylla;
+  scylla.extension = SqlExtension::ScyllaDb;
+  const auto result = compile(Dialect::Cassandra,
+      "DROP KEYSPACE legacy; CREATE KEYSPACE legacy WITH "
+      "REPLICATION={'class':'NetworkTopologyStrategy','dc1':1} AND TABLETS={'initial':4,'enabled':true}; "
+      "USE legacy; CREATE TABLE entries (id INT PRIMARY KEY, note TEXT); SELECT note FROM entries WHERE id=1;",
+      scylla, &catalog);
+  success(*result);
+  const auto &spec = *result->model.at(result->model.roots.at(1) - 1).ddl->cqlKeyspace;
+  CHECK(spec.replication->strategy == CqlReplicationStrategy::NetworkTopology);
+  CHECK(spec.replication->options.at(1).name == "dc1");
+  CHECK(spec.tablets->initial == 4 && spec.tablets->enabled == true);
+  CHECK(result->model.at(result->model.roots.at(2) - 1).useSchema == "legacy");
+  const auto &query = result->model.at(result->model.roots.back() - 1);
+  CHECK(query.context.schema == "legacy");
+  CHECK(query.tables.front().definition->columns.at(1).name == "note");
+  CHECK(dumpModel(*result).find("\"cqlKeyspace\":") != std::string::npos);
+  const auto dropped = compile(Dialect::Cassandra,
+      "DROP KEYSPACE legacy; SELECT old_note FROM legacy.entries;", scylla, &catalog);
+  CHECK(!dropped->ok() && dropped->diagnostics.front().code == DiagnosticCode::UnknownTable);
+}
+void cqlIndexModel() {
+  LanguageOptions options;
+  options.extension = SqlExtension::ScyllaDb;
+  const auto result = compile(Dialect::Cassandra,
+      "CREATE TABLE nks.app (a INT,b INT,c INT,note TEXT,detail MAP<TEXT,TEXT>, PRIMARY KEY((a,b),c)); "
+      "CREATE INDEX local_note ON nks.app((a,b),note); "
+      "CREATE INDEX lookup ON nks.app(ENTRIES(detail)); "
+      "DROP INDEX nks.lookup;", options);
+  success(*result);
+  const auto &local = result->model.at(result->model.roots.at(1) - 1);
+  const auto &index = *local.ddl->cqlIndex;
+  CHECK(index.localPartition == (std::vector<std::string>{"a", "b"}));
+  CHECK(index.targets.front().selector == CqlIndexSelector::Column);
+  CHECK(local.tables.front().definition->cqlPartitionKeyCount == 2);
+  CHECK(result->model.at(result->model.roots.at(2) - 1).ddl->cqlIndex->targets.front().selector == CqlIndexSelector::Entries);
+  CHECK(dumpModel(*result).find("\"localPartition\":[\"a\",\"b\"]") != std::string::npos);
+}
+void cqlFrontends() {
+  const auto query = compile(Dialect::Cassandra,
+      "CREATE TABLE events(tenant text, bucket int, ts timestamp, note text STATIC, "
+      "PRIMARY KEY ((tenant,bucket),ts)) WITH CLUSTERING ORDER BY(ts DESC) AND default_time_to_live=60; "
+      "INSERT INTO events(tenant,bucket,ts,note) VALUES('new',1,'2026-12-05','note') USING TTL 12; "
+      "SELECT tenant FROM events PER PARTITION LIMIT :row_count LIMIT 7 ALLOW FILTERING;");
+  success(*query);
+  const auto &model = query->model;
+  const auto &ddl = *model.at(0).ddl;
+  CHECK(ddl.constraints.front().cqlPartitionCount == 2);
+  CHECK(ddl.definitions.back().cqlStatic);
+  CHECK(ddl.cqlLayout->clusteringOrder.at(0).name == "ts" && ddl.cqlLayout->clusteringOrder.at(0).descending);
+  CHECK(ddl.cqlLayout->defaultTtl == 60);
+  const auto &insert = model.at(1);
+  CHECK(insert.expressions.at(insert.cqlWrite->ttl).value == "12");
+  const auto &select = model.at(2);
+  CHECK(select.cqlRead->allowFiltering);
+  CHECK(select.expressions.at(select.cqlRead->perPartitionLimit).value == ":row_count");
+  CHECK(dumpModel(*query).find("\"cqlPartitionCount\":2") != std::string::npos);
+
+  LanguageOptions scylla;
+  scylla.extension = SqlExtension::ScyllaDb;
+  const auto read = compile(Dialect::Cassandra, "SELECT id FROM logs LIMIT 0 BYPASS CACHE;", scylla);
+  success(*read);
+  CHECK(read->model.at(0).cqlRead->bypassCache);
+  CHECK(!compile(Dialect::Cassandra, "SELECT id FROM logs LIMIT 0;")->ok());
 }
 void sqlServerHierarchyId() {
   constexpr auto dialect = Dialect::SQLServer;
@@ -735,6 +3861,59 @@ void mariaDbRoutineAnchors() {
   versioned.language = versions;
   versioned.targetLanguage = versions;
   CHECK(convertSql(dialect, dialect, twoFields, versioned).ok());
+}
+void mariaDbOracleRoutineScope() {
+  constexpr auto dialect = Dialect::MariaDB;
+  LanguageOptions options;
+  options.extension = SqlExtension::MariaDbOracle;
+  options.mariaDbVersion = {11, 8};
+  const std::string source =
+      "CREATE FUNCTION scoped_amount(p NUMBER) RETURN NUMBER AS "
+      "  CURSOR amounts(value DECIMAL(12,2)) IS SELECT value AS amount; "
+      "  amount_row amounts%ROWTYPE; "
+      "  day DATE := CAST('2025-01-01' AS DATE); "
+      "  total p%TYPE := p; "
+      "BEGIN "
+      "  OPEN amounts(total); "
+      "  FETCH amounts INTO amount_row; "
+      "  CLOSE amounts; "
+      "  FOR element IN amounts(amount_row.amount) LOOP "
+      "    total := total + element.amount; "
+      "  END LOOP; "
+      "  RETURN total; "
+      "EXCEPTION WHEN TOO_MANY_ROWS THEN RETURN 0; END;";
+  const auto parsed = compileRoutine(dialect, source, options);
+  if (!parsed.ok()) throw std::runtime_error(parsed.diagnostics.front().message);
+  if (!parsed.runtimeDiagnostics.empty()) throw std::runtime_error(parsed.runtimeDiagnostics.front().message);
+  CHECK(parsed.ast.extension == SqlExtension::MariaDbOracle);
+  const auto &symbols = parsed.ast.symbols;
+  const auto &cursor = parsed.ast.cursors.at(1);
+  CHECK(cursor.name == "amounts" && cursor.parameters.size() == 1);
+  CHECK(symbols.at(cursor.parameters.front().symbol).kind == SymbolKind::CursorParameter);
+  const auto record = std::find_if(symbols.begin(), symbols.end(), [](const auto &symbol) {
+    return symbol.name == "amount_row";
+  });
+  CHECK(record != symbols.end() && record->typeCursor == cursor.id);
+  CHECK(parsed.records.at(record->id)->columns.size() == 1);
+  const auto &precision = *parsed.records.at(record->id)->columns.front().sqlType;
+  CHECK(precision.precision == 12 && precision.scale == 2);
+  const auto loop = std::find_if(parsed.model.nodes.begin(), parsed.model.nodes.end(), [](const auto &node) {
+    return node.syntax.kind == ProceduralKind::QueryForSource;
+  });
+  CHECK(loop != parsed.model.nodes.end() && loop->syntax.cursor->cursor == cursor.id);
+  CHECK(parsed.queryLoopRecords.at(loop->syntax.loopBodyScope).second->columns.front().name == "amount");
+  const auto handler = std::find_if(parsed.model.nodes.begin(), parsed.model.nodes.end(), [](const auto &node) {
+    return node.syntax.kind == ProceduralKind::ExceptionHandler;
+  });
+  CHECK(handler != parsed.model.nodes.end());
+  CHECK(handler->syntax.conditions.front().errorCode == 1172);
+  auto invalid = source;
+  invalid.replace(invalid.find("element.amount"), std::string_view("element.amount").size(), "element.missing");
+  const auto unknown = compileRoutine(dialect, invalid, options);
+  CHECK(std::any_of(unknown.diagnostics.begin(), unknown.diagnostics.end(), [](const auto &error) {
+    return error.code == DiagnosticCode::UnknownColumn && error.message.find("record: missing") != std::string::npos;
+  }));
+  CHECK(!compileRoutine(dialect, source).ok());
 }
 void routineScopeLookupPrecedence() {
   const auto shadowed = compileRoutine(Dialect::MariaDB,
@@ -9477,6 +12656,95 @@ int main() {
   const std::vector<std::pair<const char *, std::function<void()>>> tests = {
       {"dialects", dialects},
       {"Spark and GoogleSQL preserve native query semantics in IR", warehouseSqlFrontends},
+      {"Spark lateral views bind generated columns with scoped types", sparkGenerators},
+      {"Spark typed literals preserve widths, precision and source ranges", sparkTypedLiterals},
+      {"Spark tuple generators retain typed and nullable columns", sparkTupleGenerators},
+      {"Spark FROM functions bind explicit LATERAL inputs and ON conditions", sparkTableFunctions},
+      {"Athena CTAS binds storage properties and preserves result schema", athenaCtas},
+      {"Athena UNLOAD preserves a bound source query and storage properties", athenaUnload},
+      {"Athena external tables preserve Hive types, storage and lexer mode", athenaExternalTables},
+      {"Athena partition maintenance preserves operations and known keys", athenaPartitionMaintenance},
+      {"Aurora DSQL indexes retain job output and optimistic row-read semantics", auroraDsqlIndexesAndReads},
+      {"Aurora DSQL columns retain storage mode and physical numeric facets", auroraDsqlColumnStorageAndFacets},
+      {"Aurora DSQL sequences and identity retain cache and ownership", auroraDsqlSequenceOptionsAndIdentity},
+      {"Aurora DSQL constraint jobs retain pending validation in the catalog", auroraDsqlConstraintValidationJobs},
+      {"Aurora DSQL scripts model snapshot timing and rejected transaction boundaries", auroraDsqlTransactionState},
+      {"Couchbase SQL++ preserves JSON access, missing values and raw projections", couchbaseSqlJsonAndProjection},
+      {"Couchbase SQL++ binds case-sensitive document paths and lateral inputs", couchbaseSqlDocumentScope},
+      {"Couchbase SQL++ stages row and group variable scopes", couchbaseSqlGroupingScope},
+      {"Couchbase SQL++ binds document insert expressions to their source row", couchbaseDocumentInserts},
+      {"Couchbase SQL++ binds update iteration variables per assignment", couchbaseDocumentUpdates},
+      {"Couchbase SQL++ scopes and collections overlay the script catalog", couchbaseCollectionCatalog},
+      {"Couchbase SQL++ binds index keys, hints and collection-local identity", couchbaseIndexCatalog},
+      {"Vitess preserves shard targets, query offsets and list binds", vitessRoutingAndBindParameters},
+      {"Vitess VSchema keeps routing declarations and binds known columns", vitessVSchemaLifecycle},
+      {"Vitess inspection output and VEXPLAIN modes preserve native behavior", vitessInspectionAndExplain},
+      {"Vitess sequence allocation binds counts, placement and registered table type", vitessSequenceAllocation},
+      {"Db2 for i binds SQL and system identifiers to the same script objects", db2iSystemAndSqlNames},
+      {"Db2 for i binds relative record numbers and ordered library lookup", db2iRecordNumbersAndLibraryList},
+      {"Db2 for i LABEL preserves heading and text bindings", db2iLabelMetadata},
+      {"Db2 for z/OS physical storage structure and canonical names", db2zStorageProfile},
+      {"Db2 for z/OS table space allocation and range partitions", db2zTableSpaceProfile},
+      {"Db2 for z/OS table placement is separate from SQL schema binding", db2zTablePlacement},
+      {"MariaDB Oracle mode lexical and set operator semantics", mariaDbOracleQueryProfile},
+      {"MariaDB Oracle mode declares native storage types", mariaDbOracleDeclaredTypes},
+      {"Babelfish preserves percent row limits and native plan settings", babelfishQueryProfile},
+      {"Babelfish applies rowversion configuration at native batch boundaries", babelfishBatchContext},
+      {"SAP ASE preserves quote modes, pagination, isolation and table locking", sapAseProfile},
+      {"SAP ASE SELECT INTO binds native types in the script catalog", sapAseSelectIntoAndTypes},
+      {"SAP IQ preserves native type facets, dbspaces and cardinality", sapIqTypesAndStorage},
+      {"SAP IQ indexes bind keys and preserve method-specific options", sapIqIndexDescriptor},
+      {"Yellowbrick CTAS binds distribution, storage types and advisory constraints", yellowbrickTableLayout},
+      {"Yellowbrick partition AST and IR retain temporal ranges and hash buckets", yellowbrickPartitionLayout},
+      {"GoogleSQL UNNEST preserves value bindings and zero-based offsets", googleSqlValueSources},
+      {"Spanner, Redshift and Snowflake preserve native syntax in IR", cloudSqlFrontends},
+      {"Impala, Dremio and Databend preserve storage layout and expression binding", lakehouseSqlFrontends},
+      {"Kylin, SAP HANA and Phoenix preserve pagination, mutations and storage in IR", enterpriseSqlFrontends},
+      {"Informix, Vertica, Teradata and Exasol preserve pagination and tables in IR", mppAndInformixFrontends},
+      {"QuestDB, InfluxDB 3 and CnosDB preserve time and schema semantics in IR", timeSeriesSqlFrontends},
+      {"TDengine and IoTDB preserve windows, table roles and TTL in IR", telemetrySqlFrontends},
+      {"Cloudberry, RisingWave and Materialize retain DDL semantics in IR", streamingSqlFrontends},
+      {"Greenplum CTAS and append-optimized storage preserve physical and catalog semantics", greenplumPhysicalTableModel},
+      {"Ignite 2 cache options and Ignite 3 keys lower to IR", igniteSqlFrontends},
+      {"Access and InterSystems preserve native query semantics in IR", accessAndInterSystemsFrontends},
+      {"HSQLDB and Derby preserve column types, identity and CTAS mode in IR", embeddedJavaFrontends},
+      {"YashanDB storage and KWDB time-series layout survive AST lowering", domesticSqlFrontends},
+      {"Distributed table placement and partition rules survive lowering", shardSqlFrontends},
+      {"SingleStore physical keys and series time survive lowering", singleStoreSqlFrontend},
+      {"Hologres table properties retain typed column modes", hologresTableOptions},
+      {"MonetDB merge table keys and partition bounds survive lowering", monetDbMergeTableModel},
+      {"Firebolt table layout, index lifecycles and cloning are modeled", fireboltPhysicalTableModel},
+      {"Firebolt Core preserves advisory keys and CTAS projection names", fireboltCoreCatalogModel},
+      {"Synapse physical layout and informational keys are modeled", synapseDedicatedTableModel},
+      {"Fabric Warehouse storage, desugared DDL and collation stay in its profile", fabricWarehouseStorageModel},
+      {"Fabric Warehouse query order and QUALIFY aliases retain source and IR binding", fabricWarehouseQueryModel},
+      {"EDB settings are transactional and change native types and null behavior", edbCompatibilityModel},
+      {"EDB exponent range, identifier and routine parameters remain bound", edbLexicalRoutineModel},
+      {"EDB binds transactional synonyms and redacts database link credentials", edbSynonymAndDatabaseLinkModel},
+      {"EDB binds hierarchy parent, root and level expressions within each query", edbHierarchicalQueryModel},
+      {"H2 compatibility modes preserve literal, temporal and sequence semantics", h2CompatibilityModel},
+      {"MySQL NDB binds engine options and distinguishes physical index prefixes", mysqlNdbStorageModel},
+      {"Drill workspace scopes, file names and metadata filters are modeled", drillWorkspaceAndFilesModel},
+      {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},
+      {"YDB parameters and table layout retain their types", ydbTableAndParameterModel},
+      {"GBase table placement, logging and fragment predicates survive lowering", gBaseSqlFrontends},
+      {"IoTDB tree paths, aligned schema and script types survive lowering", ioTDbTreeFrontend},
+      {"XuguDB and GBase 8c preserve partition and distribution clauses", xuguAndGBase8cFrontends},
+      {"GoldenDB and Manticore retain global indexes and full-text options", goldenDbAndManticoreFrontends},
+      {"Transwarp table storage, secondary indexes and partition types survive lowering", transwarpSqlFrontends},
+      {"Doltgres history and IvorySQL session modes survive lowering", doltgresAndIvorySqlFrontends},
+      {"SUNDB placement and OSCAR tablespace settings survive lowering", sunDbAndOscarFrontends},
+      {"Vastbase typed columns and HighGo schema selection survive lowering", vastbaseAndHighGoFrontends},
+      {"Flink streaming table attributes survive lowering", flinkFrontend},
+      {"Cassandra and Scylla preserve CQL primary keys, TTL and read controls", cqlFrontends},
+      {"CQL keyspace state shadows stale catalog relations and resolves USE", cqlKeyspaceCatalogModel},
+      {"Pinot query settings apply to one request and reach the model", pinotRequestOptionsModel},
+      {"Pinot table types, column roles and physical table names are modeled", pinotTableModel},
+      {"SQL Anywhere paging keeps one-based positions, scoped types and cursor intent", sqlAnywherePagingAndScopeModel},
+      {"ksqlDB retains Kafka source columns and window timing in the IR", ksqlStreamWindowModel},
+      {"CUBRID serial values, paging and query hints reach the model", cubridSerialAndQueryModel},
+      {"Druid ingestion retains overwrite intervals and script datasource columns", druidIngestionModel},
+      {"CQL secondary index IR preserves selectors and Scylla local partition keys", cqlIndexModel},
       {"SQL Server hierarchyid methods parse, retain exact types and emit natively", sqlServerHierarchyId},
       {"SQL Server XML scalar methods retain XQuery literals and precise result types", sqlServerXmlScalars},
       {"SQL Server typed XML retains its collection and document facet", sqlServerTypedXml},
@@ -9485,6 +12753,7 @@ int main() {
       {"MariaDB sequence expressions retain names, result types and evaluation order", mariaDbSequenceValues},
       {"MariaDB sequence DDL preserves typed bounds, storage and restart", mariaDbSequenceDdl},
       {"MariaDB anchored routine types keep native record scope and invisible fields", mariaDbRoutineAnchors},
+      {"MariaDB Oracle-mode routines lower scoped cursor rows and conditions", mariaDbOracleRoutineScope},
       {"MySQL-family routine SET preserves ordered local assignments and native defaults", mySqlOrderedRoutineSet},
       {"Datetime zone operators preserve dialect precedence, result type and generation", timeZoneOperators},
       {"openGauss time-zone operators follow native compatibility mode and coercions", openGaussTimeZones},

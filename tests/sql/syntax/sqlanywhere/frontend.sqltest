@@ -1,0 +1,256 @@
+catalog anywhere_store <<SQL
+CREATE TABLE sales.shipments (id INTEGER, quantity INTEGER, city VARCHAR(40));
+CREATE TABLE sales.audit (id INTEGER, quantity INTEGER);
+CREATE TABLE sales."wide names" ("delivered cases" INTEGER);
+CREATE TABLE sales.[LIMIT] (id INTEGER);
+SQL
+
+case sqlanywhere-double-quotes-and-casefold valid catalog=anywhere_store <<SQL
+SELECT "Delivered Cases" FROM SALES."Wide Names";
+SQL
+case sqlanywhere-bracket-quotes valid catalog=anywhere_store <<SQL
+SELECT [delivered cases] FROM SALES.[wide names];
+SQL
+case sqlanywhere-backtick-quotes valid catalog=anywhere_store <<SQL
+SELECT `delivered cases` FROM SALES.`wide names`;
+SQL
+case sqlanywhere-initial-identifiers-permit-at-number-dollar valid <<SQL
+CREATE TABLE #records (amount@hour INTEGER, $total INTEGER, item# INTEGER);
+SELECT amount@hour, $total, item# FROM #records;
+SQL
+case sqlanywhere-illegal-square-bracket-in-identifier unsupported <<SQL
+SELECT "col[0]";
+SQL
+case sqlanywhere-table-binding semantic-error UnknownTable catalog=anywhere_store <<SQL
+SELECT * FROM sales.missing;
+SQL
+case sqlanywhere-column-binding semantic-error UnknownColumn catalog=anywhere_store <<SQL
+SELECT absent FROM sales.shipments;
+SQL
+case sqlanywhere-double-slash-line-comment valid <<SQL
+SELECT 1 + // a comment may follow a binary operator
+       2;
+SQL
+case sqlanywhere-nested-block-comments valid <<SQL
+/* outer /* nested */ still a comment */ SELECT 'a''b';
+SQL
+case sqlanywhere-unterminated-nested-comment syntax-error LexicalError <<SQL
+/* outer /* nested */ still a comment SELECT 1;
+SQL
+case sqlanywhere-pair-and-odd-hex-literals valid <<SQL
+SELECT 0x002a, 0xA;
+SQL
+case sqlanywhere-invalid-hex-literal syntax-error ExpectedToken <<SQL
+SELECT 0x9G;
+SQL
+case sqlanywhere-string-escapes-and-national-text valid <<SQL
+SELECT 'line\nanother', '\x41', '\q', N'中文';
+SQL
+case sqlanywhere-driver-and-esql-binds valid catalog=anywhere_store <<SQL
+SELECT id FROM sales.shipments WHERE quantity BETWEEN ? AND :limit_value;
+SQL
+case sqlanywhere-quote-settings-per-statement valid catalog=anywhere_store <<SQL
+SET QUOTED_IDENTIFIER OFF;
+SELECT "constant text", "escaped \x41 and ""quotes""";
+SELECT [delivered cases] FROM sales.[wide names];
+SET QUOTED_IDENTIFIER ON;
+SELECT "delivered cases" FROM sales."wide names";
+SQL
+case sqlanywhere-option-quote-setting-valid valid <<SQL
+SET TEMPORARY OPTION quoted_identifier='OFF';
+SELECT "", "text";
+SET TEMPORARY OPTION quoted_identifier='ON';
+SELECT 'text';
+SQL
+case sqlanywhere-off-does-not-resolve-double-quoted-table syntax-error ExpectedToken catalog=anywhere_store <<SQL
+SET QUOTED_IDENTIFIER OFF;
+SELECT * FROM sales."wide names";
+SQL
+case sqlanywhere-quote-setting-rejects-other-values syntax-error ExpectedToken <<SQL
+SET QUOTED_IDENTIFIER SOMETIMES;
+SQL
+
+case sqlanywhere-first-row valid catalog=anywhere_store <<SQL
+SELECT FIRST id FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-first-with-distinct valid catalog=anywhere_store <<SQL
+SELECT DISTINCT FIRST city FROM sales.shipments ORDER BY city;
+SQL
+case sqlanywhere-first-can-project-number-with-alias valid catalog=anywhere_store <<SQL
+SELECT FIRST 2 id FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-top-start-at valid catalog=anywhere_store <<SQL
+SELECT TOP 2 START AT 5 id, city FROM sales.shipments ORDER BY id DESC;
+SQL
+case sqlanywhere-top-all-start-at valid catalog=anywhere_store <<SQL
+SELECT TOP ALL START AT 2 * FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-top-arithmetic valid catalog=anywhere_store <<SQL
+SELECT TOP (3 + 2 * ?) START AT (4 - 2) id FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-top-bare-parameter valid catalog=anywhere_store <<SQL
+SELECT TOP ? START AT :startat_value id FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-top-division-is-rejected syntax-error InvalidQueryShape catalog=anywhere_store <<SQL
+SELECT TOP (4 / 2) * FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-top-function-is-rejected syntax-error InvalidQueryShape catalog=anywhere_store <<SQL
+SELECT TOP (ABS(2)) * FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-top-zero-accepted valid catalog=anywhere_store <<SQL
+SELECT TOP 0 * FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-top-negative-rejected semantic-error InvalidQueryShape catalog=anywhere_store <<SQL
+SELECT TOP (1-3) * FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-start-at-zero-rejected semantic-error InvalidQueryShape catalog=anywhere_store <<SQL
+SELECT TOP ALL START AT 0 * FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-top-arithmetic-overflow semantic-error InvalidQueryShape catalog=anywhere_store <<SQL
+SELECT TOP (9223372036854775806+2) id FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-top-multiplication-overflow semantic-error InvalidQueryShape catalog=anywhere_store <<SQL
+SELECT TOP (2147483649*4294967296) id FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-top-combined-limit-overflow semantic-error InvalidQueryShape catalog=anywhere_store <<SQL
+SELECT TOP 9223372036854775806 START AT 2 id FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-top-subquery-recovers-own-limits valid catalog=anywhere_store <<SQL
+SELECT s.id FROM (SELECT TOP 2 START AT 2 id FROM sales.shipments ORDER BY id) AS s;
+SQL
+case sqlanywhere-limit-is-ordinary-name-by-default valid <<SQL
+CREATE TABLE LIMIT (LIMIT INT);
+SELECT LIMIT FROM LIMIT;
+SQL
+case sqlanywhere-limit-alias-ordinary-by-default valid catalog=anywhere_store <<SQL
+SELECT limit.id FROM sales.shipments limit;
+SQL
+case sqlanywhere-limit-keyword-disabled-by-default unsupported catalog=anywhere_store <<SQL
+SELECT id FROM sales.shipments ORDER BY id LIMIT 4;
+SQL
+case sqlanywhere-limit-keyword-mode-offset valid catalog=anywhere_store <<SQL
+SET OPTION PUBLIC.reserved_keywords='limit';
+SELECT id FROM sales.shipments ORDER BY id LIMIT 5 OFFSET 3;
+SQL
+case sqlanywhere-limit-keyword-mode-comma valid catalog=anywhere_store <<SQL
+SET TEMPORARY OPTION PUBLIC.reserved_keywords='LIMIT';
+SELECT id FROM sales.shipments ORDER BY id LIMIT (1 + 2), 5;
+SQL
+case sqlanywhere-limit-quoted-valid-after-option valid catalog=anywhere_store <<SQL
+SET OPTION PUBLIC.reserved_keywords='LIMIT';
+SELECT id FROM sales.[LIMIT] ORDER BY id LIMIT 2;
+SQL
+case sqlanywhere-limit-bare-name-rejected-when-reserved syntax-error ExpectedToken <<SQL
+SET OPTION PUBLIC.reserved_keywords='LIMIT';
+CREATE TABLE LIMIT(id INT);
+SQL
+case sqlanywhere-limit-clear-option-restores-name valid <<SQL
+SET OPTION PUBLIC.reserved_keywords='LIMIT';
+SET OPTION PUBLIC.reserved_keywords=;
+CREATE TABLE LIMIT(id INTEGER);
+SELECT id FROM LIMIT;
+SQL
+case sqlanywhere-limit-non-keywords-precedence valid <<SQL
+SET OPTION PUBLIC.reserved_keywords='LIMIT';
+SET TEMPORARY OPTION non_keywords='LiMiT';
+CREATE TABLE LIMIT(id INTEGER);
+SELECT id FROM LIMIT;
+SQL
+case sqlanywhere-limit-option-requires-public syntax-error ExpectedToken <<SQL
+SET OPTION reserved_keywords='LIMIT';
+SQL
+case sqlanywhere-limit-and-prefix-cannot-mix syntax-error ExpectedToken catalog=anywhere_store <<SQL
+SET OPTION PUBLIC.reserved_keywords='LIMIT';
+SELECT TOP 2 id FROM sales.shipments ORDER BY id LIMIT 4;
+SQL
+case sqlanywhere-limit-negative-offset semantic-error InvalidQueryShape catalog=anywhere_store <<SQL
+SET OPTION PUBLIC.reserved_keywords='LIMIT';
+SELECT id FROM sales.shipments ORDER BY id LIMIT 2 OFFSET (1-2);
+SQL
+
+case sqlanywhere-update-top-and-order valid catalog=anywhere_store <<SQL
+UPDATE TOP 2 START AT 3 sales.shipments SET quantity=quantity+1 WHERE id > 0 ORDER BY id;
+SQL
+case sqlanywhere-update-top-from valid catalog=anywhere_store <<SQL
+UPDATE TOP 5 sales.shipments SET quantity=a.quantity FROM sales.audit AS a WHERE shipments.id=a.id ORDER BY shipments.id;
+SQL
+case sqlanywhere-delete-first-no-from valid catalog=anywhere_store <<SQL
+DELETE FIRST sales.shipments WHERE id > 0 ORDER BY id;
+SQL
+case sqlanywhere-delete-top-and-second-from valid catalog=anywhere_store <<SQL
+DELETE TOP 2 FROM sales.shipments FROM sales.audit AS a WHERE shipments.id=a.id ORDER BY shipments.id;
+SQL
+case sqlanywhere-delete-top-all-start-at valid catalog=anywhere_store <<SQL
+DELETE TOP ALL START AT 2 FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-no-trailing-dml-limit unsupported catalog=anywhere_store <<SQL
+SET OPTION PUBLIC.reserved_keywords='LIMIT';
+DELETE FROM sales.shipments LIMIT 5;
+SQL
+case sqlanywhere-for-read-only valid catalog=anywhere_store <<SQL
+SELECT id FROM sales.shipments ORDER BY id FOR READ ONLY;
+SQL
+case sqlanywhere-for-update-concurrency-by-lock valid catalog=anywhere_store <<SQL
+SELECT id FROM sales.shipments ORDER BY id FOR UPDATE BY LOCK;
+SQL
+case sqlanywhere-for-update-concurrency-by-timestamp valid catalog=anywhere_store <<SQL
+SELECT id FROM sales.shipments ORDER BY id FOR UPDATE BY TIMESTAMP;
+SQL
+case sqlanywhere-updateable-cursor-column-list valid catalog=anywhere_store <<SQL
+SELECT id, quantity FROM sales.shipments ORDER BY id FOR UPDATE OF (quantity);
+SQL
+case sqlanywhere-for-update-nowait-unsupported unsupported catalog=anywhere_store <<SQL
+SELECT id FROM sales.shipments ORDER BY id FOR UPDATE NOWAIT;
+SQL
+
+case sqlanywhere-variable-local-pagination valid catalog=anywhere_store <<SQL
+CREATE VARIABLE page_size INT DEFAULT 5;
+CREATE VARIABLE @page_start INTEGER = 3;
+SELECT TOP (PAGE_SIZE - 1) START AT @page_start id FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-variable-assign-and-replace valid catalog=anywhere_store <<SQL
+CREATE VARIABLE n INT;
+SET n=4;
+CREATE OR REPLACE VARIABLE n INT = 2;
+SELECT TOP n id FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-variable-duplicate-diagnosed semantic-error DuplicateAlias <<SQL
+CREATE VARIABLE n INT;
+CREATE VARIABLE N INT;
+SQL
+case sqlanywhere-variable-text-invalid-pagination semantic-error InvalidQueryShape catalog=anywhere_store <<SQL
+CREATE VARIABLE label VARCHAR(12) = '5';
+SELECT TOP label id FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-pagination-external-variable-may-already-exist valid catalog=anywhere_store <<SQL
+SELECT TOP (external_page_size - 1) id FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-variable-drop-invalidates-paging semantic-error InvalidQueryShape catalog=anywhere_store <<SQL
+CREATE VARIABLE p INT;
+DROP VARIABLE p;
+SELECT TOP p id FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-variable-drop-if-exists-accepts-dropped valid <<SQL
+CREATE VARIABLE p INT;
+DROP VARIABLE p;
+DROP VARIABLE IF EXISTS p;
+SQL
+case sqlanywhere-variable-assign-to-dropped-rejected semantic-error InvalidQueryShape <<SQL
+CREATE VARIABLE p INT;
+DROP VARIABLE p;
+SET p = 5;
+SQL
+case sqlanywhere-database-variable-qualified-ref valid catalog=anywhere_store <<SQL
+CREATE DATABASE VARIABLE sales.n INT = 3;
+SELECT TOP sales.n id FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-public-variable-resolves-unqualified valid catalog=anywhere_store <<SQL
+CREATE DATABASE VARIABLE PUBLIC.page_size INT = 3;
+SELECT TOP page_size id FROM sales.shipments ORDER BY id;
+SQL
+case sqlanywhere-database-variable-guard-conflicts-with-replace syntax-error ExpectedToken <<SQL
+CREATE OR REPLACE DATABASE VARIABLE IF NOT EXISTS paging INT;
+SQL
+case sqlanywhere-database-variable-owner-conflicts-with-replace syntax-error ExpectedToken <<SQL
+CREATE OR REPLACE DATABASE VARIABLE sales.paging INT;
+SQL

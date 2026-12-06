@@ -1,0 +1,85 @@
+# Numeric tokens, types and signed bounds as accepted by Spark SQL 3.5.
+case integer-suffixes valid <<SQL
+SELECT 127Y, 32767s, 9223372036854775807L;
+SQL
+case integer-signed-minima valid <<SQL
+SELECT -128Y, -32768S, -2147483648, -9223372036854775808l;
+SQL
+case minus-with-comment valid <<SQL
+SELECT - /* minimum */ 128Y, - 32768S;
+SQL
+case positive-tinyint valid <<SQL
+SELECT +127Y;
+SQL
+case tinyint-positive-overflow semantic-error InvalidQueryShape <<SQL
+SELECT 128Y;
+SQL
+case tinyint-negative-overflow semantic-error InvalidQueryShape <<SQL
+SELECT -129Y;
+SQL
+case smallint-positive-overflow semantic-error InvalidQueryShape <<SQL
+SELECT 32768S;
+SQL
+case smallint-negative-overflow semantic-error InvalidQueryShape <<SQL
+SELECT -32769S;
+SQL
+case bigint-positive-overflow semantic-error InvalidQueryShape <<SQL
+SELECT 9223372036854775808L;
+SQL
+case bigint-negative-overflow semantic-error InvalidQueryShape <<SQL
+SELECT -9223372036854775809L;
+SQL
+case positive-magnitude-inside-parentheses-overflows semantic-error InvalidQueryShape <<SQL
+SELECT -(128Y);
+SQL
+case untyped-integers-widen-to-decimal valid <<SQL
+SELECT 2147483648, 9223372036854775808, -9223372036854775809;
+SQL
+case decimal-overflow semantic-error InvalidQueryShape <<SQL
+SELECT 1234567890123456789012345678901234567890;
+SQL
+case decimal-excess-scale semantic-error InvalidQueryShape <<SQL
+SELECT 0.0000000000000000000000000000000000000001;
+SQL
+case decimal-mantissa-and-exponent valid <<SQL
+SELECT 007BD, 0123.4500bd, .5BD, 1E3BD, 1E-3BD, 1.20E3BD, 1.;
+SQL
+case decimal-huge-exponent semantic-error InvalidQueryShape <<SQL
+SELECT 1E1000000BD;
+SQL
+case decimal-exponent-overflow-with-zero-mantissa semantic-error InvalidQueryShape <<SQL
+SELECT 0e99BD;
+SQL
+case floating-suffixes-and-exponents valid <<SQL
+SELECT 9F, 9d, 1E-3F, 1.25f, 1E-3d, 1e0, 1e-999f;
+SQL
+case float-overflow semantic-error InvalidQueryShape <<SQL
+SELECT 1E39F;
+SQL
+case double-overflow semantic-error InvalidQueryShape <<SQL
+SELECT 1E999D;
+SQL
+case separated-suffixes-are-projection-aliases valid <<SQL
+SELECT 1 Y, 2 S, 3 L, 4 F, 5 D, 6 BD;
+SQL
+case identifiers-can-start-with-digits valid <<SQL
+SELECT 2Ycol, 1foo, 2_0, 1e FROM (SELECT 7 AS 2Ycol, 8 AS 1foo, 9 AS 2_0, 0 AS 1e) n;
+SQL
+case numeric-looking-missing-identifier semantic-error UnknownColumn <<SQL
+SELECT a.2Ycol FROM (SELECT 8 AS existing) a;
+SQL
+case array-type-can-bind-numeric-suffixes valid <<SQL
+SELECT g.col FROM (SELECT array(1Y,2Y) AS a) src LATERAL VIEW explode(src.a) g;
+SQL
+case binary-prefix-and-byte-normalization valid <<SQL
+SELECT X'abc', x "0aBb", X '', X 'FF';
+SQL
+case binary-rejects-spaces syntax-error InvalidQueryShape <<SQL
+SELECT X'12 34';
+SQL
+case binary-rejects-non-hex syntax-error InvalidQueryShape <<SQL
+SELECT X'GG';
+SQL
+case binary-literal-in-named-struct valid <<SQL
+SELECT g.b FROM (SELECT 1) s LATERAL VIEW inline(array(named_struct('b',X'1'))) g;
+SQL

@@ -1,0 +1,75 @@
+catalog inventory <<SQL
+CREATE TABLE tracks (id INT PRIMARY KEY, price INT);
+SQL
+case revision-by-branch valid <<SQL
+SELECT price FROM tracks AS OF 'main';
+SQL
+case revision-by-parent valid <<SQL
+SELECT price FROM tracks AS OF 'HEAD~';
+SQL
+case system-time-revision valid <<SQL
+SELECT price FROM tracks AS OF SYSTEM TIME 'HEAD~';
+SQL
+case revision-expression valid <<SQL
+SELECT price FROM tracks AS OF now();
+SQL
+case revision-time-keyword valid <<SQL
+SELECT price FROM tracks AS OF CURRENT_TIMESTAMP;
+SQL
+case revision-typed-timestamp valid <<SQL
+SELECT price FROM tracks AS OF TIMESTAMP '2026-12-05 00:00:00';
+SQL
+case join-two-revisions valid <<SQL
+SELECT a.price, b.price FROM tracks AS OF 'HEAD~' AS a JOIN tracks AS OF 'HEAD' AS b ON a.id=b.id;
+SQL
+case historical-column-checked-at-revision valid catalog=inventory <<SQL
+SELECT old_column FROM tracks AS OF 'HEAD~';
+SQL
+case current-schema-still-validated semantic-error UnknownColumn catalog=inventory <<SQL
+SELECT old_column FROM tracks;
+SQL
+case historical-table-checked-at-revision valid catalog=inventory <<SQL
+SELECT price FROM previous_tracks AS OF 'HEAD~';
+SQL
+case cte-revision-ignored valid catalog=inventory <<SQL
+WITH c AS (SELECT price FROM tracks) SELECT price FROM c AS OF 'HEAD~';
+SQL
+case known-cte-checks-columns semantic-error UnknownColumn catalog=inventory <<SQL
+WITH c AS (SELECT price FROM tracks) SELECT absent FROM c AS OF 'HEAD~';
+SQL
+case history-int-rejected syntax-error <<SQL
+SELECT price FROM tracks AS OF 17;
+SQL
+case history-null-rejected syntax-error <<SQL
+SELECT price FROM tracks AS OF NULL;
+SQL
+case history-parenthesized-literal-rejected syntax-error <<SQL
+SELECT price FROM tracks AS OF ('HEAD');
+SQL
+case no-update-historical-revision syntax-error InvalidQueryShape <<SQL
+UPDATE tracks AS OF 'HEAD~' SET price=15;
+SQL
+case no-delete-historical-revision syntax-error InvalidQueryShape <<SQL
+DELETE FROM tracks AS OF 'HEAD~' WHERE id=1;
+SQL
+case describe-historical-relation valid catalog=inventory <<SQL
+DESCRIBE previous_tracks AS OF 'HEAD~';
+SQL
+case describe-current-relation valid catalog=inventory <<SQL
+DESC tracks;
+SQL
+case show-current-tables valid <<SQL
+SHOW TABLES;
+SQL
+case show-current-table-definition valid catalog=inventory <<SQL
+SHOW CREATE TABLE tracks;
+SQL
+case show-tables-history-unavailable-in-baseline unsupported <<SQL
+SHOW TABLES AS OF 'HEAD~';
+SQL
+case hashof-builtin valid <<SQL
+SELECT HASHOF('HEAD');
+SQL
+case dolt-version-control-sql valid <<SQL
+SELECT dolt_commit('-Am','sample'), dolt_branch('release');
+SQL

@@ -18,6 +18,8 @@ const char *inspectionKindName(InspectionKind kind) {
   case InspectionKind::Status: return "STATUS";
   case InspectionKind::ProcessList: return "PROCESSLIST";
   case InspectionKind::Warnings: return "WARNINGS";
+  case InspectionKind::ManticoreMeta: return "META";
+  case InspectionKind::ManticoreVersion: return "VERSION";
   case InspectionKind::Errors: return "ERRORS";
   case InspectionKind::CreateDefinition: return "CREATE";
   case InspectionKind::Describe: return "DESCRIBE";
@@ -417,6 +419,11 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
   switch (inspection.kind) {
   case InspectionKind::Databases: add("Database"); break;
   case InspectionKind::Tables: {
+    if (options.extension == SqlExtension::ManticoreSearch) {
+      add("Table");
+      add("Type");
+      break;
+    }
     const auto database = inspection.database.value_or(context.database);
     if (!database.empty()) output.columns.push_back({"Tables_in_" + database, ValueType::String});
     else output.complete = output.arityKnown = false; // Dynamic result label is unknown.
@@ -444,7 +451,9 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
       add(name, ValueType::Unknown); // Version/product-dependent scalar types.
     break;
   case InspectionKind::Variables:
+  case InspectionKind::ManticoreMeta:
   case InspectionKind::Status: add("Variable_name"); add("Value"); break;
+  case InspectionKind::ManticoreVersion: add("Component"); add("Version"); break;
   case InspectionKind::Warnings:
   case InspectionKind::Errors:
     if (inspection.diagnosticOptions && inspection.diagnosticOptions->countOnly)

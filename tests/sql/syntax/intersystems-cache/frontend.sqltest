@@ -1,0 +1,24 @@
+catalog employees <<SQL
+CREATE TABLE SQLUser.Employee (Id INTEGER, Name VARCHAR(64), HomeCity VARCHAR(64));
+SQL
+case cache-top valid catalog=employees <<SQL
+SELECT TOP 5 Name FROM SQLUser.Employee ORDER BY Name;
+SQL
+case cache-distinct-by valid catalog=employees <<SQL
+SELECT DISTINCT BY (HomeCity) TOP 3 Name FROM SQLUser.Employee;
+SQL
+case cache-distinct-by-uses-column semantic-error UnknownColumn catalog=employees <<SQL
+SELECT DISTINCT BY (CityAlias) HomeCity AS CityAlias FROM SQLUser.Employee;
+SQL
+case cache-lock-placement valid catalog=employees <<SQL
+SELECT %NOLOCK Name FROM SQLUser.Employee WHERE Id = ?;
+SQL
+case cache-starts-with valid catalog=employees <<SQL
+SELECT Name FROM SQLUser.Employee WHERE HomeCity %STARTSWITH 'New';
+SQL
+case cache-contains valid catalog=employees <<SQL
+SELECT Name FROM SQLUser.Employee WHERE HomeCity [ 'York';
+SQL
+case cache-quoted-identifier-matching valid catalog=employees <<SQL
+SELECT "name" FROM SQLUser.Employee;
+SQL

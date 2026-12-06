@@ -156,6 +156,7 @@ class RoutineParser {
   std::optional<bool> oracleMemberFunction;
   bool functionContext() const { return oracleMemberFunction.value_or(out.ast.function); }
   bool firebird() const { return lexed.dialect == Dialect::Firebird; }
+  bool mariaOracle() const { return lexed.options.extension == SqlExtension::MariaDbOracle; }
   bool dameng() const { return lexed.options.extension == SqlExtension::Dameng; }
   const Token &token(std::size_t n = 0) const {
     return tokens.at(std::min(at + n, tokens.size() - 1));
@@ -536,7 +537,7 @@ class RoutineParser {
       auto result=lowerTypeSpec(lexed,syntax);
       const bool pg = lexed.dialect == Dialect::PostgreSQL;
       const bool oracle = lexed.dialect == Dialect::Oracle;
-      const bool anchored = pg || oracle;
+      const bool anchored = pg || oracle || mariaOracle();
       const bool rowAllowed = oracle || use == TypeUse::Declaration;
       const bool localAllowed = oracle || use == TypeUse::Declaration;
       if (anchored && completionSite && completionSite->offset >= begin &&
@@ -544,7 +545,7 @@ class RoutineParser {
         completionSite->declarationType = true;
         completionSite->anchorCanBeRow = rowAllowed;
         completionSite->anchorLocalAllowed = localAllowed;
-        completionSite->anchorCursorAllowed = oracle && rowCursor;
+        completionSite->anchorCursorAllowed = (oracle || mariaOracle()) && rowCursor;
       }
       while (token().kind != TokenKind::End && token().range.begin < result.origin.end) take();
       if (anchored && eat("%")) {
@@ -553,7 +554,7 @@ class RoutineParser {
           failAt(result.origin, "an anchored declaration requires a plain reference name", DiagnosticCode::ExpectedToken);
         const auto local = !localAllowed ? 0 : result.name.size() == 1 ? find(result.name.front()) :
             result.name.size() == 2 ? qualifiedLocal(result.name[0], result.name[1]) : 0;
-        const auto cursor = !oracle || local ? 0 : result.name.size() == 1 ? oracleVisibleCursor(result.name.front()) :
+        const auto cursor = (!oracle && !mariaOracle()) || local ? 0 : result.name.size() == 1 ? oracleVisibleCursor(result.name.front()) :
             result.name.size() == 2 ? oracleVisibleCursor(result.name[1], result.name[0]) : 0;
         if (completionSite && completionSite->offset == token().range.begin) {
           completionSite->anchorSuffix = true;
@@ -593,7 +594,7 @@ class RoutineParser {
           if (!rowAllowed || result.name.size() > 2)
             failAt(result.origin, "%ROWTYPE requires a table or view in a local declaration", DiagnosticCode::ExpectedToken);
           result.anchor = TypeAnchor::RowType;
-          if (oracle && rowCursor) {
+          if ((oracle || mariaOracle()) && rowCursor) {
             *rowCursor = cursor;
             if (local) {
               if (!oracleRefcursor(out.ast.symbols[local]))
@@ -722,7 +723,7 @@ class RoutineParser {
       }
     }
     const bool sqlServer = lexed.dialect == Dialect::SQLServer;
-    if (eat("DEFAULT") || eat(":=") || eat("="))
+    if (eat("DEFAULT") || eat(":=") || (!mariaOracle() && eat("=")))
       v.initializer = sqlServer ? expressionUntil(sqlServerDeclarationStops()) : statementExpression(true);
     const bool completingOracleInitializer = lexed.dialect == Dialect::Oracle && completionSite &&
         completionSite->offset >= v.initializer.begin && completionSite->offset < v.initializer.end;
@@ -1038,9 +1039,10 @@ class RoutineParser {
     condition.origin.end = tokens[at - 1].range.end;
     return condition;
   }
-  std::uint32_t mysqlConditionDeclaration() {
+  std::uint32_t mysqlConditionDeclaration(bool header = false) {
     ProceduralAstNode declaration;
-    declaration.origin.begin = take().range.begin;
+    declaration.origin.begin = token().range.begin;
+    if (!header) need("DECLARE");
     declaration.kind = ProceduralKind::MySqlCondition;
     declaration.scope = scope;
     declaration.conditionName = name();
@@ -1071,6 +1073,53 @@ class RoutineParser {
     }
     failAt(condition.origin, "undeclared MySQL condition: " + condition.name.front(),
            DiagnosticCode::InvalidQueryShape);
+  }
+  ExceptionCondition mariaPlCondition(bool handler) {
+    using Kind = ExceptionConditionKind;
+    static constexpr std::pair<std::string_view, std::uint32_t> predefined[]{
+        {"no_data_found", 1329}, {"too_many_rows", 1172},
+        {"dup_val_on_index", 1062}, {"invalid_cursor", 1326}};
+    if (atCompletionSite()) {
+      completionSite->keywords = {"SQLSTATE"};
+      if (handler)
+        completionSite->keywords.insert(completionSite->keywords.end(),
+            {"OTHERS", "NOT FOUND", "SQLWARNING", "SQLEXCEPTION"});
+      for (const auto &[name, code] : predefined)
+        completionSite->conditionNames.emplace_back(name);
+      std::set<std::string> seen;
+      for (auto block = scope; block; block = out.ast.scopes[block].parent)
+        for (auto entry = mysqlConditions.lower_bound({block, {}});
+             entry != mysqlConditions.end() && entry->first.first == block; ++entry) {
+          checkStop(lexed);
+          if (seen.insert(entry->first.second).second && completionSite->conditionNames.size() < 1024)
+            completionSite->conditionNames.push_back(entry->first.second);
+        }
+    }
+    if (handler && is("OTHERS")) {
+      ExceptionCondition condition;
+      condition.kind = Kind::Others;
+      condition.origin = take().range;
+      return condition;
+    }
+    if (!handler && is("OTHERS")) fail("RAISE requires a named condition or SQLSTATE");
+    auto condition = mysqlConditionValue(handler ? MySqlConditionUse::Handler : MySqlConditionUse::Signal);
+    if (condition.kind != Kind::Named) return condition;
+    const auto origin = condition.origin;
+    const auto spelling = condition.name.front();
+    for (auto block = scope; block; block = out.ast.scopes[block].parent)
+      if (auto found = mysqlConditions.find({block, spelling}); found != mysqlConditions.end()) {
+        condition = found->second;
+        condition.name = {spelling};
+        condition.origin = origin;
+        return condition;
+      }
+    for (const auto &[name, code] : predefined)
+      if (name == spelling) {
+        condition.kind = Kind::MySqlErrorCode;
+        condition.errorCode = code;
+        return condition;
+      }
+    failAt(origin, "undeclared MariaDB condition: " + spelling, DiagnosticCode::InvalidQueryShape);
   }
   void mysqlSignal(ProceduralAstNode &n) {
     const bool resignal=eat("RESIGNAL");
@@ -1401,19 +1450,28 @@ class RoutineParser {
   }
   void exceptionHandlers(ProceduralAstNode &block) {
     const bool pg = lexed.dialect == Dialect::PostgreSQL;
-    if (!pg && lexed.dialect != Dialect::Oracle)
-      fail("EXCEPTION blocks require a PL/pgSQL or PL/SQL routine", DiagnosticCode::UnsupportedSyntax);
+    const bool oracle = lexed.dialect == Dialect::Oracle;
+    const bool mariaPl = mariaOracle();
+    if (!pg && !oracle && !mariaPl)
+      fail("EXCEPTION blocks require a procedural language with exception sections", DiagnosticCode::UnsupportedSyntax);
     if (!is("WHEN")) fail("EXCEPTION requires a WHEN handler");
     bool othersSeen = false;
+    std::set<HandlerKey> mariaConditions;
     while (is("WHEN")) {
-      if (othersSeen && !pg) fail("Oracle WHEN OTHERS must be the last exception handler");
+      if (othersSeen && oracle) fail("Oracle WHEN OTHERS must be the last exception handler");
       ProceduralAstNode handler;
       handler.kind = ProceduralKind::ExceptionHandler;
       handler.origin.begin = take().range.begin;
       do {
         ExceptionCondition condition;
         condition.origin.begin = token().range.begin;
-        if (eat("OTHERS")) {
+        if (mariaPl) {
+          condition = mariaPlCondition(true);
+          if (!mariaConditions.insert(mysqlHandlerKey(condition)).second)
+            failAt(condition.origin, "duplicate handler condition in the same block", DiagnosticCode::InvalidQueryShape);
+          if (mariaConditions.size() > 1024)
+            failAt(condition.origin, "MariaDB handler condition budget exceeded", DiagnosticCode::ResourceLimit);
+        } else if (eat("OTHERS")) {
           condition.kind = ExceptionConditionKind::Others;
           othersSeen = true;
         } else if (pg && eat("SQLSTATE")) {
@@ -1425,8 +1483,8 @@ class RoutineParser {
         }
         condition.origin.end = tokens[at - 1].range.end;
         handler.conditions.push_back(std::move(condition));
-      } while (eat("OR"));
-      if (!pg && othersSeen && handler.conditions.size() != 1)
+      } while (!mariaPl && eat("OR"));
+      if (oracle && othersSeen && handler.conditions.size() != 1)
         fail("Oracle WHEN OTHERS must be a separate exception handler");
       need("THEN");
       handler.scope = enter();
@@ -1442,7 +1500,7 @@ class RoutineParser {
       ++handlerDepth;
       handler.children = list({"WHEN", "END"});
       --handlerDepth;
-      if (!pg && handler.children.empty()) fail("Oracle exception handler requires a statement");
+      if (!pg && handler.children.empty()) fail("exception handler requires a statement");
       handler.origin.end = token().range.begin;
       leave();
       block.handlers.push_back(node(std::move(handler)));
@@ -1567,11 +1625,11 @@ class RoutineParser {
     const auto begin=token().range.begin;
     const bool my=mysql(lexed.dialect);
     std::string label;
-    if (mysqlBlockLabelAhead()) {
+    if (!mariaOracle() && mysqlBlockLabelAhead()) {
       label=name();
       need(":");
       requireUnusedLoopLabel(label,begin);
-    } else if (hasLabel()) label=readLabel();
+    } else if (!mariaOracle() && hasLabel()) label=readLabel();
     const auto id=enter();
     if (my && !label.empty()) jumpTargets.push_back({0,id,label});
     out.ast.scopes[id].label = label;
@@ -1593,8 +1651,10 @@ class RoutineParser {
       while (!is("BEGIN") && token().kind != TokenKind::End) {
         if (localSubprogramsStarted && !is("FUNCTION") && !is("PROCEDURE"))
           fail("local subprograms must follow the other PL/SQL declarations");
-        if (lexed.dialect == Dialect::Oracle && is("CURSOR"))
+        if ((lexed.dialect == Dialect::Oracle || mariaOracle()) && is("CURSOR"))
           pendingDeclarations.push_back(oracleCursorDeclaration());
+        else if (mariaOracle() && is("CONDITION", 1))
+          pendingDeclarations.push_back(mysqlConditionDeclaration(true));
         else if (lexed.dialect == Dialect::Oracle && is("TYPE"))
           pendingDeclarations.push_back(oracleTypeDeclaration());
         else if (lexed.dialect == Dialect::Oracle && (is("FUNCTION") || is("PROCEDURE"))) {
@@ -1609,7 +1669,8 @@ class RoutineParser {
     }
     if (lexed.dialect == Dialect::Oracle) oracleCheckForwardDeclarations(out.ast.scopes[scope]);
     need("BEGIN");
-    if (mysql(lexed.dialect)) {
+    if (mariaOracle() && eat("NOT")) need("ATOMIC");
+    if (mysql(lexed.dialect) && !mariaOracle()) {
       std::set<HandlerKey> handlerKeys;
       enum class DeclarationPhase { Variables, Cursors, Handlers };
       auto phase = DeclarationPhase::Variables;
@@ -1651,7 +1712,8 @@ class RoutineParser {
     if (my) {
       if (token().kind==TokenKind::Word || token().kind==TokenKind::Identifier) {
         const auto endLabel=token().range;
-        if (label.empty() || name()!=label)
+        const auto expected = mariaOracle() && label.empty() ? oracleEndName : std::string_view(label);
+        if (expected.empty() || (mariaOracle() ? asciiUpper(name(false)) != asciiUpper(expected) : name() != expected))
           failAt(endLabel,"block end label does not match its declaration",DiagnosticCode::InvalidQueryShape);
       }
       if (!label.empty()) jumpTargets.pop_back();
@@ -1787,7 +1849,8 @@ class RoutineParser {
   }
   bool queryForAhead() {
     const bool oracle = lexed.dialect == Dialect::Oracle;
-    if (!oracle && lexed.dialect != Dialect::PostgreSQL) return false;
+    const bool mariaPl = mariaOracle();
+    if (!oracle && !mariaPl && lexed.dialect != Dialect::PostgreSQL) return false;
     auto look = at;
     while (look < tokens.size() && (tokens[look].kind == TokenKind::Identifier ||
                                    tokens[look].kind == TokenKind::Word)) {
@@ -1795,8 +1858,8 @@ class RoutineParser {
       ++look;
       if (look == tokens.size()) return false;
       const auto word = structuralSpelling(tokens[look]);
-      if (word == ",") return !oracle;
-      if (word == "." && !oracle) {
+      if (word == ",") return !oracle && !mariaPl;
+      if (word == "." && !oracle && !mariaPl) {
         ++look;
         continue;
       }
@@ -1806,6 +1869,12 @@ class RoutineParser {
       if (lexed.dialect == Dialect::PostgreSQL && look < tokens.size() &&
           completionSite && completionSite->offset == tokens[look].range.begin)
         completionSite->postgresCursorForStart = true;
+      if (mariaPl && look < tokens.size() && structuralSpelling(tokens[look]) != "(") {
+        if (completionSite && completionSite->offset == tokens[look].range.begin)
+          completionSite->cursorName = true;
+        const auto kind = tokens[look].kind;
+        return (kind == TokenKind::Word || kind == TokenKind::Identifier) && oracleLegacyForTail(look);
+      }
       if (oracle && look < tokens.size() && structuralSpelling(tokens[look]) != "(") {
         const auto &head = tokens[look];
         if (head.kind != TokenKind::Word && head.kind != TokenKind::Identifier) return false;
@@ -1834,7 +1903,8 @@ class RoutineParser {
       if (completionSite && completionSite->offset == tokens[look].range.begin)
         completionSite->queryForStart = true;
       const auto first = structuralSpelling(tokens[look]);
-      if (oracle) return (first == "SELECT" || first == "WITH") && oracleLegacyForTail(queryStart);
+      if (oracle || mariaPl)
+        return (first == "SELECT" || first == "WITH") && oracleLegacyForTail(queryStart);
       const bool query = first == "SELECT" || first == "WITH" || first == "TABLE" ||
                          first == "VALUES" || first == "INSERT" || first == "UPDATE" ||
                          first == "DELETE" || first == "MERGE" || first == "EXECUTE";
@@ -1856,10 +1926,11 @@ class RoutineParser {
   }
   void queryFor(ProceduralAstNode &n) {
     const bool oracle = lexed.dialect == Dialect::Oracle;
+    const bool mariaPl = mariaOracle();
     n.kind = ProceduralKind::QueryFor;
     auto &loop = n.queryFor.emplace();
-    const bool postgresBound = !oracle && is("IN", 1) && postgresCursorForAhead(at + 2);
-    const bool implicitRecord = oracle || postgresBound;
+    const bool postgresBound = !oracle && !mariaPl && is("IN", 1) && postgresCursorForAhead(at + 2);
+    const bool implicitRecord = oracle || mariaPl || postgresBound;
     ProceduralSymbol record;
     if (implicitRecord) {
       record.kind = SymbolKind::LoopRecord;
@@ -1875,13 +1946,14 @@ class RoutineParser {
     ProceduralAstNode query;
     query.kind = ProceduralKind::QueryForSource;
     query.scope = scope;
-    if (oracle) {
+    if (oracle || mariaPl) {
       if (eat("(")) {
         query.origin = query.expression = expressionUntil({")"});
         need(")");
       } else {
         query.origin.begin = token().range.begin;
-        oracleCursorCall(query);
+        if (mariaPl) mariaPlCursorCall(query, true);
+        else oracleCursorCall(query);
         query.origin.end = tokens[at - 1].range.end;
       }
     } else if (postgresBound) {
@@ -1911,7 +1983,7 @@ class RoutineParser {
     loop.source = node(std::move(query));
     beginLoop(n);
     n.children = list({"END"}, RoutineEnd::Loop);
-    if (oracle && n.children.empty()) fail("Oracle cursor FOR requires an executable statement");
+    if ((oracle || mariaPl) && n.children.empty()) fail("cursor FOR requires an executable statement");
     endLoop(n, "LOOP");
     leave();
   }
@@ -2202,7 +2274,7 @@ class RoutineParser {
       iterand.kind = SymbolKind::LoopIndex;
       iterand.origin = token().range;
       iterand.name = name();
-      iterand.type.name = {oracle ? "PLS_INTEGER" : "integer"};
+      iterand.type.name = {oracle ? "PLS_INTEGER" : mariaOracle() ? "BIGINT" : "integer"};
       iterand.type.origin = iterand.origin;
       if (oracle) {
         if (extended == FeatureStatus::Available) completionKeywords({"MUTABLE", "IMMUTABLE", "IN"});
@@ -2740,11 +2812,12 @@ class RoutineParser {
         parameter.name = name();
         eat("IN");
         parameter.type = type(parameter.typeSource, TypeUse::Signature);
-        if (!parameter.type.arguments.empty() || parameter.type.lengthSemantics)
+        if (!mariaOracle() && (!parameter.type.arguments.empty() || parameter.type.lengthSemantics))
           failAt(parameter.type.origin, "Oracle cursor parameters require unconstrained types",
                  DiagnosticCode::InvalidQueryShape);
         std::uint32_t initializer = 0;
         if (eat("DEFAULT") || eat(":=")) {
+          if (mariaOracle()) fail("MariaDB Oracle-mode cursor parameters require explicit arguments");
           ProceduralAstNode value;
           value.kind = ProceduralKind::CursorExpression;
           value.scope = enclosing;
@@ -2773,6 +2846,17 @@ class RoutineParser {
     const auto position = cursor.origin;
     n.cursor = CursorUse{declareCursor(std::move(cursor)), position, {}, {}, {}};
     return node(std::move(n));
+  }
+  void mariaPlCursorCall(ProceduralAstNode &n, bool argumentsAllowed) {
+    auto &use = n.cursor.emplace();
+    use.origin = token().range;
+    if (atCompletionSite()) completionSite->cursorName = true;
+    const auto spelling = name();
+    use.cursor = findCursor(spelling);
+    if (!use.cursor)
+      recordDiagnostic(out, lexed.options.limits.diagnostics,
+          {DiagnosticCode::InvalidQueryShape, use.origin, "undeclared MariaDB cursor: " + spelling});
+    if (argumentsAllowed) cursorArguments(n);
   }
   void oracleCursorCall(ProceduralAstNode &n, bool argumentsAllowed = true) {
     auto &use = n.cursor.emplace();
@@ -2829,13 +2913,15 @@ class RoutineParser {
           fail("cursor argument count exceeds the column limit", DiagnosticCode::ResourceLimit);
         if (completionSite && completionSite->offset == token().range.begin) {
           completionSite->cursorAssociationPresent = is("=>", 1) || (pg && is(":=", 1));
-          for (const auto &formal : formals)
+          if (!mariaOracle()) for (const auto &formal : formals)
             if (!bound.count(formal.symbol))
               completionSite->cursorArguments.push_back(out.ast.symbols[formal.symbol].name);
         }
         const auto start = token().range;
         ProceduralCursorArgument argument;
         auto formal = formals.end();
+        if (mariaOracle() && (is("=>", 1) || (is("=", 1) && is(">", 2))))
+          fail("MariaDB cursor arguments are positional");
         if (is("=>", 1) || (pg && is(":=", 1))) {
           argument.name = name();
           take();
@@ -3262,24 +3348,29 @@ class RoutineParser {
       else
         eat("FROM");
     }
-    auto &use = n.cursor.emplace();
-    use.origin = token().range;
-    if (completionSite && completionSite->offset == use.origin.begin)
-      completionSite->cursorName = true;
-    const auto spelling = name();
-    use.cursor = findCursor(spelling);
-    if (!use.cursor)
-      recordDiagnostic(out, lexed.options.limits.diagnostics,
-                       {DiagnosticCode::InvalidQueryShape, use.origin,
-                        "undeclared MySQL cursor: " + spelling});
+    if (mariaOracle()) {
+      mariaPlCursorCall(n, n.kind == ProceduralKind::CursorOpen);
+    } else {
+      auto &use = n.cursor.emplace();
+      use.origin = token().range;
+      if (completionSite && completionSite->offset == use.origin.begin) completionSite->cursorName = true;
+      const auto spelling = name();
+      use.cursor = findCursor(spelling);
+      if (!use.cursor)
+        recordDiagnostic(out, lexed.options.limits.diagnostics,
+            {DiagnosticCode::InvalidQueryShape, use.origin, "undeclared MySQL cursor: " + spelling});
+    }
     if (n.kind == ProceduralKind::CursorFetch) {
+      auto &use = *n.cursor;
       need("INTO");
       do {
         if (use.targets.size() >= lexed.options.limits.columnsPerQuery)
           fail("FETCH target count exceeds the column limit", DiagnosticCode::ResourceLimit);
-        if (completionSite && completionSite->offset == token().range.begin)
-          completionSite->variableTarget = true;
-        use.targets.push_back(scalarTarget("FETCH INTO"));
+        if (atCompletionSite()) completionSite->variableTarget = true;
+        const auto origin = token().range;
+        const auto target = scalarTarget("FETCH INTO");
+        use.targets.push_back(target);
+        if (mariaOracle()) use.destinations.push_back({target, {}, origin, {}});
       } while (eat(","));
     }
     statementEnd();
@@ -3504,7 +3595,9 @@ class RoutineParser {
     } guard{depth};
     const auto begin = token().range.begin;
     const bool my = mysql(lexed.dialect);
-    const bool plLoop = lexed.dialect == Dialect::PostgreSQL || lexed.dialect == Dialect::Oracle;
+    const bool mariaPl = mariaOracle();
+    const bool mysqlPsm = my && !mariaPl;
+    const bool plLoop = lexed.dialect == Dialect::PostgreSQL || lexed.dialect == Dialect::Oracle || mariaPl;
     const bool tsqlBeginTransaction = lexed.dialect == Dialect::SQLServer && is("BEGIN") &&
         (is("TRAN", 1) || is("TRANSACTION", 1) || is("DISTRIBUTED", 1));
     if (lexed.dialect == Dialect::SQLServer && !jumpTargets.empty() && atCompletionSite()) {
@@ -3599,8 +3692,8 @@ class RoutineParser {
       if (is("NULL") || is("DO") || is("CALL") || is("CASE") || (is("SET") && !firebirdSession))
         fail("this construct is unavailable as a Firebird PSQL statement");
     }
-    n.loopLabel = loopLabel(my, plLoop);
-    if ((is("BEGIN") && !tsqlBeginTransaction) || mysqlBlockLabelAhead() || hasLabel() ||
+    n.loopLabel = loopLabel(mysqlPsm, plLoop && !mariaPl);
+    if ((is("BEGIN") && !tsqlBeginTransaction) || (!mariaPl && (mysqlBlockLabelAhead() || hasLabel())) ||
         (is("DECLARE") && lexed.dialect != Dialect::SQLServer)) {
       auto id = block();
       if (lexed.dialect == Dialect::SQLServer)
@@ -3704,12 +3797,14 @@ class RoutineParser {
     const bool oracleExecute = lexed.dialect == Dialect::Oracle && is("EXECUTE") &&
         (is("IMMEDIATE", 1) || (completionSite && token(1).range.begin == completionSite->offset));
     const bool firebirdExecuteProcedure = firebird() && is("EXECUTE") && is("PROCEDURE", 1);
+    if (mariaPl && (is("REPEAT") || is("LEAVE") || is("ITERATE")))
+      fail("MariaDB Oracle-mode loops use LOOP, EXIT and CONTINUE");
     if ((!plLoop && (is("FOR") || is("EXIT") ||
                      (lexed.dialect != Dialect::SQLServer && is("CONTINUE")))) ||
         (!plLoop && !my && is("LOOP")) || (!my && (is("REPEAT") || is("LEAVE") || is("ITERATE"))) ||
         (!prepared && !tsqlExec && !pgExecute && !oracleExecute && !firebirdExecuteProcedure &&
          (is("EXECUTE") || is("EXEC"))) || (!cursor && !tsqlCursor && (is("OPEN") || is("FETCH") || is("CLOSE"))) ||
-        (lexed.dialect != Dialect::PostgreSQL && is("RAISE") && !is(";", 1)) ||
+        (lexed.dialect != Dialect::PostgreSQL && !mariaPl && is("RAISE") && !is(";", 1)) ||
         (!signal && (is("SIGNAL") || is("RESIGNAL"))) ||
         (!transaction && (is("COMMIT") || is("ROLLBACK"))))
       fail("procedural construct " + token().value +
@@ -3740,7 +3835,7 @@ class RoutineParser {
       n.kind = ProceduralKind::If;
       const bool tsql = lexed.dialect == Dialect::SQLServer;
       n.expression = tsql ? sqlServerControlPredicate() : expressionUntil({"THEN"});
-      if (completionRecovery && (lexed.dialect == Dialect::Oracle || out.ast.mySqlTrigger) && token().kind == TokenKind::End) {
+      if (completionRecovery && (lexed.dialect == Dialect::Oracle || mariaPl || out.ast.mySqlTrigger) && token().kind == TokenKind::End) {
         n.origin.end = n.expression.end;
         return node(std::move(n));
       }
@@ -3754,8 +3849,8 @@ class RoutineParser {
         n.children = list({"ELSE", "ELSEIF", "ELSIF", "END"}, RoutineEnd::If);
         std::vector<ProceduralAstNode> alternatives;
         while (is("ELSIF") || is("ELSEIF")) {
-          if ((mysql(lexed.dialect) && !is("ELSEIF")) ||
-              (lexed.dialect == Dialect::Oracle && !is("ELSIF")))
+          if ((mysqlPsm && !is("ELSEIF")) ||
+              ((lexed.dialect == Dialect::Oracle || mariaPl) && !is("ELSIF")))
             fail("this dialect uses a different ELSIF/ELSEIF spelling");
           if (alternatives.size() >=
               std::min<std::size_t>(256, lexed.options.limits.nesting))
@@ -3797,6 +3892,14 @@ class RoutineParser {
     } else if (postgresDiagnosticWord("ASSERT")) {
       take();
       postgresAssert(n);
+    } else if (mariaPl && eat("RAISE")) {
+      if (is(";")) {
+        n.kind = ProceduralKind::Rethrow;
+      } else {
+        n.kind = ProceduralKind::MySqlSignal;
+        n.conditions.push_back(mariaPlCondition(false));
+      }
+      need(";");
     } else if (postgresDiagnosticWord("RAISE") || (lexed.dialect == Dialect::Oracle && is("RAISE"))) {
       take();
       if (lexed.dialect == Dialect::PostgreSQL && !is(";")) {
@@ -3824,20 +3927,20 @@ class RoutineParser {
       endLoop(n, "LOOP");
     } else if (is("EXIT") || is("CONTINUE") || is("LEAVE") || is("ITERATE") ||
                (lexed.dialect == Dialect::SQLServer && is("BREAK"))) {
-      loopJump(n, my);
+      loopJump(n, mysqlPsm);
     } else if (eat("WHILE")) {
       n.kind = ProceduralKind::While;
       beginLoop(n);
       const bool tsql = lexed.dialect == Dialect::SQLServer;
       n.expression = tsql ? sqlServerControlPredicate() :
-          expressionUntil({mysql(lexed.dialect) ? "DO" : "LOOP"});
+          expressionUntil({mysqlPsm ? "DO" : "LOOP"});
       if (tsql) {
         n.children.push_back(statement());
         eat(";");
         jumpTargets.pop_back();
       } else {
-        need(mysql(lexed.dialect) ? "DO" : "LOOP");
-        const auto closingKeyword = my ? RoutineEnd::While : RoutineEnd::Loop;
+        need(mysqlPsm ? "DO" : "LOOP");
+        const auto closingKeyword = mysqlPsm ? RoutineEnd::While : RoutineEnd::Loop;
         n.children = list({"END"}, closingKeyword);
         endLoop(n, std::string(routineEndKeyword(closingKeyword)));
       }
@@ -3947,7 +4050,7 @@ class RoutineParser {
     } else {
       const bool set = eat("SET");
       const bool tsql = lexed.dialect == Dialect::SQLServer;
-      if (!set && (my || tsql))
+      if (!set && (mysqlPsm || tsql))
         fail("use SET for a variable assignment");
       if (tsql && token().kind != TokenKind::Parameter)
         fail("expected a local SQL Server variable beginning with @");
@@ -3957,6 +4060,8 @@ class RoutineParser {
         if (!operation) fail("expected a SQL Server assignment operator");
         n.sqlServerOperation = *operation;
         take();
+      } else if (mariaPl && !set) {
+        need(":=");
       } else if (!eat("=") && (firebird() || !eat(":="))) {
         fail("expected assignment operator");
       }
@@ -4122,7 +4227,7 @@ class RoutineParser {
       if (lexed.dialect == Dialect::PostgreSQL) {
         postgresParameter(p);
       } else {
-        if (lexed.dialect != Dialect::Oracle) {
+        if (lexed.dialect != Dialect::Oracle && !mariaOracle()) {
           if (eat("INOUT"))
             p.mode = ParameterMode::InOut;
           else if (eat("OUT"))
@@ -4133,7 +4238,7 @@ class RoutineParser {
         if (lexed.dialect == Dialect::SQLServer && token().kind != TokenKind::Parameter)
           fail("expected a Transact-SQL parameter beginning with @");
         p.name = name();
-        if (lexed.dialect == Dialect::Oracle) {
+        if (lexed.dialect == Dialect::Oracle || mariaOracle()) {
           if (eat("IN")) {
             if (eat("OUT")) p.mode = ParameterMode::InOut;
           } else if (eat("OUT"))
@@ -4166,7 +4271,9 @@ class RoutineParser {
       }
       p.record = p.mariaDbRowType || (p.typeSourceFields.empty() && recordType(p.type, p.typeSource));
       resolveOracleVariableType(p);
-      if (eat("DEFAULT") || eat(":=") || eat("=")) {
+      if (eat("DEFAULT") || eat(":=") || (!mariaOracle() && eat("="))) {
+        if (mariaOracle() && !lexed.options.mariaDbAtLeast(11, 8))
+          failAt(tokens[at - 1].range, "MariaDB routine parameter defaults require 11.8", DiagnosticCode::UnsupportedVersion);
         if (p.sqlServerReadOnly)
           fail("a table-valued parameter cannot have a scalar default", DiagnosticCode::InvalidQueryShape);
         p.initializer = expressionUntil(lexed.dialect == Dialect::SQLServer ?
@@ -5474,7 +5581,8 @@ public:
         postgresDo();
         return out;
       }
-      if (lexed.dialect == Dialect::Oracle && (is("BEGIN") || is("DECLARE") || hasLabel())) {
+      if ((lexed.dialect == Dialect::Oracle && (is("BEGIN") || is("DECLARE") || hasLabel())) ||
+          (mariaOracle() && (is("DECLARE") || (is("BEGIN") && !is("WORK", 1) && !is(";", 1))))) {
         out.ast.anonymousBlock = true;
         const auto begin = token().range.begin;
         out.ast.body = block();
@@ -5582,7 +5690,12 @@ public:
       out.ast.scopes[scope].label = out.ast.name.back();
       parameters(out.ast.parameters);
       if (out.ast.function) {
-        need(lexed.dialect == Dialect::Oracle ? "RETURN" : "RETURNS");
+        if (lexed.options.extension == SqlExtension::EdbAdvancedServer) {
+          completionKeywords({"RETURNS", "RETURN"});
+          if (!eat("RETURN")) need("RETURNS");
+        } else {
+          need(lexed.dialect == Dialect::Oracle || mariaOracle() ? "RETURN" : "RETURNS");
+        }
         if (lexed.dialect == Dialect::PostgreSQL) postgresResult();
         else out.ast.result = type(out.ast.resultTypeSource, TypeUse::Signature, nullptr, nullptr, true, &out.ast.mariaDbRowResult);
         const auto &result = out.ast.result;
@@ -5606,13 +5719,13 @@ public:
         postgresRoutine();
       } else {
         bool oracleHeader = false;
-        if (lexed.dialect == Dialect::Oracle) {
+        if (lexed.dialect == Dialect::Oracle || mariaOracle()) {
           if (!eat("AS") && !eat("IS"))
-            fail("expected AS/IS before PL/SQL declarations");
-          oracleHeader = !is("BEGIN") && !is("<");
+            fail("expected AS or IS before SQL procedural declarations");
+          oracleHeader = !is("BEGIN") && (!is("<") || mariaOracle());
         } else if (lexed.dialect == Dialect::SQLServer)
           need("AS");
-        if ((mysql(lexed.dialect) && !is("BEGIN") && !mysqlBlockLabelAhead()) ||
+        if ((mysql(lexed.dialect) && !mariaOracle() && !is("BEGIN") && !mysqlBlockLabelAhead()) ||
             (lexed.dialect == Dialect::SQLServer && is("BEGIN") && is("TRY", 1))) {
           const auto bodyScope = enter();
           ProceduralAstNode body;
@@ -5625,7 +5738,7 @@ public:
           out.ast.body = node(std::move(body));
         } else
           out.ast.body = block(oracleHeader,
-              lexed.dialect == Dialect::Oracle ? std::string_view(out.ast.name.back()) : std::string_view{});
+              lexed.dialect == Dialect::Oracle || mariaOracle() ? std::string_view(out.ast.name.back()) : std::string_view{});
       }
       eat(";");
       out.ast.origin = {0, at ? tokens[at - 1].range.end : 0};
@@ -6157,7 +6270,10 @@ void lower(RoutineCompilation &out, const std::string &source,
       type = std::move(resolved.first);
       record = std::move(resolved.second);
     } else {
-      const auto resolved = resolveDeclaredType(syntax, out.ast.dialect,
+      const bool nativeTypes = out.ast.extension == SqlExtension::MariaDbOracle ||
+          out.ast.extension == SqlExtension::EdbAdvancedServer;
+      const auto profile = DialectProfile{out.ast.dialect, nativeTypes ? out.ast.extension : SqlExtension::None};
+      const auto resolved = resolveDeclaredType(syntax, profile,
           symbol.kind == SymbolKind::Parameter ? TypeUse::Signature : TypeUse::Declaration);
       if (!resolved.error.empty()) {
         report({DiagnosticCode::InvalidQueryShape, symbol.origin, resolved.error});
@@ -7490,7 +7606,7 @@ void lower(RoutineCompilation &out, const std::string &source,
                  asciiUpper(root.tables[0].name.back()) == "DUAL");
             if (scalarScope)
               for (const auto &e : root.expressions)
-                if (e.kind == ExprKind::Name &&
+                if (e.kind == ExprKind::Name && !e.localRecord &&
                     e.origin.begin == d.range.begin &&
                     e.origin.end == d.range.end)
                   d.message = "undeclared procedural variable: " +
@@ -8559,6 +8675,12 @@ bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, st
   };
   if (dialect == Dialect::PostgreSQL && keyword(index, "DO")) return true;
   if (dialect == Dialect::Firebird && keyword(index, "EXECUTE")) return keyword(index + 1, "BLOCK");
+  if (profile.extension == SqlExtension::MariaDbOracle) {
+    if (keyword(index, "DECLARE")) return true;
+    if (keyword(index, "BEGIN") && index + 1 < tokens.size() &&
+        tokens[index + 1].kind != TokenKind::End && tokens[index + 1].value != ";" &&
+        !keyword(index + 1, "WORK")) return true;
+  }
   if (dialect == Dialect::Oracle) {
     if (keyword(index, "BEGIN") || keyword(index, "DECLARE")) return true;
     const auto symbol = [&](std::size_t i, std::string_view spelling) {
@@ -8716,10 +8838,13 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
   if (ast.oracleSqlMacro)
     result.oracleSqlMacro = ast.oracleSqlMacro->kind;
   result.minArguments = result.maxArguments = 0;
+  const bool nativeTypes = ast.extension == SqlExtension::MariaDbOracle || ast.extension == SqlExtension::EdbAdvancedServer;
+  const DialectProfile signatureProfile{ast.dialect, nativeTypes ? ast.extension : SqlExtension::None};
   if (ast.function && ast.result.anchor == TypeAnchor::None) {
     result.sqlType = std::make_shared<const SqlType>(
-        resolveDeclaredType(ast.result, ast.dialect, TypeUse::Signature).type);
-    result.resultType = ast.result.arrayDimensions ? ValueType::Unknown : typeCategory(ast.result.name, ast.dialect);
+        resolveDeclaredType(ast.result, signatureProfile, TypeUse::Signature).type);
+    if (nativeTypes) result.resultType = valueCategory(*result.sqlType);
+    else result.resultType = ast.result.arrayDimensions ? ValueType::Unknown : typeCategory(ast.result.name, ast.dialect);
   }
   if (ast.firebirdModule && result.procedure && !ast.firebirdModule->trigger) {
     if (std::any_of(ast.nodes.begin(), ast.nodes.end(), [](const auto &node) {
@@ -8741,7 +8866,7 @@ RoutineDefinition routineSignature(const RoutineAst &ast) {
       ColumnDefinition definition;
       definition.name = column.name;
       if (column.type.anchor == TypeAnchor::None) {
-        const auto type = resolveDeclaredType(column.type, ast.dialect, TypeUse::Signature).type;
+        const auto type = resolveDeclaredType(column.type, signatureProfile, TypeUse::Signature).type;
         definition.type = valueCategory(type);
         definition.sqlType = std::make_shared<const SqlType>(std::move(type));
       }

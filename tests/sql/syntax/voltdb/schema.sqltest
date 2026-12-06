@@ -1,0 +1,193 @@
+case volt-table-raw-types-valid valid <<SQL
+CREATE TABLE event_log (id TINYINT NOT NULL, data VARBINARY(16), created TIMESTAMP, total DECIMAL);
+SELECT data, total FROM event_log WHERE id = ? LIMIT 5;
+SQL
+case volt-table-byte-varchar-valid valid <<SQL
+CREATE TABLE events (key_id VARCHAR(32 BYTES) NOT NULL, label VARCHAR(40), PRIMARY KEY (key_id));
+PARTITION TABLE events ON COLUMN key_id;
+SQL
+case volt-table-varbinary-length-bound semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (data VARBINARY(1048577));
+SQL
+case volt-table-wide-varchar-uses-byte-length valid <<SQL
+CREATE TABLE events (data VARCHAR(262145));
+SQL
+case volt-table-varchar-byte-bound valid <<SQL
+CREATE TABLE events (data VARCHAR(1048576 BYTES));
+SQL
+case volt-table-varchar-length-positive semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (data VARCHAR(0));
+SQL
+case volt-table-sql-names-case-insensitive valid <<SQL
+CREATE TABLE UsRs (OwnerId INTEGER NOT NULL);
+SELECT ownerid FROM USRS;
+SQL
+case volt-table-temporary-unavailable syntax-error ExpectedToken <<SQL
+CREATE TEMP TABLE events (id BIGINT);
+SQL
+case volt-table-no-qualified-name syntax-error ExpectedToken <<SQL
+CREATE TABLE app.events (id BIGINT);
+SQL
+case volt-table-check-is-advisory valid <<SQL
+CREATE TABLE events (id BIGINT, CHECK(id > 0));
+SQL
+case volt-table-no-reference-constraint syntax-error ExpectedToken <<SQL
+CREATE TABLE events (id BIGINT REFERENCES users(id));
+SQL
+case volt-partition-int-key-valid valid <<SQL
+CREATE TABLE events (id BIGINT NOT NULL, value_int INT, PRIMARY KEY(id));
+PARTITION TABLE events ON COLUMN id;
+SQL
+case volt-partition-unique-must-include-partition semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (tenant_id BIGINT NOT NULL, item_id BIGINT PRIMARY KEY);
+PARTITION TABLE events ON COLUMN tenant_id;
+SQL
+case volt-partition-assumeunique-does-not-include-partition valid <<SQL
+CREATE TABLE events (tenant_id BIGINT NOT NULL, item_id BIGINT ASSUMEUNIQUE);
+PARTITION TABLE events ON COLUMN tenant_id;
+SQL
+case volt-partition-named-assumeunique-valid valid <<SQL
+CREATE TABLE events (tenant_id BIGINT NOT NULL, id BIGINT, CONSTRAINT assumed_id ASSUMEUNIQUE (id));
+PARTITION TABLE events ON COLUMN tenant_id;
+SQL
+case volt-partition-assumeunique-cannot-include-partition semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (tenant_id BIGINT NOT NULL ASSUMEUNIQUE, id BIGINT);
+PARTITION TABLE events ON COLUMN tenant_id;
+SQL
+case volt-partition-unknown-field semantic-error UnknownColumn <<SQL
+CREATE TABLE events (tenant_id BIGINT NOT NULL, id BIGINT);
+PARTITION TABLE events ON COLUMN missing;
+SQL
+case volt-partition-nullable-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (tenant_id BIGINT, id BIGINT);
+PARTITION TABLE events ON COLUMN tenant_id;
+SQL
+case volt-partition-unsupported-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (tenant_id DECIMAL NOT NULL, id BIGINT);
+PARTITION TABLE events ON COLUMN tenant_id;
+SQL
+case volt-partition-binary-key-valid valid <<SQL
+CREATE TABLE events (key_id VARBINARY(16) NOT NULL);
+PARTITION TABLE events ON COLUMN key_id;
+SQL
+case volt-ttl-using-seconds-default valid <<SQL
+CREATE TABLE events (id BIGINT NOT NULL, expires TIMESTAMP NOT NULL) USING TTL 45 ON COLUMN expires;
+SQL
+case volt-ttl-using-hours-and-limits valid <<SQL
+CREATE TABLE events (id BIGINT NOT NULL, expires TIMESTAMP NOT NULL) USING TTL 2 HOURS ON COLUMN expires BATCH_SIZE 500 MAX_FREQUENCY 3;
+SQL
+case volt-ttl-default-now-timestamp valid <<SQL
+CREATE TABLE events (id BIGINT NOT NULL, expires TIMESTAMP DEFAULT NOW NOT NULL) USING TTL 60 SECONDS ON COLUMN expires;
+SQL
+case volt-ttl-unknown-column semantic-error UnknownColumn <<SQL
+CREATE TABLE events (created TIMESTAMP NOT NULL) USING TTL 3 DAYS ON COLUMN missing;
+SQL
+case volt-ttl-non-timestamp-rejected semantic-error InvalidQueryShape version=16.0 <<SQL
+CREATE TABLE events (expires BIGINT NOT NULL) USING TTL 5 SECONDS ON COLUMN expires;
+SQL
+case volt-ttl-needs-nonnullable-timestamp semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (expires TIMESTAMP) USING TTL 5 SECONDS ON COLUMN expires;
+SQL
+case volt-ttl-zero-is-allowed valid <<SQL
+CREATE TABLE events (expires TIMESTAMP NOT NULL) USING TTL 0 ON COLUMN expires;
+SQL
+case volt-ttl-requires-positive-batch semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (expires TIMESTAMP NOT NULL) USING TTL 10 ON COLUMN expires BATCH_SIZE 0;
+SQL
+case volt-ttl-requires-positive-frequency semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (expires TIMESTAMP NOT NULL) USING TTL 10 ON COLUMN expires MAX_FREQUENCY 0;
+SQL
+case volt-table-alter-add-and-drop-ttl valid <<SQL
+CREATE TABLE events (expires TIMESTAMP NOT NULL);
+ALTER TABLE events ADD USING TTL 12 MINUTES ON COLUMN expires;
+ALTER TABLE events DROP TTL;
+SQL
+case volt-export-with-events valid version=10.1.1 <<SQL
+CREATE TABLE events EXPORT TO TARGET archive ON INSERT, DELETE, UPDATE_NEW (id BIGINT NOT NULL);
+SQL
+case volt-export-duplicate-event syntax-error ExpectedToken <<SQL
+CREATE TABLE events EXPORT TO TARGET archive ON INSERT, INSERT (id BIGINT NOT NULL);
+SQL
+case volt-migration-with-ttl valid <<SQL
+CREATE TABLE events MIGRATE TO TARGET archive (id BIGINT, created TIMESTAMP NOT NULL) USING TTL 1 HOURS ON COLUMN created;
+SQL
+case volt-table-topic-column-projections valid version=16.0 <<SQL
+CREATE TABLE events EXPORT TO TOPIC customerEvents ON INSERT WITH KEY (id) VALUE (label) (id BIGINT NOT NULL, label VARCHAR(32));
+SQL
+case volt-table-topic-missing-mapping-column semantic-error UnknownColumn version=16.0 <<SQL
+CREATE TABLE events EXPORT TO TOPIC customerEvents WITH KEY (missing) (id BIGINT NOT NULL);
+SQL
+case volt-topic-pre-11 syntax-error UnsupportedVersion version=10.1.1 <<SQL
+CREATE TABLE events EXPORT TO TOPIC archive (id BIGINT NOT NULL);
+SQL
+case volt-stream-partition-and-export valid version=10.1.1 <<SQL
+CREATE STREAM events PARTITION ON COLUMN id EXPORT TO TARGET archive (id BIGINT NOT NULL, label VARCHAR(32));
+INSERT INTO events VALUES (1, 'written');
+SQL
+case volt-stream-export-before-partition valid <<SQL
+CREATE STREAM events EXPORT TO TARGET archive PARTITION ON COLUMN id (id BIGINT NOT NULL, label VARCHAR(32));
+SQL
+case volt-stream-partition-needs-column semantic-error UnknownColumn <<SQL
+CREATE STREAM events PARTITION ON COLUMN missing EXPORT TO TARGET archive (id BIGINT NOT NULL);
+SQL
+case volt-stream-no-primary-key syntax-error ExpectedToken <<SQL
+CREATE STREAM events EXPORT TO TARGET archive (id BIGINT PRIMARY KEY);
+SQL
+case volt-stream-passthrough-no-query semantic-error InvalidQueryShape <<SQL
+CREATE STREAM events EXPORT TO TARGET archive (id BIGINT);
+SELECT id FROM events;
+SQL
+case volt-stream-passthrough-no-update semantic-error InvalidQueryShape <<SQL
+CREATE STREAM events EXPORT TO TARGET archive (id BIGINT);
+UPDATE events SET id = 1;
+SQL
+case volt-stream-drop-with-name-guard valid <<SQL
+CREATE STREAM events (id BIGINT);
+DROP STREAM events IF EXISTS;
+SQL
+case volt-drop-stream-kind-check semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT);
+DROP STREAM events;
+SQL
+case volt-table-quoted-name-unavailable syntax-error ExpectedToken <<SQL
+CREATE TABLE "USRS" (id INTEGER);
+SQL
+case volt-table-quoted-field-unavailable syntax-error ExpectedToken <<SQL
+CREATE TABLE usrs ("id" INTEGER);
+SQL
+case volt-table-varchar-byte-overflow semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (data VARCHAR(1048577));
+SQL
+case volt-table-decimal-facets-keep-fixed-storage valid <<SQL
+CREATE TABLE events (total DECIMAL(77,19));
+SQL
+case volt-table-decimal-precision-positive semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (total DECIMAL(0,0));
+SQL
+case volt-table-timestamp-facets-keep-microseconds valid <<SQL
+CREATE TABLE events (created TIMESTAMP(9));
+SQL
+case volt-table-timestamp-precision-out-of-range semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (created TIMESTAMP(10));
+SQL
+case volt-legacy-integer-ttl-valid valid version=10.1.1 <<SQL
+CREATE TABLE events (expiry BIGINT NOT NULL) USING TTL 5 ON COLUMN expiry;
+SQL
+case volt-legacy-ttl-still-rejects-text semantic-error InvalidQueryShape version=10.1.1 <<SQL
+CREATE TABLE events (expiry VARCHAR(40) NOT NULL) USING TTL 5 ON COLUMN expiry;
+SQL
+case volt-ttl-negative-not-a-duration syntax-error ExpectedToken <<SQL
+CREATE TABLE events (expiry TIMESTAMP NOT NULL) USING TTL -1 ON COLUMN expiry;
+SQL
+case volt-ttl-no-duplicate-policy semantic-error InvalidQueryShape version=10.1.1 <<SQL
+CREATE TABLE events (expiry TIMESTAMP NOT NULL) USING TTL 5 ON COLUMN expiry;
+ALTER TABLE events ADD USING TTL 2 ON COLUMN expiry;
+SQL
+case volt-ttl-remove-requires-existing-policy semantic-error InvalidQueryShape version=10.1.1 <<SQL
+CREATE TABLE events (expiry TIMESTAMP NOT NULL);
+ALTER TABLE events DROP TTL;
+SQL
+case volt-partition-needs-explicit-not-null semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY);
+PARTITION TABLE events ON COLUMN id;
+SQL

@@ -1,0 +1,190 @@
+catalog docs <<SQL
+CREATE TABLE doc.messages (id BIGINT PRIMARY KEY, title TEXT, tags ARRAY(TEXT), metadata OBJECT(STRICT) AS (reader TEXT, count INT));
+SQL
+case schema-and-composite-layout valid <<SQL
+CREATE TABLE doc.events (id BIGINT, occurred TIMESTAMP, PRIMARY KEY(id,occurred))
+PARTITIONED BY (occurred) CLUSTERED BY (id) INTO 2 SHARDS;
+SQL
+case clustered-before-partitioned valid <<SQL
+CREATE TABLE events (id BIGINT, occurred TIMESTAMP, PRIMARY KEY(id,occurred))
+CLUSTERED INTO 3 SHARDS PARTITIONED BY (occurred);
+SQL
+case clustered-defaults valid <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY) CLUSTERED;
+SQL
+case only-routing valid <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY) CLUSTERED BY (id);
+SQL
+case invalid-zero-shard-count syntax-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY) CLUSTERED INTO 0 SHARDS;
+SQL
+case invalid-large-shard-count syntax-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY) CLUSTERED INTO 2147483648 SHARDS;
+SQL
+case unknown-routing-column semantic-error UnknownColumn <<SQL
+CREATE TABLE events (id BIGINT) CLUSTERED BY (missing);
+SQL
+case unknown-partition-column semantic-error UnknownColumn <<SQL
+CREATE TABLE events (id BIGINT) PARTITIONED BY (missing);
+SQL
+case routing-needs-primary-key-membership semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, tenant BIGINT) CLUSTERED BY (tenant);
+SQL
+case partition-needs-primary-key-membership semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT PRIMARY KEY, tenant BIGINT) PARTITIONED BY (tenant);
+SQL
+case partition-and-routing-must-differ semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (n DOUBLE PRECISION) PARTITIONED BY (n) CLUSTERED BY (n);
+SQL
+case partition-float valid <<SQL
+CREATE TABLE events (n DOUBLE PRECISION) PARTITIONED BY (n);
+SQL
+case repeated-partition-column valid <<SQL
+CREATE TABLE events (n DOUBLE PRECISION) PARTITIONED BY (n,n);
+SQL
+case repeated-partition-clause syntax-error ExpectedToken <<SQL
+CREATE TABLE events (n DOUBLE PRECISION) PARTITIONED BY (n) PARTITIONED BY (n);
+SQL
+case array-routing valid <<SQL
+CREATE TABLE events (tags ARRAY(TEXT)) CLUSTERED BY (tags);
+SQL
+case array-partition-forbidden semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (tags ARRAY(TEXT)) PARTITIONED BY (tags);
+SQL
+case nested-array-and-suffix valid <<SQL
+CREATE TABLE events (tags ARRAY(ARRAY(TEXT)), names TEXT[] NOT NULL);
+SQL
+case system-routing-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) CLUSTERED BY (_id);
+SQL
+case system-column-name semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (_id BIGINT);
+SQL
+case quoted-routing-keeps-case valid <<SQL
+CREATE TABLE events ("ID" BIGINT) CLUSTERED BY ("ID");
+SQL
+case unquoted-routing-folds-case semantic-error UnknownColumn <<SQL
+CREATE TABLE events ("ID" BIGINT) CLUSTERED BY (ID);
+SQL
+case inline-fulltext-and-multi-column-index valid <<SQL
+CREATE TABLE messages (title TEXT INDEX USING FULLTEXT WITH (analyzer='english'), body TEXT,
+  INDEX search USING FULLTEXT (title, body) WITH (analyzer='standard'));
+SQL
+case fulltext-text-aliases-and-array valid <<SQL
+CREATE TABLE messages (title STRING INDEX USING FULLTEXT, aliases ARRAY(TEXT) INDEX USING FULLTEXT,
+  body VARCHAR INDEX USING FULLTEXT, INDEX search USING FULLTEXT (body,aliases));
+SQL
+case index-off-and-plain valid <<SQL
+CREATE TABLE messages (title TEXT INDEX USING PLAIN, raw TEXT INDEX OFF);
+SQL
+case inline-fulltext-integer semantic-error InvalidQueryShape <<SQL
+CREATE TABLE messages (id BIGINT INDEX USING FULLTEXT);
+SQL
+case inline-fulltext-bounded-character semantic-error InvalidQueryShape <<SQL
+CREATE TABLE messages (title VARCHAR(128) INDEX USING FULLTEXT);
+SQL
+case index-fulltext-bounded-character semantic-error InvalidQueryShape <<SQL
+CREATE TABLE messages (title VARCHAR(48), INDEX search USING FULLTEXT (title));
+SQL
+case inline-fulltext-partition semantic-error InvalidQueryShape <<SQL
+CREATE TABLE messages (title TEXT INDEX USING FULLTEXT) PARTITIONED BY (title);
+SQL
+case named-fulltext-source-can-partition valid <<SQL
+CREATE TABLE messages (title TEXT, INDEX search USING FULLTEXT (title)) PARTITIONED BY (title);
+SQL
+case named-fulltext-source-unknown semantic-error UnknownColumn <<SQL
+CREATE TABLE messages (title TEXT, INDEX search USING FULLTEXT (missing));
+SQL
+case named-fulltext-duplicate-source semantic-error DuplicateAlias <<SQL
+CREATE TABLE messages (title TEXT, INDEX search USING FULLTEXT (title,title));
+SQL
+case named-fulltext-name-collides semantic-error DuplicateAlias <<SQL
+CREATE TABLE messages (title TEXT, INDEX title USING FULLTEXT (title));
+SQL
+case native-object-paths valid <<SQL
+CREATE TABLE catalog (metadata OBJECT(STRICT) AS (tag TEXT, nested OBJECT AS (note VARCHAR)),
+  INDEX search USING FULLTEXT (metadata['nested']['note'])) PARTITIONED BY (metadata['tag']);
+SQL
+case missing-object-field semantic-error UnknownColumn <<SQL
+CREATE TABLE catalog (metadata OBJECT(STRICT) AS (tag TEXT), INDEX search USING FULLTEXT (metadata['bad']));
+SQL
+case reject-duplicate-object-field syntax-error ExpectedToken <<SQL
+CREATE TABLE catalog (metadata OBJECT AS (a TEXT, A BIGINT));
+SQL
+case options-and-range valid <<SQL
+CREATE TABLE messages (id BIGINT) WITH (number_of_replicas='0-1', column_policy='DYNAMIC',
+  refresh_interval=-1, "allocation.max_retries"=4);
+SQL
+case unbounded-replica-range valid <<SQL
+CREATE TABLE messages (id BIGINT) WITH (number_of_replicas='0-all');
+SQL
+case missing-replica-range-end semantic-error InvalidQueryShape <<SQL
+CREATE TABLE messages (id BIGINT) WITH (number_of_replicas='2-');
+SQL
+case reversed-replica-range semantic-error InvalidQueryShape <<SQL
+CREATE TABLE messages (id BIGINT) WITH (number_of_replicas='2-1');
+SQL
+case negative-replica-count semantic-error InvalidQueryShape <<SQL
+CREATE TABLE messages (id BIGINT) WITH (number_of_replicas=-1);
+SQL
+case large-replica-count semantic-error InvalidQueryShape <<SQL
+CREATE TABLE messages (id BIGINT) WITH (number_of_replicas=2147483648);
+SQL
+case table-level-policy-ignored semantic-error InvalidQueryShape <<SQL
+CREATE TABLE messages (id BIGINT) WITH (column_policy='ignored');
+SQL
+case setting-without-value syntax-error ExpectedToken <<SQL
+CREATE TABLE messages (id BIGINT) WITH ("blocks.write");
+SQL
+case routing-shard-count-multiple valid <<SQL
+CREATE TABLE messages (id BIGINT) CLUSTERED INTO 3 SHARDS WITH (number_of_routing_shards=6);
+SQL
+case routing-shard-count-not-a-multiple semantic-error InvalidQueryShape <<SQL
+CREATE TABLE messages (id BIGINT) CLUSTERED INTO 3 SHARDS WITH (number_of_routing_shards=7);
+SQL
+case cannot-set-primary-shard-property-at-create semantic-error InvalidQueryShape <<SQL
+CREATE TABLE messages (id BIGINT) WITH (number_of_shards=3);
+SQL
+case immutable-routing-shard-count semantic-error InvalidQueryShape catalog=docs <<SQL
+ALTER TABLE doc.messages SET (number_of_routing_shards=12);
+SQL
+case alter-settings valid catalog=docs <<SQL
+ALTER TABLE doc.messages SET (refresh_interval=1000, number_of_replicas=0);
+ALTER TABLE doc.messages RESET (refresh_interval, number_of_replicas);
+SQL
+case no-standalone-index syntax-error ExpectedToken catalog=docs <<SQL
+CREATE INDEX search ON doc.messages(title);
+SQL
+case no-unique-constraint syntax-error ExpectedToken <<SQL
+CREATE TABLE messages (id BIGINT UNIQUE);
+SQL
+case no-foreign-key-constraint syntax-error ExpectedToken catalog=docs <<SQL
+CREATE TABLE comments (id BIGINT REFERENCES doc.messages(id));
+SQL
+case no-ctas-layout syntax-error ExpectedToken <<SQL
+CREATE TABLE summary CLUSTERED BY (id) INTO 2 SHARDS AS SELECT 1 AS id;
+SQL
+case plain-ctas valid <<SQL
+CREATE TABLE summary AS SELECT 1 AS id;
+SQL
+case parameter-markers valid catalog=docs <<SQL
+SELECT id, title FROM doc.messages WHERE id=? AND title=$2;
+SQL
+case quoted-keyword-identifiers valid <<SQL
+CREATE TABLE "CASE" ("SELECT" TEXT INDEX OFF);
+SQL
+case unquoted-non-ascii-identifier syntax-error LexicalError <<SQL
+CREATE TABLE events (col中文 TEXT);
+SQL
+case quoted-non-ascii-identifier valid <<SQL
+CREATE TABLE events ("中文" TEXT);
+SQL
+case native-string-modes valid <<SQL
+SELECT $$source$$, E'A\nB';
+SQL
+case shard-count-negative-property semantic-error InvalidQueryShape <<SQL
+CREATE TABLE messages (id BIGINT) WITH (number_of_routing_shards=-2);
+SQL
+case analyzer-literal-not-column syntax-error UnknownColumn <<SQL
+CREATE TABLE messages (title TEXT INDEX USING FULLTEXT WITH (analyzer=standard));
+SQL

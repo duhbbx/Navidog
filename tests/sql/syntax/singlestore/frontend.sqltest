@@ -1,0 +1,105 @@
+catalog events <<SQL
+CREATE TABLE app.events(id BIGINT PRIMARY KEY, tenant INT, SHARD KEY(id));
+SQL
+case rowstore-multi-column-shard valid <<SQL
+CREATE ROWSTORE TABLE app.events(id BIGINT, tenant INT, PRIMARY KEY(tenant,id), SHARD KEY(tenant,id));
+SQL
+case rowstore-reference valid <<SQL
+CREATE ROWSTORE REFERENCE TABLE dimensions(code INT PRIMARY KEY, label VARCHAR(40));
+SQL
+case reference-regular-columnstore valid <<SQL
+CREATE REFERENCE TABLE dimensions(code INT PRIMARY KEY, label VARCHAR(40), SORT KEY(label));
+SQL
+case rowstore-session-temporary valid <<SQL
+CREATE ROWSTORE TEMPORARY TABLE IF NOT EXISTS events(id BIGINT, PRIMARY KEY(id), SHARD KEY(id));
+SQL
+case rowstore-global-temporary valid <<SQL
+CREATE ROWSTORE GLOBAL TEMPORARY TABLE IF NOT EXISTS events(id BIGINT, PRIMARY KEY(id), SHARD KEY(id));
+SQL
+case default-global-temporary-table valid <<SQL
+CREATE GLOBAL TEMPORARY TABLE events(id BIGINT, PRIMARY KEY(id), SHARD KEY(id));
+SQL
+case unsharded-unsorted-table valid <<SQL
+CREATE TABLE events(id BIGINT, SHARD KEY(), SORT KEY());
+SQL
+case cover-named-keys valid <<SQL
+CREATE TABLE events(`RowId` BIGINT, tenant INT, PRIMARY KEY(tenant,`RowId`), SHARD KEY `__SHARDKEY`(tenant) METADATA_ONLY, SORT KEY `__SORTKEY`(`RowId` DESC, tenant ASC));
+SQL
+case named-shard-constraint valid <<SQL
+CREATE TABLE events(tenant BIGINT, CONSTRAINT distribution SHARD KEY(tenant));
+SQL
+case named-key-method valid <<SQL
+CREATE TABLE events(tenant BIGINT, SHARD KEY shard_method USING HASH(tenant));
+SQL
+case column-group valid <<SQL
+CREATE TABLE events(id BIGINT, contents TEXT, SORT KEY(id), COLUMN GROUP lookup (*));
+SQL
+case series-timestamp valid <<SQL
+CREATE TABLE events(id BIGINT, created DATETIME(6) NOT NULL SERIES TIMESTAMP, SORT KEY(created), SHARD KEY(id));
+SQL
+case add-series-timestamp valid <<SQL
+ALTER TABLE events ADD created DATETIME(6) SERIES TIMESTAMP;
+SQL
+case show-create-style-options valid <<SQL
+CREATE TABLE events(id BIGINT PRIMARY KEY, tenant INT, SHARD KEY `__SHARDKEY` (id), SORT KEY `__UNORDERED` ()) AUTOSTATS_CARDINALITY_MODE=INCREMENTAL AUTOSTATS_HISTOGRAM_MODE=CREATE AUTOSTATS_SAMPLING=ON SQL_MODE='STRICT_ALL_TABLES' CHARACTER SET=`utf8mb4` COLLATE=`utf8mb4_bin`;
+SQL
+case ctas-with-two-physical-keys valid <<SQL
+CREATE TABLE archived_events(id BIGINT, tenant INT, SHARD KEY(tenant), SORT KEY(id)) AS SELECT id,tenant FROM raw_events;
+SQL
+case ctas-with-inferred-key-columns valid <<SQL
+CREATE TABLE archived_events(SHARD KEY(tenant), SORT KEY(id)) AS SELECT id,tenant FROM raw_events;
+SQL
+case ordinary-query-baseline valid catalog=events <<SQL
+SELECT `tenant`, COUNT(*) FROM app.events WHERE `tenant` = ? GROUP BY `tenant`;
+SQL
+case ordinary-dml-baseline valid catalog=events <<SQL
+INSERT INTO app.events(id, tenant) VALUES(1, 3) ON DUPLICATE KEY UPDATE tenant=4;
+SQL
+case rowstore-rejects-sort-key semantic-error InvalidQueryShape <<SQL
+CREATE ROWSTORE TABLE events(id BIGINT, SORT KEY(id));
+SQL
+case rowstore-rejects-column-group semantic-error InvalidQueryShape <<SQL
+CREATE ROWSTORE TABLE events(id BIGINT, COLUMN GROUP(*));
+SQL
+case reference-rejects-shard-key semantic-error InvalidQueryShape <<SQL
+CREATE REFERENCE TABLE events(id BIGINT, SHARD KEY(id));
+SQL
+case primary-key-omits-shard-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events(id BIGINT PRIMARY KEY, tenant INT, SHARD KEY(tenant));
+SQL
+case unique-index-omits-shard-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events(id BIGINT, tenant INT, SHARD KEY(tenant), UNIQUE KEY i_id(id));
+SQL
+case unique-index-contains-shard-column valid <<SQL
+CREATE TABLE events(id BIGINT, tenant INT, SHARD KEY(tenant), UNIQUE KEY i_id(tenant,id));
+SQL
+case invalid-series-timestamp-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events(id BIGINT, created VARCHAR(32) SERIES TIMESTAMP);
+SQL
+case duplicate-series-timestamp semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events(id BIGINT, a TIMESTAMP SERIES TIMESTAMP, b DATE SERIES TIMESTAMP);
+SQL
+case shard-key-missing-column semantic-error UnknownColumn <<SQL
+CREATE TABLE events(id BIGINT, SHARD KEY(tenant));
+SQL
+case sort-key-missing-column semantic-error UnknownColumn <<SQL
+CREATE TABLE events(id BIGINT, SORT KEY(tenant));
+SQL
+case shard-key-repeated-column semantic-error DuplicateAlias <<SQL
+CREATE TABLE events(id BIGINT, SHARD KEY(id,ID));
+SQL
+case duplicate-shard-clause syntax-error <<SQL
+CREATE TABLE events(id BIGINT, SHARD KEY(id), SHARD KEY(id));
+SQL
+case duplicate-store-option syntax-error <<SQL
+CREATE TABLE events(id BIGINT) AUTOSTATS_SAMPLING=ON AUTOSTATS_SAMPLING=OFF;
+SQL
+case rowstore-like-unsupported semantic-error InvalidQueryShape <<SQL
+CREATE ROWSTORE TABLE events LIKE original;
+SQL
+case column-group-requires-star syntax-error <<SQL
+CREATE TABLE events(id BIGINT, COLUMN GROUP lookup(id));
+SQL
+case unknown-autostats-option-value semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events(id BIGINT) AUTOSTATS_SAMPLING=MAYBE;
+SQL

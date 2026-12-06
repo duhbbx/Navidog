@@ -1,0 +1,54 @@
+catalog drds <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT, created_at DATE, PRIMARY KEY (tenant_id, order_id))
+DBPARTITION BY HASH(tenant_id) TBPARTITION BY HASH(order_id) TBPARTITIONS 8;
+SQL
+case database-and-table-sharding valid <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT, PRIMARY KEY (tenant_id, order_id))
+DBPARTITION BY HASH(tenant_id) TBPARTITION BY HASH(order_id) TBPARTITIONS 8;
+SQL
+case database-level-only valid <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT) DBPARTITION BY UNI_HASH(tenant_id);
+SQL
+case broadcast-table valid <<SQL
+CREATE TABLE app.lookup (sku BIGINT, description VARCHAR(32)) BROADCAST;
+SQL
+case explicitly-single-table valid <<SQL
+CREATE TABLE app.lookup (sku BIGINT, description VARCHAR(32)) SINGLE;
+SQL
+case single-table-with-locality valid <<SQL
+CREATE TABLE app.lookup (sku BIGINT, description VARCHAR(32)) SINGLE LOCALITY='dn=fixture';
+SQL
+case date-split-function valid <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, created_at DATE)
+DBPARTITION BY YYYYMM(created_at) TBPARTITION BY MM(created_at) TBPARTITIONS 12;
+SQL
+case shift-function-preserves-argument valid <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT) DBPARTITION BY RIGHT_SHIFT(tenant_id, 8);
+SQL
+case range-hash-has-two-key-columns valid <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT) DBPARTITION BY RANGE_HASH(tenant_id, order_id, 4);
+SQL
+case missing-database-key-column semantic-error UnknownColumn <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT) DBPARTITION BY HASH(absent);
+SQL
+case missing-table-key-column semantic-error UnknownColumn <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT, order_id BIGINT) DBPARTITION BY HASH(tenant_id) TBPARTITION BY HASH(absent);
+SQL
+case table-only-function-in-database-rule syntax-error <<SQL
+CREATE TABLE app.orders (created_at DATE) DBPARTITION BY MM(created_at);
+SQL
+case wrong-function-arity syntax-error <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT) DBPARTITION BY RANGE_HASH(tenant_id, 4);
+SQL
+case zero-table-partitions syntax-error InvalidQueryShape <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT) DBPARTITION BY HASH(tenant_id) TBPARTITION BY HASH(tenant_id) TBPARTITIONS 0;
+SQL
+case conflicting-broadcast-and-shard syntax-error <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT) DBPARTITION BY HASH(tenant_id) BROADCAST;
+SQL
+case duplicate-locality syntax-error <<SQL
+CREATE TABLE app.orders (tenant_id BIGINT) LOCALITY='dn=one' LOCALITY='dn=two';
+SQL
+case query-retains-mysql-bindings valid catalog=drds <<SQL
+SELECT order_id FROM app.orders WHERE tenant_id = ? AND created_at >= '2026-12-01';
+SQL

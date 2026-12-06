@@ -1,0 +1,120 @@
+case vitess-plain-keyspace valid <<SQL
+USE commerce;
+SQL
+case vitess-quoted-shard-target valid <<SQL
+USE `commerce:0@primary`;
+SQL
+case vitess-key-range-shard-name valid <<SQL
+USE `commerce:-80@rdonly`;
+SQL
+case vitess-slash-shard-selector valid <<SQL
+USE `commerce/80-@replica`;
+SQL
+case vitess-legacy-master-means-primary valid <<SQL
+USE `commerce:-80@master`;
+SQL
+case vitess-tablet-type-case-insensitive valid <<SQL
+USE `commerce:-80@RdOnLy`;
+SQL
+case vitess-tablet-type-without-keyspace valid <<SQL
+USE `@replica`;
+SQL
+case vitess-unrecognized-tablet-role-preserved valid <<SQL
+USE `commerce@any`;
+SQL
+case vitess-invalid-empty-tablet-type semantic-error InvalidQueryShape <<SQL
+USE `commerce@`;
+SQL
+case vitess-hex-keyspace-id valid <<SQL
+USE `commerce[ABcd]`;
+SQL
+case vitess-keyrange-selector-lower-and-upper valid <<SQL
+USE `commerce[80-c0]@replica`;
+SQL
+case vitess-keyrange-selector-open-ends valid <<SQL
+USE `commerce[-]`;
+SQL
+case vitess-keyrange-selector-open-start valid <<SQL
+USE `commerce[-c0]`;
+SQL
+case vitess-keyrange-selector-open-end valid <<SQL
+USE `commerce[80-]`;
+SQL
+case vitess-unknown-hex-digit semantic-error InvalidQueryShape <<SQL
+USE `commerce[FG]`;
+SQL
+case vitess-reversed-keyrange semantic-error InvalidQueryShape <<SQL
+USE `commerce[c0-80]`;
+SQL
+case vitess-multiple-keyrange-boundaries semantic-error InvalidQueryShape <<SQL
+USE `commerce[80-a0-c0]`;
+SQL
+case vitess-missing-end-of-keyrange semantic-error InvalidQueryShape <<SQL
+USE `commerce[80`;
+SQL
+case vitess-tablet-selector-with-cell-and-uid valid <<SQL
+USE `commerce:0@replica|west-az.1-42`;
+SQL
+case vitess-tablet-selector-with-keyspace-id valid <<SQL
+USE `commerce[80]@replica|west-az.1-42`;
+SQL
+case vitess-tablet-selector-without-destination semantic-error InvalidQueryShape <<SQL
+USE `commerce@replica|zone1-100`;
+SQL
+case vitess-tablet-selector-with-undefined-role semantic-error InvalidQueryShape <<SQL
+USE `commerce:0@UNKNOWN|zone1-100`;
+SQL
+case vitess-tablet-selector-uid-out-of-range semantic-error InvalidQueryShape <<SQL
+USE `commerce:0@replica|zone1-4294967296`;
+SQL
+case vitess-tablet-selector-uid-must-be-decimal semantic-error InvalidQueryShape <<SQL
+USE `commerce:0@replica|zone1-0x42`;
+SQL
+case vitess-keyspace-use-cannot-be-a-string-literal syntax-error ExpectedToken <<SQL
+USE 'commerce';
+SQL
+case vitess-keyspace-use-cannot-be-empty syntax-error LexicalError <<SQL
+USE ``;
+SQL
+case vitess-named-parameters-and-extended-bind-name valid <<SQL
+SELECT :name,:_x,:$x,:payload.id,:foo.;
+SQL
+case vitess-positional-question-mark-parameter valid <<SQL
+SELECT ? AS input_value;
+SQL
+case vitess-plan-offset-is-not-a-parameter valid <<SQL
+SELECT :1 AS column_offset, :0 AS zero_slot;
+SQL
+case vitess-in-list-parameter valid <<SQL
+SELECT 1 WHERE 1 IN ::ids;
+SQL
+case vitess-not-in-list-parameter valid <<SQL
+SELECT 1 WHERE 1 NOT IN ::ids;
+SQL
+case vitess-list-parameter-preserves-row-membership valid <<SQL
+SELECT 1 WHERE (1,2) IN ::keys;
+SQL
+case vitess-list-parameter-not-a-scalar-projection syntax-error ExpectedToken <<SQL
+SELECT ::ids;
+SQL
+case vitess-list-parameter-with-parentheses-is-not-native syntax-error ExpectedToken <<SQL
+SELECT 1 WHERE 1 IN (::ids);
+SQL
+case vitess-scalar-bind-cannot-replace-membership-list syntax-error ExpectedToken <<SQL
+SELECT 1 WHERE 1 IN :ids;
+SQL
+case vitess-list-bind-cannot-be-scalar-comparison syntax-error ExpectedToken <<SQL
+SELECT 1 WHERE 1 = ::ids;
+SQL
+case vitess-batch-values-list-bind valid <<SQL
+INSERT INTO records(id,label) VALUES ::rows;
+SQL
+case vitess-batch-values-list-bind-with-conflict-clause valid <<SQL
+INSERT INTO records(id,label) VALUES ::rows ON DUPLICATE KEY UPDATE label=VALUES(label);
+SQL
+case vitess-batch-values-cannot-use-scalar-bind syntax-error ExpectedToken <<SQL
+INSERT INTO records(id,label) VALUES :rows;
+SQL
+case vitess-batch-values-list-bind-is-not-a-tuple-field syntax-error ExpectedToken <<SQL
+INSERT INTO records(id,label) VALUES (::rows);
+SQL

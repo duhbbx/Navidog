@@ -24,6 +24,7 @@ constexpr std::pair<sql::DiagnosticCode, std::string_view> diagnosticNames[] = {
     {sql::DiagnosticCode::ResourceLimit, "ResourceLimit"},
     {sql::DiagnosticCode::DuplicateAlias, "DuplicateAlias"},
     {sql::DiagnosticCode::UnknownTable, "UnknownTable"},
+    {sql::DiagnosticCode::UnknownParameter, "UnknownParameter"},
     {sql::DiagnosticCode::UnknownColumn, "UnknownColumn"},
     {sql::DiagnosticCode::AmbiguousColumn, "AmbiguousColumn"},
     {sql::DiagnosticCode::InvalidQueryShape, "InvalidQueryShape"},
@@ -144,7 +145,11 @@ struct SqlBlock {
 };
 
 void loadCatalog(sql::Dialect dialect, const sql::LanguageOptions &options, const SqlBlock &block, sql::ScriptContext &context) {
-  auto schema = sql::compile(dialect, block.text, options);
+  // Read-only query frontends need a separate declaration dialect to seed
+  // fixture catalogs. H2 and PostgreSQL supply the respective identifier rules.
+  const auto declarationDialect = dialect == sql::Dialect::Kylin ? sql::Dialect::H2 :
+      (dialect == sql::Dialect::InfluxDb3 || dialect == sql::Dialect::Druid || dialect == sql::Dialect::Pinot) ? sql::Dialect::PostgreSQL : dialect;
+  auto schema = sql::compile(declarationDialect, block.text, options);
   if (!schema->ok()) {
     std::ostringstream error;
     error << "invalid catalog fixture";
@@ -156,11 +161,18 @@ void loadCatalog(sql::Dialect dialect, const sql::LanguageOptions &options, cons
     const auto &statement = schema->model.at(root - 1);
     const bool supportedType = dialect == sql::Dialect::SQLServer && statement.ddl &&
         statement.ddl->object == sql::ObjectKind::Type;
-    if (statement.kind != sql::StatementKind::Create || !statement.ddl ||
-        (statement.ddl->object != sql::ObjectKind::Table && !supportedType) || statement.ddl->definitions.empty())
-      throw std::runtime_error("catalog fixture expects CREATE TABLE or a SQL Server table type with declared columns");
+    const bool table = statement.ddl && statement.ddl->object == sql::ObjectKind::Table;
+    const bool ctas = table && statement.source;
+    if (statement.kind != sql::StatementKind::Create || !(table || supportedType) ||
+        (statement.ddl->definitions.empty() && !ctas))
+      throw std::runtime_error("catalog fixture requires a table with known columns or a declared SQL Server table type");
     if (const auto error = context.observe(schema->model, root))
       throw std::runtime_error("invalid catalog fixture: " + error->message);
+    if (ctas && statement.ddl->definitions.empty()) {
+      const auto inferred = context.findTable(statement.context, statement.ddl->name);
+      if (!inferred || !inferred->arityKnown || !inferred->complete || inferred->columns.empty())
+        throw std::runtime_error("catalog fixture CTAS requires a complete output schema");
+    }
   }
 }
 
@@ -180,7 +192,12 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
     options.openGaussVersion = parsed;
     return options;
   }
-  if (!sql::usesCoreSqlGrammar(profile.extension)) {
+  if (profile.extension == Extension::AlloyDb || profile.extension == Extension::EdbAdvancedServer) {
+    options.nativeProductVersion = parsed;
+    options.postgresMajor = parsed->major;
+    return options;
+  }
+  if (profile.extension == Extension::Hologres || !sql::usesCoreSqlGrammar(profile.extension)) {
     options.nativeProductVersion = parsed;
     return options;
   }
@@ -198,6 +215,29 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
   case Dialect::H2:
   case Dialect::Trino: options.nativeProductVersion = parsed; break;
   case Dialect::SparkSql:
+  case Dialect::Snowflake:
+  case Dialect::Impala:
+  case Dialect::Dremio:
+  case Dialect::Databend:
+  case Dialect::Kylin:
+  case Dialect::SapHana:
+  case Dialect::Phoenix:
+  case Dialect::Informix:
+  case Dialect::Vertica:
+  case Dialect::Teradata:
+  case Dialect::Exasol:
+  case Dialect::QuestDb:
+  case Dialect::InfluxDb3:
+  case Dialect::CnosDb:
+  case Dialect::Tdengine:
+  case Dialect::IoTDbTable:
+  case Dialect::Cassandra:
+  case Dialect::Druid:
+  case Dialect::Pinot:
+  case Dialect::Cubrid:
+  case Dialect::SqlAnywhere:
+  case Dialect::KsqlDb:
+  case Dialect::VoltDb:
   case Dialect::GoogleSql: options.nativeProductVersion = parsed; break;
   case Dialect::Oracle:
     options.oracleMajor = parsed->major;

@@ -1,0 +1,158 @@
+catalog partitioned <<SQL
+CREATE MERGE TABLE shard.rolling (id INT, day_key DATE) PARTITION BY RANGE ON(day_key);
+CREATE MERGE TABLE shard.regions (id INT, day_key DATE) PARTITION BY VALUES ON(id);
+CREATE MERGE TABLE shard.manual (id INT, day_key DATE);
+CREATE REPLICA TABLE shard.mirror (id INT, day_key DATE);
+CREATE TABLE shard.data_1 (id INT, day_key DATE);
+CREATE TABLE shard.data_2 (id BIGINT, day_key DATE);
+CREATE TABLE shard.data_3 (day_key DATE, id INT);
+CREATE TABLE shard.data_4 (id INT, created_on DATE);
+SQL
+case merge-table-without-partitions valid <<SQL
+CREATE MERGE TABLE IF NOT EXISTS shard.rollup (id INT, day_key DATE);
+SQL
+case range-on-key valid <<SQL
+CREATE MERGE TABLE shard.rollup (id INT, "DayKey" DATE) PARTITION BY RANGE ON("DayKey");
+SQL
+case range-using-expression valid <<SQL
+CREATE MERGE TABLE shard.rollup (id INT, day_key DATE) PARTITION BY RANGE USING(EXTRACT(YEAR FROM day_key));
+SQL
+case values-using-expression valid <<SQL
+CREATE MERGE TABLE shard.rollup (id INT, category INTEGER) PARTITION BY VALUES USING (category % 8);
+SQL
+case replica-table valid <<SQL
+CREATE REPLICA TABLE shard.repl (id INT, name VARCHAR(64));
+SQL
+case cannot-partition-a-plain-table syntax-error <<SQL
+CREATE TABLE shard.rollup (id INT) PARTITION BY RANGE ON(id);
+SQL
+case cannot-partition-replica-table syntax-error <<SQL
+CREATE REPLICA TABLE shard.rollup (id INT) PARTITION BY RANGE ON(id);
+SQL
+case column-only-in-on syntax-error <<SQL
+CREATE MERGE TABLE shard.rollup (id INT) PARTITION BY RANGE ON(id + 1);
+SQL
+case nonexistent-partition-key semantic-error UnknownColumn <<SQL
+CREATE MERGE TABLE shard.rollup (id INT) PARTITION BY RANGE ON(absent);
+SQL
+case nonexistent-column-in-expression semantic-error UnknownColumn <<SQL
+CREATE MERGE TABLE shard.rollup (id INT) PARTITION BY VALUES USING(absent + id);
+SQL
+case range-member-literal-dates valid catalog=partitioned <<SQL
+ALTER TABLE shard.rolling ADD TABLE shard.data_1 AS PARTITION FROM DATE '2026-01-01' TO DATE '2026-04-01';
+SQL
+case range-member-start-unbounded valid catalog=partitioned <<SQL
+ALTER TABLE shard.rolling ADD TABLE shard.data_1 AS PARTITION FROM RANGE MINVALUE TO DATE '2026-04-01' WITH NULL VALUES;
+SQL
+case range-member-end-unbounded valid catalog=partitioned <<SQL
+ALTER TABLE shard.rolling ADD TABLE shard.data_1 AS PARTITION FROM DATE '2026-04-01' TO RANGE MAXVALUE;
+SQL
+case unbounded-range-with-nulls valid catalog=partitioned <<SQL
+ALTER TABLE shard.rolling ADD TABLE shard.data_1 AS PARTITION FROM RANGE MINVALUE TO RANGE MAXVALUE WITH NULL VALUES;
+SQL
+case value-member valid catalog=partitioned <<SQL
+ALTER TABLE shard.regions ADD TABLE shard.data_1 AS PARTITION IN (2, 4, 8) WITH NULL VALUES;
+SQL
+case null-only-member-on-range valid catalog=partitioned <<SQL
+ALTER TABLE shard.rolling ADD TABLE shard.data_1 AS PARTITION FOR NULL VALUES;
+SQL
+case null-only-member-on-values valid catalog=partitioned <<SQL
+ALTER TABLE shard.regions ADD TABLE shard.data_1 AS PARTITION FOR NULL VALUES;
+SQL
+case manual-member-valid valid catalog=partitioned <<SQL
+ALTER TABLE shard.manual ADD TABLE shard.data_1;
+SQL
+case replica-member-valid valid catalog=partitioned <<SQL
+ALTER TABLE shard.mirror ADD TABLE shard.data_1;
+SQL
+case modify-membership valid catalog=partitioned <<SQL
+ALTER TABLE IF EXISTS shard.regions SET TABLE shard.data_1 AS PARTITION IN (5);
+SQL
+case drop-membership valid catalog=partitioned <<SQL
+ALTER TABLE shard.rolling DROP TABLE shard.data_1 RESTRICT;
+SQL
+case normal-table-cannot-add-members semantic-error InvalidQueryShape catalog=partitioned <<SQL
+ALTER TABLE shard.data_2 ADD TABLE shard.data_1;
+SQL
+case range-requires-range-bound semantic-error InvalidQueryShape catalog=partitioned <<SQL
+ALTER TABLE shard.rolling ADD TABLE shard.data_1 AS PARTITION IN (DATE '2026-01-01');
+SQL
+case values-requires-values-bound semantic-error InvalidQueryShape catalog=partitioned <<SQL
+ALTER TABLE shard.regions ADD TABLE shard.data_1 AS PARTITION FROM 1 TO 10;
+SQL
+case partitioned-table-requires-bound semantic-error InvalidQueryShape catalog=partitioned <<SQL
+ALTER TABLE shard.rolling ADD TABLE shard.data_1;
+SQL
+case non-partitioned-table-rejects-bounds semantic-error InvalidQueryShape catalog=partitioned <<SQL
+ALTER TABLE shard.manual ADD TABLE shard.data_1 AS PARTITION FROM 1 TO 10;
+SQL
+case member-column-type-mismatch semantic-error InvalidQueryShape catalog=partitioned <<SQL
+ALTER TABLE shard.rolling ADD TABLE shard.data_2 AS PARTITION FOR NULL VALUES;
+SQL
+case member-column-order-mismatch semantic-error InvalidQueryShape catalog=partitioned <<SQL
+ALTER TABLE shard.rolling ADD TABLE shard.data_3 AS PARTITION FOR NULL VALUES;
+SQL
+case member-column-names-are-independent valid catalog=partitioned <<SQL
+ALTER TABLE shard.rolling ADD TABLE shard.data_4 AS PARTITION FOR NULL VALUES;
+SQL
+case member-not-found semantic-error UnknownTable catalog=partitioned <<SQL
+ALTER TABLE shard.rolling ADD TABLE shard.missing AS PARTITION FOR NULL VALUES;
+SQL
+case cannot-attach-table-to-itself semantic-error InvalidQueryShape catalog=partitioned <<SQL
+ALTER TABLE shard.rolling ADD TABLE shard.rolling AS PARTITION FOR NULL VALUES;
+SQL
+case reversed-integer-range semantic-error InvalidQueryShape <<SQL
+ALTER TABLE shard.rolling ADD TABLE shard.data_1 AS PARTITION FROM 30 TO -2;
+SQL
+case missing-as-partition-on-set syntax-error <<SQL
+ALTER TABLE shard.rolling SET TABLE shard.data_1;
+SQL
+case invalid-lower-unbounded-spelling syntax-error <<SQL
+ALTER TABLE shard.rolling ADD TABLE shard.data_1 AS PARTITION FROM RANGE MAXVALUE TO 20;
+SQL
+case raw-and-escaped-literal valid <<SQL
+SELECT R'\t' AS literal_text, E'\t' AS tab_text, 'a''b' AS apostrophe;
+SQL
+case native-hexadecimal-blob valid <<SQL
+SELECT X'00A1FF';
+SQL
+case invalid-hexadecimal-blob syntax-error LexicalError <<SQL
+SELECT X'001';
+SQL
+case parameters-and-identifier-folding valid catalog=partitioned <<SQL
+SELECT ID, day_key FROM Shard.ROLLING WHERE id = ? ORDER BY id LIMIT 4;
+SQL
+case update-and-delete-baseline valid catalog=partitioned <<SQL
+UPDATE shard.data_1 SET id = id + 1 WHERE id < 10;
+DELETE FROM shard.data_1 WHERE id = 1;
+SQL
+case no-postgres-dollar-parameters syntax-error <<SQL
+SELECT $1;
+SQL
+case no-mysql-backticks syntax-error <<SQL
+SELECT `id` FROM shard.data_1;
+SQL
+case equal-integer-range semantic-error InvalidQueryShape <<SQL
+ALTER TABLE shard.rolling ADD TABLE shard.data_1 AS PARTITION FROM 2 TO 2 WITH NULL VALUES;
+SQL
+case reversed-date-range semantic-error InvalidQueryShape <<SQL
+ALTER TABLE shard.rolling ADD TABLE shard.data_1 AS PARTITION FROM DATE '2026-02-02' TO DATE '2026-02-01';
+SQL
+case reject-nulls-in-values-list semantic-error InvalidQueryShape <<SQL
+ALTER TABLE shard.regions ADD TABLE shard.data_1 AS PARTITION IN(1,NULL);
+SQL
+case reject-duplicates-in-values-list semantic-error InvalidQueryShape <<SQL
+ALTER TABLE shard.regions ADD TABLE shard.data_1 AS PARTITION IN(1,1);
+SQL
+case spaced-binary-and-empty-blob valid <<SQL
+SELECT X'00 A1 FF', X'0 0', X'';
+SQL
+case postgres-double-colon-cast-unavailable syntax-error ExpectedToken <<SQL
+SELECT 1::INT;
+SQL
+case ctas-merge-layout valid <<SQL
+CREATE MERGE TABLE snapshot AS SELECT id FROM source_table WITH NO DATA PARTITION BY VALUES ON(id);
+SQL
+case expanded-extract-fields valid <<SQL
+SELECT EXTRACT(QUARTER FROM DATE '2026-12-05'), EXTRACT(DOY FROM DATE '2026-12-05');
+SQL

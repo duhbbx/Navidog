@@ -1,0 +1,73 @@
+case alter-column-set-data-type-and-expression script-valid <<SQL
+CREATE TABLE items (id INT, tag INT);
+ALTER TABLE items ALTER COLUMN tag SET DATA TYPE VARCHAR2(20 BYTE) USING CAST(tag AS VARCHAR2(20));
+SELECT tag FROM items;
+SQL
+case alter-column-type-shorthand script-valid <<SQL
+CREATE TABLE items (id INT, tag INT);
+ALTER TABLE items ALTER COLUMN tag TYPE VARCHAR2(20);
+SQL
+case alter-column-bare-native-type script-valid <<SQL
+CREATE TABLE items (id INT, tag INT);
+ALTER TABLE items ALTER COLUMN tag VARCHAR2(20);
+SQL
+case alter-column-using-binds-current-relation script-error UnknownColumn <<SQL
+CREATE TABLE items (id INT, tag INT);
+ALTER TABLE items ALTER COLUMN tag SET DATA TYPE VARCHAR2(20) USING CAST(missing AS VARCHAR2(20));
+SQL
+case alter-column-rename-and-drop-default script-valid <<SQL
+CREATE TABLE items (id INT, tag INT DEFAULT 1);
+ALTER TABLE items ALTER COLUMN tag RENAME TO label;
+ALTER TABLE items ALTER COLUMN label DROP DEFAULT;
+SELECT label FROM items;
+SQL
+case alter-column-nullability-forms script-valid <<SQL
+CREATE TABLE items (id INT, tag INT);
+ALTER TABLE items ALTER COLUMN tag SET NOT NULL;
+ALTER TABLE items ALTER COLUMN tag SET NULL;
+ALTER TABLE items ALTER COLUMN tag SET NOT NULL;
+ALTER TABLE items ALTER COLUMN tag DROP NOT NULL;
+SQL
+case guarded-column-type-change-allows-absent-column script-valid <<SQL
+CREATE TABLE items (id INT);
+ALTER TABLE items ALTER COLUMN IF EXISTS missing SET DATA TYPE VARCHAR2(20);
+SQL
+case alter-column-type-change-diagnoses-absent-column script-error UnknownColumn <<SQL
+CREATE TABLE items (id INT);
+ALTER TABLE items ALTER COLUMN missing SET DATA TYPE VARCHAR2(20);
+SQL
+case alter-column-default-diagnoses-absent-column script-error UnknownColumn <<SQL
+CREATE TABLE items (id INT);
+ALTER TABLE items ALTER COLUMN missing SET DEFAULT 3;
+SQL
+case alter-column-default-if-exists-allows-absent-column script-valid <<SQL
+CREATE TABLE items (id INT);
+ALTER TABLE items ALTER COLUMN IF EXISTS missing DROP DEFAULT;
+SQL
+case add-column-if-not-exists-and-drop-if-exists script-valid <<SQL
+CREATE TABLE items (id INT, value_column INT);
+ALTER TABLE items ADD COLUMN IF NOT EXISTS value_column INT;
+ALTER TABLE items ADD IF NOT EXISTS value_column INT;
+ALTER TABLE items DROP COLUMN IF EXISTS missing;
+ALTER TABLE items DROP IF EXISTS missing;
+SQL
+case alter-column-drop-expression-script-valid script-valid <<SQL
+CREATE TABLE items (id INT, derived INT GENERATED ALWAYS AS (id+1));
+ALTER TABLE items ALTER COLUMN derived DROP EXPRESSION;
+SQL
+case consecutive-alter-actions-must-be-separate-statements script-error ExpectedToken <<SQL
+CREATE TABLE items (id INT, tag INT);
+ALTER TABLE items ALTER COLUMN tag SET DATA TYPE INT, ADD COLUMN w INT;
+SQL
+case oracle-mode-applies-to-typed-table-temporal-output valid <<SQL
+SELECT d FROM TABLE(d DATE=ARRAY['2026-06-05 12:00:00']);
+SQL
+case oracle-mode-applies-character-width-to-typed-table-cells semantic-error InvalidQueryShape <<SQL
+SELECT name_column FROM TABLE(name_column VARCHAR2(3 CHAR)=ARRAY['abcd']);
+SQL
+case oracle-mode-counts-utf16-units-in-typed-table-cells semantic-error InvalidQueryShape <<SQL
+SELECT name_column FROM TABLE(name_column VARCHAR2(1 CHAR)=ARRAY['😀']);
+SQL
+case oracle-mode-native-range-source-remains-available valid <<SQL
+SELECT x FROM SYSTEM_RANGE(1,3) WHERE x>1;
+SQL

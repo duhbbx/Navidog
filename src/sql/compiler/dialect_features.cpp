@@ -90,7 +90,7 @@ constexpr auto featureTable = [] {
   using E = SqlExtension;
   using FeatureSet = std::array<VersionRequirement, index(F::Count)>;
   using CompatibilityModes = std::array<FeatureSet, index(E::Count)>;
-  std::array<CompatibilityModes, index(D::GoogleSql) + 1> table{};
+  std::array<CompatibilityModes, index(D::Count)> table{};
   const auto registerFeatures = [&](DialectProfile profile, std::initializer_list<FeatureRequirement> features) {
     auto &profileFeatures = table[index(profile.dialect)][index(profile.extension)];
     for (const auto &feature : features) {
@@ -120,23 +120,24 @@ constexpr auto featureTable = [] {
     {F::WindowNullTreatment, mysqlVersion<8, 0>},
     {F::WindowValuePosition, mysqlVersion<8, 0>},
   });
-  registerFeatures({D::MariaDB, E::None}, {
-    {F::MySqlDo},
-    {F::MariaDbSequences, mariaDbVersion<10, 3>},
-    {F::MariaDbTypedSequences, mariaDbVersion<11, 5>},
-    {F::MariaDbRowAndAnchoredTypes, mariaDbVersion<10, 3>},
-    {F::MariaDbRowAndAnchoredResults, mariaDbVersion<11, 7>},
-    {F::MariaDbTriggerUpdateColumns, mariaDbVersion<11, 8>},
-    {F::MariaDbTriggerEvents, mariaDbVersion<12, 0>},
-    {F::InvisibleColumns, mariaDbVersion<10, 3>},
-    {F::StandardTrim},
-    {F::RoutineSqlBody},
-    {F::MySqlSpecialIndex},
-    {F::MySqlFullTextSearch},
-    {F::MySqlOnlineDdl},
-    {F::MySqlAlterIndex},
-    {F::MySqlIndexVisibility, mariaDbVersion<10, 6>},
-  });
+  for (const auto mode : {E::None, E::MariaDbOracle})
+    registerFeatures({D::MariaDB, mode}, {
+      {F::MySqlDo},
+      {F::MariaDbSequences, mariaDbVersion<10, 3>},
+      {F::MariaDbTypedSequences, mariaDbVersion<11, 5>},
+      {F::MariaDbRowAndAnchoredTypes, mariaDbVersion<10, 3>},
+      {F::MariaDbRowAndAnchoredResults, mariaDbVersion<11, 7>},
+      {F::MariaDbTriggerUpdateColumns, mariaDbVersion<11, 8>},
+      {F::MariaDbTriggerEvents, mariaDbVersion<12, 0>},
+      {F::InvisibleColumns, mariaDbVersion<10, 3>},
+      {F::StandardTrim},
+      {F::RoutineSqlBody},
+      {F::MySqlSpecialIndex},
+      {F::MySqlFullTextSearch},
+      {F::MySqlOnlineDdl},
+      {F::MySqlAlterIndex},
+      {F::MySqlIndexVisibility, mariaDbVersion<10, 6>},
+    });
   registerFeatures({D::TiDB, E::None}, {
     {F::MySqlDo},
     {F::MySqlOnlineDdl, tiDbVersion<3>},
@@ -273,6 +274,7 @@ constexpr auto featureTable = [] {
                                        {F::TrinoIntervalPrecision, nativeProductVersion<484, 0>},
                                        {F::TrinoUnicodeBinaryWhitespace, nativeProductVersion<377, 0>}});
   registerFeatures({D::Trino, E::PrestoSql}, {{F::TrinoMaterializedViews}});
+  registerFeatures({D::Trino, E::Athena}, {{F::TrinoUnicodeBinaryWhitespace}});
   registerFeatures({D::H2, E::None}, {{F::AtTimeZone, nativeProductVersion<1, 4, 200>},
                                      {F::AtLocalTimeZone, nativeProductVersion<1, 4, 200>}, {F::Qualify}});
   registerFeatures({D::PostgreSQL, E::DuckDb}, {
@@ -282,6 +284,14 @@ constexpr auto featureTable = [] {
   registerFeatures({D::MySQL, E::StarRocks}, {{F::Qualify}});
   registerFeatures({D::SparkSql, E::DatabricksSql}, {{F::Qualify}});
   registerFeatures({D::GoogleSql, E::BigQuery}, {{F::Qualify}});
+  registerFeatures({D::PostgreSQL, E::Redshift}, {{F::Qualify}});
+  registerFeatures({D::SQLServer, E::FabricWarehouse}, {{F::Qualify}, {F::SqlServerNamedWindows}});
+  registerFeatures({D::PostgreSQL, E::EdbAdvancedServer}, {{F::EdbGeneralizedHierarchy, nativeProductVersion<14, 1>}});
+  registerFeatures({D::Snowflake, E::None}, {{F::Qualify}});
+  registerFeatures({D::Dremio, E::None}, {{F::Qualify}});
+  registerFeatures({D::Databend, E::None}, {{F::Qualify}});
+  registerFeatures({D::Teradata, E::None}, {{F::Qualify}});
+  registerFeatures({D::Pinot, E::None}, {{F::Qualify}});
   return table;
 }();
 

@@ -934,6 +934,10 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
   for (const auto &t : lexed.tokens)
     if (t.kind != TokenKind::Comment)
       tokens.push_back(t);
+  if (dialect == Dialect::Ydb) options.ydbAnsiLexer = lexed.options.ydbAnsiLexer;
+  setFabricWarehouseNamePolicy(names, options, catalog);
+  if (options.extension == SqlExtension::EdbAdvancedServer && !names.edbCompatibility)
+    names.edbCompatibility.emplace();
   ScriptContext context(dialect, catalog, names);
   const auto *activeCatalog = &context;
   auto batch = separators.begin();
@@ -1057,7 +1061,8 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
             errors.push_back(*error);
       } else {
         const auto word = asciiUpper(tokens[i].value);
-        if ((dialect == Dialect::SQLServer && word == "DECLARE") ||
+        if (dialect == Dialect::Pinot) context.endPinotRequest();
+        else if ((dialect == Dialect::SQLServer && word == "DECLARE") ||
             word == "SET" || word == "USE" || word == "DO" || word == "BEGIN" ||
             word == "START" || word == "COMMIT" || word == "ROLLBACK" ||
             word == "SAVEPOINT" || word == "RELEASE" || word == "DISCARD")

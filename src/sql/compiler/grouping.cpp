@@ -70,6 +70,37 @@ class Grouping {
       return {};
     return std::to_string(*table) + ":" + e.name.back();
   }
+  struct DocumentPath {
+    CouchbaseNameBinding binding;
+    std::vector<std::string_view> fields;
+  };
+  std::optional<DocumentPath> documentPath(const ModelExpression &value) {
+    std::vector<std::string_view> suffix;
+    const auto *base = &value;
+    while (base->kind == ExprKind::CouchbaseField) {
+      budget();
+      suffix.push_back(base->name.front());
+      base = &expression(base->operands.front());
+    }
+    if (!base->couchbaseName) return {};
+    const auto &binding = *base->couchbaseName;
+    DocumentPath path{binding, {}};
+    for (auto field = base->name.begin() + binding.firstField; field != base->name.end(); ++field)
+      path.fields.push_back(*field);
+    path.fields.insert(path.fields.end(), suffix.rbegin(), suffix.rend());
+    return path;
+  }
+  std::size_t documentShape(const CouchbaseNameBinding &binding,
+                            const std::vector<std::string_view> &fields) {
+    std::string key = "couchbase:" + std::to_string(static_cast<int>(binding.kind)) + ':' +
+        std::to_string(binding.scope) + ':' + std::to_string(binding.index);
+    for (const auto field : fields) {
+      budget();
+      key += ':' + std::to_string(field.size()) + ':';
+      key += field;
+    }
+    return shapes.emplace(std::move(key), shapes.size() + 1).first->second;
+  }
   std::size_t unaryNotShape(std::size_t child) {
     const auto key = "boolean-not:" + std::to_string(child);
     return shapes.emplace(key, shapes.size() + 1).first->second;
@@ -108,6 +139,8 @@ class Grouping {
     if (e.outputColumn && *e.outputColumn < q.projections.size())
       result =
           fingerprint(q.projections[*e.outputColumn].expression, depth + 1);
+    else if (const auto path = documentPath(e))
+      result = documentShape(path->binding, path->fields);
     else if (e.postgresJsonPredicate) {
       result = positiveJsonPredicateShape(e, depth);
       if (result && e.postgresJsonPredicate->negated) result = unaryNotShape(*result);
@@ -215,7 +248,7 @@ class Grouping {
            i == 0 && (e.kind == ExprKind::Window ||
                       (covered && e.kind == ExprKind::AggregateFilter))});
   }
-  std::vector<ExprId> duckDbGroupingKeys(bool &incompleteGroups) {
+  std::vector<ExprId> inferredGroupingKeys(bool &incompleteGroups) {
     std::vector<ExprId> keys;
     for (const auto &projection : q.projections) {
       const auto id = projection.expression;
@@ -245,9 +278,10 @@ class Grouping {
       if (value.kind == ExprKind::Star) {
         incompleteGroups = true;
       } else if (hasColumn && (hasAggregate || hasWindow)) {
-        c.report(DiagnosticCode::InvalidQueryShape, value.origin,
-                 "DuckDB GROUP BY ALL cannot infer a grouping key from a projection "
-                 "that combines input columns with an aggregate or a window");
+        if (c.options.extension == SqlExtension::DuckDb)
+          c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                   "DuckDB GROUP BY ALL cannot infer a grouping key from a projection "
+                   "that combines input columns with an aggregate or a window");
       } else if (hasColumn) {
         keys.push_back(id);
       }
@@ -306,6 +340,50 @@ class Grouping {
                  "SELECT DISTINCT requires ORDER BY expressions to appear in "
                  "the SELECT list");
   }
+  void couchbaseGrouping(bool hasAggregate) {
+    auto work = roots();
+    bool hasLetting = false;
+    for (const auto &declaration : q.couchbaseBindings) {
+      if (declaration.kind != CouchbaseBindingKind::Letting) continue;
+      work.push_back({declaration.value, false});
+      hasLetting = true;
+    }
+    if (!hasAggregate && !hasLetting && q.groupBy.empty()) return;
+    std::set<std::size_t> grouped;
+    bool unresolvedKey = false;
+    for (const auto key : q.groupBy) {
+      if (const auto shape = fingerprint(key)) grouped.insert(*shape);
+      else unresolvedKey = true;
+    }
+    std::set<ExprId> seen;
+    while (!work.empty()) {
+      budget();
+      const auto current = work.back().id;
+      work.pop_back();
+      if (!seen.insert(current).second) continue;
+      const auto &e = expression(current);
+      if (aggregate(e)) continue;
+      if (const auto shape = fingerprint(current); shape && grouped.count(*shape)) continue;
+      if (auto path = documentPath(e)) {
+        const auto &binding = path->binding;
+        if (binding.scope != q.id) continue;
+        if (binding.kind == CouchbaseNameBinding::Kind::Variable &&
+            q.couchbaseBindings.at(binding.index).kind != CouchbaseBindingKind::Let) continue;
+        bool groupedPath = false;
+        while (!path->fields.empty()) {
+          path->fields.pop_back();
+          if (grouped.count(documentShape(binding, path->fields))) {
+            groupedPath = true;
+            break;
+          }
+        }
+        if (!groupedPath && !unresolvedKey) report(e, current);
+        continue;
+      }
+      if (e.kind == ExprKind::Star && !unresolvedKey) report(e, current);
+      children(work, e, false);
+    }
+  }
   void report(const ModelExpression &e, ExprId id) {
     if (reported.insert(id).second)
       c.report(DiagnosticCode::InvalidQueryShape, e.origin,
@@ -342,7 +420,8 @@ public:
     if (q.kind != StatementKind::Select || q.setOperation ||
         (c.dialect != Dialect::PostgreSQL && c.dialect != Dialect::Oracle &&
          c.dialect != Dialect::SQLServer && c.dialect != Dialect::SQLite &&
-         c.dialect != Dialect::Db2 &&
+         c.dialect != Dialect::Db2 && c.dialect != Dialect::SqlAnywhere &&
+         c.dialect != Dialect::CouchbaseSql && !q.questDbSample &&
          (c.dialect != Dialect::H2 || q.rowLocks.empty())))
       return;
     distinctOrder();
@@ -356,6 +435,10 @@ public:
                q.origin,
                "query-block feature inspection stopped or exceeded limits");
       throw CompilationAborted{};
+    }
+    if (c.dialect == Dialect::CouchbaseSql) {
+      couchbaseGrouping(features->aggregate);
+      return;
     }
     if (c.dialect == Dialect::H2) {
       if (q.distinct || !q.groupBy.empty() || !q.groupingSets.empty() || q.having ||
@@ -387,6 +470,18 @@ public:
                  "SQLite HAVING requires an aggregate/grouped query");
       return;
     }
+    if (q.questDbSample) {
+      const bool possibleAggregate = features->aggregate ||
+          std::any_of(q.expressions.begin(), q.expressions.end(), [&](const auto &value) {
+            return value.kind == ExprKind::Call && !knownScalar(value);
+          });
+      if (!possibleAggregate)
+        c.report(DiagnosticCode::InvalidQueryShape, q.questDbSample->origin,
+                 "QuestDB SAMPLE BY requires an aggregate in the SELECT list");
+      // SAMPLE BY supplies a time bucket and implicitly groups unaggregated
+      // projection expressions, including terms inside a mixed projection.
+      if (q.groupBy.empty() && q.groupingSets.empty()) return;
+    }
     if (q.groupBy.empty() && q.groupingSets.empty() && (!q.groupByAll || q.oracleGroupingKeysResolved) &&
         !q.having && !features->aggregate)
       return;
@@ -394,8 +489,9 @@ public:
     const bool unresolvedOracleGrouping = q.groupByAll && c.dialect == Dialect::Oracle && !q.oracleGroupingKeysResolved;
     bool incompleteGroups = unresolvedOracleGrouping;
     std::map<std::size_t, std::set<std::string>> groupedColumns;
-    const bool inferred = q.groupByAll && c.options.extension == SqlExtension::DuckDb;
-    auto groupingKeys = inferred ? duckDbGroupingKeys(incompleteGroups) : q.groupBy;
+    const bool duckDbInference = q.groupByAll && c.options.extension == SqlExtension::DuckDb;
+    const bool inferKeys = duckDbInference || (q.groupByAll && c.options.extension == SqlExtension::FabricWarehouse);
+    auto groupingKeys = inferKeys ? inferredGroupingKeys(incompleteGroups) : q.groupBy;
     for (auto id : groupingKeys) {
       const auto &reference = expression(id);
       if (reference.kind == ExprKind::Number && !reference.outputColumn &&
@@ -430,7 +526,7 @@ public:
         incompleteGroups = true;
     }
     auto work = roots();
-    if (inferred) {
+    if (duckDbInference) {
       work.clear();
       if (!q.having)
         for (const auto &order : q.orderBy)
@@ -467,7 +563,7 @@ public:
           continue;
       if (e.kind == ExprKind::Star) {
         // Do not expand unknown table shapes into invented columns.
-        if (!unresolvedOracleGrouping && q.groupBy.empty() && !q.tables.empty() &&
+        if (!unresolvedOracleGrouping && !inferKeys && q.groupBy.empty() && !q.tables.empty() &&
             std::any_of(
                 q.projections.begin(), q.projections.end(),
                 [&](const auto &p) { return p.expression == current.id; }))
@@ -481,7 +577,7 @@ public:
           // primary keys. Until key metadata is known, defer base-table
           // cases; derived tables/CTEs never inherit that exception.
           bool defer = false;
-          if (c.dialect == Dialect::PostgreSQL && !inferred) {
+          if (c.dialect == Dialect::PostgreSQL && !inferKeys) {
             defer = true;
             if (e.binding && e.binding->table < q.tables.size()) {
               const auto &table = q.tables[e.binding->table];

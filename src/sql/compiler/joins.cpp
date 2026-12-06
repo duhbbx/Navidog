@@ -221,8 +221,8 @@ TableSource Parser::finishPostgresTableFunction(TableSource source,
   source.postgresTableFunction = std::move(function);
   return source;
 }
-RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
-  if (at("(") && !derivedTableAhead()) {
+RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordered_set<std::string> *aliases) {
+  if (at("(") && !derivedTableAhead() && !dialectRowSourceAhead()) {
     if (depth_ >= context_.options.limits.nesting)
       fail("join nesting limit exceeded", DiagnosticCode::ResourceLimit);
     struct Guard {
@@ -231,7 +231,9 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
       ~Guard() { --d; }
     } guard(depth_);
     take();
-    const auto root = joinedTable(s, preceding);
+    std::unordered_set<std::string> groupAliases;
+    const auto root = joinedTable(s, aliases ? 0 : preceding, aliases ? &groupAliases : nullptr);
+    if (aliases) aliases->merge(groupAliases);
     expect(")");
     if (!historicalReadAhead() && (at("AS") || nameToken()))
       fail("aliases on joined table groups require a separate namespace",
@@ -259,9 +261,18 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
       : sqliteJsonWalkAhead() ? sqliteJsonWalkSource()
       : dialectRowSourceAhead() ? dialectRowSource()
       : table(JoinKind::First, false, false, SqlServerHintSite::From, true);
-  source.sourceLateralKeyword = lateralKeyword;
+  if (aliases) {
+    implicitRowSource(source, *aliases);
+    if (source.alias || !source.name.empty()) {
+      const auto &name = source.alias ? *source.alias : source.name.back();
+      aliases->insert(asciiUpper(context_.ast.identifier(name.identifier)));
+    }
+  }
+  source.sourceLateralKeyword |= lateralKeyword;
   if (lateralDerived) source.range.begin = lateralBegin;
-  if (postgresFunction || pgJson || lateralDerived || source.oracleRowSource || source.trinoUnnest || source.firebirdProcedure)
+  if (postgresFunction || pgJson || lateralDerived || source.oracleRowSource || source.trinoUnnest ||
+      source.googleSqlUnnest || source.firebirdProcedure || (source.sparkGenerator && source.sourceLateralKeyword) ||
+      (source.couchbaseSource && source.couchbaseSource->expression))
     source.lateralOuter = preceding;
   Relation r;
   r.table = s.tables.size();
@@ -269,11 +280,27 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding) {
   s.tables.push_back(std::move(source));
   return relation(s, std::move(r));
 }
-RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
-  auto left = tableFactor(s, preceding);
+RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordered_set<std::string> *aliases) {
+  auto left = tableFactor(s, preceding, aliases);
   const bool sqlite = context_.dialect == Dialect::SQLite;
   while (true) {
     const auto begin = s.relations[left - 1].range.begin;
+    if (auto source = dialectLateralJoin()) {
+      source->lateralLeft = left;
+      source->lateralOuter = preceding;
+      Relation leaf;
+      leaf.table = s.tables.size();
+      leaf.range = source->range;
+      Relation joined;
+      joined.left = left;
+      joined.right = relation(s, std::move(leaf));
+      joined.join = source->join;
+      joined.lateral = joined.implicitLateral = true;
+      joined.range = {begin, source->range.end};
+      s.tables.push_back(std::move(*source));
+      left = relation(s, std::move(joined));
+      continue;
+    }
     JoinKind kind;
     bool apply = false;
     bool fixedOrder = false;
@@ -348,16 +375,22 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
            DiagnosticCode::UnsupportedSyntax);
     Relation r;
     r.left = left;
-    r.right = tableFactor(s, preceding);
+    r.right = tableFactor(s, preceding, aliases);
     const auto &rightRelation = s.relations[r.right - 1];
     const auto *rightTable = rightRelation.left ? nullptr : &s.tables[rightRelation.table];
     const bool genericPostgresFunction = rightTable &&
         (rightTable->postgresTableFunction || rightTable->postgresJsonTable);
     const bool postgresFunction = rightTable &&
         (genericPostgresFunction || rightTable->postgresFunction != PostgresRowFunction::None);
-    const bool trinoUnnest = rightTable && rightTable->trinoUnnest;
+    const bool unnest = rightTable && (rightTable->trinoUnnest || rightTable->googleSqlUnnest);
+    const bool sparkLateral = rightTable && rightTable->sparkGenerator && rightTable->sourceLateralKeyword;
+    const bool couchbaseLateral = rightTable && rightTable->couchbaseSource &&
+        rightTable->couchbaseSource->kind == CouchbaseSourceKind::Expression &&
+        (kind == JoinKind::Inner || kind == JoinKind::Left);
+    if (sparkLateral && (natural || kind == JoinKind::Right || kind == JoinKind::Full))
+      fail("Spark LATERAL table functions require a non-NATURAL CROSS, INNER or LEFT join");
     const bool postgresLateral = lateralKeyword || postgresFunction;
-    r.implicitLateral = !rightRelation.left && s.tables[rightRelation.table].jsonTable != nullptr;
+    r.implicitLateral = couchbaseLateral || (!rightRelation.left && s.tables[rightRelation.table].jsonTable != nullptr);
     if (r.implicitLateral && (natural ||
         (kind != JoinKind::Cross && kind != JoinKind::Inner && kind != JoinKind::Left)))
       fail("JSON_TABLE requires a CROSS, INNER or LEFT join to the preceding relation",
@@ -367,12 +400,13 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
       fail("PostgreSQL set-returning function requires CROSS, INNER or LEFT join in this subset",DiagnosticCode::UnsupportedSyntax);
     r.join = kind;
     r.natural = natural;
-    const bool forbidsLeftReference = (genericPostgresFunction || trinoUnnest) &&
+    const bool forbidsLeftReference = (genericPostgresFunction || unnest) &&
         (kind == JoinKind::Right || kind == JoinKind::Full);
-    r.lateral = !forbidsLeftReference && (lateral || r.implicitLateral || postgresFunction || trinoUnnest);
-    r.explicitLateral = lateralKeyword;
+    r.lateral = !forbidsLeftReference && (lateral || r.implicitLateral || postgresFunction || unnest || sparkLateral);
+    r.explicitLateral = lateralKeyword || sparkLateral;
     r.fixedOrder = fixedOrder;
     r.comma = comma;
+    beforeJoinCondition(r);
     const bool mergeOwnsOn = context_.dialect == Dialect::Db2 &&
         s.kind == StatementKind::Merge && kind == JoinKind::Cross;
     if (!mergeOwnsOn && eat("ON")) {
@@ -387,6 +421,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
                DiagnosticCode::UnsupportedSyntax);
       }
     } else if (eat("USING")) {
+      if (sparkLateral) fail("Spark LATERAL joins require ON in place of USING");
       if (postgresLateral && !genericPostgresFunction)
         fail("lateral joins with USING require correlated column coalescing", DiagnosticCode::UnsupportedSyntax);
       if (r.implicitLateral)
@@ -405,7 +440,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
     r.range = {begin, previous().range.end};
     if (s.relations[r.right - 1].left == 0) {
       auto &leaf = s.tables[s.relations[r.right - 1].table];
-      if (r.lateral || leaf.trinoUnnest || leaf.firebirdProcedure ||
+      if (r.lateral || leaf.trinoUnnest || leaf.googleSqlUnnest || leaf.firebirdProcedure ||
           (leaf.oracleRowSource && kind != JoinKind::Right && kind != JoinKind::Full))
         leaf.lateralLeft = left;
       leaf.join = r.join;
@@ -416,21 +451,27 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding) {
   return left;
 }
 void Parser::fromClause(Statement &s) {
-  auto left = joinedTable(s);
+  std::unordered_set<std::string> googleAliases;
+  auto *aliases = context_.dialect == Dialect::GoogleSql ? &googleAliases : nullptr;
+  auto left = joinedTable(s, 0, aliases);
   while (eat(",")) {
     Relation r;
     r.left = left;
     const auto firstRightTable = s.tables.size();
-    r.right = joinedTable(s, left);
+    r.right = joinedTable(s, left, aliases);
     r.join = JoinKind::Cross;
     r.comma = true;
     r.range = {s.relations[left - 1].range.begin, previous().range.end};
-    if (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::Trino)
+    if (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::Trino ||
+        context_.dialect == Dialect::GoogleSql || context_.dialect == Dialect::SparkSql ||
+        context_.dialect == Dialect::CouchbaseSql)
       r.lateral = std::any_of(s.tables.begin() + firstRightTable, s.tables.end(),
                              [&](const auto &table) { return table.lateralOuter == left; });
     if (!s.relations[r.right - 1].left) {
       auto &leaf = s.tables[s.relations[r.right - 1].table];
       leaf.join = JoinKind::Cross;
+      if (leaf.sparkGenerator && leaf.sourceLateralKeyword)
+        r.explicitLateral = true;
       if (leaf.jsonTable) {
         r.lateral = r.implicitLateral = true;
         leaf.lateralLeft = left;

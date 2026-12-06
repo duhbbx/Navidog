@@ -1,0 +1,198 @@
+catalog events <<SQL
+CREATE EXTERNAL TABLE events (
+  id BIGINT, region STRING, metric FLOAT, payload BINARY,
+  labels ARRAY<STRING>, details MAP<STRING,STRUCT<category:STRING,count_value:INT>>
+) PARTITIONED BY (snap_date DATE) STORED AS PARQUET
+LOCATION 's3://example-warehouse/events/';
+SQL
+case athena-external-table-and-columns valid <<SQL
+CREATE EXTERNAL TABLE IF NOT EXISTS analytics.raw_events (
+  id BIGINT COMMENT 'record id',
+  raw_text STRING,
+  payload BINARY,
+  fraction FLOAT,
+  dimensions MAP<STRING,ARRAY<STRUCT<category:STRING,count_value:INT>>>
+) COMMENT 'Input files' PARTITIONED BY (region STRING, snap_date DATE)
+CLUSTERED BY (id) INTO 4 BUCKETS
+STORED AS PARQUET LOCATION 's3://example-warehouse/raw_events/';
+SQL
+case athena-external-hive-backticks-and-comments valid <<SQL
+CREATE EXTERNAL TABLE `_mytab` (`_id` INT, `date` STRING COMMENT 'event date')
+LOCATION 's3://example-warehouse/raw/';
+SQL
+case athena-external-column-comments-accept-double-quoted-strings valid <<SQL
+CREATE EXTERNAL TABLE source_tables (id INT COMMENT "row id") COMMENT "metastore data"
+LOCATION "s3://example-warehouse/raw/";
+SQL
+case athena-external-lexical-mode-resets-across-statements valid <<SQL
+CREATE EXTERNAL TABLE `_mytab` (`_id` INT COMMENT 'owner\'s id') LOCATION 's3://example-warehouse/raw/';
+SELECT "_id", 'a\b' AS literal_value FROM "_mytab";
+SQL
+case athena-dml-rejects-backtick-quoted-table syntax-error ExpectedToken <<SQL
+SELECT id FROM `source`;
+SQL
+case athena-dml-rejects-backtick-quoted-column syntax-error ExpectedToken catalog=events <<SQL
+SELECT `region` FROM events;
+SQL
+case athena-ctas-rejects-backtick-quoted-dml syntax-error ExpectedToken <<SQL
+CREATE TABLE results AS SELECT `region` FROM source;
+SQL
+case athena-drop-external-table-allows-backticks valid <<SQL
+DROP TABLE IF EXISTS `external-source`;
+SQL
+case athena-external-double-quoted-column-identifier-rejected syntax-error ExpectedToken <<SQL
+CREATE EXTERNAL TABLE source_values ("date" STRING) LOCATION 's3://example-warehouse/raw/';
+SQL
+case athena-external-column-and-partition-binds valid catalog=events <<SQL
+SELECT id, payload, labels, snap_date FROM events;
+SQL
+case athena-external-catalog-can-resolve-nested-type valid catalog=events <<SQL
+SELECT detail FROM events CROSS JOIN UNNEST(labels) AS e(detail);
+SQL
+case athena-external-nested-type-declarations valid <<SQL
+CREATE EXTERNAL TABLE nested_source(values_by_key MAP<STRING,ARRAY<ARRAY<INT>>>,
+ metrics STRUCT<event_title:STRING,parts:ARRAY<DECIMAL(12,3)>>)
+STORED AS ORC LOCATION 's3://example-warehouse/nested/';
+SQL
+case athena-external-partition-column-duplicates-data-column semantic-error DuplicateAlias <<SQL
+CREATE EXTERNAL TABLE part_conflict(id INT, p STRING)
+PARTITIONED BY (p STRING) LOCATION 's3://example-warehouse/p/';
+SQL
+case athena-external-case-insensitive-duplicate-columns semantic-error DuplicateAlias <<SQL
+CREATE EXTERNAL TABLE dup(id INT, ID INT) LOCATION 's3://example-warehouse/d/';
+SQL
+case athena-external-different-partition-names valid <<SQL
+CREATE EXTERNAL TABLE part_table(id INT)
+PARTITIONED BY (p STRING COMMENT 'region', y SMALLINT)
+LOCATION 's3://example-warehouse/p/';
+SQL
+case athena-external-unknown-bucket-column semantic-error UnknownColumn <<SQL
+CREATE EXTERNAL TABLE part_table(id INT)
+CLUSTERED BY (missing_key) INTO 8 BUCKETS LOCATION 's3://example-warehouse/p/';
+SQL
+case athena-external-duplicate-bucket-column semantic-error DuplicateAlias <<SQL
+CREATE EXTERNAL TABLE part_table(id INT)
+CLUSTERED BY (id,ID) INTO 8 BUCKETS LOCATION 's3://example-warehouse/p/';
+SQL
+case athena-external-bucket-count-overflow syntax-error ExpectedToken <<SQL
+CREATE EXTERNAL TABLE part_table(id INT)
+CLUSTERED BY (id) INTO 4294967296 BUCKETS LOCATION 's3://example-warehouse/p/';
+SQL
+case athena-external-hive-map-key-must-be-primitive semantic-error InvalidQueryShape <<SQL
+CREATE EXTERNAL TABLE nested_source(values_by_key MAP<ARRAY<INT>,STRING>)
+LOCATION 's3://example-warehouse/nested/';
+SQL
+case athena-external-duplicate-struct-fields semantic-error DuplicateAlias <<SQL
+CREATE EXTERNAL TABLE nested_source(row_data STRUCT<code:INT,CODE:STRING>)
+LOCATION 's3://example-warehouse/nested/';
+SQL
+case athena-external-hive-varchar-needs-length semantic-error InvalidQueryShape <<SQL
+CREATE EXTERNAL TABLE short_text(text_value VARCHAR) LOCATION 's3://example-warehouse/t/';
+SQL
+case athena-external-hive-varchar-zero-length-invalid semantic-error InvalidQueryShape <<SQL
+CREATE EXTERNAL TABLE short_text(text_value VARCHAR(0)) LOCATION 's3://example-warehouse/t/';
+SQL
+case athena-external-hive-varchar-too-long semantic-error InvalidQueryShape <<SQL
+CREATE EXTERNAL TABLE short_text(text_value VARCHAR(65536)) LOCATION 's3://example-warehouse/t/';
+SQL
+case athena-external-hive-char-too-long semantic-error InvalidQueryShape <<SQL
+CREATE EXTERNAL TABLE short_text(text_value CHAR(256)) LOCATION 's3://example-warehouse/t/';
+SQL
+case athena-external-query-only-type-invalid semantic-error InvalidQueryShape <<SQL
+CREATE EXTERNAL TABLE typed_values(net IPADDRESS) LOCATION 's3://example-warehouse/t/';
+SQL
+case athena-external-typed-timestamp-precision-invalid semantic-error InvalidQueryShape <<SQL
+CREATE EXTERNAL TABLE typed_values(ts TIMESTAMP(9)) LOCATION 's3://example-warehouse/t/';
+SQL
+case athena-external-tab-delimited-text valid <<SQL
+CREATE EXTERNAL TABLE source_files(id INT, values_list ARRAY<STRING>, values_dict MAP<STRING,INT>)
+ROW FORMAT DELIMITED FIELDS TERMINATED BY '\t' ESCAPED BY '\\'
+COLLECTION ITEMS TERMINATED BY ',' MAP KEYS TERMINATED BY ':' LINES TERMINATED BY '\n' NULL DEFINED AS ''
+STORED AS TEXTFILE LOCATION 's3://example-warehouse/tsv/';
+SQL
+case athena-external-hive-octal-and-unicode-separators valid <<SQL
+CREATE EXTERNAL TABLE source_files(id INT)
+ROW FORMAT DELIMITED FIELDS TERMINATED BY '\001' ESCAPED BY '\u005c'
+STORED AS TEXTFILE LOCATION 's3://example-warehouse/t/';
+SQL
+case athena-external-hive-multichar-delimiter-rejected semantic-error InvalidQueryShape <<SQL
+CREATE EXTERNAL TABLE source_files(id INT)
+ROW FORMAT DELIMITED FIELDS TERMINATED BY '||'
+STORED AS TEXTFILE LOCATION 's3://example-warehouse/t/';
+SQL
+case athena-external-delimited-requires-text-storage semantic-error InvalidQueryShape <<SQL
+CREATE EXTERNAL TABLE source_files(id INT)
+ROW FORMAT DELIMITED FIELDS TERMINATED BY '\t'
+STORED AS PARQUET LOCATION 's3://example-warehouse/t/';
+SQL
+case athena-external-custom-serde-and-properties valid <<SQL
+CREATE EXTERNAL TABLE logs(id INT, message STRING)
+ROW FORMAT SERDE 'org.apache.hadoop.hive.serde2.OpenCSVSerde'
+WITH SERDEPROPERTIES ("separatorChar"=",", "quoteChar"="\"")
+STORED AS TEXTFILE LOCATION 's3://example-warehouse/logs/'
+TBLPROPERTIES ('classification'='csv', 'skip.header.line.count'='1');
+SQL
+case athena-external-custom-file-format-classes valid <<SQL
+CREATE EXTERNAL TABLE logs(id INT)
+STORED AS INPUTFORMAT 'example.FormatsInput' OUTPUTFORMAT 'example.FormatsOutput'
+WITH SERDEPROPERTIES ('compression'='none') LOCATION 's3://example-warehouse/logs/';
+SQL
+case athena-external-storage-format-name-unknown syntax-error ExpectedToken <<SQL
+CREATE EXTERNAL TABLE logs(id INT) STORED AS XLSX LOCATION 's3://example-warehouse/logs/';
+SQL
+case athena-external-default-location-valid valid <<SQL
+CREATE EXTERNAL TABLE source_files(id INT);
+SQL
+case athena-external-location-requires-s3 semantic-error InvalidQueryShape <<SQL
+CREATE EXTERNAL TABLE source_files(id INT) LOCATION 'file:///tmp/files';
+SQL
+case athena-external-duplicate-table-property syntax-error DuplicateAlias <<SQL
+CREATE EXTERNAL TABLE source_files(id INT) LOCATION 's3://example-warehouse/files/'
+TBLPROPERTIES ('classification'='csv', 'classification'='tsv');
+SQL
+case athena-hive-style-iceberg-table valid <<SQL
+CREATE TABLE analytics.daily (event_id BIGINT, day_value DATE, observed_at TIMESTAMP, region STRING)
+PARTITIONED BY (day(day_value), hour(observed_at), bucket(16,event_id), truncate(2,region))
+LOCATION 's3://example-warehouse/daily/' TBLPROPERTIES ('table_type'='ICEBERG');
+SQL
+case athena-hive-style-iceberg-s3-managed-table valid <<SQL
+CREATE TABLE "s3tablescatalog/example-tables"."analytics"."daily" (event_id BIGINT, day_value DATE)
+PARTITIONED BY (day(day_value)) TBLPROPERTIES ('table_type'='ICEBERG');
+SQL
+case athena-hive-style-iceberg-s3-managed-rejects-location semantic-error InvalidQueryShape <<SQL
+CREATE TABLE "s3tablescatalog/example-tables"."analytics"."daily" (event_id BIGINT)
+LOCATION 's3://example-warehouse/daily/' TBLPROPERTIES ('table_type'='ICEBERG');
+SQL
+case athena-iceberg-native-table-requires-location semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily (event_id BIGINT) TBLPROPERTIES ('table_type'='ICEBERG');
+SQL
+case athena-iceberg-native-table-cannot-be-external semantic-error InvalidQueryShape <<SQL
+CREATE EXTERNAL TABLE daily (event_id BIGINT) LOCATION 's3://example-warehouse/daily/'
+TBLPROPERTIES ('table_type'='ICEBERG');
+SQL
+case athena-noniceberg-should-use-external semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily (event_id BIGINT) LOCATION 's3://example-warehouse/daily/';
+SQL
+case athena-iceberg-table-transform-bucket-must-be-width-first syntax-error ExpectedToken <<SQL
+CREATE TABLE daily (event_id BIGINT) PARTITIONED BY (bucket(event_id,16))
+LOCATION 's3://example-warehouse/daily/' TBLPROPERTIES ('table_type'='ICEBERG');
+SQL
+case athena-iceberg-table-transform-width-must-be-nonzero semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily (event_id BIGINT) PARTITIONED BY (bucket(0,event_id))
+LOCATION 's3://example-warehouse/daily/' TBLPROPERTIES ('table_type'='ICEBERG');
+SQL
+case athena-iceberg-table-transform-uses-declared-column semantic-error UnknownColumn <<SQL
+CREATE TABLE daily (event_id BIGINT) PARTITIONED BY (day(not_declared))
+LOCATION 's3://example-warehouse/daily/' TBLPROPERTIES ('table_type'='ICEBERG');
+SQL
+case athena-iceberg-table-transform-hour-needs-timestamp semantic-error InvalidQueryShape <<SQL
+CREATE TABLE daily (day_value DATE) PARTITIONED BY (hour(day_value))
+LOCATION 's3://example-warehouse/daily/' TBLPROPERTIES ('table_type'='ICEBERG');
+SQL
+case athena-iceberg-table-transform-duplicates semantic-error DuplicateAlias <<SQL
+CREATE TABLE daily (day_value DATE) PARTITIONED BY (day(day_value), DAY(day_value))
+LOCATION 's3://example-warehouse/daily/' TBLPROPERTIES ('table_type'='ICEBERG');
+SQL
+case athena-trino-expression-types-remain-query-types valid <<SQL
+SELECT CAST(1 AS REAL), CAST(ARRAY[1,2] AS ARRAY(BIGINT)), CAST(NULL AS ROW(region VARCHAR));
+SQL

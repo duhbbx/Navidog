@@ -1,0 +1,115 @@
+case couchbase-namespaced-collection-keyspace valid <<SQL
+SELECT RAW p.Name FROM default:`probe`.`catalog`.products p;
+SQL
+case couchbase-intrinsic-system-keyspace valid <<SQL
+SELECT RAW k.name FROM system:keyspaces k;
+SQL
+case couchbase-collection-keyspace-case-sensitive-path valid <<SQL
+SELECT RAW p.Name FROM `probe`.`catalog`.products p WHERE p.price > 10;
+SQL
+case couchbase-missing-field-is-valid-on-document valid <<SQL
+SELECT RAW p.name FROM `probe`.`catalog`.products p;
+SQL
+case couchbase-relative-nested-unknown-field-is-valid valid <<SQL
+SELECT RAW z.Name FROM `probe`.`catalog`.products p;
+SQL
+case couchbase-wrong-case-alias-becomes-relative-document-field valid <<SQL
+SELECT RAW P.Name FROM `probe`.`catalog`.products p;
+SQL
+case couchbase-basic-use-keys-exact-id valid <<SQL
+SELECT RAW p.Name FROM `probe`.`catalog`.products p USE KEYS "p1";
+SQL
+case couchbase-use-keys-array-expression valid <<SQL
+SELECT RAW p.Name FROM `probe`.`catalog`.products p USE KEYS ["p1", "p2"];
+SQL
+case couchbase-use-keys-incompatible-runtime-scalar-matches-nothing valid <<SQL
+SELECT RAW p.Name FROM `probe`.`catalog`.products p USE KEYS 8;
+SQL
+case couchbase-array-value-source valid <<SQL
+SELECT RAW x FROM [1,2] AS x;
+SQL
+case couchbase-object-value-source valid <<SQL
+SELECT RAW doc.`item name` FROM {"item name":"A"} doc;
+SQL
+case couchbase-scalar-value-source valid <<SQL
+SELECT RAW x FROM 7 AS x;
+SQL
+case couchbase-parenthesized-value-source valid <<SQL
+SELECT RAW x FROM (7+1) AS x;
+SQL
+case couchbase-derived-query-source valid <<SQL
+SELECT RAW doc.value_id FROM (SELECT 1 AS value_id) doc;
+SQL
+case couchbase-expression-source-needs-alias semantic-error InvalidQueryShape <<SQL
+SELECT * FROM [1,2];
+SQL
+case couchbase-deep-document-path-is-not-keyspace-path valid <<SQL
+SELECT RAW doc.a.b.c.d.e.f.g FROM {"a":{}} doc;
+SQL
+case couchbase-unknown-namespace-syntax-error syntax-error ExpectedToken <<SQL
+SELECT RAW p FROM other:`probe`.`catalog`.products p;
+SQL
+case couchbase-qualified-projection-requires-source semantic-error AmbiguousColumn <<SQL
+SELECT RAW p.name;
+SQL
+case couchbase-unqualified-projection-requires-source semantic-error AmbiguousColumn <<SQL
+SELECT RAW price;
+SQL
+case couchbase-ansi-join-of-collected-documents valid <<SQL
+SELECT RAW a FROM `probe`.`catalog`.products a JOIN `probe`.`catalog`.products b ON a.price=b.price;
+SQL
+case couchbase-two-aliases-can-differ-only-in-case valid <<SQL
+SELECT RAW a FROM `probe`.`catalog`.products a JOIN `probe`.`catalog`.products A ON a.price=A.price;
+SQL
+case couchbase-shared-qualifier-cannot-own-two-documents semantic-error DuplicateAlias <<SQL
+SELECT RAW doc FROM [{"v":1}] doc JOIN [{"v":2}] doc ON TRUE;
+SQL
+case couchbase-unqualified-field-multiple-keyspaces-ambiguous semantic-error AmbiguousColumn <<SQL
+SELECT RAW Name FROM `probe`.`catalog`.products p JOIN `probe`.`catalog`.products q ON p.price=q.price;
+SQL
+case couchbase-missing-unqualified-field-multiple-keyspaces-ambiguous semantic-error AmbiguousColumn <<SQL
+SELECT RAW missing_name FROM `probe`.`catalog`.products p JOIN `probe`.`catalog`.products q ON p.price=q.price;
+SQL
+case couchbase-generic-comma-source-can-be-correlated valid <<SQL
+SELECT RAW label FROM [{"field":1}] AS doc, doc.field AS label;
+SQL
+case couchbase-ansi-join-expression-can-be-correlated valid <<SQL
+SELECT RAW doc FROM [{"x":1}] doc INNER JOIN doc.x AS v ON TRUE;
+SQL
+case couchbase-cross-join-syntax-unsupported unsupported <<SQL
+SELECT RAW p FROM [{"items":[1,2]}] p CROSS JOIN [1,2] x;
+SQL
+case couchbase-unnest-nested-document-array valid <<SQL
+SELECT p.Name, part.sku FROM `probe`.`catalog`.products p UNNEST p.parts AS part WHERE p.price > 10;
+SQL
+case couchbase-unnest-alias-names-can-be-inferred-from-path valid <<SQL
+SELECT RAW parts.sku FROM `probe`.`catalog`.products p UNNEST p.parts;
+SQL
+case couchbase-left-unnest-preserves-input valid <<SQL
+SELECT p.Name, part.sku FROM `probe`.`catalog`.products p LEFT OUTER UNNEST p.parts part ORDER BY p.Name, part.sku;
+SQL
+case couchbase-left-flatten-is-unnest valid <<SQL
+SELECT RAW x FROM [1,2,3] x LEFT OUTER FLATTEN [] AS empty_items;
+SQL
+case couchbase-unnest-multiple-input-bindings valid <<SQL
+SELECT RAW leaf FROM [{"groups":[{"leaves":[1,2]}]}] doc
+UNNEST doc.`groups` AS grp UNNEST grp.leaves AS leaf;
+SQL
+case couchbase-unnest-without-path-needs-alias semantic-error InvalidQueryShape <<SQL
+SELECT RAW x FROM [1,2,3] x UNNEST [1,2];
+SQL
+case couchbase-unnest-duplicate-alias-rejected semantic-error DuplicateAlias <<SQL
+SELECT RAW p FROM `probe`.`catalog`.products p UNNEST p.parts p;
+SQL
+case couchbase-unnest-duplicates-are-case-sensitive valid <<SQL
+SELECT p, P.sku FROM `probe`.`catalog`.products p UNNEST p.parts P;
+SQL
+case couchbase-unnest-standalone-from-unsupported unsupported <<SQL
+SELECT RAW x FROM UNNEST [1,2] AS x;
+SQL
+case couchbase-unnest-right-preservation-unavailable syntax-error ExpectedToken <<SQL
+SELECT RAW p FROM `probe`.`catalog`.products p RIGHT UNNEST p.parts AS part;
+SQL
+case couchbase-unnest-on-predicate-unsupported unsupported <<SQL
+SELECT RAW p FROM `probe`.`catalog`.products p UNNEST p.parts part ON TRUE;
+SQL

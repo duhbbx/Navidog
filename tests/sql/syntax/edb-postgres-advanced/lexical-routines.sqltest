@@ -1,0 +1,110 @@
+case hash-in-column-and-table-names script-valid <<SQL
+CREATE TABLE public.ledger#2026 (Acct# integer, value# numeric(12,2));
+SELECT acct#, VALUE# FROM public.ledger#2026;
+SQL
+case hash-following-identifier-ends-word script-valid <<SQL
+CREATE TABLE public.metrics (a# integer, b integer);
+SELECT a#>b FROM public.metrics;
+SQL
+case hash-following-identifier-changes-binding script-error UnknownColumn <<SQL
+CREATE TABLE public.metrics (a integer, b integer);
+SELECT a#>b FROM public.metrics;
+SQL
+case hash-json-extract-with-space valid <<SQL
+SELECT doc #> ARRAY['details'], doc #>> ARRAY['details','label']
+FROM (VALUES ('{"details":{"label":"hello"}}'::jsonb)) AS payload(doc);
+SQL
+case hash-in-quoted-name valid <<SQL
+SELECT "#value" FROM (VALUES (1)) AS values_table("#value");
+SQL
+case hash-invalid-leading-character syntax-error ExpectedToken <<SQL
+CREATE TABLE #ledger (acct int);
+SQL
+case adjacent-hash-prefixed-operator-quoted-operand valid <<SQL
+SELECT "a"#>ARRAY['item'] FROM (VALUES ('{"item":1}'::jsonb)) AS payload("a");
+SQL
+case folded-case-still-active script-error UnknownColumn <<SQL
+CREATE TABLE public.ledger#2026 ("Acct#" integer);
+SELECT Acct# FROM public.ledger#2026;
+SQL
+case final-can-use-as valid <<SQL
+SELECT 1 AS final;
+SQL
+case final-can-be-quoted valid <<SQL
+SELECT 1 "final";
+SQL
+case final-requires-as syntax-error ExpectedToken <<SQL
+SELECT 1 final;
+SQL
+case final-can-be-column valid <<SQL
+SELECT final FROM (VALUES (1)) AS inputs(final);
+SQL
+case edb-shares-operator-priority valid <<SQL
+SELECT 2 + 3 ** 4 ^ 2 * 5;
+SQL
+case edb-exponent-negative valid <<SQL
+SELECT 2**-3;
+SQL
+case edb-exponent-floating valid <<SQL
+SELECT 2::double precision ** 3;
+SQL
+case edb-exponent-known-invalid semantic-error InvalidQueryShape <<SQL
+SELECT TRUE ** 2;
+SQL
+case edb-exponent-array-invalid semantic-error InvalidQueryShape <<SQL
+SELECT 2 ** ARRAY[1,2];
+SQL
+case edb-exponent-null-and-parameter valid <<SQL
+SELECT CAST(NULL AS numeric) ** $1;
+SQL
+case edb-exponent-requires-right-operand syntax-error ExpectedToken <<SQL
+SELECT 2 **;
+SQL
+case edb-exponent-invalid-operator unsupported <<SQL
+SELECT 2 *** 3;
+SQL
+case edb-implicit-cursor-not-at-sql-level syntax-error InvalidQueryShape <<SQL
+SELECT SQL%ROWCOUNT;
+SQL
+case edb-implicit-cursor-is-not-modulo syntax-error InvalidQueryShape <<SQL
+SELECT SQL % FOUND FROM (VALUES(3,1)) AS input(sql,found);
+SQL
+case edb-quoted-names-are-modulo valid <<SQL
+SELECT "sql" % "found" FROM (VALUES(3,1)) AS input("sql","found");
+SQL
+case edb-short-return-with-sql-expression routine-valid <<SQL
+CREATE FUNCTION add_number(a integer, b integer) RETURN integer LANGUAGE SQL RETURN a + b;
+SQL
+case edb-ordinary-return-with-sql-expression routine-valid <<SQL
+CREATE FUNCTION add_number(a integer, b integer) RETURNS integer LANGUAGE SQL RETURN a + b;
+SQL
+case edb-return-number-types-and-hash-parameters routine-valid <<SQL
+CREATE FUNCTION square(value# number) RETURN number LANGUAGE SQL RETURN value# ** 2;
+SQL
+case edb-return-date-as-timestamp routine-valid <<SQL
+CREATE FUNCTION at_midnight(value# varchar2) RETURN date LANGUAGE SQL RETURN CAST(value# AS date);
+SQL
+case edb-return-argument-scope routine-error UnknownColumn <<SQL
+CREATE FUNCTION subtotal(qty# int) RETURN number LANGUAGE SQL RETURN qty# * missing#;
+SQL
+case edb-return-with-plpgsql-body routine-valid <<SQL
+CREATE FUNCTION hash_id(a# int) RETURN int LANGUAGE plpgsql AS $body$
+DECLARE accumulator# int := a#;
+BEGIN
+  accumulator# := accumulator# + 1;
+  RETURN accumulator#;
+END;
+$body$;
+SQL
+case edb-returns-table-compatible-types routine-valid <<SQL
+CREATE FUNCTION epoch_rec() RETURNS TABLE(day_value date, label varchar2) LANGUAGE SQL AS $$
+  SELECT CAST('2018-01-01' AS DATE), 'start'::varchar2
+$$;
+SQL
+case edb-return-type-required routine-error ExpectedToken <<SQL
+CREATE FUNCTION bad() RETURN LANGUAGE SQL RETURN 1;
+SQL
+case edb-function-visible-in-script script-valid <<SQL
+CREATE FUNCTION square(value# number) RETURN number LANGUAGE SQL RETURN value# ** 2;
+SELECT square(3);
+SQL

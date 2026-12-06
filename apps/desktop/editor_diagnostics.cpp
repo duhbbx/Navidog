@@ -47,6 +47,8 @@ QString message(const Diagnostic &d) {
     if (detail.startsWith("undeclared procedural variable: "))
       return "未声明的过程变量：" + detail.mid(32);
     return "字段未找到或不在当前作用域：" + detail;
+  case DiagnosticCode::UnknownParameter:
+    return "查询参数未声明：" + detail;
   case DiagnosticCode::UnknownRoutine:
     return "未找到该函数或存储过程。";
   case DiagnosticCode::RoutineArgumentCount:
@@ -197,7 +199,11 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
     return out;
   }
   try {
-    const auto profile = navidog::compilerProfileFor(kind);
+    const auto profile = navidog::compilerProfileFor(kind, versions);
+    if (!profile && kind == navidog::DatabaseKind::Kyuubi) {
+      out.status = "Kyuubi 的 SQL 引擎未知";
+      return out;
+    }
     if (!profile) throw std::invalid_argument("unsupported database kind");
     const auto dialect = profile->dialect;
     LanguageOptions options;
@@ -228,6 +234,22 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
         : dialect == Dialect::SQLite ? navidog::sql::Dialect::SQLite
         : dialect == Dialect::SparkSql ? navidog::sql::Dialect::SparkSql
         : dialect == Dialect::GoogleSql ? navidog::sql::Dialect::GoogleSql
+        : dialect == Dialect::Snowflake ? navidog::sql::Dialect::Snowflake
+        : dialect == Dialect::Impala ? navidog::sql::Dialect::Impala
+        : dialect == Dialect::Dremio ? navidog::sql::Dialect::Dremio
+        : dialect == Dialect::Databend ? navidog::sql::Dialect::Databend
+        : dialect == Dialect::Kylin ? navidog::sql::Dialect::Kylin
+        : dialect == Dialect::SapHana ? navidog::sql::Dialect::SapHana
+        : dialect == Dialect::Phoenix ? navidog::sql::Dialect::Phoenix
+        : dialect == Dialect::Informix ? navidog::sql::Dialect::Informix
+        : dialect == Dialect::Vertica ? navidog::sql::Dialect::Vertica
+        : dialect == Dialect::Teradata ? navidog::sql::Dialect::Teradata
+        : dialect == Dialect::Exasol ? navidog::sql::Dialect::Exasol
+        : dialect == Dialect::QuestDb ? navidog::sql::Dialect::QuestDb
+        : dialect == Dialect::InfluxDb3 ? navidog::sql::Dialect::InfluxDb3
+        : dialect == Dialect::CnosDb ? navidog::sql::Dialect::CnosDb
+        : dialect == Dialect::Tdengine ? navidog::sql::Dialect::Tdengine
+        : dialect == Dialect::IoTDbTable ? navidog::sql::Dialect::IoTDbTable
                                      : navidog::sql::Dialect::MySQL;
     const auto source = std::string(bytes.constData(), bytes.size());
     const auto originalTokens = navidog::sql::lex(source, lexicalKind);
@@ -664,7 +686,9 @@ void SqlDiagnosticController::setContext(navidog::DatabaseKind kind,
                                          const QString &database,
                                          const QString &schema,
                                          bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions) {
-  const bool sameScope=kind_==kind && database_==database && schema_==schema;
+  const bool sameScope=kind_==kind && database_==database && schema_==schema &&
+                       serverVersions_.iotdbTable == versions.iotdbTable &&
+                       serverVersions_.queryEngine == versions.queryEngine;
   if (sameScope && calciteExtensions_ == calciteExtensions && serverVersions_ == versions)
     return;
   if (!sameScope) {

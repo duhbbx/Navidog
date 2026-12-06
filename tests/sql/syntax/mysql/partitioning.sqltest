@@ -404,3 +404,7 @@ SQL
 case current-database-cannot-take-arguments syntax-error ExpectedToken <<SQL
 SELECT DATABASE(1);
 SQL
+
+case mysql-requires-partition-key-in-primary-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.orders (id INT PRIMARY KEY, seller INT) PARTITION BY HASH(seller) PARTITIONS 8;
+SQL

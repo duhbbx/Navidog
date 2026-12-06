@@ -1,0 +1,52 @@
+catalog sales <<SQL
+CREATE TABLE warehouse.sales (id BIGINT, amount DECIMAL(12, 2), "Fiscal Year" INTEGER, region VARCHAR(50));
+SQL
+case no-from-select valid <<SQL
+SELECT CAST(1 AS DECIMAL(10, 2)) AS amount;
+SQL
+case uppercase-unquoted-identifiers valid catalog=sales <<SQL
+SELECT s.id, s."Fiscal Year" FROM warehouse.sales AS s;
+SQL
+case quoted-identifier-case-sensitive semantic-error UnknownColumn catalog=sales <<SQL
+SELECT s."fiscal year" FROM warehouse.sales AS s;
+SQL
+case unknown-relation semantic-error UnknownTable catalog=sales <<SQL
+SELECT * FROM warehouse.missing;
+SQL
+case prepared-select valid catalog=sales <<SQL
+SELECT id FROM warehouse.sales WHERE amount > ? LIMIT 5;
+SQL
+case cte-and-grouping-sets valid catalog=sales <<SQL
+WITH revenue (place, sales_total) AS (
+  SELECT region, SUM(amount) FROM warehouse.sales GROUP BY GROUPING SETS ((region), ())
+)
+SELECT place, sales_total FROM revenue ORDER BY place NULLS LAST;
+SQL
+case cte-column-missing semantic-error UnknownColumn catalog=sales <<SQL
+WITH revenue AS (SELECT SUM(amount) AS total FROM warehouse.sales)
+SELECT revenue.amount FROM revenue;
+SQL
+case named-window valid catalog=sales <<SQL
+SELECT id, RANK() OVER w AS rk FROM warehouse.sales WINDOW w AS (ORDER BY amount);
+SQL
+case limit-offset-row valid catalog=sales <<SQL
+SELECT id FROM warehouse.sales ORDER BY id LIMIT 10 OFFSET 2 ROWS;
+SQL
+case fetch-next valid catalog=sales <<SQL
+SELECT id FROM warehouse.sales ORDER BY id OFFSET 2 ROWS FETCH NEXT 3 ROWS ONLY;
+SQL
+case limit-all valid catalog=sales <<SQL
+SELECT id FROM warehouse.sales LIMIT ALL;
+SQL
+case values-row-query valid <<SQL
+VALUES (1, 'a'), (2, 'b');
+SQL
+case dayofweek-arity semantic-error RoutineArgumentCount <<SQL
+SELECT DAYOFWEEK(DATE '2025-01-01', 1);
+SQL
+case write-is-unavailable unsupported catalog=sales <<SQL
+INSERT INTO warehouse.sales (id) VALUES (1);
+SQL
+case backtick-is-unavailable syntax-error <<SQL
+SELECT `id` FROM sales;
+SQL

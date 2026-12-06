@@ -1,0 +1,231 @@
+# ksqlDB 0.29 joins, partition keys and source catalog changes.
+case ksql-join-symmetric-window valid <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE STREAM shipped (id BIGINT KEY, fee INT) WITH (KAFKA_TOPIC='shipped', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i JOIN shipped s WITHIN 10 SECONDS ON i.id = s.id EMIT CHANGES;
+SQL
+case ksql-join-asymmetric-window-grace valid <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE STREAM shipped (id BIGINT KEY, fee INT) WITH (KAFKA_TOPIC='shipped', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i JOIN shipped s WITHIN (0 SECONDS, 3 HOURS) GRACE PERIOD 2 MINUTES ON i.id = s.id EMIT CHANGES;
+SQL
+case ksql-join-zero-window valid <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE STREAM shipped (id BIGINT KEY, fee INT) WITH (KAFKA_TOPIC='shipped', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i JOIN shipped s WITHIN (0 SECONDS, 0 HOURS) ON i.id = s.id EMIT CHANGES;
+SQL
+case ksql-join-window-duration-overflow semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE STREAM shipped (id BIGINT KEY, fee INT) WITH (KAFKA_TOPIC='shipped', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i JOIN shipped s WITHIN 106751991168 DAYS ON i.id = s.id EMIT CHANGES;
+SQL
+case ksql-join-window-grace-overflow semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE STREAM shipped (id BIGINT KEY, fee INT) WITH (KAFKA_TOPIC='shipped', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i JOIN shipped s WITHIN 1 SECOND GRACE PERIOD 106751991168 DAYS ON i.id = s.id EMIT CHANGES;
+SQL
+case ksql-join-window-malformed-pair syntax-error ExpectedToken <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE STREAM shipped (id BIGINT KEY, fee INT) WITH (KAFKA_TOPIC='shipped', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i JOIN shipped s WITHIN (10 SECONDS) ON i.id = s.id EMIT CHANGES;
+SQL
+case ksql-join-window-required semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE STREAM shipped (id BIGINT KEY, fee INT) WITH (KAFKA_TOPIC='shipped', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i JOIN shipped s ON i.id=s.id EMIT CHANGES;
+SQL
+case ksql-join-unknown-external-kind-provisional valid <<SQL
+SELECT i.id FROM incoming i JOIN shipped s ON i.id=s.id EMIT CHANGES;
+SQL
+case ksql-join-predicate-must-be-equality semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE STREAM shipped (id BIGINT KEY, fee INT) WITH (KAFKA_TOPIC='shipped', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i JOIN shipped s WITHIN 1 SECOND ON i.id > s.id EMIT CHANGES;
+SQL
+case ksql-join-predicate-only-single-equality semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE STREAM shipped (id BIGINT KEY, fee INT) WITH (KAFKA_TOPIC='shipped', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i JOIN shipped s WITHIN 1 SECOND ON i.id=s.id AND i.qty=s.fee EMIT CHANGES;
+SQL
+case ksql-join-field-bound-in-condition semantic-error UnknownColumn <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE STREAM shipped (id BIGINT KEY, fee INT) WITH (KAFKA_TOPIC='shipped', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i JOIN shipped s WITHIN 1 SECOND ON i.id=s.missing EMIT CHANGES;
+SQL
+case ksql-join-missing-on syntax-error ExpectedToken <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE STREAM shipped (id BIGINT KEY, fee INT) WITH (KAFKA_TOPIC='shipped', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i JOIN shipped s WITHIN 1 SECOND EMIT CHANGES;
+SQL
+case ksql-join-cross-rejected syntax-error ExpectedToken <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE STREAM shipped (id BIGINT KEY, fee INT) WITH (KAFKA_TOPIC='shipped', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i CROSS JOIN shipped s EMIT CHANGES;
+SQL
+case ksql-join-stream-table valid <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE TABLE invoices (id BIGINT PRIMARY KEY, qty INT, label STRING) WITH (KAFKA_TOPIC='invoices', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i LEFT OUTER JOIN invoices t ON t.id=i.id EMIT CHANGES;
+SQL
+case ksql-join-stream-table-no-window semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE TABLE invoices (id BIGINT PRIMARY KEY, qty INT, label STRING) WITH (KAFKA_TOPIC='invoices', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i JOIN invoices t WITHIN 1 MINUTE ON i.id=t.id EMIT CHANGES;
+SQL
+case ksql-join-stream-table-no-full-outer semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE TABLE invoices (id BIGINT PRIMARY KEY, qty INT, label STRING) WITH (KAFKA_TOPIC='invoices', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i FULL OUTER JOIN invoices t ON i.id=t.id EMIT CHANGES;
+SQL
+case ksql-join-right-table-key semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE TABLE invoices (id BIGINT PRIMARY KEY, qty INT, label STRING) WITH (KAFKA_TOPIC='invoices', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i JOIN invoices t ON i.qty=t.qty EMIT CHANGES;
+SQL
+case ksql-join-table-stream-wrong-order semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE TABLE invoices (id BIGINT PRIMARY KEY, qty INT, label STRING) WITH (KAFKA_TOPIC='invoices', VALUE_FORMAT='JSON');
+SELECT t.id FROM invoices t JOIN incoming i ON t.id=i.id EMIT CHANGES;
+SQL
+case ksql-join-table-foreign-key valid <<SQL
+CREATE TABLE customers (id BIGINT PRIMARY KEY, invoice_id BIGINT) WITH (KAFKA_TOPIC='customers', VALUE_FORMAT='JSON');
+CREATE TABLE invoices (id BIGINT PRIMARY KEY, qty INT, label STRING) WITH (KAFKA_TOPIC='invoices', VALUE_FORMAT='JSON');
+SELECT l.id FROM customers l JOIN invoices t ON t.id=l.invoice_id EMIT CHANGES;
+SQL
+case ksql-join-multiple-stream-windows valid <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE STREAM shipped (id BIGINT KEY, fee INT) WITH (KAFKA_TOPIC='shipped', VALUE_FORMAT='JSON');
+CREATE TABLE invoices (id BIGINT PRIMARY KEY, qty INT, label STRING) WITH (KAFKA_TOPIC='invoices', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i JOIN shipped s WITHIN 1 SECOND ON i.id=s.id LEFT JOIN invoices t ON s.id=t.id EMIT CHANGES;
+SQL
+case ksql-partition-scalar-input valid <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+SELECT id, qty FROM incoming WHERE qty > 0 PARTITION BY qty EMIT CHANGES;
+SQL
+case ksql-partition-key-list valid <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+SELECT id, qty FROM incoming PARTITION BY (qty, id) EMIT CHANGES;
+SQL
+case ksql-partition-unwrapped-key-list valid <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+SELECT id, qty FROM incoming PARTITION BY (qty), id EMIT CHANGES;
+SQL
+case ksql-partition-key-expression valid <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+SELECT id, qty FROM incoming PARTITION BY qty + 10 EMIT CHANGES;
+SQL
+case ksql-partition-null-key valid <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+SELECT id, qty FROM incoming PARTITION BY NULL EMIT CHANGES;
+SQL
+case ksql-partition-project-alias-out-of-scope semantic-error UnknownColumn <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+SELECT qty AS amount FROM incoming PARTITION BY amount EMIT CHANGES;
+SQL
+case ksql-partition-qualified-input-field valid <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+SELECT s.qty FROM incoming s PARTITION BY s.qty EMIT CHANGES;
+SQL
+case ksql-partition-missing-field semantic-error UnknownColumn <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+SELECT id, qty FROM incoming PARTITION BY unknown_key EMIT CHANGES;
+SQL
+case ksql-partition-missing-by syntax-error ExpectedToken <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+SELECT id, qty FROM incoming PARTITION qty EMIT CHANGES;
+SQL
+case ksql-partition-ctas valid <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE STREAM regrouped AS SELECT qty, id FROM incoming PARTITION BY qty EMIT CHANGES;
+SELECT qty FROM regrouped EMIT CHANGES;
+SQL
+case ksql-alter-stream-add-column valid <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+ALTER STREAM incoming ADD COLUMN note STRING;
+SELECT note FROM incoming EMIT CHANGES;
+SQL
+case ksql-alter-table-add-multiple-columns valid <<SQL
+CREATE TABLE invoices (id BIGINT PRIMARY KEY, qty INT, label STRING) WITH (KAFKA_TOPIC='invoices', VALUE_FORMAT='JSON');
+ALTER TABLE invoices ADD COLUMN tax DECIMAL(10,2), ADD payload STRING;
+SELECT id, tax, payload FROM invoices EMIT CHANGES;
+SQL
+case ksql-alter-table-must-match-kind semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+ALTER TABLE incoming ADD COLUMN note STRING;
+SQL
+case ksql-alter-stream-derived-rejected semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE STREAM derived_orders AS SELECT qty, id FROM incoming;
+ALTER STREAM derived_orders ADD note STRING;
+SQL
+case ksql-alter-stream-hidden-column-rejected semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+ALTER STREAM incoming ADD ROWTIME BIGINT;
+SQL
+case ksql-alter-stream-duplicate-declaration semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+ALTER STREAM incoming ADD qty INT;
+SQL
+case ksql-alter-stream-without-column-type syntax-error ExpectedToken <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+ALTER STREAM incoming ADD COLUMN qty;
+SQL
+case ksql-alter-stream-only-add syntax-error ExpectedToken <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+ALTER STREAM incoming DROP COLUMN qty;
+SQL
+case ksql-join-same-side-rejected semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+CREATE STREAM shipped (id BIGINT KEY, fee INT) WITH (KAFKA_TOPIC='shipped', VALUE_FORMAT='JSON');
+SELECT i.id FROM incoming i JOIN shipped s WITHIN 12 SECONDS ON i.id=i.qty EMIT CHANGES;
+SQL
+case ksql-partition-boolean-input valid <<SQL
+CREATE STREAM flags (active BOOLEAN, qty INT) WITH (KAFKA_TOPIC='flags', VALUE_FORMAT='JSON');
+SELECT qty FROM flags PARTITION BY active EMIT CHANGES;
+SQL
+case ksql-insert-explicit-rowtime valid <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+INSERT INTO incoming (id, ROWTIME, qty) VALUES (1, 1540000000000, 12);
+SQL
+case ksql-insert-rowpartition-read-only semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+INSERT INTO incoming (id, ROWPARTITION, qty) VALUES (1, 2, 12);
+SQL
+case ksql-insert-rowoffset-read-only semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+INSERT INTO incoming (id, ROWOFFSET, qty) VALUES (1, 2, 12);
+SQL
+case ksql-insert-header-read-only semantic-error InvalidQueryShape <<SQL
+CREATE STREAM log_entries (id BIGINT KEY, text STRING, trace BYTES HEADER('trace')) WITH (KAFKA_TOPIC='log_entries', VALUE_FORMAT='JSON');
+INSERT INTO log_entries (id, text, trace) VALUES (5, 'abc', NULL);
+SQL
+case ksql-insert-implicit-width semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+INSERT INTO incoming VALUES (1);
+SQL
+case ksql-insert-explicit-subset valid <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', VALUE_FORMAT='JSON');
+INSERT INTO incoming (id) VALUES (1);
+SQL
+case ksql-partition-empty-key-list semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', KEY_FORMAT='KAFKA', VALUE_FORMAT='JSON');
+CREATE STREAM regrouped AS SELECT qty, id FROM incoming PARTITION BY () EMIT CHANGES;
+SQL
+case ksql-partition-null-disallows-key-format semantic-error InvalidQueryShape <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', KEY_FORMAT='KAFKA', VALUE_FORMAT='JSON');
+CREATE STREAM regrouped WITH (KEY_FORMAT='KAFKA') AS SELECT qty, id FROM incoming PARTITION BY NULL EMIT CHANGES;
+SQL
+case ksql-partition-null-allows-none-format valid <<SQL
+CREATE STREAM incoming (id BIGINT KEY, qty INT) WITH (KAFKA_TOPIC='incoming', KEY_FORMAT='KAFKA', VALUE_FORMAT='JSON');
+CREATE STREAM regrouped WITH (KEY_FORMAT='NONE') AS SELECT qty, id FROM incoming PARTITION BY NULL EMIT CHANGES;
+SQL
+case ksql-table-table-full-join-primary-keys valid <<SQL
+CREATE TABLE invoices (id BIGINT PRIMARY KEY, other_id BIGINT) WITH (KAFKA_TOPIC='invoices', VALUE_FORMAT='JSON');
+CREATE TABLE customers (id BIGINT PRIMARY KEY, invoice_id BIGINT) WITH (KAFKA_TOPIC='customers', VALUE_FORMAT='JSON');
+SELECT i.id AS invoice_id, c.id AS customer_id FROM invoices i FULL OUTER JOIN customers c ON c.id=i.id EMIT CHANGES;
+SQL
+case ksql-table-table-no-full-join-foreign-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE invoices (id BIGINT PRIMARY KEY, other_id BIGINT) WITH (KAFKA_TOPIC='invoices', VALUE_FORMAT='JSON');
+CREATE TABLE customers (id BIGINT PRIMARY KEY, invoice_id BIGINT) WITH (KAFKA_TOPIC='customers', VALUE_FORMAT='JSON');
+SELECT i.id AS invoice_id, c.id AS customer_id FROM invoices i FULL OUTER JOIN customers c ON c.id=i.other_id EMIT CHANGES;
+SQL

@@ -1,0 +1,45 @@
+catalog reads <<SQL
+CREATE TABLE reads (temperature DOUBLE CODEC(GORILLA), pressure BIGINT UNSIGNED CODEC(DELTA), TAGS(station));
+SQL
+case field-tag-and-time valid catalog=reads <<SQL
+SELECT time, station, pressure FROM reads WHERE temperature > 10;
+SQL
+case implicit-time-valid-for-insert valid catalog=reads <<SQL
+INSERT INTO reads(time, station, temperature, pressure) VALUES (1, 'north', 19.5, 100);
+SQL
+case unknown-tag semantic-error UnknownColumn catalog=reads <<SQL
+SELECT other_station FROM reads;
+SQL
+case grouped-date-bin valid catalog=reads <<SQL
+SELECT DATE_BIN(INTERVAL '1 hour', time), AVG(temperature) FROM reads GROUP BY 1;
+SQL
+case string-codec valid <<SQL
+CREATE TABLE reads (label STRING CODEC(ZSTD), reading DOUBLE CODEC(QUANTILE), TAGS(station, site));
+SQL
+case without-tags valid <<SQL
+CREATE TABLE reads (temperature DOUBLE);
+SQL
+case tags-follow-fields syntax-error <<SQL
+CREATE TABLE reads (x BIGINT, TAGS(station), y BIGINT);
+SQL
+case tags-need-field-definition syntax-error <<SQL
+CREATE TABLE reads (TAGS(station));
+SQL
+case field-type-unsupported semantic-error InvalidQueryShape <<SQL
+CREATE TABLE reads (x INTEGER, TAGS(station));
+SQL
+case explicit-time-is-duplicate semantic-error InvalidQueryShape <<SQL
+CREATE TABLE reads (time TIMESTAMP, reading DOUBLE, TAGS(station));
+SQL
+case tag-and-field-conflict semantic-error InvalidQueryShape <<SQL
+CREATE TABLE reads (station DOUBLE, TAGS(station));
+SQL
+case repeated-tag semantic-error InvalidQueryShape <<SQL
+CREATE TABLE reads (level BIGINT, TAGS(station, STATION));
+SQL
+case compression-matches-storage-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE reads (reading BIGINT CODEC(GZIP), TAGS(station));
+SQL
+case unknown-compression semantic-error InvalidQueryShape <<SQL
+CREATE TABLE reads (reading DOUBLE CODEC(BAD), TAGS(station));
+SQL

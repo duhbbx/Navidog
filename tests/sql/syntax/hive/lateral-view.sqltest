@@ -1,0 +1,49 @@
+# Hive 4 requires a table alias and POSEXPLODE accepts only arrays.
+catalog events <<SQL
+CREATE TABLE HiveEvents (id INT, records ARRAY<STRUCT<name:STRING,score:INT>>, values_array ARRAY<INT>, tags MAP<STRING,INT>);
+SQL
+case hive-explode-default-column valid <<SQL
+SELECT g.col FROM (SELECT array(5,6) AS items) t LATERAL VIEW explode(t.items) g;
+SQL
+case hive-explode-column-renamed valid <<SQL
+SELECT g.n FROM (SELECT array(5,6) AS items) t LATERAL VIEW explode(t.items) g AS n;
+SQL
+case hive-requires-table-alias syntax-error ExpectedToken <<SQL
+SELECT n FROM (SELECT array(5,6) AS items) t LATERAL VIEW explode(t.items) AS n;
+SQL
+case hive-bare-column-alias-invalid syntax-error ExpectedToken <<SQL
+SELECT n FROM (SELECT array(5,6) AS items) t LATERAL VIEW explode(t.items) g n;
+SQL
+case hive-lateral-view-requires-from syntax-error ExpectedToken <<SQL
+SELECT n LATERAL VIEW explode(array(1,2)) g AS n;
+SQL
+case hive-posexplode-column-defaults valid catalog=events <<SQL
+SELECT g.pos, g.val FROM HiveEvents e LATERAL VIEW posexplode(e.values_array) g;
+SQL
+case hive-posexplode-map-rejected semantic-error InvalidQueryShape catalog=events <<SQL
+SELECT g.pos FROM HiveEvents e LATERAL VIEW posexplode(e.tags) g;
+SQL
+case hive-explode-map-keeps-key-value valid catalog=events <<SQL
+SELECT g.key, g.value FROM HiveEvents e LATERAL VIEW explode(e.tags) g;
+SQL
+case hive-explode-map-invalid-output-alias-width semantic-error InvalidQueryShape catalog=events <<SQL
+SELECT g.k FROM HiveEvents e LATERAL VIEW explode(e.tags) g AS k;
+SQL
+case hive-posexplode-one-custom-alias-for-two-columns semantic-error InvalidQueryShape <<SQL
+SELECT n FROM (SELECT 1 AS id) t LATERAL VIEW posexplode(array(1)) g AS n;
+SQL
+case hive-outer-inline-nulls valid catalog=events <<SQL
+SELECT g.name, g.score FROM HiveEvents e LATERAL VIEW OUTER inline(e.records) g;
+SQL
+case hive-inline-struct-default-column-names valid <<SQL
+SELECT g.col1,g.col2 FROM (SELECT 1 AS id) t LATERAL VIEW inline(array(struct(1,'text'))) g;
+SQL
+case hive-inline-struct-array-scalar-type-error semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT 1 AS id) t LATERAL VIEW inline(array(1)) g;
+SQL
+case hive-inline-named-struct-fields valid <<SQL
+SELECT g.a,g.b FROM (SELECT 1 AS id) t LATERAL VIEW inline(array(named_struct('a',1,'b','text'))) g;
+SQL
+case hive-lateral-view-typed-arguments-cannot-aggregate semantic-error InvalidQueryShape <<SQL
+SELECT n FROM (SELECT 1 AS id) t LATERAL VIEW explode(collect_list(t.id)) g AS n;
+SQL

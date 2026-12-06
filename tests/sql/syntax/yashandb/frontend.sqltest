@@ -1,0 +1,54 @@
+catalog layouts <<SQL
+CREATE TABLE lab.readings (id INTEGER, city VARCHAR2(64), reading NUMBER(10,2)) ORGANIZATION LSC;
+SQL
+case heap-table valid <<SQL
+CREATE TABLE lab.readings (id INT, city VARCHAR2(64)) ORGANIZATION HEAP;
+SQL
+case tac-table valid <<SQL
+CREATE TABLE lab.readings (id INT, city VARCHAR2(64)) ORGANIZATION TAC;
+SQL
+case lsc-table-with-two-sort-keys valid <<SQL
+CREATE TABLE lab.readings (id INT, city VARCHAR2(64)) ORGANIZATION LSC ORDER BY (id, city) NULLS LAST DESC SCOL;
+SQL
+case sort-direction-before-null-order valid <<SQL
+CREATE TABLE lab.readings (id INT) ORGANIZATION LSC ORDER BY (id) ASC NULLS FIRST;
+SQL
+case implicit-organization-uses-server-default valid <<SQL
+CREATE TABLE lab.readings (id INT) DISABLE COMPACT;
+SQL
+case lsc-maintenance-list valid <<SQL
+CREATE TABLE lab.readings (id INT) ORGANIZATION LSC DISABLE COMPACT TRANSFORM BUILD AC;
+SQL
+case mcol-flag valid <<SQL
+CREATE TABLE lab.readings (id INT) ORGANIZATION LSC DISABLE MCOL;
+SQL
+case overriding-maintenance-in-separate-clause valid <<SQL
+CREATE TABLE lab.readings (id INT) ORGANIZATION LSC DISABLE COMPACT ENABLE COMPACT;
+SQL
+case duplicate-action-in-same-clause syntax-error <<SQL
+CREATE TABLE lab.readings (id INT) ORGANIZATION LSC DISABLE COMPACT COMPACT;
+SQL
+case unknown-sort-field semantic-error UnknownColumn <<SQL
+CREATE TABLE lab.readings (id INT) ORGANIZATION LSC ORDER BY (missing);
+SQL
+case duplicate-sort-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE lab.readings (id INT) ORGANIZATION LSC ORDER BY (id, ID);
+SQL
+case wrong-storage-for-sort semantic-error InvalidQueryShape <<SQL
+CREATE TABLE lab.readings (id INT) ORGANIZATION TAC ORDER BY (id);
+SQL
+case wrong-storage-for-maintenance semantic-error InvalidQueryShape <<SQL
+CREATE TABLE lab.readings (id INT) ORGANIZATION HEAP ENABLE COMPACT;
+SQL
+case temp-cannot-use-lsc semantic-error InvalidQueryShape <<SQL
+CREATE GLOBAL TEMPORARY TABLE lab.tmp (id INT) ORGANIZATION LSC;
+SQL
+case alter-maintenance valid catalog=layouts <<SQL
+ALTER TABLE lab.readings ENABLE COMPACT;
+SQL
+case alter-mcol valid catalog=layouts <<SQL
+ALTER TABLE lab.readings DISABLE MCOL;
+SQL
+case query-uses-ordinary-oracle-bindings valid catalog=layouts <<SQL
+SELECT id, city, reading FROM lab.readings WHERE reading > :minimum ORDER BY id;
+SQL

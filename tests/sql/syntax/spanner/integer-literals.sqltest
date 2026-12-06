@@ -1,0 +1,22 @@
+# The Spanner emulator agrees on INT64 expression bounds and accepts hexadecimal DDL lengths.
+case negative-lower-bound-and-hexadecimal-maximum valid <<SQL
+SELECT - /* comment */ 0x8000000000000000, 0X7FFFFFFFFFFFFFFF;
+SQL
+case plain-too-large semantic-error InvalidQueryShape <<SQL
+SELECT 9223372036854775808;
+SQL
+case hex-too-large semantic-error InvalidQueryShape <<SQL
+SELECT 0x8000000000000000;
+SQL
+case hex-colon-alias-boundary syntax-error LexicalError <<SQL
+SELECT 0xab_cat;
+SQL
+case hex-column-lengths valid <<SQL
+CREATE TABLE Lengths (code STRING(0x20) PRIMARY KEY, content BYTES(0X8000));
+SQL
+case invalid-hex-column-length semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Lengths (code STRING(0x0) PRIMARY KEY);
+SQL
+case excessive-hex-column-length semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Lengths (code STRING(0x280001) PRIMARY KEY);
+SQL

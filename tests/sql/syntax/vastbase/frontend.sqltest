@@ -1,0 +1,81 @@
+catalog inventory <<SQL
+CREATE TABLE orders (id INT, amount NUMBER(38,2), note VARCHAR2(60));
+SQL
+case default-row-store valid <<SQL
+CREATE TABLE states (state_id CHAR(2), state_name VARCHAR2(40), area_id NUMBER);
+SQL
+case column-storage-mode valid <<SQL
+CREATE TABLE states (state_id CHAR(2), state_name VARCHAR2(40), area_id NUMBER) WITH (ORIENTATION = COLUMN);
+SQL
+case row-storage-mode valid <<SQL
+CREATE TABLE states (state_id CHAR(2) PRIMARY KEY, state_name VARCHAR2(40)) WITH (ORIENTATION = ROW);
+SQL
+case storage-parameters-preserved valid <<SQL
+CREATE TABLE states (state_id CHAR(2), state_name VARCHAR2(40)) WITH (ORIENTATION = ROW, COMPRESSION = 'no');
+SQL
+case compression-flag valid <<SQL
+CREATE TABLE states (state_id INT) WITH (ORIENTATION = COLUMN) COMPRESS;
+SQL
+case table-compression-disabled valid <<SQL
+CREATE TABLE states (state_id INT) NOCOMPRESS;
+SQL
+case column-compression-modes valid <<SQL
+CREATE TABLE states (state_id INT DELTA, label VARCHAR(40) PREFIX, city VARCHAR(40) DICTIONARY, zip VARCHAR(8) NUMSTR, data TEXT NOCOMPRESS) WITH (ORIENTATION = COLUMN);
+SQL
+case partial-cluster-key valid <<SQL
+CREATE TABLE states (state_id INT NOT NULL, city VARCHAR(40), PARTIAL CLUSTER KEY (state_id, city)) WITH (ORIENTATION = COLUMN);
+SQL
+case standalone-partial-cluster-key-name valid <<SQL
+CREATE TABLE states ("OrderNumber" INT, PARTIAL CLUSTER KEY ("OrderNumber")) WITH (ORIENTATION = 'COLUMN');
+SQL
+case script-column-types valid <<SQL
+CREATE TABLE states (amount NUMBER(48,2), note VARCHAR2(24)); SELECT amount + 1, note FROM states;
+SQL
+case number-cast valid <<SQL
+SELECT CAST(12 AS NUMBER(48,2)), CAST('ok' AS VARCHAR2(8));
+SQL
+case number-precision-limit semantic-error InvalidQueryShape <<SQL
+SELECT 12::NUMBER(1001,2);
+SQL
+case number-scale-limit semantic-error InvalidQueryShape <<SQL
+SELECT 12::NUMBER(4,5);
+SQL
+case nvarchar-and-clob-alias valid <<SQL
+CREATE TABLE states (note NVARCHAR2(40), text_body CLOB); SELECT note, text_body FROM states;
+SQL
+case duplicate-storage-parameter semantic-error InvalidQueryShape <<SQL
+CREATE TABLE states (id INT) WITH (ORIENTATION = ROW, orientation = COLUMN);
+SQL
+case invalid-storage-orientation semantic-error InvalidQueryShape <<SQL
+CREATE TABLE states (id INT) WITH (ORIENTATION = HEAP);
+SQL
+case missing-storage-value syntax-error ExpectedToken <<SQL
+CREATE TABLE states (id INT) WITH (ORIENTATION = );
+SQL
+case duplicate-column-compression syntax-error ExpectedToken <<SQL
+CREATE TABLE states (id INT DELTA DICTIONARY) WITH (ORIENTATION = COLUMN);
+SQL
+case duplicate-table-compression syntax-error ExpectedToken <<SQL
+CREATE TABLE states (id INT) COMPRESS NOCOMPRESS;
+SQL
+case cluster-key-invalid-in-row-store semantic-error InvalidQueryShape <<SQL
+CREATE TABLE states (id INT, PARTIAL CLUSTER KEY(id)) WITH (ORIENTATION = ROW);
+SQL
+case cluster-key-requires-column-store semantic-error InvalidQueryShape <<SQL
+CREATE TABLE states (id INT, PARTIAL CLUSTER KEY(id));
+SQL
+case wrong-key-name semantic-error UnknownColumn <<SQL
+CREATE TABLE states (id INT, PARTIAL CLUSTER KEY(missing)) WITH (ORIENTATION = COLUMN);
+SQL
+case duplicated-key-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE states (id INT, PARTIAL CLUSTER KEY(id, ID)) WITH (ORIENTATION = COLUMN);
+SQL
+case column-store-table-primary-key-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE states (id INT, PRIMARY KEY(id)) WITH (ORIENTATION = COLUMN);
+SQL
+case schema-lookup-keeps-constraints valid catalog=inventory <<SQL
+SELECT id, amount + 12, note FROM orders;
+SQL
+case wrong-column semantic-error UnknownColumn catalog=inventory <<SQL
+SELECT missing FROM orders;
+SQL

@@ -1,0 +1,157 @@
+case couchbase-update-simple-document-path valid <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] SET p.obj.n=p.obj.n+1 RETURNING RAW p.obj;
+SQL
+case couchbase-update-and-unset-preserve-order valid <<SQL
+UPDATE `probe`.`catalog`.products AS p USE KEYS [] SET p.obj.n=2 UNSET p.obj.q RETURNING RAW p.obj;
+SQL
+case couchbase-update-array-index valid <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] SET p.list[-1].a=8 RETURNING RAW p.list;
+SQL
+case couchbase-update-chained-bracket-index valid <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] SET p[0]["field"][1]=8;
+SQL
+case couchbase-update-slice-invalid-in-mutation-path syntax-error ExpectedToken <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] SET p.list[:].a=8;
+SQL
+case couchbase-update-empty-subscript-invalid-in-mutation-path syntax-error ExpectedToken <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] SET p.list[].a=8;
+SQL
+case couchbase-update-replaces-entire-aliased-document valid <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] SET p=3 RETURNING RAW p;
+SQL
+case couchbase-update-needs-set-or-unset syntax-error ExpectedToken <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] LIMIT 1 RETURNING RAW META(p).id;
+SQL
+case couchbase-update-meta-expiration valid <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] SET META(p).expiration=0 RETURNING RAW META(p).expiration;
+SQL
+case couchbase-update-meta-expiration-allows-quoted-function valid <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] SET `META`().expiration=0;
+SQL
+case couchbase-update-meta-expiration-name-sensitive syntax-error ExpectedToken <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] SET META().Expiration=0;
+SQL
+case couchbase-update-meta-id-is-not-writable syntax-error ExpectedToken <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] SET META().id="other";
+SQL
+case couchbase-update-unset-meta-is-invalid syntax-error ExpectedToken <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] UNSET META().expiration;
+SQL
+case couchbase-update-meta-arity syntax-error ExpectedToken <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] SET META(p,p).expiration=0;
+SQL
+case couchbase-update-meta-cannot-be-iterated syntax-error ExpectedToken <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] SET META().expiration=0 FOR a IN p.items END;
+SQL
+case couchbase-update-path-is-not-a-string-literal syntax-error ExpectedToken <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] SET "n"=1;
+SQL
+case couchbase-update-path-cannot-be-parenthesized syntax-error ExpectedToken <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] SET (n)=1;
+SQL
+case couchbase-update-does-not-accept-offset syntax-error ExpectedToken <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] SET obj.n=100 OFFSET 1;
+SQL
+case couchbase-update-set-must-precede-unset syntax-error ExpectedToken <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] UNSET obj.n SET obj.q=33;
+SQL
+case couchbase-update-value-subquery valid <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] SET obj.n=(SELECT RAW 2)[0] RETURNING RAW obj.n;
+SQL
+case couchbase-update-key-expression-independent-of-row semantic-error AmbiguousColumn <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS p.obj.n SET obj.n=33;
+SQL
+case couchbase-update-incompatible-key-hint-matches-nothing valid <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS 42 SET obj.n=33;
+SQL
+case couchbase-update-primary-keys-spelling valid <<SQL
+UPDATE `probe`.`catalog`.products p USE PRIMARY KEYS [] SET obj.n=1;
+SQL
+case couchbase-select-primary-keys-spelling valid <<SQL
+SELECT RAW p.n FROM `probe`.`catalog`.products p USE PRIMARY KEYS [];
+SQL
+case couchbase-delete-offset-then-limit valid <<SQL
+DELETE FROM `probe`.`catalog`.products p USE KEYS [] WHERE p.obj.n >= 1 OFFSET 1 LIMIT 0 RETURNING RAW META(p).id;
+SQL
+case couchbase-delete-limit-then-offset valid <<SQL
+DELETE FROM `probe`.`catalog`.products p USE KEYS [] WHERE p.obj.n >= 1 LIMIT 1 OFFSET 0 RETURNING ELEMENT META(p).id;
+SQL
+case couchbase-delete-order-by-invalid syntax-error ExpectedToken <<SQL
+DELETE FROM `probe`.`catalog`.products p USE KEYS [] ORDER BY p.obj.n LIMIT 1;
+SQL
+case couchbase-delete-negative-limit-valid valid <<SQL
+DELETE FROM `probe`.`catalog`.products USE KEYS [] LIMIT -1;
+SQL
+case couchbase-delete-fractional-offset-invalid semantic-error InvalidQueryShape <<SQL
+DELETE FROM `probe`.`catalog`.products USE KEYS [] OFFSET 1.5;
+SQL
+case couchbase-delete-null-limit-invalid semantic-error InvalidQueryShape <<SQL
+DELETE FROM `probe`.`catalog`.products USE KEYS [] LIMIT NULL;
+SQL
+case couchbase-delete-limit-cannot-use-row-alias semantic-error AmbiguousColumn <<SQL
+DELETE FROM `probe`.`catalog`.products p USE KEYS [] LIMIT p.obj.n;
+SQL
+case couchbase-select-limit-cannot-use-local-let-binding semantic-error AmbiguousColumn <<SQL
+SELECT RAW x LET x=1 LIMIT x;
+SQL
+case couchbase-select-offset-cannot-use-local-let-binding semantic-error AmbiguousColumn <<SQL
+SELECT RAW x LET x=1 OFFSET x;
+SQL
+case couchbase-select-subquery-limit-can-use-enclosing-variable valid <<SQL
+SELECT RAW (SELECT RAW 7 LIMIT c) LET c=1;
+SQL
+case couchbase-update-iterator-scope valid <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS []
+SET elem.changed=true FOR elem IN p.arr END RETURNING RAW p.arr;
+SQL
+case couchbase-update-iterates-over-nested-paths valid <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS []
+SET j.more=j.k FOR i IN p.arr FOR j IN i.child WHEN j.k>1 END RETURNING RAW p.arr;
+SQL
+case couchbase-update-comma-separated-iterators valid <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS []
+SET j.more=j.k FOR i IN p.arr, j IN i.child END RETURNING RAW p.arr;
+SQL
+case couchbase-update-iterator-position valid <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS []
+SET elem.position=pos FOR pos:elem IN p.arr END;
+SQL
+case couchbase-unset-recursive-iterator valid <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS []
+UNSET elem.more FOR elem WITHIN p.arr WHEN elem.k>1 END RETURNING RAW p.arr;
+SQL
+case couchbase-update-iterator-is-local-to-each-set-term valid <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS []
+SET elem.a=1 FOR elem IN p.arr END, elem.b=2 FOR elem IN p.arr END;
+SQL
+case couchbase-update-nested-iterator-name-must-be-distinct semantic-error DuplicateAlias <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS []
+SET elem.a=1 FOR elem IN p.arr FOR elem IN elem.child END;
+SQL
+case couchbase-update-iterator-cannot-shadow-document-alias semantic-error DuplicateAlias <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS []
+SET p.a=1 FOR p IN p.arr END;
+SQL
+case couchbase-update-iterator-position-and-value-names-must-be-distinct semantic-error DuplicateAlias <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS []
+SET elem.a=1 FOR elem:elem IN p.arr END;
+SQL
+case couchbase-update-iterates-over-expression valid <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS []
+SET elem.a=1 FOR elem IN ARRAY_REVERSE(p.arr) END;
+SQL
+case couchbase-update-rejects-aggregate-assignment-at-same-level semantic-error InvalidQueryShape <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS []
+SET elem.a=SUM(elem.k) FOR elem WITHIN p.arr END;
+SQL
+case couchbase-update-rejects-aggregate-iteration-condition semantic-error InvalidQueryShape <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS []
+SET elem.a=1 FOR elem WITHIN p.arr WHEN SUM(elem.k)>1 END;
+SQL
+case couchbase-update-subquery-can-read-iterator valid <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS []
+SET elem.a=(SELECT RAW elem.k)[0] FOR elem WITHIN p.arr END;
+SQL
+case couchbase-update-iterator-needs-end syntax-error ExpectedToken <<SQL
+UPDATE `probe`.`catalog`.products p USE KEYS [] SET elem.a=1 FOR elem IN p.arr WHEN true;
+SQL

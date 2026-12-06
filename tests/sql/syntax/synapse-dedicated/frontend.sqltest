@@ -1,0 +1,205 @@
+catalog warehouse <<SQL
+CREATE TABLE dbo.source_data (id INT NOT NULL, region_code VARCHAR(12), tenant INT, day_id INT);
+SQL
+case default-round-robin-and-columnstore valid <<SQL
+CREATE TABLE dbo.dim ([key_col] BIGINT NOT NULL, description NVARCHAR(40));
+SQL
+case native-table-layout valid <<SQL
+CREATE TABLE [warehouse].[FactOrders] ([order_id] BIGINT NOT NULL, [tenant_id] INT, [day_id] INT)
+WITH (DISTRIBUTION=HASH([tenant_id]), CLUSTERED COLUMNSTORE INDEX ORDER([day_id]),
+      PARTITION ([day_id] RANGE RIGHT FOR VALUES (20260101,20260201)));
+SQL
+case round-robin-heap valid <<SQL
+CREATE TABLE dbo.incoming (id INT) WITH (HEAP, DISTRIBUTION = ROUND_ROBIN);
+SQL
+case replicated-ordered-index valid <<SQL
+CREATE TABLE dbo.regions (id INT, region VARCHAR(16))
+WITH (DISTRIBUTION=REPLICATE, CLUSTERED INDEX (region DESC, id ASC));
+SQL
+case range-left-with-no-boundaries valid <<SQL
+CREATE TABLE dbo.incoming (day_id INT) WITH (PARTITION (day_id RANGE FOR VALUES ()));
+SQL
+case calendar-boundaries valid <<SQL
+CREATE TABLE dbo.calendar(day_of_year DATE)
+WITH (PARTITION (day_of_year RANGE LEFT FOR VALUES ('2026-01-01', '2026-02-01')));
+SQL
+case native-ctas-inferred-output valid catalog=warehouse <<SQL
+CREATE TABLE dbo.copied WITH (DISTRIBUTION=HASH(id), HEAP) AS SELECT id, tenant FROM dbo.source_data;
+SQL
+case native-ctas-output-list valid catalog=warehouse <<SQL
+CREATE TABLE dbo.copied (new_id, region) WITH (DISTRIBUTION=HASH(new_id))
+AS SELECT id, region_code FROM dbo.source_data;
+SQL
+case native-ctas-with-common-table-expression valid catalog=warehouse <<SQL
+CREATE TABLE dbo.copied WITH (DISTRIBUTION=REPLICATE) AS
+WITH visible AS (SELECT id FROM dbo.source_data) SELECT id FROM visible;
+SQL
+case ctas-arity-mismatch semantic-error InvalidQueryShape catalog=warehouse <<SQL
+CREATE TABLE dbo.copied (new_id, region) WITH (DISTRIBUTION=ROUND_ROBIN) AS SELECT id FROM dbo.source_data;
+SQL
+case duplicate-ctas-output-name semantic-error DuplicateAlias catalog=warehouse <<SQL
+CREATE TABLE dbo.copied (id,ID) WITH (DISTRIBUTION=REPLICATE) AS SELECT id, region_code FROM dbo.source_data;
+SQL
+case ctas-destination-key-not-source-key semantic-error UnknownColumn catalog=warehouse <<SQL
+CREATE TABLE dbo.copied (new_id, region) WITH (DISTRIBUTION=HASH(id)) AS SELECT id, region_code FROM dbo.source_data;
+SQL
+case ctas-uses-alias-for-index valid catalog=warehouse <<SQL
+CREATE TABLE dbo.copied WITH (DISTRIBUTION=ROUND_ROBIN, CLUSTERED INDEX (key_col DESC))
+AS SELECT id AS key_col, tenant FROM dbo.source_data;
+SQL
+case ctas-no-explicit-distribution syntax-error ExpectedToken <<SQL
+CREATE TABLE dbo.copied WITH (HEAP) AS SELECT 1 AS id;
+SQL
+case ctas-typed-definition syntax-error ExpectedToken <<SQL
+CREATE TABLE dbo.copied (id INT) WITH (DISTRIBUTION=REPLICATE) AS SELECT 1 AS id;
+SQL
+case ctas-heap-with-multiple-hash-keys semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.copied WITH (DISTRIBUTION=HASH(a,b), HEAP) AS SELECT 1 AS a, 2 AS b;
+SQL
+case eight-distribution-keys valid <<SQL
+CREATE TABLE dbo.multi (a INT,b INT,c INT,d INT,e INT,f INT,g INT,h INT)
+WITH (DISTRIBUTION=HASH(a,b,c,d,e,f,g,h));
+SQL
+case nine-distribution-keys syntax-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.multi (a INT,b INT,c INT,d INT,e INT,f INT,g INT,h INT,i INT)
+WITH (DISTRIBUTION=HASH(a,b,c,d,e,f,g,h,i));
+SQL
+case duplicate-hash-key-case-insensitive semantic-error DuplicateAlias <<SQL
+CREATE TABLE dbo.multi (a INT) WITH (DISTRIBUTION=HASH(a,A));
+SQL
+case unknown-hash-key semantic-error UnknownColumn <<SQL
+CREATE TABLE dbo.multi (a INT) WITH (DISTRIBUTION=HASH(no_such_column));
+SQL
+case empty-hash-key-list syntax-error ExpectedToken <<SQL
+CREATE TABLE dbo.multi (a INT) WITH (DISTRIBUTION=HASH());
+SQL
+case duplicate-distribution-mode syntax-error ExpectedToken <<SQL
+CREATE TABLE dbo.multi (a INT) WITH (DISTRIBUTION=HASH(a), DISTRIBUTION=REPLICATE);
+SQL
+case duplicate-storage-mode syntax-error ExpectedToken <<SQL
+CREATE TABLE dbo.multi (a INT) WITH (HEAP, CLUSTERED COLUMNSTORE INDEX);
+SQL
+case ordered-columnstore-forbids-character-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.multi (a VARCHAR(20)) WITH (CLUSTERED COLUMNSTORE INDEX ORDER(a));
+SQL
+case ordered-columnstore-unknown-column semantic-error UnknownColumn <<SQL
+CREATE TABLE dbo.multi (a INT) WITH (CLUSTERED COLUMNSTORE INDEX ORDER(missing));
+SQL
+case index-duplicate-key semantic-error DuplicateAlias <<SQL
+CREATE TABLE dbo.multi (a INT) WITH (CLUSTERED INDEX (a, A DESC));
+SQL
+case missing-partition-key semantic-error UnknownColumn <<SQL
+CREATE TABLE dbo.multi (a INT) WITH (PARTITION (missing RANGE FOR VALUES (1)));
+SQL
+case null-partition-boundary semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.multi (a INT) WITH (PARTITION (a RANGE LEFT FOR VALUES (NULL)));
+SQL
+case duplicated-integer-partition-boundary semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.multi (a INT) WITH (PARTITION (a RANGE LEFT FOR VALUES (-1,0,-1)));
+SQL
+case variable-is-not-a-partition-constant semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.multi (a INT) WITH (PARTITION (a RANGE LEFT FOR VALUES (@boundary)));
+SQL
+case directly-written-informational-keys valid <<SQL
+CREATE TABLE dbo.rules (a INT NOT NULL PRIMARY KEY NONCLUSTERED NOT ENFORCED,
+                        b INT UNIQUE NOT ENFORCED);
+SQL
+case named-informational-table-keys valid <<SQL
+CREATE TABLE dbo.rules (a INT NOT NULL, b INT,
+  CONSTRAINT pk_rules PRIMARY KEY NONCLUSTERED (a) NOT ENFORCED,
+  CONSTRAINT uq_rules UNIQUE (b) NOT ENFORCED);
+SQL
+case alter-add-informational-key valid catalog=warehouse <<SQL
+ALTER TABLE dbo.source_data ADD CONSTRAINT pk_src PRIMARY KEY NONCLUSTERED (id) NOT ENFORCED;
+SQL
+case primary-key-needs-explicit-nonclustered syntax-error ExpectedToken <<SQL
+CREATE TABLE dbo.rules (a INT PRIMARY KEY NOT ENFORCED);
+SQL
+case enforced-key-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE dbo.rules (a INT UNIQUE);
+SQL
+case foreign-key-unavailable syntax-error ExpectedToken <<SQL
+CREATE TABLE dbo.rules (a INT REFERENCES dbo.test(a));
+SQL
+case check-constraint-unavailable syntax-error ExpectedToken <<SQL
+CREATE TABLE dbo.rules (a INT CHECK (a > 0));
+SQL
+case xml-column-unavailable syntax-error ExpectedToken <<SQL
+CREATE TABLE dbo.rules (a XML);
+SQL
+case binary-and-character-types-valid valid <<SQL
+CREATE TABLE dbo.rules (a BINARY(8), b VARBINARY(16), c NVARCHAR(32)) WITH (HEAP);
+SQL
+case local-temp-ctas-valid valid <<SQL
+CREATE TABLE #working WITH (DISTRIBUTION=HASH(id), HEAP) AS SELECT 1 AS id;
+SQL
+case replicated-local-temp-unavailable syntax-error ExpectedToken <<SQL
+CREATE TABLE #working (id INT) WITH (DISTRIBUTION=REPLICATE);
+SQL
+case partitioned-local-temp-unavailable syntax-error ExpectedToken <<SQL
+CREATE TABLE #working (id INT) WITH (PARTITION (id RANGE FOR VALUES (0)));
+SQL
+case global-temp-unavailable syntax-error ExpectedToken <<SQL
+CREATE TABLE ##working (id INT);
+SQL
+case maxdop-ctas-query-hint valid catalog=warehouse <<SQL
+CREATE TABLE dbo.copy_source WITH (DISTRIBUTION=ROUND_ROBIN) AS
+WITH chosen AS (SELECT id, tenant FROM dbo.source_data)
+SELECT id, tenant FROM chosen OPTION (MAXDOP 1);
+SQL
+case maxdop-zero valid <<SQL
+CREATE TABLE dbo.copy_source WITH (DISTRIBUTION=ROUND_ROBIN) AS SELECT 1 AS id OPTION (MAXDOP 0);
+SQL
+case maxdop-negative syntax-error ExpectedToken <<SQL
+CREATE TABLE dbo.copy_source WITH (DISTRIBUTION=ROUND_ROBIN) AS SELECT 1 AS id OPTION (MAXDOP -1);
+SQL
+case compatibility-level-enables-compound-distribution valid <<SQL
+ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = 50;
+CREATE TABLE dbo.composite (id INT, tenant INT) WITH (DISTRIBUTION=HASH(id,tenant));
+SQL
+case compatibility-level-auto-disables-compound-distribution semantic-error InvalidQueryShape <<SQL
+ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = AUTO;
+CREATE TABLE dbo.composite (id INT, tenant INT) WITH (DISTRIBUTION=HASH(id,tenant));
+SQL
+case preview-compatibility-includes-earlier-levels valid <<SQL
+ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = 9000;
+CREATE TABLE dbo.composite (id INT, tenant INT) WITH (DISTRIBUTION=HASH(id,tenant));
+SQL
+case unknown-compatibility-level syntax-error InvalidQueryShape <<SQL
+ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = 51;
+SQL
+case auto-enabled-single-distribution valid <<SQL
+ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = AUTO;
+CREATE TABLE dbo.single (id INT, tenant INT) WITH (DISTRIBUTION=HASH(id));
+SQL
+case compatibility-level-persists-across-go script-valid <<SQL
+ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = 40;
+GO
+ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = 50;
+GO
+CREATE TABLE dbo.composite (id INT, tenant INT) WITH (DISTRIBUTION=HASH(id,tenant));
+SQL
+case earlier-compatibility-persists-across-go script-error InvalidQueryShape <<SQL
+ALTER DATABASE SCOPED CONFIGURATION SET DW_COMPATIBILITY_LEVEL = 40;
+GO
+CREATE TABLE dbo.composite (id INT, tenant INT) WITH (DISTRIBUTION=HASH(id,tenant));
+SQL
+case renamed-table-is-visible valid catalog=warehouse <<SQL
+RENAME OBJECT dbo.source_data TO copied_data;
+SELECT id FROM dbo.copied_data;
+SQL
+case renamed-source-is-no-longer-visible semantic-error UnknownTable catalog=warehouse <<SQL
+RENAME OBJECT ::dbo.source_data TO copied_data;
+SELECT id FROM dbo.source_data;
+SQL
+case name-collision-on-rename semantic-error DuplicateAlias <<SQL
+CREATE TABLE dbo.source_data (id INT);
+CREATE TABLE dbo.copied_data (id INT);
+RENAME OBJECT dbo.source_data TO copied_data;
+SQL
+case no-temporary-rename syntax-error ExpectedToken <<SQL
+RENAME OBJECT #old TO updated;
+SQL
+case explicit-nonclustered-unique valid catalog=warehouse <<SQL
+ALTER TABLE dbo.source_data ADD CONSTRAINT uq_zone UNIQUE NONCLUSTERED (id) NOT ENFORCED;
+SQL

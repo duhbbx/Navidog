@@ -1,0 +1,163 @@
+catalog embeddings <<SQL
+CREATE TABLE documents(id BIGINT, features VECTOR(3), other_features VECTOR(4), raw_values REAL[], text_value TEXT);
+SQL
+case alloydb-extensions-use-postgresql-ddl valid <<SQL
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS alloydb_scann;
+SQL
+case alloydb-dimensioned-vector valid <<SQL
+CREATE TABLE documents(id BIGINT, features VECTOR(768), dynamic VECTOR);
+SQL
+case alloydb-zero-vector-dimensions semantic-error InvalidQueryShape <<SQL
+CREATE TABLE documents(features VECTOR(0));
+SQL
+case alloydb-excess-vector-dimensions semantic-error InvalidQueryShape <<SQL
+CREATE TABLE documents(features VECTOR(16001));
+SQL
+case alloydb-vector-expects-single-dimension semantic-error InvalidQueryShape <<SQL
+CREATE TABLE documents(features VECTOR(768, 2));
+SQL
+case alloydb-vector-dimensions-integer semantic-error InvalidQueryShape <<SQL
+CREATE TABLE documents(features VECTOR(2.5));
+SQL
+case alloydb-vector-dimensions-not-string semantic-error InvalidQueryShape <<SQL
+CREATE TABLE documents(features VECTOR('3'));
+SQL
+case alloydb-explicit-vector-type-cast valid <<SQL
+SELECT '[0.1,1e-2,-0.5]'::VECTOR(3);
+SQL
+case alloydb-l2-nearest-neighbor valid catalog=embeddings <<SQL
+SELECT id, features <-> '[0.1,0.2,0.3]'::VECTOR(3) AS distance FROM documents ORDER BY distance LIMIT 10;
+SQL
+case alloydb-inner-product-nearest-neighbor valid catalog=embeddings <<SQL
+SELECT id FROM documents ORDER BY features <#> '[0,0,1]' LIMIT 1;
+SQL
+case alloydb-cosine-nearest-neighbor valid catalog=embeddings <<SQL
+SELECT id FROM documents ORDER BY features <=> $1 LIMIT 10;
+SQL
+case alloydb-qualified-vector-type valid catalog=embeddings <<SQL
+SELECT features <=> CAST('[0,1,0]' AS public.vector(3)) FROM documents;
+SQL
+case alloydb-non-vector-distance-argument semantic-error InvalidQueryShape catalog=embeddings <<SQL
+SELECT features <-> id FROM documents;
+SQL
+case alloydb-non-vector-text-column semantic-error InvalidQueryShape catalog=embeddings <<SQL
+SELECT text_value <#> features FROM documents;
+SQL
+case alloydb-dimension-mismatch semantic-error InvalidQueryShape catalog=embeddings <<SQL
+SELECT features <=> other_features FROM documents;
+SQL
+case alloydb-unresolved-vector-remains-provisional valid <<SQL
+SELECT properties.embedding <=> $1 FROM properties;
+SQL
+case alloydb-manual-scann-l2 valid catalog=embeddings version=17.7.0 <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features l2) WITH (num_leaves=16);
+SQL
+case alloydb-manual-scann-inner-product valid catalog=embeddings version=17.7.0 <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features dot_product) WITH (num_leaves=4, max_num_levels=1);
+SQL
+case alloydb-manual-scann-cosine valid catalog=embeddings version=17.7.0 <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features cosine) WITH (num_leaves=16, max_num_levels=2);
+SQL
+case alloydb-scann-for-real-array-cast valid catalog=embeddings version=17.7.0 <<SQL
+CREATE INDEX ann_idx ON documents USING scann (CAST(raw_values AS vector(3)) cosine) WITH (num_leaves=16);
+SQL
+case alloydb-scann-index-unknown-column semantic-error UnknownColumn catalog=embeddings <<SQL
+CREATE INDEX ann_idx ON documents USING scann (missing cosine) WITH (num_leaves=16);
+SQL
+case alloydb-scann-index-unknown-table semantic-error UnknownTable catalog=embeddings <<SQL
+CREATE INDEX ann_idx ON missing USING scann (features cosine) WITH (num_leaves=16);
+SQL
+case alloydb-scann-needs-vector-key semantic-error InvalidQueryShape catalog=embeddings <<SQL
+CREATE INDEX ann_idx ON documents USING scann (id l2) WITH (num_leaves=16);
+SQL
+case alloydb-scann-real-array-requires-cast semantic-error InvalidQueryShape catalog=embeddings <<SQL
+CREATE INDEX ann_idx ON documents USING scann (raw_values l2) WITH (num_leaves=16);
+SQL
+case alloydb-scann-index-one-key semantic-error InvalidQueryShape catalog=embeddings <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features l2, other_features l2) WITH (num_leaves=16);
+SQL
+case alloydb-scann-index-cannot-be-unique semantic-error InvalidQueryShape catalog=embeddings <<SQL
+CREATE UNIQUE INDEX ann_idx ON documents USING scann (features l2) WITH (num_leaves=16);
+SQL
+case alloydb-scann-index-no-include semantic-error InvalidQueryShape catalog=embeddings <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features cosine) INCLUDE (id) WITH (num_leaves=16);
+SQL
+case alloydb-scann-opclass-different-from-pgvector semantic-error InvalidQueryShape catalog=embeddings <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features vector_cosine_ops) WITH (num_leaves=16);
+SQL
+case alloydb-scann-index-no-desc semantic-error InvalidQueryShape catalog=embeddings <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features cosine DESC) WITH (num_leaves=16);
+SQL
+case alloydb-scann-index-count-overflow semantic-error InvalidQueryShape catalog=embeddings version=17.7.0 <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features l2) WITH (num_leaves=1048577);
+SQL
+case alloydb-scann-index-no-zero-leaves semantic-error InvalidQueryShape catalog=embeddings <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features l2) WITH (num_leaves=0);
+SQL
+case alloydb-scann-index-leaves-integer semantic-error InvalidQueryShape catalog=embeddings <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features l2) WITH (num_leaves=1.25);
+SQL
+case alloydb-scann-legacy-no-four-level-tree semantic-error InvalidQueryShape catalog=embeddings version=17.7.0 <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features l2) WITH (num_leaves=16, max_num_levels=3);
+SQL
+case alloydb-scann-four-level-tree valid catalog=embeddings version=18.4.0 <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features l2) WITH (mode='MANUAL', num_leaves=16, max_num_levels=3, quantizer='AH');
+SQL
+case alloydb-scann-duplicate-option semantic-error InvalidQueryShape catalog=embeddings <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features l2) WITH (num_leaves=16, num_leaves=8);
+SQL
+case alloydb-scann-auto-optimization valid catalog=embeddings version=18.4.0 <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features cosine) WITH (mode='AUTO', optimization='BALANCED', scann.enable_pca=off);
+SQL
+case alloydb-scann-auto-and-manual-exclusive semantic-error InvalidQueryShape catalog=embeddings version=18.4.0 <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features cosine) WITH (mode='AUTO', num_leaves=16);
+SQL
+case alloydb-scann-manual-mode-needs-leaves semantic-error InvalidQueryShape catalog=embeddings version=18.4.0 <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features cosine) WITH (mode='MANUAL', quantizer='SQ8');
+SQL
+case alloydb-scann-optimization-auto-only semantic-error InvalidQueryShape catalog=embeddings version=18.4.0 <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features cosine) WITH (num_leaves=16, optimization='BALANCED');
+SQL
+case alloydb-scann-unknown-quantizer semantic-error InvalidQueryShape catalog=embeddings version=18.4.0 <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features cosine) WITH (num_leaves=16, quantizer='BOGUS');
+SQL
+case alloydb-scann-auto-maintenance-boolean semantic-error InvalidQueryShape catalog=embeddings version=18.4.0 <<SQL
+CREATE INDEX ann_idx ON documents USING scann (features cosine) WITH (num_leaves=16, auto_maintenance='never');
+SQL
+case alloydb-hnsw-opclass-remains-postgresql-compatible valid catalog=embeddings <<SQL
+CREATE INDEX graph_idx ON documents USING hnsw (features vector_cosine_ops) WITH (m=16, ef_construction=64);
+SQL
+case alloydb-ivfflat-opclass-remains-postgresql-compatible valid catalog=embeddings <<SQL
+CREATE INDEX lists_idx ON documents USING ivfflat (features vector_l2_ops) WITH (lists=20);
+SQL
+case alloydb-table-fields-and-aliases-keep-postgres-rules valid catalog=embeddings <<SQL
+WITH q AS (SELECT id AS item_id, features AS embedding FROM documents) SELECT item_id FROM q ORDER BY embedding <-> '[0,1,0]' LIMIT 2;
+SQL
+case alloydb-vector-literal-length-matches-type semantic-error InvalidQueryShape <<SQL
+SELECT '[0,1]'::VECTOR(3);
+SQL
+case alloydb-vector-literal-untyped-neighbor-length semantic-error InvalidQueryShape catalog=embeddings <<SQL
+SELECT features <-> '[0,1]' FROM documents;
+SQL
+case alloydb-vector-literal-one-component valid <<SQL
+SELECT '[+1.0e-3]'::VECTOR(1) <-> '[2]';
+SQL
+case alloydb-vector-literal-no-nan semantic-error InvalidQueryShape <<SQL
+SELECT '[0,NaN,2]'::VECTOR(3);
+SQL
+case alloydb-vector-literal-no-overflow semantic-error InvalidQueryShape <<SQL
+SELECT '[1.0e100]'::VECTOR(1);
+SQL
+case alloydb-vector-literal-no-trailing-comma semantic-error InvalidQueryShape <<SQL
+SELECT '[1,2,]'::VECTOR;
+SQL
+case alloydb-vector-literal-no-empty-vector semantic-error InvalidQueryShape <<SQL
+SELECT '[]'::VECTOR;
+SQL
+case alloydb-vector-literal-no-unbracketed-values semantic-error InvalidQueryShape <<SQL
+SELECT '1,2,3'::VECTOR;
+SQL
+case alloydb-vector-literal-cast-can-infer-dimensions semantic-error InvalidQueryShape <<SQL
+SELECT '[1,2,3]'::VECTOR <-> '[1,2]'::VECTOR;
+SQL

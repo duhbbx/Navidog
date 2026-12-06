@@ -1,0 +1,169 @@
+catalog service <<SQL
+CREATE TABLE app.jobs (id UUID NOT NULL PRIMARY KEY, state VARCHAR(40), record_id UUID, priority INT, attributes JSONB, document JSON, raw_data BYTEA, elapsed INTERVAL, checked_at TIMETZ);
+CREATE TABLE app.records (id UUID NOT NULL PRIMARY KEY, description TEXT, user_email VARCHAR(120));
+SQL
+case aurora-dsql-postgres-identifier-folding valid <<SQL
+CREATE TABLE app.Orders (id UUID NOT NULL, "CustomerCode" TEXT);
+SELECT ID, "CustomerCode" FROM app.orders;
+SQL
+case aurora-dsql-postgres-string-lexing valid <<SQL
+SELECT $value$text, value$value$ AS text_value, E'first\nsecond' AS escaped;
+SQL
+case aurora-dsql-rejects-backticks syntax-error ExpectedToken <<SQL
+SELECT * FROM `orders`;
+SQL
+case aurora-dsql-cte-join-and-known-catalog valid catalog=service <<SQL
+WITH active_jobs AS (SELECT id, record_id FROM app.jobs WHERE state='open')
+SELECT j.id, r.description FROM active_jobs j JOIN app.records r ON r.id=j.record_id;
+SQL
+case aurora-dsql-unknown-join-field semantic-error UnknownColumn catalog=service <<SQL
+SELECT j.id, r.customer FROM app.jobs j JOIN app.records r ON r.id=j.record_id;
+SQL
+case aurora-dsql-unknown-target-table semantic-error UnknownTable catalog=service <<SQL
+SELECT id FROM app.absent;
+SQL
+case aurora-dsql-insert-update-on-conflict valid catalog=service <<SQL
+INSERT INTO app.jobs (id, state) VALUES (gen_random_uuid(), 'open') ON CONFLICT (id) DO UPDATE SET state=excluded.state RETURNING id;
+SQL
+case aurora-dsql-default-async-index valid catalog=service <<SQL
+CREATE INDEX ASYNC records_description ON app.records (description);
+SQL
+case aurora-dsql-unnamed-async-index valid catalog=service <<SQL
+CREATE INDEX ASYNC ON app.records (user_email NULLS FIRST);
+SQL
+case aurora-dsql-named-guarded-index valid catalog=service <<SQL
+CREATE INDEX ASYNC IF NOT EXISTS records_email ON app.records (user_email);
+SQL
+case aurora-dsql-index-guard-needs-name syntax-error ExpectedToken catalog=service <<SQL
+CREATE INDEX ASYNC IF NOT EXISTS ON app.records (user_email);
+SQL
+case aurora-dsql-unique-null-key-include-predicate valid catalog=service <<SQL
+CREATE UNIQUE INDEX ASYNC jobs_record ON app.jobs (record_id NULLS LAST) INCLUDE (priority, state) NULLS NOT DISTINCT WHERE priority>0;
+SQL
+case aurora-dsql-expression-as-key valid catalog=service <<SQL
+CREATE INDEX ASYNC lower_email ON app.records ((lower(user_email))) WHERE user_email IS NOT NULL;
+SQL
+case aurora-dsql-index-function-call-can-omit-inner-parentheses valid catalog=service <<SQL
+CREATE INDEX ASYNC lower_email ON app.records (lower(user_email));
+SQL
+case aurora-dsql-index-does-not-accept-method unsupported catalog=service <<SQL
+CREATE INDEX ASYNC records_email ON app.records USING btree (user_email);
+SQL
+case aurora-dsql-index-does-not-accept-key-desc unsupported catalog=service <<SQL
+CREATE INDEX ASYNC records_email ON app.records (user_email DESC);
+SQL
+case aurora-dsql-index-does-not-accept-tablespace unsupported catalog=service <<SQL
+CREATE INDEX ASYNC records_email ON app.records (user_email) TABLESPACE store;
+SQL
+case aurora-dsql-index-does-not-accept-storage-options unsupported catalog=service <<SQL
+CREATE INDEX ASYNC records_email ON app.records (user_email) WITH (fillfactor=80);
+SQL
+case aurora-dsql-index-rejects-key-opclass unsupported catalog=service <<SQL
+CREATE INDEX ASYNC records_email ON app.records (user_email text_pattern_ops);
+SQL
+case aurora-dsql-index-rejects-key-collation unsupported catalog=service <<SQL
+CREATE INDEX ASYNC records_email ON app.records (user_email COLLATE "C");
+SQL
+case aurora-dsql-index-async-keyword-required unsupported catalog=service <<SQL
+CREATE INDEX records_email ON app.records (user_email);
+SQL
+case aurora-dsql-concurrently-is-not-async unsupported catalog=service <<SQL
+CREATE INDEX CONCURRENTLY records_email ON app.records (user_email);
+SQL
+case aurora-dsql-async-before-existence-guard unsupported catalog=service <<SQL
+CREATE INDEX IF NOT EXISTS ASYNC records_email ON app.records (user_email);
+SQL
+case aurora-dsql-index-unknown-column semantic-error UnknownColumn catalog=service <<SQL
+CREATE INDEX ASYNC records_email ON app.records (missing_email);
+SQL
+case aurora-dsql-index-include-does-not-exist semantic-error UnknownColumn catalog=service <<SQL
+CREATE INDEX ASYNC records_email ON app.records (id) INCLUDE (missing_email);
+SQL
+case aurora-dsql-index-unknown-relation semantic-error UnknownTable catalog=service <<SQL
+CREATE INDEX ASYNC records_email ON app.missing (id);
+SQL
+case aurora-dsql-index-rejects-direct-jsonb-key semantic-error InvalidQueryShape catalog=service <<SQL
+CREATE INDEX ASYNC key_attrs ON app.jobs (attributes);
+SQL
+case aurora-dsql-index-rejects-direct-interval-key semantic-error InvalidQueryShape catalog=service <<SQL
+CREATE INDEX ASYNC key_elapsed ON app.jobs (elapsed);
+SQL
+case aurora-dsql-index-rejects-direct-bytea-key semantic-error InvalidQueryShape catalog=service <<SQL
+CREATE INDEX ASYNC key_data ON app.jobs (raw_data);
+SQL
+case aurora-dsql-index-rejects-direct-timetz-key semantic-error InvalidQueryShape catalog=service <<SQL
+CREATE INDEX ASYNC key_checked ON app.jobs (checked_at);
+SQL
+case aurora-dsql-index-allows-jsonb-derived-text-key valid catalog=service <<SQL
+CREATE INDEX ASYNC key_attr_text ON app.jobs ((attributes->>'event'));
+SQL
+case aurora-dsql-drop-index-uses-ordinary-spelling valid <<SQL
+DROP INDEX IF EXISTS app.records_email;
+SQL
+case aurora-dsql-for-update-valid valid catalog=service <<SQL
+SELECT id, state FROM app.jobs WHERE priority>1 FOR UPDATE;
+SQL
+case aurora-dsql-for-update-target-alias-valid valid catalog=service <<SQL
+SELECT j.id, r.description FROM app.jobs j JOIN app.records r ON j.record_id=r.id FOR UPDATE OF j;
+SQL
+case aurora-dsql-for-key-share-valid valid catalog=service <<SQL
+SELECT id FROM app.jobs ORDER BY id FOR KEY SHARE;
+SQL
+case aurora-dsql-for-share-unsupported unsupported catalog=service <<SQL
+SELECT id FROM app.jobs FOR SHARE;
+SQL
+case aurora-dsql-for-no-key-update-unsupported unsupported catalog=service <<SQL
+SELECT id FROM app.jobs FOR NO KEY UPDATE;
+SQL
+case aurora-dsql-for-update-no-wait-unsupported unsupported catalog=service <<SQL
+SELECT id FROM app.jobs FOR UPDATE NOWAIT;
+SQL
+case aurora-dsql-key-share-skip-locked-unsupported unsupported catalog=service <<SQL
+SELECT id FROM app.jobs FOR KEY SHARE SKIP LOCKED;
+SQL
+case aurora-dsql-row-lock-target-binding semantic-error InvalidQueryShape catalog=service <<SQL
+SELECT id FROM app.jobs FOR UPDATE OF wrong_alias;
+SQL
+case aurora-dsql-truncate-unavailable unsupported catalog=service <<SQL
+TRUNCATE TABLE app.jobs;
+SQL
+case aurora-dsql-temporary-tables-unavailable unsupported <<SQL
+CREATE TEMPORARY TABLE tmp1 (n int);
+SQL
+case aurora-dsql-unlogged-tables-unavailable unsupported <<SQL
+CREATE UNLOGGED TABLE tmp1 (n int);
+SQL
+case aurora-dsql-explicit-table-partitioning-unavailable unsupported <<SQL
+CREATE TABLE telemetry (ts TIMESTAMP NOT NULL, counter INT) PARTITION BY RANGE (ts);
+SQL
+case aurora-dsql-database-is-cluster-owned unsupported <<SQL
+CREATE DATABASE app2;
+SQL
+case aurora-dsql-create-composite-type-unavailable unsupported <<SQL
+CREATE TYPE app.status_row AS (code int, reason text);
+SQL
+case aurora-dsql-persistent-schema-valid valid <<SQL
+CREATE SCHEMA billing;
+CREATE TABLE billing.invoice (id INT, amount NUMERIC(10,2) CHECK (amount >= 0));
+SELECT amount FROM billing.invoice;
+SQL
+case aurora-dsql-sql-language-function-valid routine-valid <<SQL
+CREATE FUNCTION add_one(n integer) RETURNS integer LANGUAGE SQL IMMUTABLE AS $$ SELECT n + 1 $$;
+SQL
+case aurora-dsql-plpgsql-language-function-valid routine-valid <<SQL
+CREATE FUNCTION compute_tax(base numeric) RETURNS numeric LANGUAGE plpgsql AS $$
+DECLARE vat numeric(8,3) := 0.15;
+BEGIN
+  RETURN base * vat;
+END;
+$$;
+SQL
+case aurora-dsql-index-rejects-stable-key-function semantic-error InvalidQueryShape catalog=service <<SQL
+CREATE INDEX ASYNC not_immutable ON app.jobs ((CURRENT_TIMESTAMP));
+SQL
+case aurora-dsql-index-rejects-volatile-predicate semantic-error InvalidQueryShape catalog=service <<SQL
+CREATE INDEX ASYNC not_immutable ON app.jobs (id) WHERE random() > 0.1;
+SQL
+case aurora-dsql-index-direction-cannot-be-explicit unsupported catalog=service <<SQL
+CREATE INDEX ASYNC records_email ON app.records (user_email ASC);
+SQL

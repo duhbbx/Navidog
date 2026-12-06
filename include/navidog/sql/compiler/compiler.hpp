@@ -30,14 +30,58 @@ enum class Dialect {
   Firebird,
   Trino,
   SparkSql,
-  GoogleSql
+  GoogleSql,
+  Snowflake,
+  Impala,
+  Dremio,
+  Databend,
+  Kylin,
+  SapHana,
+  Phoenix,
+  Informix,
+  Vertica,
+  Teradata,
+  Exasol,
+  QuestDb,
+  InfluxDb3,
+  CnosDb,
+  Tdengine,
+  IoTDbTable,
+  Ignite2,
+  Ignite3,
+  Access,
+  Iris,
+  Cache,
+  HsqlDb,
+  Derby,
+  IoTDbTree,
+  Flink,
+  Cassandra,
+  MonetDb,
+  Ydb,
+  Drill,
+  Druid,
+  Pinot,
+  Cubrid,
+  SqlAnywhere,
+  KsqlDb,
+  Netezza,
+  VoltDb,
+  CouchbaseSql,
+  Count
 };
+constexpr bool isEmbeddedJavaSql(Dialect dialect) { return dialect == Dialect::HsqlDb || dialect == Dialect::Derby; }
+constexpr bool isInterSystemsSql(Dialect dialect) { return dialect == Dialect::Iris || dialect == Dialect::Cache; }
+constexpr bool isIgniteSql(Dialect dialect) { return dialect == Dialect::Ignite2 || dialect == Dialect::Ignite3; }
 constexpr bool isMySqlDialect(Dialect dialect) {
   return dialect == Dialect::MySQL || dialect == Dialect::MariaDB ||
          dialect == Dialect::OceanBase || dialect == Dialect::TiDB;
 }
 constexpr bool isWarehouseSql(Dialect dialect) {
-  return dialect == Dialect::SparkSql || dialect == Dialect::GoogleSql;
+  return dialect == Dialect::SparkSql || dialect == Dialect::GoogleSql || dialect == Dialect::Flink;
+}
+constexpr bool isLakehouseSql(Dialect dialect) {
+  return dialect == Dialect::Impala || dialect == Dialect::Dremio || dialect == Dialect::Databend;
 }
 const char *dialectName(Dialect dialect);
 std::optional<Dialect> parseDialect(std::string_view name);
@@ -81,7 +125,7 @@ enum class DiagnosticCode {
   UnknownRoutine,
   RoutineArgumentCount,
   RoutineArgumentName,
-  CursorRuntime, PreparedRuntime, UnsupportedVersion, DynamicSqlRuntime
+  CursorRuntime, PreparedRuntime, UnsupportedVersion, DynamicSqlRuntime, UnknownParameter
 };
 struct Diagnostic {
   DiagnosticCode code;
@@ -98,22 +142,107 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Db2ForZos, MariaDbOracle, FabricWarehouse, EdbAdvancedServer, MySqlNdb, H2Oracle, H2Strict, Count
 };
+constexpr bool isGreenplumFamily(SqlExtension extension) {
+  return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
+}
+constexpr bool isTimesTenFamily(SqlExtension extension) {
+  return extension == SqlExtension::TimesTen || extension == SqlExtension::TimesTenScaleout;
+}
+constexpr bool isFireboltFamily(SqlExtension extension) {
+  return extension == SqlExtension::Firebolt || extension == SqlExtension::FireboltCore;
+}
+constexpr bool isDb2ForI(SqlExtension extension) {
+  return extension == SqlExtension::Db2ForI || extension == SqlExtension::Db2ForISystem;
+}
+constexpr bool restrictedH2Mode(SqlExtension extension) {
+  return extension == SqlExtension::H2Oracle || extension == SqlExtension::H2Strict;
+}
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
   case SqlExtension::None:
   case SqlExtension::PolarDbPostgres:
+  case SqlExtension::AuroraDsql:
+  case SqlExtension::EdbAdvancedServer:
   case SqlExtension::GreatSql:
+  case SqlExtension::MySqlNdb:
+  case SqlExtension::Vitess:
   case SqlExtension::PolarDbMySql:
   case SqlExtension::TimescaleDb:
   case SqlExtension::Turso:
   case SqlExtension::CloudflareD1:
-  case SqlExtension::Rqlite: return true;
+  case SqlExtension::Rqlite:
+  case SqlExtension::Cloudberry: case SqlExtension::Greenplum:
+  case SqlExtension::KwDb:
+  case SqlExtension::TdSql:
+  case SqlExtension::OpenTenBase:
+  case SqlExtension::PolarDbX:
+  case SqlExtension::GBase8a:
+  case SqlExtension::GBase8c:
+  case SqlExtension::GoldenDb:
+  case SqlExtension::Doltgres:
+  case SqlExtension::IvorySql:
+  case SqlExtension::Vastbase:
+  case SqlExtension::HighGo:
+  case SqlExtension::SingleStore: case SqlExtension::Hologres: case SqlExtension::AlloyDb: return true;
   default: return false;
   }
 }
-struct DialectProfile { Dialect dialect; SqlExtension extension = SqlExtension::None; };
+struct DialectProfile {
+  Dialect dialect;
+  SqlExtension extension = SqlExtension::None;
+  bool operator==(const DialectProfile &other) const {
+    return dialect == other.dialect && extension == other.extension;
+  }
+  bool operator!=(const DialectProfile &other) const { return !(*this == other); }
+};
+constexpr bool isMppSql(Dialect dialect) {
+  return dialect == Dialect::Vertica || dialect == Dialect::Teradata || dialect == Dialect::Exasol || dialect == Dialect::Netezza;
+}
+constexpr bool caseInsensitiveIdentifiers(Dialect dialect) {
+  return dialect == Dialect::Vertica || dialect == Dialect::Teradata || dialect == Dialect::QuestDb ||
+         dialect == Dialect::Tdengine || dialect == Dialect::IoTDbTable ||
+         dialect == Dialect::Access || dialect == Dialect::Cubrid || dialect == Dialect::SqlAnywhere || dialect == Dialect::VoltDb ||
+         isInterSystemsSql(dialect);
+}
+constexpr bool isDataFusionSql(Dialect dialect) {
+  return dialect == Dialect::CnosDb || dialect == Dialect::InfluxDb3;
+}
+constexpr bool analysisOnlyProfile(DialectProfile profile) {
+  return isWarehouseSql(profile.dialect) || isLakehouseSql(profile.dialect) || profile.dialect == Dialect::Snowflake ||
+         profile.dialect == Dialect::Kylin || profile.dialect == Dialect::SapHana || profile.dialect == Dialect::Phoenix ||
+         profile.dialect == Dialect::Informix || isMppSql(profile.dialect) ||
+         profile.dialect == Dialect::QuestDb || isDataFusionSql(profile.dialect) ||
+         profile.dialect == Dialect::Tdengine || profile.dialect == Dialect::IoTDbTable ||
+         profile.dialect == Dialect::IoTDbTree || isIgniteSql(profile.dialect) ||
+         profile.extension == SqlExtension::Redshift || profile.extension == SqlExtension::SpannerPostgres ||
+         profile.dialect == Dialect::Access || isInterSystemsSql(profile.dialect) || isEmbeddedJavaSql(profile.dialect) ||
+         isGreenplumFamily(profile.extension) || profile.extension == SqlExtension::RisingWave ||
+         profile.extension == SqlExtension::Materialize || profile.extension == SqlExtension::YashanDb ||
+         profile.extension == SqlExtension::KwDb || profile.extension == SqlExtension::TdSql ||
+         profile.extension == SqlExtension::OpenTenBase || profile.extension == SqlExtension::PolarDbX ||
+         profile.extension == SqlExtension::GBase8a || profile.extension == SqlExtension::GBase8c ||
+         profile.extension == SqlExtension::XuguDb || profile.extension == SqlExtension::GoldenDb ||
+         profile.extension == SqlExtension::ManticoreSearch ||
+         profile.extension == SqlExtension::Doltgres || profile.extension == SqlExtension::IvorySql ||
+         profile.extension == SqlExtension::SunDb || profile.extension == SqlExtension::Oscar ||
+         profile.extension == SqlExtension::Vastbase || profile.extension == SqlExtension::HighGo ||
+         profile.extension == SqlExtension::HighGoMySql || profile.extension == SqlExtension::SingleStore ||
+         profile.extension == SqlExtension::Hologres || profile.extension == SqlExtension::CrateDb ||
+         profile.dialect == Dialect::Cassandra || profile.dialect == Dialect::MonetDb ||
+         profile.dialect == Dialect::Ydb || profile.dialect == Dialect::Drill || profile.dialect == Dialect::Druid ||
+         profile.dialect == Dialect::Pinot || profile.dialect == Dialect::Cubrid || profile.dialect == Dialect::SqlAnywhere || profile.dialect == Dialect::KsqlDb || profile.dialect == Dialect::VoltDb ||
+         profile.extension == SqlExtension::SynapseDedicated || profile.extension == SqlExtension::AlloyDb ||
+         profile.extension == SqlExtension::SapAse || profile.extension == SqlExtension::Yellowbrick ||
+         profile.extension == SqlExtension::Babelfish || profile.extension == SqlExtension::AuroraDsql ||
+         profile.extension == SqlExtension::Vitess || isDb2ForI(profile.extension) ||
+         profile.extension == SqlExtension::Db2ForZos ||
+         profile.extension == SqlExtension::MariaDbOracle || profile.extension == SqlExtension::FabricWarehouse ||
+         profile.extension == SqlExtension::EdbAdvancedServer || profile.extension == SqlExtension::MySqlNdb ||
+         restrictedH2Mode(profile.extension) || profile.dialect == Dialect::CouchbaseSql ||
+         isFireboltFamily(profile.extension) || isTimesTenFamily(profile.extension);
+}
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
 enum class OpenGaussMode { Oracle, MySql, Teradata, PostgreSql };
@@ -122,10 +251,13 @@ std::string_view openGaussModeName(OpenGaussMode mode);
 constexpr bool supportsQualify(SqlExtension extension) {
   return extension == SqlExtension::DuckDb || extension == SqlExtension::ClickHouse ||
          extension == SqlExtension::StarRocks || extension == SqlExtension::DatabricksSql ||
-         extension == SqlExtension::BigQuery;
+         extension == SqlExtension::BigQuery || extension == SqlExtension::Redshift ||
+         extension == SqlExtension::FabricWarehouse;
 }
 constexpr bool supportsQualify(Dialect dialect, SqlExtension extension) {
-  return dialect == Dialect::H2 || supportsQualify(extension);
+  return dialect == Dialect::H2 || dialect == Dialect::Snowflake || dialect == Dialect::Dremio ||
+         dialect == Dialect::Databend || dialect == Dialect::Teradata || dialect == Dialect::Pinot ||
+         supportsQualify(extension);
 }
 constexpr bool isDorisGrammar(SqlExtension extension) {
   return extension == SqlExtension::Doris || extension == SqlExtension::SelectDb;
@@ -161,8 +293,11 @@ struct Db2AggregateOptions {
 };
 struct ServerVersionOptions {
   bool mysqlLegacyLockPriority = false; // MySQL removed LOW_PRIORITY WRITE table locks in 8.4.
+  bool iotdbTable = false;
+  std::optional<DialectProfile> queryEngine;
   std::optional<int> postgresMajor, oracleMajor, oracleReleaseUpdate, sqlServerMajor;
   std::optional<int> sqlServerCompatibilityLevel;
+  std::optional<bool> synapseMultiColumnDistribution;
   std::optional<bool> sqlServerCaseSensitiveIdentifiers;
   std::optional<std::pair<int, int>> mariaDbVersion;
   std::optional<MySqlVersion> mySqlVersion;
@@ -176,17 +311,21 @@ struct ServerVersionOptions {
     return postgresMajor == other.postgresMajor && oracleMajor == other.oracleMajor &&
         oracleReleaseUpdate == other.oracleReleaseUpdate && sqlServerMajor == other.sqlServerMajor &&
         sqlServerCompatibilityLevel == other.sqlServerCompatibilityLevel &&
+        synapseMultiColumnDistribution == other.synapseMultiColumnDistribution &&
         sqlServerCaseSensitiveIdentifiers == other.sqlServerCaseSensitiveIdentifiers &&
         mySqlVersion == other.mySqlVersion && mariaDbVersion == other.mariaDbVersion &&
         db2Aggregates == other.db2Aggregates &&
         tiDbVersion == other.tiDbVersion && oceanBaseVersion == other.oceanBaseVersion &&
         openGaussVersion == other.openGaussVersion && openGaussMode == other.openGaussMode &&
         nativeProductVersion == other.nativeProductVersion &&
-        mysqlLegacyLockPriority == other.mysqlLegacyLockPriority;
+        mysqlLegacyLockPriority == other.mysqlLegacyLockPriority && iotdbTable == other.iotdbTable &&
+        queryEngine == other.queryEngine;
   }
   bool operator!=(const ServerVersionOptions &other) const { return !(*this == other); }
 };
+enum class DrillIdentifierQuote { Backtick, DoubleQuote, Bracket };
 enum class SqlServerResultAnalysis { None, Batch, EmbeddedBatches };
+enum class BabelfishRowversionMode { Strict, Ignore, Unknown };
 struct LanguageOptions : ServerVersionOptions {
   SqlExtension extension = SqlExtension::None;
   Limits limits;
@@ -206,6 +345,18 @@ struct LanguageOptions : ServerVersionOptions {
   // MySQL/MariaDB/TiDB native function-token lookup skips whitespace in this mode.
   bool mysqlIgnoreSpace = false;
   bool sqlServerQuotedIdentifier = true;
+  std::optional<bool> sapAseQuotedIdentifier;
+  BabelfishRowversionMode babelfishRowversion = BabelfishRowversionMode::Strict;
+  bool tsqlQuotedIdentifier() const {
+    return extension == SqlExtension::SapAse ? sapAseQuotedIdentifier.value_or(false) : sqlServerQuotedIdentifier;
+  }
+  bool ydbAnsiLexer = false;
+  bool cubridAnsiQuotes = true;
+  bool cubridBackslashEscapes = false;
+  bool sqlAnywhereQuotedIdentifier = true;
+  bool sqlAnywhereLimitKeyword = false;
+  bool sqlAnywhereLimitNonKeyword = false;
+  DrillIdentifierQuote drillIdentifierQuote = DrillIdentifierQuote::Backtick;
   // Effective SQL Server ANSI_NULLS mode, when known by the caller or script.
   std::optional<bool> sqlServerAnsiNulls;
   void setServerVersions(const ServerVersionOptions &versions) { ServerVersionOptions::operator=(versions); }
@@ -219,7 +370,10 @@ struct LanguageOptions : ServerVersionOptions {
     if (mySqlVersion->minor != minor) return mySqlVersion->minor > minor;
     return !mySqlVersion->patch || *mySqlVersion->patch >= patch;
   }
+  bool mysqlAnsiIdentifiers() const { return mysqlAnsiQuotes || extension == SqlExtension::MariaDbOracle; }
   bool mariaDbAtLeast(int major, int minor = 0) const {
+    if (!mariaDbVersion && extension == SqlExtension::MariaDbOracle && nativeProductVersion)
+      return nativeProductVersion->couldMeet(major, minor);
     return mariaDbVersion.value_or(std::pair<int, int>{11, 4}) >= std::pair<int, int>{major, minor};
   }
   bool sqlServerAtLeast(int version) const { return !sqlServerMajor || *sqlServerMajor >= version; }
@@ -241,7 +395,13 @@ enum class TokenKind {
   End,
   Variable,
   Window,
-  AggregateFilter // operands: [aggregate call, boolean predicate].
+  AggregateFilter, // operands: [aggregate call, boolean predicate].
+  Duration,
+  AccessDateTime,
+  IoTDbTreeDateTime,
+  CqlUuid,
+  YdbNumber,
+  Db2zGigabytes
 };
 struct Token {
   TokenKind kind;
@@ -325,7 +485,15 @@ enum class ExprKind {
   OracleAssociativeIterator,
   OracleIteratorQuery,
   OracleIteratorDynamicQuery, // SQL text followed by positional input binds.
-  OracleIteratorCursor
+  CouchbaseMissing,
+  CouchbaseObject, // Alternating key and value expressions in source order.
+  CouchbaseField, // The first operand is the receiver and name is the field.
+  CouchbaseSlice, // Receiver and written bounds. The value records which bounds are present.
+  CouchbasePresenceTest,
+  OracleIteratorCursor,
+  VitessOffset,
+  VitessSequenceValue,
+  Db2iRelativeRecordNumber
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -747,6 +915,13 @@ struct OracleVersionRange {
   ExprId upper = 0; // Omitted expression represents MAXVALUE.
   SourceRange origin;
 };
+enum class NetezzaTimeMode { AsOf, Before, Between, FromTo };
+struct NetezzaTimeTravel {
+  NetezzaTimeMode mode = NetezzaTimeMode::AsOf;
+  ExprId lower = 0, upper = 0;
+  bool retentionStart = false;
+  SourceRange origin;
+};
 struct TiDbSnapshot {
   ExprId timestamp = 0;
   SourceRange origin;
@@ -778,6 +953,22 @@ struct TrinoUnnest {
   bool withOrdinality = false;
   SourceRange origin;
 };
+template<class Name> struct BasicGoogleSqlUnnest {
+  ExprId expression = 0;
+  bool withOffset = false, implicit = false;
+  std::optional<Name> offsetAlias;
+  SourceRange origin;
+};
+enum class SparkGeneratorKind { Custom, Explode, PosExplode, Inline, JsonTuple, Stack, ParseUrlTuple, Range };
+enum class SparkGeneratorSite { LateralView, TableReference };
+template<class Qualified> struct BasicSparkGenerator {
+  Qualified function;
+  SparkGeneratorKind kind = SparkGeneratorKind::Custom;
+  SparkGeneratorSite site = SparkGeneratorSite::LateralView;
+  std::vector<ExprId> arguments;
+  bool outer = false, outerFunction = false;
+  SourceRange origin;
+};
 struct FirebirdProcedureSource {
   std::vector<ExprId> arguments;
   SourceRange origin;
@@ -786,9 +977,45 @@ struct DoltTableRevision {
   ExprId expression = 0;
   SourceRange origin;
   bool ignoredOnCte = false;
+  bool explicitSystemTime = false;
 };
+template <class Name> struct BasicIoTDbPath {
+  std::vector<Name> parts;
+  std::vector<std::size_t> wildcards; // Part indices, excluding quoted wildcard-shaped names.
+};
+enum class IoTDbTreeCommandKind { ShowDatabases, ShowDevices, ShowTimeseries, DeleteDatabases, DeleteTimeseries, DeleteData };
+template <class Name> struct BasicIoTDbTreeCommand {
+  IoTDbTreeCommandKind kind = IoTDbTreeCommandKind::ShowTimeseries;
+  std::vector<BasicIoTDbPath<Name>> paths;
+  bool withDatabase = false;
+};
+enum class IoTDbTreeAlignment { Default, Time, Device };
+struct IoTDbTreeRead {
+  bool last = false;
+  IoTDbTreeAlignment alignment = IoTDbTreeAlignment::Default;
+  std::optional<std::uint64_t> seriesLimit, seriesOffset;
+};
+enum class CouchbaseSourceKind { Keyspace, Expression, Unnest };
+enum class CouchbaseIndexEngine : std::uint8_t { ImplicitGsi, Gsi, Fts };
+template<class Name>
+struct BasicCouchbaseIndexHint {
+  std::optional<Name> name;
+  CouchbaseIndexEngine engine;
+  SourceRange origin;
+};
+template<class Name> struct BasicCouchbaseSource {
+  CouchbaseSourceKind kind = CouchbaseSourceKind::Keyspace;
+  std::optional<Name> nameSpace;
+  ExprId expression = 0, keys = 0;
+  bool flatten = false, primaryKeysKeyword = false;
+  std::optional<std::vector<BasicCouchbaseIndexHint<Name>>> indexes;
+  SourceRange origin;
+};
+
 struct TableSource {
   QualifiedName name;
+  bool xuguSubpartition = false;
+  std::vector<std::size_t> iotDbWildcards;
   bool sqlServerTableVariable = false;
   std::optional<NamePart> alias;
   JoinKind join = JoinKind::First;
@@ -802,6 +1029,7 @@ struct TableSource {
   std::optional<OracleFlashback> oracleFlashback = {};
   std::optional<SqliteJsonWalk> sqliteJsonWalk = {};
   std::optional<TiDbSnapshot> tiDbSnapshot;
+  std::optional<NetezzaTimeTravel> netezzaTimeTravel;
   std::optional<DoltTableRevision> doltRevision;
   bool finalRead = false;
   std::optional<ClickHouseSampling> clickHouseSampling = {};
@@ -826,6 +1054,9 @@ struct TableSource {
   std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
   std::optional<OracleRowSource> oracleRowSource = {};
   std::optional<TrinoUnnest> trinoUnnest = {};
+  std::shared_ptr<const BasicGoogleSqlUnnest<NamePart>> googleSqlUnnest = {};
+  std::shared_ptr<const BasicSparkGenerator<QualifiedName>> sparkGenerator = {};
+  std::optional<BasicCouchbaseSource<NamePart>> couchbaseSource;
   std::optional<FirebirdProcedureSource> firebirdProcedure = {};
 };
 struct ClickHouseOrderFill {
@@ -858,8 +1089,69 @@ struct GroupedRowLimit {
   ExprId count = 0, offset = 0;
   std::vector<ExprId> keys;
   bool all = false;
+  std::vector<OrderItem> order;
+  SourceRange origin;
 };
-enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows };
+enum class CouchbaseProjectionMode { Raw, Value, Element };
+struct CouchbaseInsert {
+  ExprId key = 0, value = 0, options = 0;
+  bool upsert = false, primaryKeyword = false, valuesRolesWritten = false, valuesOptionsWritten = false;
+  SourceRange origin;
+};
+enum class CouchbaseUpdateKind : std::uint8_t { Set, Unset, SetExpiration };
+struct CouchbaseUpdateIterator {
+  std::size_t item;
+  std::optional<std::size_t> position;
+  ExprId input;
+  bool within, startsGroup;
+  SourceRange origin;
+};
+struct CouchbaseUpdateTerm {
+  CouchbaseUpdateKind kind;
+  ExprId target, value = 0;
+  SourceRange origin;
+  std::vector<CouchbaseUpdateIterator> iterators;
+  ExprId when = 0;
+};
+enum class CouchbaseBindingKind : std::uint8_t { Let, GroupKey, GroupRows, Letting, IterationItem, IterationPosition };
+template<class Name>
+struct BasicCouchbaseBinding {
+  CouchbaseBindingKind kind;
+  Name name;
+  ExprId value = 0;
+  SourceRange origin;
+};
+enum class LimitSyntax { None, LimitOffset, CommaLimit, Fetch, Top, FirebirdFirstSkip, FirebirdRows, InformixProjection, HsqlPrefix, SqlAnywhereFirst, SqlAnywhereTop, TimesTenFirst, TimesTenRows, SapAseRows };
+struct TdengineDuration {
+  std::uint64_t amount;
+  char unit;
+  SourceRange origin;
+};
+struct TdengineWindow {
+  std::optional<TdengineDuration> interval, offset, sliding;
+  std::vector<ExprId> keys, fillValues;
+  std::string fillMode;
+  SourceRange origin;
+};
+struct QuestDbLatest {
+  ExprId timestamp = 0;
+  std::vector<ExprId> keys;
+  SourceRange origin;
+};
+enum class QuestDbFillKind { None, Null, Previous, Linear, Value };
+enum class QuestDbSampleAlignment { Calendar, FirstObservation };
+struct QuestDbFill {
+  QuestDbFillKind kind;
+  ExprId value;
+  SourceRange origin;
+};
+struct QuestDbSample {
+  std::uint64_t amount = 1;
+  char unit = 0;
+  std::optional<QuestDbSampleAlignment> alignment;
+  std::vector<QuestDbFill> fill;
+  SourceRange origin;
+};
 struct RowNumberRange {
   ExprId first = 0, last = 0;
   SourceRange origin;
@@ -890,6 +1182,7 @@ template<class Name> struct BasicRowLock {
   SourceRange origin;
   std::optional<std::string> waitSeconds = {}; // Native numeric spelling, including fractional waits.
   std::optional<RowLockDuration> explicitWait = {};
+  bool checkAtCommit = false;
 };
 using RowLockSyntax = BasicRowLock<QualifiedName>;
 using ModelRowLock = BasicRowLock<std::vector<std::string>>;
@@ -923,6 +1216,23 @@ struct FirebirdSessionSyntax {
 struct FirebirdDecFloatContext {
   std::optional<FirebirdDecFloatRounding> rounding;
   std::optional<FirebirdDecFloatTraps> traps;
+};
+
+struct SapAseIsolation {
+  std::uint8_t level = 0;
+  bool numeric = false;
+  SourceRange origin;
+};
+enum class SapAseLockScheme { AllPages, DataPages, DataRows };
+struct SapAseTableLock {
+  SapAseLockScheme scheme;
+  SourceRange origin;
+};
+enum class SapAseDmlLogging { Full, Minimal };
+template<class Name> struct BasicSapAseSelectInto {
+  std::optional<Name> segment;
+  std::optional<SapAseDmlLogging> logging;
+  SourceRange origin;
 };
 
 struct Db2ReadOptions {
@@ -993,6 +1303,72 @@ struct CommonTableExpression {
   std::optional<BasicCteSearch<NamePart>> search;
   std::optional<BasicCteCycle<NamePart>> cycle;
 };
+enum class VitessDestination : std::uint8_t { Default, Shard, KeyspaceId, KeyRange };
+enum class VitessTablet : std::uint8_t { Default, Unknown, Primary, Replica, RdOnly, Spare, Experimental, Backup, Restore, Drained };
+struct VitessRoutingTarget {
+  std::string written, keyspace;
+  VitessDestination destination = VitessDestination::Default;
+  std::string shard, keyspaceId, low, high;
+  VitessTablet tablet = VitessTablet::Default;
+  std::optional<std::string> tabletCell;
+  std::uint32_t tabletUid = 0;
+  SourceRange origin;
+};
+enum class VitessVSchemaAction : std::uint8_t {
+  CreateVindex, DropVindex, AddTable, DropTable, AddSequence, DropSequence,
+  AttachVindex, DetachVindex, AddAutoIncrement, DropAutoIncrement
+};
+enum class VitessVindexValueKind : std::uint8_t { Identifier, String, Integer };
+template<class Name, class Qualified> struct BasicVitessVindexParameter {
+  Name name;
+  VitessVindexValueKind kind = VitessVindexValueKind::Identifier;
+  Qualified identifier;
+  std::string literal;
+  SourceRange origin;
+};
+template<class Name, class Qualified> struct BasicVitessVSchema {
+  VitessVSchemaAction action = VitessVSchemaAction::AddTable;
+  Qualified object, sequence;
+  std::optional<Name> indexName, indexType;
+  std::vector<std::pair<Name, SourceRange>> columns;
+  std::vector<BasicVitessVindexParameter<Name, Qualified>> parameters;
+  SourceRange origin;
+};
+using VitessVSchemaSyntax = BasicVitessVSchema<NamePart, QualifiedName>;
+using ModelVitessVSchema = BasicVitessVSchema<std::string, std::vector<std::string>>;
+enum class VitessShowKind : std::uint8_t {
+  Keyspaces, Shards, Tablets, Target, ReplicationStatus, MetadataVariables,
+  VSchemaTables, VSchemaKeyspaces, VSchemaVindexes, Migrations, MigrationLogs,
+  ThrottledApps, ThrottlerStatus, GlobalGtid, GlobalVGtid
+};
+template<class Qualified> struct BasicVitessShow {
+  VitessShowKind kind = VitessShowKind::Keyspaces;
+  Qualified table;
+  std::shared_ptr<const VitessRoutingTarget> route;
+  std::optional<std::string> migrationId;
+  ExprId pattern = 0, filter = 0;
+  bool filterIgnored = false;
+  SourceRange origin;
+};
+using VitessShowSyntax = BasicVitessShow<QualifiedName>;
+using ModelVitessShow = BasicVitessShow<std::vector<std::string>>;
+enum class VitessExplainMode : std::uint8_t { Plan, Queries, All, Trace, Keys };
+struct VitessExplain {
+  VitessExplainMode mode = VitessExplainMode::Plan;
+  std::optional<SourceRange> executeDmlDirective;
+  bool allowDml = false;
+  bool executes() const {
+    return mode == VitessExplainMode::Queries || mode == VitessExplainMode::All || mode == VitessExplainMode::Trace;
+  }
+  SourceRange origin;
+};
+enum class VitessSequenceCache : std::uint8_t { Default, Cache, NoCache };
+struct VitessSequenceRead {
+  ExprId count = 0;
+  VitessSequenceCache cache = VitessSequenceCache::Default;
+  bool implicitCount = false, forSpelling = false;
+  SourceRange origin;
+};
 enum class StatementKind {
   Select,
   Insert,
@@ -1058,14 +1434,18 @@ enum class StatementKind {
   PostgresRole,
   OracleSynonym, MySqlAccount, MySqlReplication, OracleStorage, PostgresReindex, PostgresPublication, PostgresSubscription,
   OracleDatabaseLink, PostgresForeignData, PostgresEventTrigger, TrinoSession, DamengIdentityInsert,
-  MySqlDo
+  MySqlDo,
+  UseSchema,
+  YdbDeclare,
+  DrillCommand, PinotSetOption, SqlAnywhereSetOption, SqlAnywhereVariable, NetezzaMaintenance, AthenaUnload, AthenaRepairTable
 };
 
 enum class SqlServerSetOption {
   AnsiDefaults, AnsiNullDfltOff, AnsiNullDfltOn, AnsiNulls, AnsiPadding, AnsiWarnings,
   ArithAbort, ArithIgnore, ConcatNullYieldsNull, CursorCloseOnCommit, FmtOnly, ForcePlan,
   ImplicitTransactions, NoCount, NumericRoundAbort, QuotedIdentifier, RemoteProcTransactions,
-  XactAbort, StatisticsIo, StatisticsProfile, StatisticsTime, StatisticsXml
+  XactAbort, StatisticsIo, StatisticsProfile, StatisticsTime, StatisticsXml,
+  BabelfishShowplanAll, BabelfishStatisticsProfile
 };
 struct SqlServerSet {
   std::vector<SqlServerSetOption> options;
@@ -1231,6 +1611,21 @@ struct PgSearchPath {
   bool useDefault = false;
   std::vector<PgSearchPathEntry> schemas;
 };
+enum class IvorySqlMode { PostgreSQL, Oracle };
+enum class EdbCompatibilitySetting { Date, Strings, GreatestLeast };
+struct EdbCompatibility {
+  bool dateColumnsTimestamp = false;
+  bool concatenateNullAsEmpty = false;
+  bool greatestLeastPropagateNull = true;
+  bool &value(EdbCompatibilitySetting setting) {
+    switch (setting) {
+    case EdbCompatibilitySetting::Date: return dateColumnsTimestamp;
+    case EdbCompatibilitySetting::Strings: return concatenateNullAsEmpty;
+    case EdbCompatibilitySetting::GreatestLeast: return greatestLeastPropagateNull;
+    }
+    return dateColumnsTimestamp;
+  }
+};
 enum class PgSettingAction { Set, SetLocal, Reset, Show };
 enum class PgSettingForm { Parameter, All, TimeZone };
 enum class LocalNamePolicy { PreferLocals, PreferColumns, ErrorOnConflict };
@@ -1251,8 +1646,16 @@ struct PgRuntimeSetting {
   struct RoutineNamePolicy {
     std::optional<LocalNamePolicy> value; // DEFAULT or RESET restores the starting policy.
   };
+  struct IvoryCompatibility {
+    std::optional<IvorySqlMode> value;
+    bool valid = true;
+  };
   struct PolarPartitionValidation {
     std::optional<bool> skip; // DEFAULT, RESET and SHOW carry no Boolean assignment.
+  };
+  struct EdbAssignment {
+    EdbCompatibilitySetting setting;
+    std::optional<bool> enabled;
   };
   PgSettingAction action = PgSettingAction::Set;
   PgSettingForm form = PgSettingForm::Parameter;
@@ -1261,6 +1664,8 @@ struct PgRuntimeSetting {
   std::vector<PgSettingValue> values;
   std::optional<RoutineNamePolicy> routineNamePolicy;
   std::optional<PolarPartitionValidation> polarPartitionValidation;
+  std::optional<IvoryCompatibility> ivoryCompatibility;
+  std::optional<EdbAssignment> edbAssignment;
   std::optional<SystemOptions> system;
 };
 template <class Name> struct BasicPgNotification {
@@ -1268,7 +1673,114 @@ template <class Name> struct BasicPgNotification {
   std::optional<std::string> payload;
   SourceRange payloadOrigin;
 };
-enum class Db2SchemaValueKind { Identifier, String, Authorization, HostVariable };
+struct Db2zIdentifier {
+  std::string name;
+  SourceRange origin;
+};
+enum class Db2zEncoding : std::uint8_t { Ascii, Ebcdic, Unicode };
+struct Db2zEncodingClause {
+  Db2zEncoding scheme;
+  SourceRange origin;
+};
+struct Db2zCodePage {
+  std::uint64_t number;
+  SourceRange origin;
+};
+struct Db2zDatabaseOptions {
+  std::optional<Db2zIdentifier> storageGroup, bufferPool, indexBufferPool, member;
+  std::optional<Db2zEncodingClause> encoding;
+  std::optional<Db2zCodePage> ccsid;
+  std::optional<SourceRange> workFile;
+};
+struct Db2zStorageGroupOptions {
+  std::vector<Db2zIdentifier> volumes, addVolumes, removeVolumes;
+  std::optional<Db2zIdentifier> catalog, dataClass, managementClass, storageClass;
+  // An empty identifier name represents explicit NO KEY LABEL.
+  std::optional<Db2zIdentifier> keyLabel;
+};
+template<class T> struct Db2zSpaceValue {
+  T value;
+  SourceRange origin;
+};
+enum class Db2zStorageOwner : std::uint8_t { Db2, User };
+enum class Db2zSpaceLayout : std::uint8_t { Growth, Range };
+enum class Db2zPageNumbering : std::uint8_t { Absolute, Relative };
+enum class Db2zCompression : std::uint8_t { None, Default, FixedLength, Huffman };
+enum class Db2zGroupCache : std::uint8_t { Changed, All, System, None };
+enum class Db2zLockSize : std::uint8_t { Any, Space, Page, Row, Table };
+enum class Db2zWorkUse : std::uint8_t { Sort, DeclaredTemporaryTable };
+struct Db2zSpaceAllocation {
+  Db2zStorageOwner owner;
+  Db2zIdentifier target;
+};
+struct Db2zSpaceTuning {
+  std::optional<Db2zSpaceAllocation> allocation;
+  std::optional<Db2zSpaceValue<std::int64_t>> primaryKilobytes, secondaryKilobytes, updateFreePercent;
+  std::optional<Db2zSpaceValue<std::uint64_t>> dataSetGigabytes, freePage, freePercent;
+  std::optional<Db2zSpaceValue<bool>> erase, trackMod;
+  std::optional<Db2zSpaceValue<Db2zCompression>> compression;
+  std::optional<Db2zSpaceValue<Db2zGroupCache>> groupCache;
+};
+struct Db2zSpacePartition {
+  Db2zSpaceValue<std::uint64_t> number;
+  Db2zSpaceTuning tuning;
+};
+struct Db2zTableSpaceOptions {
+  std::optional<Db2zIdentifier> database, bufferPool;
+  std::optional<Db2zSpaceLayout> layout;
+  std::optional<Db2zSpaceValue<Db2zPageNumbering>> pageNumbering;
+  std::optional<Db2zSpaceValue<std::uint64_t>> initialPartitions, maxPartitions, segmentPages, maxRows, insertAlgorithm;
+  std::optional<Db2zSpaceValue<std::optional<std::uint64_t>>> lockMax; // Empty value denotes SYSTEM.
+  std::optional<Db2zSpaceValue<Db2zLockSize>> lockSize;
+  std::optional<Db2zEncodingClause> encoding;
+  std::optional<Db2zCodePage> ccsid;
+  std::optional<Db2zSpaceValue<bool>> close, define, logged, lockPart;
+  std::optional<Db2zSpaceValue<Db2zWorkUse>> workUse;
+  std::optional<SourceRange> memberCluster, dropPendingChanges;
+  Db2zSpaceTuning tuning;
+  std::vector<Db2zSpacePartition> partitions;
+};
+struct Db2zStorageCommand {
+  Db2zIdentifier name;
+  std::variant<Db2zDatabaseOptions, Db2zStorageGroupOptions, Db2zTableSpaceOptions> options;
+  SourceRange origin;
+};
+struct Db2zTableLocation {
+  enum class Kind : std::uint8_t { Unqualified, Database, TableSpace };
+  Kind kind;
+  std::optional<Db2zIdentifier> database, target;
+  SourceRange origin;
+};
+enum class Db2zTableAudit : std::uint8_t { None, Changes, All };
+struct Db2zEditProcedure {
+  Db2zIdentifier program;
+  std::optional<Db2zSpaceValue<bool>> rowAttributes;
+};
+struct Db2zTableOptions {
+  std::optional<Db2zTableLocation> location;
+  std::optional<Db2zEncodingClause> encoding;
+  std::optional<Db2zEditProcedure> editProcedure;
+  std::optional<Db2zIdentifier> validationProcedure;
+  std::optional<Db2zSpaceValue<std::uint64_t>> obid;
+  std::optional<Db2zSpaceValue<Db2zTableAudit>> audit;
+  std::optional<Db2zSpaceValue<bool>> restrictOnDrop, dataCapture, logged, volatileTable, append;
+};
+enum class Db2iLabelStyle : std::uint8_t { ObjectText, ColumnText, ColumnHeading };
+template<class Name> struct BasicDb2iLabelEntry {
+  std::optional<Name> column, resolvedColumn;
+  Db2iLabelStyle style = Db2iLabelStyle::ObjectText;
+  std::string text;
+  SourceRange columnOrigin, textOrigin;
+};
+template<class Name, class Qualified> struct BasicDb2iLabel {
+  Qualified table;
+  std::vector<BasicDb2iLabelEntry<Name>> entries;
+  SourceRange origin, tableOrigin;
+};
+using Db2iLabelSyntax = BasicDb2iLabel<NamePart, QualifiedName>;
+using ModelDb2iLabel = BasicDb2iLabel<std::string, std::vector<std::string>>;
+
+enum class Db2SchemaValueKind { Identifier, String, Authorization, HostVariable, Default };
 struct Db2SchemaSetting {
   Db2SchemaValueKind kind = Db2SchemaValueKind::Identifier;
   std::string value;
@@ -1525,7 +2037,8 @@ struct PostgresExplain {
   bool analyze() const { return enabled(PgExplainOptionKind::Analyze); }
 };
 enum class TransactionAction {
-  Begin, Commit, Rollback, Savepoint, RollbackTo, Release, NamedRollback, SetSnapshot, OracleSet, SetCharacteristics
+  Begin, Commit, Rollback, Savepoint, RollbackTo, Release, NamedRollback, SetSnapshot, OracleSet, SetCharacteristics,
+  SetConstraintTiming
 };
 enum class TransactionStartMode { Default, Deferred, Immediate, Exclusive };
 enum class TransactionIsolation { Default, ReadUncommitted, ReadCommitted, RepeatableRead, Serializable };
@@ -1541,6 +2054,9 @@ template<class Name> struct BasicTransaction {
   std::optional<bool> deferrable;
   std::optional<Name> name;
   bool consistentSnapshot = false;
+  bool snapshotAtBegin = false;
+  std::optional<bool> constraintsDeferred;
+  std::vector<std::vector<Name>> constraintNames;
   std::optional<TiDbSnapshot> tiDbSnapshot;
   bool tiDbExplicitSession = false;
   TransactionPriority cockroachPriority = TransactionPriority::Default;
@@ -1685,10 +2201,11 @@ enum class InspectionKind { Databases, Tables, Columns, Indexes, TableStatus,
                             TableGroups, DdlStatus, DdlJobs, ReplicaStatus, Replicas,
                             BinaryLogStatus, BinaryLogs, Warnings, Errors,
                             Catalogs, Schemas, Functions, SessionProperties, TableStatistics,
-                            Roles, CurrentRoles, RoleGrants, Grants };
+                            Roles, CurrentRoles, RoleGrants, Grants, ManticoreMeta, ManticoreVersion };
 enum class InspectionObject { Table, View, Database, Function, Procedure, Trigger, Event, TableGroup, Sequence,
                               Schema, MaterializedView };
 enum class InspectionScope { Default, Session, Global };
+enum class PinotTableType { Offline, Realtime };
 struct DiagnosticInspectionOptions {
   bool countOnly = false;
   std::optional<std::uint64_t> count, offset;
@@ -1705,6 +2222,8 @@ template<class Name, class QName> struct BasicInspection {
   ExprId pattern = 0, escape = 0;
   std::optional<std::uint64_t> jobCount;
   std::optional<DiagnosticInspectionOptions> diagnosticOptions = {};
+  std::optional<DoltTableRevision> doltRevision;
+  std::optional<PinotTableType> pinotTableType;
   bool full = false, extended = false, ifNotExists = false;
   bool legacyReplicationTerminology = false;
   std::optional<std::string> replicationChannel = {};
@@ -1914,6 +2433,12 @@ template<class Name> struct ConflictTarget {
   Name operatorClass;
   std::vector<Option> operatorClassOptions;
 };
+enum class NativeUpsertMode { Hana, HanaPrimaryKey, HanaPredicate, Phoenix, YdbUpsert, YdbReplace };
+struct NativeUpsert {
+  NativeUpsertMode mode;
+  SourceRange origin;
+  std::optional<std::uint64_t> partition;
+};
 struct ConflictClause {
   enum class Action { None, Nothing, Update, DuplicateKey, Select, DuplicateKeyNothing };
   Action action = Action::None;
@@ -1931,6 +2456,7 @@ constexpr bool isDuplicateKeyAction(ConflictClause::Action action) {
 }
 // Explicit binary relation tree; table indices refer to the statement's leaf
 // pool.
+struct KsqlJoinWindow;
 struct Relation {
   RelationId left = 0, right = 0;
   std::size_t table = 0;
@@ -1944,10 +2470,11 @@ struct Relation {
   SourceRange range;
   bool comma = false;
   bool explicitLateral = false;
+  std::shared_ptr<const KsqlJoinWindow> ksqlJoinWindow;
 };
 enum class ObjectKind {
   Table, View, Index, Schema, Database, Sequence, MaterializedView, TableGroup,
-  LoadableFunction, Column, Function, Procedure, Routine, Macro, Type
+  LoadableFunction, Column, Function, Procedure, Routine, Macro, Type, Timeseries, IgniteZone
 };
 enum class OracleRoutineObject { Function, Procedure, Package };
 enum class OraclePackageCompilePart { Default, Package, Specification, Body };
@@ -1962,7 +2489,7 @@ template<class Qualified> struct BasicOracleRoutineAlter {
 };
 using OracleRoutineAlterSyntax = BasicOracleRoutineAlter<QualifiedName>;
 using ModelOracleRoutineAlter = BasicOracleRoutineAlter<std::vector<std::string>>;
-enum class OracleSynonymAction { Create, Compile, SetEditionable, Drop };
+enum class OracleSynonymAction { Create, Compile, SetEditionable, Drop, SetOwner };
 enum class OracleSynonymSharing { Default, Metadata, None };
 template<class Qualified> struct BasicOracleSynonym {
   OracleSynonymAction action = OracleSynonymAction::Create;
@@ -1971,12 +2498,15 @@ template<class Qualified> struct BasicOracleSynonym {
   OracleSynonymSharing sharing = OracleSynonymSharing::Default;
   std::optional<bool> editionable;
   bool publicSynonym = false, replace = false, guarded = false, force = false;
+  Qualified newOwner;
 };
 using OracleSynonymSyntax = BasicOracleSynonym<QualifiedName>;
 using ModelOracleSynonym = BasicOracleSynonym<std::vector<std::string>>;
 
 enum class OracleDatabaseLinkAction { Create, Alter, Drop };
 enum class OracleDatabaseLinkMode { ConnectedUser, CurrentUser, FixedUser, Credential };
+enum class EdbDatabaseLinkConnector { Oci, PostgresFdw };
+enum class EdbDatabaseLinkOwnerKind { Named, CurrentRole, CurrentUser, SessionUser };
 struct OracleDatabaseLinkPassword {
   std::string value;
   bool quoted = false;
@@ -1995,10 +2525,17 @@ struct OracleDatabaseLinkOptions {
   SourceRange nameOrigin;
   bool shared = false, publicLink = false, guarded = false;
   std::optional<std::string> service;
+  std::optional<EdbDatabaseLinkConnector> edbConnector;
 };
 template<class Name, class Qualified> struct BasicOracleDatabaseLink : OracleDatabaseLinkOptions {
   using Identity = BasicOracleDatabaseLinkIdentity<Name, Qualified>;
   std::optional<Identity> connection, authentication;
+  struct Owner {
+    EdbDatabaseLinkOwnerKind kind = EdbDatabaseLinkOwnerKind::Named;
+    std::optional<Name> name;
+    SourceRange origin;
+  };
+  std::optional<Owner> edbOwner;
 };
 using OracleDatabaseLinkSyntax = BasicOracleDatabaseLink<NamePart, QualifiedName>;
 using ModelOracleDatabaseLink = BasicOracleDatabaseLink<std::string, std::vector<std::string>>;
@@ -2108,7 +2645,8 @@ enum class AlterKind {
   DropGenerationExpression,
   PostgresTriggerMode,
   PostgresRuleMode,
-  PostgresReplicaIdentity, PostgresForeignOptions, SetColumnVisibility
+  PostgresReplicaIdentity, PostgresForeignOptions, SetColumnVisibility,
+  ValidateConstraint, RenameConstraint, SetConstraintTiming, SetColumnStorage
 };
 enum class PgTableFireMode { Origin, Disabled, Replica, Always };
 enum class PgTriggerSelector { Named, All, User };
@@ -2175,6 +2713,17 @@ enum class SequenceOptionKind {
   Order,
   NoOrder
 };
+using SequenceOptions = std::vector<std::pair<SequenceOptionKind, ExprId>>;
+
+template <class Qualified> struct BasicAuroraDsqlSequence {
+  std::optional<SourceRange> explicitBigint;
+  // An empty name denotes OWNED BY NONE. Disengaged means no owner option.
+  std::optional<Qualified> ownedBy;
+  Qualified identitySequenceName;
+  SequenceOptions identityOptions;
+  SourceRange origin;
+};
+
 struct TypeArgument {
   TokenKind kind = TokenKind::Number;
   std::string value;
@@ -2371,6 +2920,18 @@ struct SqlServerHashBuckets {
   std::uint64_t count = 0;
   SourceRange origin;
 };
+enum class IgnitePrimaryIndex { Hash, Sorted };
+struct IgnitePrimaryKey {
+  IgnitePrimaryIndex method = IgnitePrimaryIndex::Hash;
+  std::vector<std::optional<bool>> descending;
+  SourceRange origin;
+};
+template <class Name> struct BasicAuroraDsqlConstraint {
+  std::optional<SourceRange> notValid;
+  std::optional<Name> usingIndex;
+  std::vector<Name> deleteActionColumns;
+};
+
 template <class Name, class Qualified> struct BasicConstraint {
   ConstraintKind kind = ConstraintKind::Check;
   std::optional<Name> name;
@@ -2380,6 +2941,8 @@ template <class Name, class Qualified> struct BasicConstraint {
   ReferenceAction onDelete = ReferenceAction::None,
                   onUpdate = ReferenceAction::None;
   std::optional<bool> deferrable, initiallyDeferred;
+  bool notEnforced = false;
+  std::optional<std::size_t> cqlPartitionCount;
   PrimaryKeyClustering clustering = PrimaryKeyClustering::Unspecified;
   SourceRange origin;
   std::vector<YugabytePrimaryKeyPart> yugabyteKeyOrder = {};
@@ -2387,6 +2950,10 @@ template <class Name, class Qualified> struct BasicConstraint {
   std::vector<std::optional<bool>> sqlServerKeyDescending = {};
   std::optional<SqlServerHashBuckets> sqlServerHashBuckets = {};
   std::optional<bool> sqlServerIgnoreDuplicateKeys = {};
+  std::optional<IgnitePrimaryKey> ignitePrimaryKey = {};
+  bool voltAssumeUnique = false;
+  std::shared_ptr<const BasicAuroraDsqlConstraint<Name>> auroraDsql;
+  std::vector<std::optional<bool>> spannerKeyDescending = {};
 };
 enum class JsonTableColumnKind { Path, Exists, Ordinality, Nested };
 enum class JsonTableResponseKind { Unspecified, Null, Error, Default };
@@ -2449,7 +3016,92 @@ struct PgForeignOption {
   SourceRange origin;
 };
 struct ColumnVisibility { bool visible; SourceRange origin; };
+struct CodecOption { std::string name; SourceRange origin; };
+enum class IoTDbColumnRole { Time, Tag, Attribute, Field };
+struct ManticoreTextProperties {
+  bool indexed = false, stored = false, attribute = false;
+};
+enum class VastbaseColumnCompression { Delta, Prefix, Dictionary, Numstr, None };
+struct FlinkMetadataColumn {
+  std::optional<std::string> key;
+  bool virtualColumn = false;
+};
+enum class CrateColumnIndexKind { Off, Plain, FullText };
+struct CrateColumnIndex {
+  CrateColumnIndexKind kind = CrateColumnIndexKind::Off;
+  std::optional<std::string> analyzer;
+  SourceRange origin;
+};
+enum class MppStorageOrientation { Row, Column };
+enum class MppCompressionMethod { None, Zlib, Zstd, RunLength };
+struct MppColumnEncoding {
+  std::optional<MppCompressionMethod> compression;
+  std::optional<std::uint32_t> compressionLevel, blockSize;
+  SourceRange origin;
+};
+struct FireboltColumnCompression {
+  std::optional<std::string> codec;
+  std::optional<std::uint64_t> level;
+  SourceRange origin;
+};
+enum class PinotColumnRole { Dimension, Metric, DateTime };
+struct PinotColumnSyntax {
+  PinotColumnRole role = PinotColumnRole::Dimension;
+  bool explicitRole = false, multiValue = false;
+  std::optional<std::string> format, granularity;
+  SourceRange origin, formatOrigin, granularityOrigin;
+};
+enum class KsqlColumnRole { Value, Key, PrimaryKey, Header, Headers };
+struct KsqlColumn {
+  KsqlColumnRole role = KsqlColumnRole::Value;
+  std::string header;
+  SourceRange origin;
+};
+
+enum class SqlAnywhereNumberingMode { Identity, AutoIncrement, GlobalAutoIncrement };
+struct SqlAnywhereNumbering {
+  SqlAnywhereNumberingMode mode;
+  std::optional<std::uint64_t> partitionSize;
+  SourceRange origin;
+};
+struct SapIqCardinality {
+  std::uint64_t distinctValues = 0;
+  SourceRange origin;
+};
+
+enum class AuroraDsqlStorageMode { Plain, External, Extended, Main, Default };
+struct AuroraDsqlColumnStorage {
+  AuroraDsqlStorageMode mode;
+  SourceRange origin;
+};
+
+enum class MySqlNdbPartitionBalance {
+  PrimaryByNode, AnyByNode, PrimaryByLdm, AnyByLdm, AnyByLdm2, AnyByLdm3, AnyByLdm4
+};
+struct MySqlNdbTableOptions {
+  std::optional<bool> noLogging, readBackup, fullyReplicated;
+  std::optional<MySqlNdbPartitionBalance> partitionBalance;
+  SourceRange origin;
+  bool deprecatedPartitioning = false;
+};
+struct MySqlNdbBlobOptions {
+  std::optional<std::uint32_t> inlineBytes; // Zero selects the column type's native default.
+  std::optional<bool> maximumPartSize;
+  SourceRange origin;
+};
+
+struct Db2iPhysicalName {
+  std::string name;
+  SourceRange origin;
+  bool delimited = false;
+};
+struct Db2iObjectOptions {
+  std::optional<Db2iPhysicalName> systemName, recordFormat;
+  std::optional<bool> volatileTable;
+};
+
 template <class Name, class Qualified> struct BasicColumnSpec {
+  std::optional<SourceRange> singleStoreSeriesTimestamp;
   Name name;
   BasicTypeSpec<Qualified> type;
   std::optional<bool> nullable;
@@ -2465,12 +3117,32 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   SourceRange origin;
   SourceRange nullabilityOrigin;
   std::optional<ColumnVisibility> visibility = {};
+  std::optional<CodecOption> cnosDbCodec;
+  std::optional<IoTDbColumnRole> iotDbRole;
+  std::optional<bool> identityCycle;
+  std::optional<ManticoreTextProperties> manticoreText;
+  std::optional<VastbaseColumnCompression> vastbaseCompression;
+  std::optional<FlinkMetadataColumn> flinkMetadata;
+  std::optional<CrateColumnIndex> crateIndex;
+  std::optional<PinotColumnSyntax> pinot;
+  std::optional<SqlAnywhereNumbering> sqlAnywhereNumbering;
+  std::optional<SapIqCardinality> sapIqCardinality;
+  std::shared_ptr<const Db2iPhysicalName> db2iSystemColumn = {};
+  std::optional<AuroraDsqlColumnStorage> auroraDsqlStorage;
+  std::shared_ptr<const BasicAuroraDsqlSequence<Qualified>> auroraDsqlIdentity;
+  std::optional<KsqlColumn> ksqlColumn;
+  std::optional<MppColumnEncoding> mppEncoding;
+  std::optional<FireboltColumnCompression> fireboltCompression;
+  bool cqlStatic = false;
+  SourceRange commentOrigin;
+  std::shared_ptr<const MySqlNdbBlobOptions> mysqlNdbBlob;
 };
 struct IndexElement {
   ExprId expression = 0, prefixLength = 0;
   bool descending = false;
   std::string nulls;
   bool mysqlExpressionKey = false;
+  ExprId mysqlNdbIgnoredPrefix = 0;
 };
 enum class TableIndexMethod { Default, Btree, Hash };
 enum class MySqlIndexKind { FullText, Spatial };
@@ -2483,11 +3155,13 @@ template <class Name> struct BasicMySqlSpecialIndex {
   std::optional<Name> parser;
   SourceRange origin;
 };
+template <class Name> struct BasicPolarDbXIndex;
 template <class Name> struct BasicTableIndex {
   std::optional<Name> name;
   std::vector<IndexElement> keys;
   TableIndexMethod method = TableIndexMethod::Default;
-  bool unique = false;
+  bool unique = false, global = false;
+  std::shared_ptr<const BasicPolarDbXIndex<Name>> polarDbX = {};
   std::optional<BasicMySqlSpecialIndex<Name>> mysqlSpecialIndex;
   std::optional<MySqlIndexVisibility> visibility;
   ExprId predicate = 0; // TiDB partial index on CREATE TABLE or ALTER TABLE.
@@ -2514,6 +3188,8 @@ template <class Name, class Qualified> struct BasicAlterAction {
   DropBehavior dropBehavior = DropBehavior::Default;
   SourceRange origin;
   std::optional<ColumnVisibility> columnVisibility = {};
+  std::optional<AuroraDsqlColumnStorage> auroraDsqlStorage;
+  std::optional<bool> auroraDsqlDeferrable, auroraDsqlInitiallyDeferred;
 };
 enum class YugabyteSplitBoundKind { Expression, Minimum, Maximum };
 struct YugabyteSplitBound {
@@ -3178,6 +3854,55 @@ template<class Name> struct BasicTrinoProperty {
   ExprId value = 0; // DEFAULT when no expression is written.
   SourceRange origin;
 };
+template<class Name> struct BasicAthenaUnload {
+  std::string destination;
+  SourceRange destinationOrigin, origin;
+  std::vector<BasicTrinoProperty<Name>> properties;
+};
+struct AthenaTextProperty {
+  std::string key, value;
+  SourceRange origin, valueOrigin;
+};
+enum class AthenaRowFormat { Default, Delimited, Serde };
+enum class AthenaTransformKind { Identity, Year, Month, Day, Hour, Bucket, Truncate };
+template<class Name> struct BasicAthenaTable {
+  struct Partition {
+    Name column;
+    AthenaTransformKind transform = AthenaTransformKind::Identity;
+    std::optional<std::uint32_t> width;
+    SourceRange origin;
+  };
+  bool external = false;
+  std::size_t dataColumns = 0;
+  std::vector<Partition> partitions;
+  std::vector<Name> bucketColumns;
+  std::optional<std::uint32_t> bucketCount;
+  AthenaRowFormat rowFormat = AthenaRowFormat::Default;
+  std::optional<std::string> serde, storageFormat, inputFormat, outputFormat, location;
+  std::vector<AthenaTextProperty> delimiters, serdeProperties, tableProperties;
+  SourceRange origin, locationOrigin;
+};
+enum class AthenaPartitionAction { Add, Drop, Repair };
+template<class Name> struct BasicAthenaPartitionChange {
+  struct Key {
+    Name column;
+    ExprId value = 0;
+    SourceRange origin;
+  };
+  struct Partition {
+    std::vector<Key> keys;
+    std::optional<std::string> location;
+    SourceRange origin, locationOrigin;
+  };
+  AthenaPartitionAction action = AthenaPartitionAction::Add;
+  bool guarded = false;
+  std::vector<Partition> partitions;
+  SourceRange origin;
+};
+struct AthenaCatalogLayout {
+  bool iceberg = false;
+  std::vector<std::string> partitionColumns;
+};
 template<class Qualified> struct BasicTrinoTableLike {
   Qualified table;
   std::size_t beforeColumn = 0;
@@ -3225,7 +3950,871 @@ struct TimescaleContinuousAggregate {
   std::optional<bool> createGroupIndexes;
   SourceRange origin;
 };
+enum class RedshiftDistribution { Auto, Even, Key, All };
+enum class RedshiftSortStyle { Auto, Compound, Interleaved };
+template <class Name> struct BasicRedshiftLayout {
+  std::optional<RedshiftDistribution> distribution;
+  std::optional<RedshiftSortStyle> sortStyle;
+  std::optional<Name> distributionKey;
+  std::vector<Name> sortKeys;
+  std::optional<bool> backup;
+  bool automaticEncoding = false;
+  SourceRange origin;
+};
+template <class Qualified> struct BasicSpannerInterleave {
+  Qualified parent;
+  bool enforceParent = false;
+  std::optional<ReferenceAction> onDelete;
+  SourceRange origin;
+};
+enum class SpannerTtlAction { Create, Add, Alter, Drop };
+template<class Name> struct BasicSpannerTtl {
+  SpannerTtlAction action = SpannerTtlAction::Create;
+  std::optional<Name> column;
+  std::string interval;
+  std::optional<std::int64_t> days;
+  SourceRange origin, columnOrigin, intervalOrigin;
+};
+enum class LakehouseTransform { Identity, Year, Month, Day, Hour, Bucket, Truncate };
+enum class LakehouseClustering { Linear, Hilbert };
+template <class Name> struct BasicLakehousePartition {
+  Name column;
+  LakehouseTransform transform = LakehouseTransform::Identity;
+  std::optional<std::uint32_t> size;
+  SourceRange origin;
+};
+template <class Name> struct BasicLakehouseLayout {
+  std::vector<BasicLakehousePartition<Name>> partitions;
+  std::vector<Name> localSort;
+  std::vector<ExprId> clustering, partitionExpressions;
+  std::optional<LakehouseClustering> clusteringMethod;
+  std::string fileFormat;
+  std::optional<std::string> location;
+  SourceRange origin;
+};
+enum class HanaTableStore { Row, Column };
+enum class HanaLoadUnit { Default, Column, Page };
+struct HanaTableStorage {
+  std::optional<HanaTableStore> store;
+  std::optional<HanaLoadUnit> loadUnit;
+};
+struct PhoenixTableLayout {
+  std::optional<std::uint64_t> saltBuckets;
+  std::optional<bool> immutableRows;
+  std::vector<ExprId> splitPoints;
+  SourceRange origin;
+};
+enum class QuestDbPartition { None, Hour, Day, Week, Month, Year };
+template <class Name> struct BasicQuestDbTable {
+  std::optional<Name> timestamp;
+  std::optional<QuestDbPartition> partition;
+  SourceRange partitionRange;
+};
+enum class TeradataPrimaryIndex { None, NonUnique, Unique };
+enum class MppPlacement { Hash, Random, Replicated, Modulo };
+template<class Name> struct BasicYellowbrickLayout {
+  struct Partition {
+    Name column;
+    std::optional<std::uint64_t> buckets;
+    ExprId start = 0, end = 0, step = 0;
+    bool outside = false, nulls = false;
+    SourceRange origin;
+  };
+  std::optional<MppPlacement> placement;
+  std::optional<Name> distributionColumn;
+  std::vector<Name> orderColumns;
+  bool clustered = false;
+  std::optional<bool> withData;
+  std::vector<Partition> partitions;
+  SourceRange distributionOrigin, orderOrigin, partitionOrigin;
+};
+enum class RisingWaveEmit { OnUpdate, OnWindowClose };
+template <class Name> struct BasicRisingWaveWatermark {
+  Name column;
+  ExprId expression = 0;
+  bool withTtl = false;
+  SourceRange columnOrigin, origin;
+};
+template <class Name> struct BasicMaterializeView {
+  std::optional<Name> cluster;
+  struct Column {
+    Name name;
+    SourceRange origin;
+  };
+  std::vector<Column> assertNotNull, partitionBy;
+};
+template <class Name, class Qualified> struct BasicMppTableStorage {
+  struct ColumnEncoding { Name column; MppColumnEncoding encoding; };
+  Qualified accessMethod;
+  std::optional<MppStorageOrientation> orientation;
+  std::optional<bool> appendOptimized, checksum;
+  std::optional<MppColumnEncoding> encoding;
+  std::vector<ColumnEncoding> columnEncodings;
+  std::vector<typename ConflictTarget<Qualified>::Option> relOptions;
+  SourceRange origin;
+};
+template <class Name> struct BasicMppTableLayout {
+  std::vector<Name> distributionColumns, partitionColumns, sortColumns;
+  ExprId segmentation = 0;
+  bool replicated = false;
+  std::optional<TeradataPrimaryIndex> primaryIndex;
+  std::optional<MppPlacement> placement;
+  std::optional<Name> targetGroup;
+  std::vector<Name> targetNodes;
+  std::vector<std::vector<Name>> distributionOperatorClasses;
+  std::optional<Name> primaryIndexName;
+  SourceRange origin;
+};
+template <class Name> struct BasicTdengineSubtable {
+  std::vector<Name> columns;
+  std::vector<ExprId> values;
+  SourceRange origin;
+};
+enum class IoTDbTtlKind { Default, Milliseconds };
+struct IoTDbTtl {
+  IoTDbTtlKind kind = IoTDbTtlKind::Default;
+  std::uint64_t milliseconds = 0;
+  SourceRange origin;
+};
+struct IgniteCacheOption {
+  std::string name, value;
+  SourceRange origin;
+};
+template <class Name> struct BasicIgniteTable {
+  std::vector<IgniteCacheOption> cacheOptions;
+  std::vector<Name> colocation;
+  std::vector<SourceRange> colocationOrigins;
+  std::optional<Name> zone;
+  std::optional<std::string> storageProfile;
+};
+enum class IgniteSecondaryIndexKind { Sorted, Hash, Spatial };
+struct IgniteSecondaryIndex {
+  IgniteSecondaryIndexKind kind = IgniteSecondaryIndexKind::Sorted;
+  std::optional<std::uint32_t> inlineSize, parallel;
+  SourceRange origin;
+};
+enum class IgniteZoneParameter { Partitions, Replicas, NodesFilter, ScaleUp, ScaleDown, Consistency, Quorum };
+enum class IgniteZoneKeywordValue { All, Off };
+const char *igniteZoneParameterName(IgniteZoneParameter);
+struct IgniteZoneOption {
+  IgniteZoneParameter kind;
+  std::variant<std::int64_t, std::string, IgniteZoneKeywordValue> value;
+  SourceRange origin;
+};
+struct IgniteStorageProfile {
+  std::string name;
+  SourceRange origin;
+};
+template <class Name> struct BasicIgniteZone {
+  std::vector<IgniteZoneOption> options;
+  std::vector<IgniteStorageProfile> storageProfiles;
+  std::optional<Name> renameTo;
+  bool makeDefault = false, legacySyntax = false;
+  SourceRange origin;
+};
+enum class HsqlTableStorage { Memory, Cached, Text };
+enum class YashanTableOrganization { Heap, Tac, Lsc };
+enum class YashanMaintenance { Transform, Compact, BuildAc, Mcol };
+struct YashanMaintenanceOption {
+  YashanMaintenance action;
+  bool enable;
+  SourceRange origin;
+};
+template <class Name> struct BasicYashanTable {
+  std::optional<YashanTableOrganization> organization;
+  SourceRange organizationOrigin;
+  std::vector<Name> sortColumns;
+  std::vector<SourceRange> sortColumnOrigins;
+  std::optional<bool> sortDescending, sortNullsFirst;
+  bool sortScol = false;
+  SourceRange sortOrigin;
+  std::vector<YashanMaintenanceOption> maintenance;
+};
+enum class KwDbRetentionUnit { Second, Minute, Hour, Day, Week, Month, Year };
+struct KwDbRetention {
+  std::uint64_t amount;
+  KwDbRetentionUnit unit;
+  SourceRange origin;
+};
+struct KwDbTimeSeriesDatabase {
+  std::optional<KwDbRetention> retention, partitionInterval;
+  SourceRange origin;
+};
+template <class Name, class Qualified> struct BasicKwDbTimeSeriesTable {
+  std::vector<BasicColumnSpec<Name, Qualified>> tags;
+  std::vector<Name> primaryTags;
+  std::vector<SourceRange> primaryTagOrigins;
+  std::optional<KwDbRetention> retention;
+  std::optional<std::uint64_t> hashSize;
+  SourceRange origin;
+};
+enum class ShardPlacement { Default, Hash, Broadcast, Single, Shard };
+template <class Name> struct BasicShardLayout {
+  ShardPlacement placement = ShardPlacement::Default;
+  std::optional<Name> key, group;
+  SourceRange origin, keyOrigin;
+};
+template <class Name> struct BasicDrdsPartitionRule {
+  std::string algorithm;
+  std::vector<Name> columns;
+  std::vector<SourceRange> columnOrigins;
+  std::optional<std::uint64_t> argument;
+  SourceRange origin;
+};
+template <class Name> struct BasicDrdsLayout {
+  std::optional<BasicDrdsPartitionRule<Name>> database, table;
+  std::optional<std::uint64_t> tablePartitions;
+  std::optional<std::string> locality;
+};
+template <class Name> struct BasicSingleStoreKey {
+  std::optional<Name> name;
+  std::vector<Name> columns;
+  std::vector<SourceRange> columnOrigins;
+  std::vector<std::optional<bool>> descending;
+  std::optional<TableIndexMethod> method;
+  bool metadataOnly = false;
+  SourceRange origin;
+};
+enum class SingleStoreTableOptionKind { Cardinality, Histogram, Sampling, SqlMode };
+struct SingleStoreTableOption {
+  SingleStoreTableOptionKind kind;
+  std::string value;
+  SourceRange origin;
+};
+template <class Name> struct BasicSingleStoreLayout {
+  bool rowstore = false, reference = false;
+  SourceRange prefix;
+  std::optional<BasicSingleStoreKey<Name>> shard, sort;
+  std::optional<Name> columnGroupName;
+  std::optional<SourceRange> columnGroup;
+  std::vector<SingleStoreTableOption> options;
+};
+enum class DrillCommandKind { Use, ShowFiles, ShowTables, ShowSchemas };
+template <class Qualified> struct BasicDrillCommand {
+  DrillCommandKind kind = DrillCommandKind::Use;
+  Qualified workspace;
+  std::optional<std::string> pattern;
+  SourceRange origin;
+};
+enum class FireboltTableKind { Fact, Dimension };
+enum class FireboltPrimaryIndexAction { None, Define, Replace, Drop };
+struct FireboltTableOption {
+  std::string name;
+  ExprId expression = 0;
+  SourceRange origin;
+};
+template <class Name> struct BasicFireboltTable {
+  FireboltTableKind kind = FireboltTableKind::Fact;
+  std::optional<SourceRange> kindOrigin;
+  FireboltPrimaryIndexAction primaryIndexAction = FireboltPrimaryIndexAction::None;
+  bool clone = false;
+  std::vector<Name> primaryIndex;
+  std::vector<SourceRange> primaryOrigins;
+  std::vector<ExprId> partitions;
+  std::vector<FireboltTableOption> options;
+  std::optional<SourceRange> primaryOrigin, partitionOrigin, optionsOrigin;
+};
+enum class SynapseDistribution { Default, RoundRobin, Hash, Replicate };
+enum class SynapseStorage { Default, Heap, ClusteredIndex, Columnstore };
+template <class Name> struct BasicSynapseIndexKey {
+  Name column;
+  std::optional<bool> descending;
+  SourceRange origin;
+};
+template <class Name> struct BasicSynapsePartition {
+  Name column;
+  bool right = false;
+  std::vector<ExprId> boundaries;
+  SourceRange columnOrigin, origin;
+};
+template <class Name> struct BasicSynapseTable {
+  SynapseDistribution distribution = SynapseDistribution::Default;
+  SynapseStorage storage = SynapseStorage::Default;
+  std::vector<Name> distributionKeys;
+  std::vector<SourceRange> distributionOrigins;
+  std::vector<BasicSynapseIndexKey<Name>> indexKeys;
+  std::optional<BasicSynapsePartition<Name>> partition;
+  std::optional<std::uint32_t> maxDop;
+  std::optional<SourceRange> maxDopOrigin;
+  SourceRange origin;
+};
+enum class FabricWarehouseTableStorage { Warehouse, LocalTemporary, DistributedTemporary };
+template<class Name> struct BasicFabricWarehouseTable {
+  FabricWarehouseTableStorage storage = FabricWarehouseTableStorage::Warehouse;
+  std::vector<Name> clusteringColumns;
+  std::vector<SourceRange> clusteringOrigins;
+  SourceRange options;
+};
+struct FabricWarehouseOrderAll {
+  std::optional<bool> descending;
+  SourceRange origin;
+};
+struct FabricWarehouseKey {
+  ConstraintKind kind;
+  std::string name;
+  std::vector<std::string> columns, referencedTable, referencedColumns;
+};
+struct FabricWarehouseTableCatalog {
+  BasicFabricWarehouseTable<std::string> layout;
+  std::optional<std::string> identity;
+  std::vector<FabricWarehouseKey> advisoryKeys;
+  bool keysComplete = false;
+};
+struct SynapseCompatibility {
+  std::uint16_t level = 0; // AUTO is stored as zero in the server catalog.
+  SourceRange origin;
+};
+struct PinotTableProperty {
+  std::string key, value;
+  SourceRange origin, valueOrigin;
+};
+struct PinotTableSyntax {
+  std::optional<PinotTableType> type;
+  bool externalOptions = false;
+  std::vector<PinotTableProperty> properties;
+};
+template <class Name> struct BasicDrillTable {
+  std::vector<Name> partitions;
+  std::vector<SourceRange> partitionOrigins;
+};
+template <class Qualified> struct BasicYdbDeclaration {
+  std::string name;
+  BasicTypeSpec<Qualified> type;
+  bool optional = false;
+  SourceRange origin, nameOrigin;
+};
+enum class YdbStorage { Row, Column };
+enum class YdbTtlUnit { Seconds, Milliseconds, Microseconds, Nanoseconds };
+struct YdbTableSetting {
+  std::string name, value;
+  std::optional<std::uint64_t> integer;
+  std::optional<bool> enabled;
+  bool reset = false;
+  ExprId expression = 0;
+  SourceRange origin;
+};
+template <class Qualified> struct BasicYdbTtlTier {
+  std::string duration;
+  std::optional<std::uint64_t> microseconds;
+  Qualified externalSource;
+  SourceRange origin;
+};
+template <class Name, class Qualified> struct BasicYdbTtl {
+  Name column;
+  std::vector<BasicYdbTtlTier<Qualified>> tiers;
+  std::optional<YdbTtlUnit> unit;
+  SourceRange origin, columnOrigin;
+};
+template <class Name, class Qualified> struct BasicYdbTable {
+  std::optional<YdbStorage> storage;
+  std::vector<Name> partitions;
+  std::vector<SourceRange> partitionOrigins;
+  std::vector<YdbTableSetting> settings;
+  std::optional<SourceRange> settingsOrigin;
+  std::optional<BasicYdbTtl<Name, Qualified>> ttl;
+  bool resetTtl = false;
+};
+template <class Name> struct BasicCrateColumnPath {
+  Name column;
+  std::vector<std::string> fields;
+  SourceRange origin;
+};
+template <class Name> struct BasicCrateFullText {
+  Name name;
+  std::vector<BasicCrateColumnPath<Name>> columns;
+  std::optional<std::string> analyzer;
+  SourceRange nameOrigin, origin;
+};
+struct CrateTableSetting {
+  std::string name;
+  ExprId expression = 0;
+  bool reset = false;
+  SourceRange origin;
+};
+template <class Name> struct BasicCrateTable {
+  std::vector<BasicCrateColumnPath<Name>> partitions;
+  std::optional<BasicCrateColumnPath<Name>> routing;
+  std::optional<std::uint64_t> shards;
+  std::optional<SourceRange> clusterOrigin, settingsOrigin;
+  std::vector<BasicCrateFullText<Name>> fullTextIndexes;
+  std::vector<CrateTableSetting> settings;
+};
+enum class MonetDbTableKind { Regular, Merge, Replica };
+enum class MonetDbPartitionStrategy { None, Range, Values };
+enum class MonetDbPartitionBound { None, Range, Values, NullOnly };
+enum class MonetDbTableAction { Add, Set, Drop };
+struct MonetDbTableLayout {
+  MonetDbTableKind kind = MonetDbTableKind::Regular;
+  MonetDbPartitionStrategy strategy = MonetDbPartitionStrategy::None;
+  ExprId key = 0;
+  bool namedColumn = false;
+  SourceRange origin;
+};
+template <class Qualified> struct BasicMonetDbTableLink {
+  MonetDbTableAction action = MonetDbTableAction::Add;
+  Qualified relation;
+  MonetDbPartitionBound bound = MonetDbPartitionBound::None;
+  ExprId lower = 0, upper = 0;
+  std::vector<ExprId> values;
+  bool withNullValues = false, cascade = false, restrict = false;
+  SourceRange origin, relationOrigin;
+};
+enum class HologresPropertyKind {
+  Other, Orientation, Distribution, Clustering, EventTime, Bitmap, Dictionary, TableGroup, Ttl, StorageMode
+};
+enum class HologresColumnMode { Default, Ascending, Descending, On, Off, Auto };
+enum class HologresOrientation { Row, Column, Hybrid };
+struct HologresPropertyColumn {
+  std::string name;
+  HologresColumnMode mode = HologresColumnMode::Default;
+};
+struct HologresProperty {
+  HologresPropertyKind kind = HologresPropertyKind::Other;
+  std::string name, value;
+  SourceRange origin, valueOrigin;
+  std::vector<HologresPropertyColumn> columns;
+  std::optional<HologresOrientation> orientation;
+  std::optional<std::uint64_t> ttlSeconds;
+};
+enum class PolarDbXDatabaseMode { Auto, Drds };
+struct PolarDbXDatabaseOptions {
+  std::optional<PolarDbXDatabaseMode> mode;
+  std::optional<bool> defaultSingle;
+  std::optional<std::string> locality;
+  SourceRange modeOrigin, defaultSingleOrigin, localityOrigin;
+};
+enum class PolarDbXIndexKind { Local, Global, Clustered };
+template <class Name> struct BasicPolarDbXIndex {
+  PolarDbXIndexKind kind = PolarDbXIndexKind::Local;
+  std::vector<Name> coveringColumns;
+  std::vector<SourceRange> coveringOrigins;
+  std::optional<BasicTablePartition<Name>> partition;
+  std::optional<BasicDrdsLayout<Name>> drds;
+  SourceRange origin;
+};
+enum class GBase8sTableKind { Raw, Standard };
+enum class GBase8sDatabaseLogging { Unbuffered, Buffered, Ansi };
+enum class GBase8sLockMode { Row, Page };
+template <class Name> struct BasicGBase8sFragmentEntry {
+  std::optional<Name> name;
+  Name dbspace;
+  ExprId predicate = 0;
+  bool remainder = false;
+  SourceRange origin;
+};
+template <class Name> struct BasicGBase8sFragmentation {
+  bool roundRobin = false;
+  std::vector<BasicGBase8sFragmentEntry<Name>> entries;
+  SourceRange origin;
+};
+template <class Name> struct BasicGBase8sLayout {
+  std::optional<GBase8sTableKind> tableKind;
+  std::optional<GBase8sDatabaseLogging> logging;
+  std::optional<bool> nlsCaseInsensitive;
+  std::optional<Name> dbspace;
+  std::optional<GBase8sLockMode> lockMode;
+  std::optional<BasicGBase8sFragmentation<Name>> fragmentation;
+};
+template <class Name> struct BasicIoTDbMeasurement {
+  Name name;
+  std::optional<Name> alias;
+  std::string type;
+  std::optional<std::string> encoding, compressor;
+  std::vector<std::pair<std::string, std::string>> tags, attributes;
+  SourceRange origin;
+};
+template <class Name> struct BasicIoTDbTreeDdl {
+  bool aligned = false;
+  std::vector<BasicIoTDbMeasurement<Name>> measurements;
+};
+enum class XuguPartitionBoundary { Values, Maximum, OtherValues };
+struct XuguPartitionInterval {
+  std::uint64_t amount;
+  IntervalUnit unit;
+};
+template <class Name> struct BasicXuguPartitionEntry {
+  std::optional<Name> name;
+  XuguPartitionBoundary boundary = XuguPartitionBoundary::Values;
+  std::vector<ExprId> values;
+  SourceRange origin;
+};
+template <class Name> struct BasicXuguPartitionLevel {
+  PartitionMethod method = PartitionMethod::Hash;
+  std::vector<Name> keys;
+  std::vector<SourceRange> keyOrigins;
+  std::vector<BasicXuguPartitionEntry<Name>> entries;
+  std::optional<std::uint64_t> count;
+  std::optional<XuguPartitionInterval> interval;
+  SourceRange origin;
+};
+template <class Name> struct BasicXuguPartitionLayout {
+  BasicXuguPartitionLevel<Name> primary;
+  std::optional<BasicXuguPartitionLevel<Name>> secondary;
+};
+enum class GBase8cOrientation { Row, Column };
+struct GBase8cStorage {
+  std::optional<GBase8cOrientation> orientation;
+  std::optional<bool> compressed;
+  std::optional<std::uint64_t> fillFactor;
+  SourceRange origin;
+};
+template <class Name> struct BasicGoldenShard {
+  Name group;
+  bool maximum = false;
+  std::vector<ExprId> bound;
+  SourceRange origin;
+};
+template <class Name> struct BasicGoldenDistribution {
+  bool range = false;
+  std::vector<Name> keys;
+  std::vector<SourceRange> keyOrigins;
+  std::vector<BasicGoldenShard<Name>> shards;
+  SourceRange origin;
+};
+struct ManticoreTableOption {
+  std::string name, value;
+  SourceRange origin;
+};
+template <class Name> struct BasicManticoreQueryOption {
+  Name name;
+  ExprId value = 0;
+  std::vector<std::pair<Name, std::uint64_t>> weights;
+  SourceRange origin;
+};
+struct TranswarpTableProperty {
+  std::string name, value;
+  SourceRange origin;
+};
+template <class Name> struct BasicTranswarpSort {
+  Name column;
+  bool descending = false;
+  SourceRange origin;
+};
+template <class Name> struct BasicTranswarpSecondaryIndex {
+  Name column;
+  bool add = true;
+  SourceRange origin;
+};
+template <class Name, class Qualified> struct BasicTranswarpLayout {
+  std::optional<std::string> format, location;
+  bool external = false;
+  std::optional<std::uint64_t> bucketCount;
+  std::vector<Name> bucketColumns;
+  std::vector<SourceRange> bucketColumnOrigins;
+  std::vector<BasicTranswarpSort<Name>> order;
+  std::vector<BasicColumnSpec<Name, Qualified>> partitionColumns;
+  std::vector<TranswarpTableProperty> properties;
+  std::vector<std::string> rowKey;
+  SourceRange origin;
+};
+enum class SunDbPlacement { Cloned, Hash, Range, List, Rebalance };
+enum class SunDbBoundary { Values, Maximum, Default };
+template <class Name> struct BasicSunDbShard {
+  Name name;
+  std::optional<Name> group;
+  SunDbBoundary boundary = SunDbBoundary::Values;
+  std::vector<ExprId> values;
+  SourceRange origin;
+};
+template <class Name> struct BasicSunDbLayout {
+  SunDbPlacement placement = SunDbPlacement::Cloned;
+  std::vector<Name> keys, groups;
+  std::vector<SourceRange> keyOrigins, groupOrigins;
+  std::optional<std::uint64_t> count;
+  bool clusterWide = false;
+  std::vector<BasicSunDbShard<Name>> shards;
+  SourceRange origin;
+};
+
+enum class TableStorageOrientation { Row, Column };
+struct VastbaseStorageParameter {
+  std::string name;
+  TokenKind kind;
+  std::string value;
+  SourceRange origin;
+};
+template<class Name> struct BasicVastbaseLayout {
+  std::optional<TableStorageOrientation> orientation;
+  std::optional<bool> compressed;
+  std::vector<VastbaseStorageParameter> parameters;
+  std::vector<Name> clusterKey;
+  std::vector<SourceRange> clusterKeyOrigins;
+  SourceRange clusterOrigin;
+};
+struct FlinkTableOption {
+  std::string key, value;
+  SourceRange origin;
+};
+template<class Name> struct BasicFlinkLayout {
+  struct Watermark {
+    Name column;
+    ExprId expression;
+    SourceRange columnOrigin;
+  };
+  std::optional<Watermark> watermark;
+  std::vector<Name> partitionColumns;
+  std::vector<SourceRange> partitionOrigins;
+  std::vector<FlinkTableOption> options;
+};
+struct CqlOptionEntry {
+  std::string name;
+  Token value;
+  SourceRange origin;
+};
+enum class CqlReplicationStrategy { Default, Simple, NetworkTopology, Local, Custom };
+struct CqlReplicationPolicy {
+  CqlReplicationStrategy strategy = CqlReplicationStrategy::Default;
+  std::optional<std::string> className;
+  std::vector<CqlOptionEntry> options;
+  SourceRange origin;
+};
+struct CqlTabletPolicy {
+  std::optional<bool> enabled;
+  std::optional<std::int64_t> initial;
+  SourceRange origin;
+};
+struct CqlKeyspaceSpec {
+  std::optional<CqlReplicationPolicy> replication;
+  std::optional<CqlTabletPolicy> tablets;
+  std::optional<bool> durableWrites;
+  SourceRange origin;
+};
+enum class CqlIndexSelector { Column, Keys, Values, Entries, Full };
+enum class CqlIndexImplementation { Default, LocalTable, StorageAttached, Custom };
+template<class Name> struct BasicCqlIndex {
+  struct Target { Name column; CqlIndexSelector selector; SourceRange origin; };
+  std::vector<Name> localPartition;
+  std::vector<Target> targets;
+  std::vector<CqlOptionEntry> options;
+  std::optional<std::string> className;
+  CqlIndexImplementation implementation = CqlIndexImplementation::Default;
+  bool custom = false, optionsSpecified = false;
+  SourceRange origin;
+};
+template<class Name> struct BasicCqlLayout {
+  struct OrderColumn {
+    Name name;
+    bool descending;
+    SourceRange origin;
+  };
+  std::vector<OrderColumn> clusteringOrder;
+  std::optional<std::uint64_t> defaultTtl;
+  SourceRange origin;
+};
+struct CqlReadOptions {
+  ExprId perPartitionLimit = 0;
+  bool allowFiltering = false, bypassCache = false;
+};
+struct CqlWriteOptions {
+  ExprId ttl = 0, timestamp = 0;
+  bool ifNotExists = false;
+};
+enum class VoltExportEvent { Insert, Delete, UpdateOld, UpdateNew };
+template <class Name> struct BasicVoltRoute {
+  Name target;
+  bool migrate = false, topic = false;
+  std::vector<VoltExportEvent> events;
+  std::vector<Name> key, value;
+  SourceRange origin;
+};
+template <class Name> struct BasicVoltTtl {
+  Name column;
+  std::uint64_t value = 0;
+  IntervalUnit unit = IntervalUnit::Second;
+  std::optional<std::uint64_t> batchSize, maxFrequency;
+  SourceRange origin;
+};
+template <class Name> struct BasicVoltTable {
+  std::optional<Name> partition;
+  std::optional<SourceRange> partitionOrigin;
+  std::optional<BasicVoltRoute<Name>> route;
+  std::optional<BasicVoltTtl<Name>> ttl;
+  bool stream = false, dropTtl = false;
+  SourceRange origin;
+};
+struct VoltDbCatalog {
+  struct Key {
+    std::vector<std::string> columns;
+    bool assumed = false;
+  };
+  std::vector<Key> keys;
+  std::optional<std::string> partition;
+  std::optional<bool> ttlPresent;
+  bool stream = false;
+};
+
+enum class NetezzaBackup { On, Off, DataOff };
+enum class NetezzaStorage { Block, Object };
+enum class TimesTenDistribution { Hash, Reference, Duplicate };
+struct TimesTenAgingPeriod {
+  std::uint64_t amount = 0;
+  IntervalUnit unit = IntervalUnit::None;
+  SourceRange origin;
+};
+template<class Name> struct BasicTimesTenAging {
+  std::optional<Name> column;
+  std::optional<TimesTenAgingPeriod> lifetime, cycle;
+  bool enabled = true;
+};
+template<class Name> struct BasicTimesTenTable {
+  std::vector<Name> hashColumns, distributionColumns;
+  std::optional<std::uint64_t> hashPages;
+  std::optional<TimesTenDistribution> distribution;
+  std::optional<Name> foreignKey;
+  std::optional<BasicTimesTenAging<Name>> aging;
+  SourceRange origin;
+};
+struct NetezzaTableOptions {
+  std::optional<NetezzaBackup> backup;
+  std::optional<NetezzaStorage> storage;
+  std::optional<std::uint64_t> retentionDays;
+  bool organizeNone = false, rowSecurity = false;
+  SourceRange origin;
+};
+
+enum class AlloyDbDistance { L2, DotProduct, Cosine };
+enum class AlloyDbScannMode { Auto, Manual };
+enum class AlloyDbQuantizer { Flat, Sq8, Ah };
+enum class AlloyDbScannOptimization { Balanced, Search };
+struct AlloyDbScannIndex {
+  std::optional<AlloyDbDistance> distance;
+  std::optional<AlloyDbScannMode> mode;
+  std::optional<AlloyDbQuantizer> quantizer;
+  std::optional<AlloyDbScannOptimization> optimization;
+  std::optional<std::uint64_t> dimensions, leaves, levels;
+  std::optional<bool> pca, autoMaintenance;
+  SourceRange origin;
+};
+
+enum class KsqlSourceKind { Stream, Table };
+struct KsqlSourceCatalog {
+  KsqlSourceKind kind = KsqlSourceKind::Stream;
+  bool readOnly = false, derived = false;
+};
+struct KsqlProperty {
+  std::string name;
+  TokenKind valueKind;
+  std::string value;
+  SourceRange origin, valueOrigin;
+};
+struct KsqlSource : KsqlSourceCatalog {
+  bool deleteTopic = false;
+  std::vector<KsqlProperty> properties;
+  SourceRange origin;
+};
+
+enum class SqlAnywhereTemporaryScope { Global, Local, DeclaredLocal, HashLocal };
+enum class SqlAnywhereCommitRows { Delete, Preserve, NonTransactional };
+struct SqlAnywhereTemporaryTable {
+  SqlAnywhereTemporaryScope scope;
+  std::optional<SqlAnywhereCommitRows> writtenCommit;
+  bool shared = false;
+  SourceRange origin;
+  bool local() const { return scope != SqlAnywhereTemporaryScope::Global; }
+  SqlAnywhereCommitRows commitRows() const {
+    return writtenCommit.value_or(scope == SqlAnywhereTemporaryScope::HashLocal
+        ? SqlAnywhereCommitRows::Preserve : SqlAnywhereCommitRows::Delete);
+  }
+};
+enum class SapIqIndexKind { Compare, Date, DateTime, HighGroup, HighNonGroup, LowFast, Text, Time, Word };
+std::string_view sapIqIndexKindName(SapIqIndexKind);
+struct SapIqIndex {
+  SapIqIndexKind kind = SapIqIndexKind::HighGroup;
+  bool explicitKind = false;
+  std::optional<std::uint64_t> notifyRows;
+  std::optional<std::string> delimiters;
+  std::optional<std::uint16_t> wordLimit;
+  SourceRange origin;
+};
+
+enum class CouchbaseNamespaceObject : std::uint8_t { Scope, Collection };
+enum class CouchbaseExistencePlacement : std::uint8_t { None, Prefix, Suffix };
+template<class Name>
+struct BasicCouchbaseNamespace {
+  CouchbaseNamespaceObject object;
+  CouchbaseExistencePlacement guard = CouchbaseExistencePlacement::None;
+  std::optional<Name> nameSpace;
+  ExprId options = 0;
+  SourceRange nameOrigin, origin;
+};
+enum class CouchbaseIndexAction : std::uint8_t { Create, Build, Drop };
+template<class Name>
+struct BasicCouchbaseIndexRequest {
+  std::variant<Name, ExprId> value;
+  SourceRange origin;
+};
+template<class Name>
+struct BasicCouchbaseIndex {
+  CouchbaseIndexAction action;
+  CouchbaseIndexEngine engine = CouchbaseIndexEngine::ImplicitGsi;
+  CouchbaseExistencePlacement guard = CouchbaseExistencePlacement::None;
+  bool primary = false, legacyDropTarget = false;
+  std::optional<Name> nameSpace;
+  ExprId options = 0;
+  std::vector<ExprId> hashPartitionKeys;
+  std::vector<BasicCouchbaseIndexRequest<Name>> build;
+  std::vector<std::pair<std::size_t, SourceRange>> includeMissing;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  std::shared_ptr<const Db2iObjectOptions> db2iObject = {};
+  std::shared_ptr<const Db2zTableOptions> db2zTable = {};
+  std::optional<BasicCouchbaseNamespace<Name>> couchbaseNamespace;
+  std::optional<BasicCouchbaseIndex<Name>> couchbaseIndex;
+  std::optional<BasicCqlLayout<Name>> cqlLayout;
+  std::optional<CqlKeyspaceSpec> cqlKeyspace;
+  std::optional<BasicCqlIndex<Name>> cqlIndex;
+  std::optional<BasicFlinkLayout<Name>> flinkLayout;
+  std::optional<BasicVastbaseLayout<Name>> vastbaseLayout;
+  std::optional<BasicSunDbLayout<Name>> sunDbLayout;
+  std::optional<BasicTranswarpLayout<Name, Qualified>> transwarpLayout;
+  std::optional<BasicTranswarpSecondaryIndex<Name>> transwarpSecondaryIndex;
+  std::optional<BasicGoldenDistribution<Name>> goldenDistribution;
+  std::vector<ManticoreTableOption> manticoreTableOptions;
+  bool globalIndex = false;
+  std::optional<BasicXuguPartitionLayout<Name>> xuguPartitions;
+  std::optional<GBase8cStorage> gbase8cStorage;
+  std::optional<BasicIoTDbTreeDdl<Name>> iotDbTree;
+  std::optional<BasicGBase8sLayout<Name>> gbase8sLayout;
+  std::optional<BasicShardLayout<Name>> sharding;
+  std::optional<BasicDrdsLayout<Name>> drdsLayout;
+  std::optional<SourceRange> polarDbXPartitionPrefix;
+  std::shared_ptr<const BasicSingleStoreLayout<Name>> singleStoreLayout = {};
+  std::shared_ptr<const std::vector<HologresProperty>> hologresProperties = {};
+  std::optional<BasicYdbTable<Name, Qualified>> ydbTable;
+  std::optional<BasicDrillTable<Name>> drillTable;
+  std::shared_ptr<const PinotTableSyntax> pinotTable;
+  std::optional<BasicSynapseTable<Name>> synapseTable;
+  std::shared_ptr<const BasicFabricWarehouseTable<Name>> fabricWarehouseTable;
+  std::optional<BasicFireboltTable<Name>> fireboltTable;
+  std::optional<BasicCrateTable<Name>> crateTable;
+  std::optional<MonetDbTableLayout> monetDbTable;
+  std::optional<BasicMonetDbTableLink<Qualified>> monetDbLink;
+  std::shared_ptr<const PolarDbXDatabaseOptions> polarDbXDatabase = {};
+  std::shared_ptr<const BasicPolarDbXIndex<Name>> polarDbXIndex = {};
+  std::optional<BasicYashanTable<Name>> yashanTable;
+  std::optional<KwDbTimeSeriesDatabase> kwDbTimeSeriesDatabase;
+  std::optional<BasicKwDbTimeSeriesTable<Name, Qualified>> kwDbTimeSeriesTable;
+  std::optional<HsqlTableStorage> hsqlTableStorage;
+  std::optional<BasicIgniteTable<Name>> igniteTable;
+  std::shared_ptr<const BasicIgniteZone<Name>> igniteZone = {};
+  std::optional<IgniteSecondaryIndex> igniteIndex;
+  bool tdengineSuperTable = false;
+  std::vector<BasicColumnSpec<Name, Qualified>> tdengineTags;
+  std::optional<BasicTdengineSubtable<Name>> tdengineSubtable;
+  std::optional<IoTDbTtl> iotDbTtl;
+  std::optional<BasicMppTableLayout<Name>> mppLayout;
+  std::optional<BasicMppTableStorage<Name, Qualified>> mppStorage;
+  std::optional<BasicRisingWaveWatermark<Name>> risingWaveWatermark;
+  std::optional<RisingWaveEmit> risingWaveEmit;
+  bool risingWaveAppendOnly = false;
+  std::optional<BasicMaterializeView<Name>> materializeView;
+  std::optional<BasicQuestDbTable<Name>> questDbTable;
+  std::vector<Name> cnosDbTags;
+  std::optional<bool> teradataMultiset;
+  std::optional<SourceRange> informixNoLog;
+  std::optional<HanaTableStorage> hanaStorage;
+  std::optional<PhoenixTableLayout> phoenixLayout;
   ObjectKind object = ObjectKind::Table;
   Qualified name, indexedTable, likeTable, indexMethod;
   std::vector<Qualified> names;
@@ -3274,9 +4863,23 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<MySqlLoadableFunction> mysqlLoadableFunction;
   std::shared_ptr<const BasicDuckDbMacro<Name, Qualified>> duckDbMacro;
   std::optional<std::string> tableComment;
+  SourceRange tableCommentOrigin;
+  std::shared_ptr<const MySqlNdbTableOptions> mysqlNdbTable;
   std::optional<std::uint64_t> damengAutoIncrementStart = {};
   std::shared_ptr<const BasicTrinoDdl<Name, Qualified>> trino;
+  std::shared_ptr<const BasicAthenaTable<Name>> athenaTable;
+  std::shared_ptr<const BasicAthenaPartitionChange<Name>> athenaPartitionChange;
+  std::optional<SapAseTableLock> sapAseTableLock;
+  std::optional<bool> sapIqRlvStore;
+  std::optional<SapIqIndex> sapIqIndex;
+  std::optional<SourceRange> auroraDsqlAsync;
+  std::optional<BasicSapAseSelectInto<Name>> sapAseSelectInto;
+  std::shared_ptr<const BasicYellowbrickLayout<Name>> yellowbrickLayout;
   std::optional<BasicOlapLayout<Name>> olap;
+  std::shared_ptr<const BasicRedshiftLayout<Name>> redshiftLayout;
+  std::optional<BasicSpannerInterleave<Qualified>> spannerInterleave, spannerIndexInterleave;
+  std::optional<BasicSpannerTtl<Name>> spannerTtl;
+  std::optional<BasicLakehouseLayout<Name>> lakehouseLayout;
   std::optional<std::uint32_t> tabletCount;
   std::vector<YugabyteSplitPoint> yugabyteSplitPoints;
   SourceRange yugabyteSplitOrigin;
@@ -3312,14 +4915,26 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicPartitionOperation<Name, Qualified>> partitionOperation;
   std::shared_ptr<const BasicVirtualTable<Name>> virtualTable;
   std::shared_ptr<const SqlServerAlterIndex> sqlServerAlterIndex;
-  std::vector<std::pair<SequenceOptionKind, ExprId>> sequenceOptions;
+  SequenceOptions sequenceOptions;
+  std::shared_ptr<const BasicAuroraDsqlSequence<Qualified>> auroraDsqlSequence;
+  std::optional<SourceRange> cubridSerial;
+  std::optional<Name> cubridSerialOwner;
+  std::optional<SqlAnywhereTemporaryTable> sqlAnywhereTemporaryTable;
+  std::optional<KsqlSource> ksqlSource;
+  std::optional<AlloyDbScannIndex> alloyDbScann;
+  std::optional<NetezzaTableOptions> netezzaTable;
+  std::optional<BasicTimesTenTable<Name>> timesTenTable;
+  std::optional<BasicVoltTable<Name>> voltDbTable;
   std::shared_ptr<const BasicTypeSpec<Qualified>> mariaDbSequenceType = {};
+  std::shared_ptr<const BasicTypeSpec<Qualified>> h2SequenceType = {};
 };
 using DdlSyntax = BasicDdl<NamePart, QualifiedName>;
 using ModelDdl = BasicDdl<std::string, std::vector<std::string>>;
 enum class TypeUse { Declaration, Cast, Catalog, Signature, Literal };
 const std::vector<std::string> &mysqlCastTypeNames();
 struct TypeResolution { SqlType type; std::string error; };
+std::optional<TypeResolution> resolveIvorySqlType(const BasicTypeSpec<std::vector<std::string>> &,
+                                                 IvorySqlMode, TypeUse);
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &, Dialect,
                                    TypeUse = TypeUse::Declaration);
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &, DialectProfile,
@@ -3389,10 +5004,16 @@ struct SqlServerSpExecuteSql {
   bool parametersKnown = false;
 };
 struct SqlServerBatchAnalysis;
+struct BabelfishRowversionSetting {
+  BabelfishRowversionMode mode;
+  bool serverScope = false;
+  SourceRange origin;
+};
 struct SqlServerExecute {
   ExprId returnStatus = 0, moduleVariable = 0;
   std::optional<SqlServerDynamicExecute> dynamic;
   std::optional<SqlServerSpExecuteSql> spExecuteSql;
+  std::optional<BabelfishRowversionSetting> babelfishRowversion;
   bool recompile = false;
   SqlServerResultSets resultSets = SqlServerResultSets::Default;
   std::shared_ptr<const std::vector<SqlServerResultDefinition>> resultDefinitions;
@@ -3410,10 +5031,117 @@ template<class Names, class Name> struct BasicTiDbRecovery {
 };
 using TiDbRecoverySyntax = BasicTiDbRecovery<QualifiedName, NamePart>;
 using ModelTiDbRecovery = BasicTiDbRecovery<std::vector<std::string>, std::string>;
+enum class PinotOptionValue { Boolean, Number, String, Legacy };
+struct PinotQueryOption {
+  std::string name, value;
+  PinotOptionValue kind = PinotOptionValue::String;
+  SourceRange origin, valueOrigin;
+};
+using PinotQueryOptions = std::vector<PinotQueryOption>;
+enum class NetezzaGroomMode { Default, RecordsReady, RecordsAll, PagesAll, PagesStart, Versions };
+enum class NetezzaReclaimMode { None, Default, Named };
+template <class Qualified, class Name> struct BasicNetezzaMaintenance {
+  Qualified table;
+  std::vector<Name> columns;
+  std::optional<NetezzaGroomMode> groom;
+  std::optional<NetezzaReclaimMode> reclaim;
+  std::string backupSet;
+  SourceRange origin;
+};
+
+enum class KsqlTimeUnit { Millisecond, Second, Minute, Hour, Day };
+struct KsqlDuration {
+  std::uint64_t value;
+  KsqlTimeUnit unit;
+  SourceRange origin;
+};
+struct KsqlJoinWindow {
+  KsqlDuration before, after;
+  std::optional<KsqlDuration> grace;
+  bool asymmetric = false;
+  SourceRange origin;
+};
+struct KsqlPartition {
+  std::vector<ExprId> keys;
+  SourceRange origin;
+};
+enum class KsqlWindowKind { Tumbling, Hopping, Session };
+struct KsqlWindow {
+  KsqlWindowKind kind;
+  std::optional<std::string> name;
+  KsqlDuration size;
+  std::optional<KsqlDuration> advance, retention, grace;
+  SourceRange origin;
+};
+enum class KsqlEmitMode { Pull, Changes, Final };
+struct KsqlQuery {
+  std::optional<KsqlWindow> window;
+  std::optional<KsqlPartition> partition;
+  KsqlEmitMode emission = KsqlEmitMode::Pull;
+  SourceRange emitOrigin;
+};
+
+enum class SqlAnywhereOptionKind { QuotedIdentifier, ReservedKeywords, NonKeywords };
+struct SqlAnywhereSetting {
+  SqlAnywhereOptionKind kind;
+  bool temporary = false, publicScope = false;
+  std::optional<std::string> value;
+  SourceRange origin;
+};
+enum class SqlAnywhereCursorMode { ReadOnly, Update, Lock, Values, Timestamp, Columns };
+template<class Name> struct BasicSqlAnywhereCursor {
+  SqlAnywhereCursorMode mode;
+  std::vector<Name> columns;
+  SourceRange origin;
+};
+enum class SqlAnywhereVariableAction { Create, Drop, Assign };
+template<class Qualified> struct BasicSqlAnywhereVariable {
+  SqlAnywhereVariableAction action;
+  Qualified name;
+  std::shared_ptr<const BasicTypeSpec<Qualified>> type;
+  bool database = false, replace = false, existenceGuard = false;
+  SourceRange origin, nameOrigin;
+};
+enum class CubridIndexDisposition { Use, Force, Ignore, NoTableIndex };
+enum class CubridIndexMode { Named, None, AllExcept };
+template<class Qualified> struct BasicCubridIndexHint {
+  Qualified name;
+  CubridIndexDisposition disposition = CubridIndexDisposition::Use;
+  RowLimit keyLimit;
+  SourceRange origin;
+};
+template<class Qualified> struct BasicCubridIndexHints {
+  CubridIndexMode mode = CubridIndexMode::Named;
+  std::vector<BasicCubridIndexHint<Qualified>> indexes;
+  SourceRange origin;
+};
+enum class DruidOverwriteMode { Append, All, Filter };
+enum class DruidGranularitySyntax { Identifier, Literal, Floor, TimeFloor };
+struct DruidTimeInterval {
+  std::int64_t startMillis, endMillis;
+};
+struct DruidIngestion {
+  DruidOverwriteMode overwrite = DruidOverwriteMode::Append;
+  DruidGranularitySyntax granularitySyntax = DruidGranularitySyntax::Identifier;
+  std::string granularity;
+  ExprId overwriteWhere = 0;
+  std::optional<std::vector<DruidTimeInterval>> overwriteIntervals;
+  std::vector<OrderItem> clusteredBy;
+  SourceRange origin, partitionOrigin, overwriteOrigin, clusterOrigin;
+};
+enum class GoogleSqlSelectAs { Struct, Value };
+struct GoogleSqlValueTableSyntax {
+  GoogleSqlSelectAs mode;
+  SourceRange origin;
+};
 struct Statement {
   StatementKind kind = StatementKind::Select;
   std::optional<DdlSyntax> ddl;
   std::optional<InspectionSyntax> inspection;
+  std::shared_ptr<const BasicIoTDbTreeCommand<NamePart>> iotDbCommand;
+  std::shared_ptr<const std::vector<BasicManticoreQueryOption<NamePart>>> manticoreOptions;
+  std::optional<IoTDbTreeRead> iotDbRead;
+  bool iotDbAlignedWrite = false;
   std::optional<TiDbRecoverySyntax> tiDbRecovery = {};
   std::optional<PragmaSyntax> pragma;
   std::optional<SqliteMaintenanceSyntax> sqliteMaintenance;
@@ -3441,15 +5169,27 @@ struct Statement {
   std::shared_ptr<const SqlServerCursorSyntax> sqlServerCursor;
   std::optional<CurrentOfSyntax> currentOf;
   std::shared_ptr<const OracleMultiInsert> oracleMultiInsert;
+  std::optional<DruidIngestion> druidIngestion;
+  std::shared_ptr<const PinotQueryOptions> pinotOptions;
   std::shared_ptr<const TriggerSyntax> trigger;
   std::shared_ptr<const PackageSyntax> package;
   std::shared_ptr<const CopySyntax> copy;
   std::optional<TransactionSyntax> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
+  std::shared_ptr<const Db2zStorageCommand> db2zStorage = {};
+  std::shared_ptr<const Db2iLabelSyntax> db2iLabel = {};
   std::optional<BasicTrinoSession<QualifiedName>> trinoSession;
+  std::shared_ptr<const BasicAthenaUnload<NamePart>> athenaUnload;
   std::optional<BasicDamengIdentityInsert<QualifiedName>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
+  std::optional<NamePart> useSchema;
+  std::shared_ptr<const VitessRoutingTarget> vitessTarget;
+  std::shared_ptr<const VitessVSchemaSyntax> vitessVSchema;
+  std::shared_ptr<const VitessShowSyntax> vitessShow;
+  std::shared_ptr<const VitessExplain> vitessExplain;
+  std::shared_ptr<const VitessSequenceRead> vitessSequence;
+  ExprId vitessRows = 0;
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<NamePart>> postgresNotification = {};
   std::shared_ptr<const PgRoleSyntax> postgresRole = {};
@@ -3471,6 +5211,12 @@ struct Statement {
   std::shared_ptr<const SqlServerPermissionSyntax> sqlServerPermission = {};
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const std::vector<SqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
+  std::optional<BasicDrillCommand<QualifiedName>> drillCommand;
+  std::optional<SynapseCompatibility> synapseCompatibility;
+  std::optional<BasicYdbDeclaration<QualifiedName>> ydbDeclaration;
+  std::optional<SqlAnywhereSetting> sqlAnywhereSetting;
+  std::optional<BasicSqlAnywhereVariable<QualifiedName>> sqlAnywhereVariable;
+  std::optional<BasicNetezzaMaintenance<QualifiedName, NamePart>> netezzaMaintenance;
   std::shared_ptr<const SqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const PgExtensionSyntax> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
@@ -3478,6 +5224,7 @@ struct Statement {
   std::shared_ptr<const MySqlLoadData> mysqlLoadData = {};
   std::shared_ptr<const MySqlFileOutput> mysqlFileOutput = {};
   std::shared_ptr<const MySqlSelectInto> mysqlSelectInto = {};
+  std::optional<SourceRange> mariaDbDual;
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<OracleRoutineAlterSyntax> oracleRoutineAlter;
   std::optional<PreparedSyntax> prepared;
@@ -3498,6 +5245,7 @@ struct Statement {
   std::optional<BasicFirebirdUpsert<NamePart>> firebirdUpsert = {};
   std::optional<SourceRange> mySqlDelayed = {};
   std::optional<SourceRange> cockroachUpsert = {}, cockroachReturningNothing = {};
+  std::optional<NativeUpsert> nativeUpsert;
   std::vector<std::vector<ExprId>> rows;
   std::vector<Assignment> assignments;
   QueryId source = 0;
@@ -3515,13 +5263,29 @@ struct Statement {
   RelationId from = 0;
 
   SourceRange range;
+  std::optional<CouchbaseProjectionMode> couchbaseProjection;
+  std::vector<BasicCouchbaseBinding<NamePart>> couchbaseBindings;
+  std::vector<CouchbaseUpdateTerm> couchbaseUpdates;
+  std::optional<CouchbaseInsert> couchbaseInsert;
+  std::optional<CouchbaseProjectionMode> couchbaseReturning;
   bool distinct = false;
+  std::optional<GoogleSqlValueTableSyntax> googleSqlValueTable;
+  bool accessDistinctRow = false;
+  std::optional<SourceRange> irisDistinctBy;
+  std::optional<SourceRange> irisNoLock;
   std::vector<ExprId> distinctOn;
   bool fixedJoinOrder = false;
   std::vector<Projection> projections;
   std::vector<TableSource> tables;
   ExprId where = 0, having = 0, prewhere = 0, qualify = 0, systemTime = 0;
   std::optional<GroupedRowLimit> limitBy;
+  std::optional<CqlReadOptions> cqlRead;
+  std::optional<CqlWriteOptions> cqlWrite;
+  std::optional<QuestDbLatest> questDbLatest;
+  std::optional<QuestDbSample> questDbSample;
+  std::optional<TdengineWindow> tdengineWindow;
+  std::optional<SourceRange> fabricWarehouseFromFirst;
+  std::optional<FabricWarehouseOrderAll> fabricWarehouseOrderAll;
   bool groupByAll = false;
   std::optional<GroupingSetQuantifier> groupQuantifier;
   std::vector<ExprId> groupBy;
@@ -3533,7 +5297,13 @@ struct Statement {
   std::shared_ptr<const SparkPartitioning> sparkPartitioning;
   RowLimit limit;
   std::vector<RowLockSyntax> rowLocks;
+  ExprId sqlAnywhereStartAt = 0;
+  std::optional<BasicSqlAnywhereCursor<NamePart>> sqlAnywhereCursor;
+  std::optional<KsqlQuery> ksqlQuery;
+  ExprId cubridOrderFilter = 0;
+  std::optional<BasicCubridIndexHints<QualifiedName>> cubridIndexHints;
   std::optional<Db2ReadOptions> db2Read;
+  std::optional<SapAseIsolation> sapAseIsolation;
   std::optional<Db2IsolationSetting> db2WriteIsolation;
   std::optional<Db2IsolationSetting> db2SetIsolation;
   std::optional<Db2LockTimeoutSetting> db2SetLockTimeout;
@@ -3598,8 +5368,13 @@ struct ColumnDefinition {
   bool hidden=false; // Explicitly addressable but absent from wildcard expansion.
   PostgresGeneratedStorage postgresGenerated = PostgresGeneratedStorage::Unknown;
   std::shared_ptr<const OracleCollectionBinding> oracleCollection = {};
+  bool writable = true;
+  bool cqlStatic = false;
+  std::shared_ptr<const Db2iPhysicalName> db2iSystemColumn = {};
+  bool mysqlNdbBit = false, mysqlNdbVirtual = false;
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
+ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &, DialectProfile);
 struct PostgresTemporalKeyDefinition {
   std::vector<std::string> columns;
   bool primary = false, deferrable = false;
@@ -3608,6 +5383,13 @@ struct DamengGeneratedColumn {
   std::string name;
   IdentityKind kind = IdentityKind::None;
 };
+struct AuroraDsqlConstraintDefinition {
+  std::string name;
+  ConstraintKind kind = ConstraintKind::Check;
+  bool deferrable = false;
+  std::optional<bool> validated;
+};
+
 struct TableDefinition {
   std::string database, schema, name;
   std::vector<ColumnDefinition> columns;
@@ -3619,16 +5401,24 @@ struct TableDefinition {
   // Unknown differs from a known absence of an eligible key.
   bool primaryKeyKnown = false;
   std::vector<std::string> primaryKey;
+  std::optional<std::size_t> cqlPartitionKeyCount;
   bool noDescendantsKnown = false; // PostgreSQL table has no inheritance children.
   bool rowSecurityDisabledKnown = false;
   std::vector<std::vector<std::string>> strictUniqueKeys;
   bool sessionTemporary=false;
+  std::optional<SqlAnywhereTemporaryTable> sqlAnywhereTemporaryTable;
+  std::optional<KsqlSourceCatalog> ksqlSource;
+  std::shared_ptr<const VoltDbCatalog> voltDb;
+  std::vector<std::string> netezzaDistribution;
+  std::optional<std::uint64_t> netezzaRetentionDays;
   // Procedural records may contain record-valued fields. A null entry means
   // the field is a record whose shape is not available at compile time.
   using NestedRecords = std::map<std::string, std::shared_ptr<const TableDefinition>, std::less<>>;
   std::shared_ptr<const NestedRecords> nestedRecords = {};
   // An empty value proves the table has no TTL rule; a disengaged value is unknown.
   std::optional<std::string> tiDbTtlColumn = {};
+  // Empty means no policy. A disengaged value means the policy is unknown.
+  std::optional<std::string> spannerTtlColumn = {};
   std::optional<OraclePartitionMethod> oraclePartitionMethod = {}, oracleSubpartitionMethod = {};
   std::size_t oraclePartitionArity = 0, oracleSubpartitionArity = 0;
   bool oracleRangeHasUnboundedEnd = false;
@@ -3638,6 +5428,8 @@ struct TableDefinition {
   std::size_t postgresPartitionArity = 0;
   std::shared_ptr<const std::vector<PostgresTemporalKeyDefinition>> postgresTemporalKeys = {};
   bool postgresTemporalKeysComplete = false;
+  std::shared_ptr<const std::vector<AuroraDsqlConstraintDefinition>> auroraDsqlConstraints;
+  bool auroraDsqlConstraintsComplete = false;
   std::optional<bool> postgresUnlogged, postgresPartitionChild;
   // An empty value identifies a foreign table whose server name is unknown.
   std::optional<std::string> postgresForeignServer;
@@ -3645,6 +5437,22 @@ struct TableDefinition {
   bool kindKnown = true;
   // A disengaged value denotes unknown metadata. Kind None proves absence.
   std::optional<DamengGeneratedColumn> damengGeneratedColumn = {};
+  // Disengaged means unknown. An empty string means no designated timestamp.
+  std::optional<std::string> questDbTimestamp;
+  std::optional<std::vector<std::string>> tdengineTagNames;
+  // Advisory uniqueness supports foreign-key validation without proving data uniqueness.
+  std::optional<std::vector<std::vector<std::string>>> fireboltAdvisoryKeys;
+  std::optional<MonetDbTableKind> monetDbTableKind;
+  std::optional<MonetDbPartitionStrategy> monetDbPartitionStrategy;
+  // Absent for server metadata without key sort order.
+  std::optional<std::vector<bool>> spannerKeyDescending;
+  std::shared_ptr<const AthenaCatalogLayout> athenaLayout = {};
+  std::optional<SapAseLockScheme> sapAseLockScheme = {};
+  std::shared_ptr<const Db2iObjectOptions> db2iObject = {};
+  std::shared_ptr<const Db2zTableOptions> db2zTable = {};
+  std::shared_ptr<const FabricWarehouseTableCatalog> fabricWarehouse;
+  // True for an explicit NDB engine, false for another explicit engine.
+  std::optional<bool> mysqlNdbEngine;
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;
@@ -3757,8 +5565,14 @@ struct NameResolutionContext {
   std::shared_ptr<const LocalTables> sqlServerTables = {};
   bool sqlServerTablesComplete = false;
   TiDbReadContext tiDbReadContext = TiDbReadContext::Current;
+  std::shared_ptr<const VitessRoutingTarget> vitessTarget = {};
   bool oracleGroupByPositionEnabled = false;
   bool db2SchemaUnknown = false;
+  // In *SYS mode an unset current schema uses the server's ordered library list.
+  bool db2iLibraryLookup = false;
+  std::shared_ptr<const std::vector<std::string>> db2iLibraryList = {};
+  std::optional<std::string> db2iCurrentLibrary = {}, db2iDefaultSchema = {};
+
   std::optional<Db2Isolation> db2SessionIsolation;
   std::optional<int> db2LockTimeoutSeconds; // Disengaged when effective seconds depend on server settings or a variable.
   FirebirdDecFloatContext firebirdDecFloat;
@@ -3769,6 +5583,9 @@ struct NameResolutionContext {
   std::shared_ptr<const std::vector<PgSearchPathEntry>> postgresSearchPath = {};
   bool postgresSearchPathUnknown = false;
   std::optional<bool> sqlServerAnsiNulls;
+  // An unspecified broker default leaves plan-specific checks provisional.
+  std::optional<bool> pinotMultiStage;
+  std::shared_ptr<const PinotQueryOptions> pinotRequestOptions;
   // Explicit batch scope. Routine and dynamic SQL entry points have separate scopes.
   std::shared_ptr<const std::vector<SqlServerLocalScalar>> sqlServerScalars = {};
   // Variables follow the instance collation, which can differ from the current database's.
@@ -3785,6 +5602,8 @@ struct NameResolutionContext {
   bool firebirdDmlTrigger = false;
   bool oraclePlSql = false;
   bool oracleBulkSelect = false;
+  std::optional<bool> synapseMultiColumnDistribution = {};
+  std::optional<bool> fabricWarehouseCaseSensitive = {};
   DamengTriggerContext damengTrigger = DamengTriggerContext::None;
   std::shared_ptr<const MySqlTriggerRows> mySqlTriggerRows;
   std::shared_ptr<const std::vector<std::vector<std::string>>> trinoRoutinePath = {};
@@ -3792,6 +5611,9 @@ struct NameResolutionContext {
   std::shared_ptr<const BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert = {};
   LocalNamePolicy postgresRoutineNamePolicy = LocalNamePolicy::ErrorOnConflict;
   std::optional<bool> polarSkipPartitionValidation;
+  IvorySqlMode ivorySqlMode = IvorySqlMode::PostgreSQL;
+  std::optional<EdbCompatibility> edbCompatibility;
+  bool separateMySqlSchema = false; // A two-part table name selects a schema in the current database.
   const std::vector<ExternalSymbol> &localSymbols() const;
   void clearLocalSymbols();
 };
@@ -3831,6 +5653,7 @@ struct CatalogObjectDefinition {
   std::shared_ptr<const OracleDatabaseLinkState> oracleDatabaseLinkState = {};
   std::shared_ptr<const PostgresTypeDefinition> postgresType = {};
   std::shared_ptr<const TableDefinition> sqlServerTableType = {};
+  std::shared_ptr<const SqlType> h2SequenceType = {};
 };
 // Providers receive dialect-normalized names. Database-specific catalogue
 // matching (e.g. MySQL lower_case_table_names) belongs to the snapshot
@@ -3930,6 +5753,12 @@ struct ColumnBinding {
   std::size_t table = 0, column = 0;
   QueryId scope = 0;
 };
+struct CouchbaseNameBinding {
+  enum class Kind : std::uint8_t { Document, Variable };
+  std::size_t index, firstField;
+  QueryId scope;
+  Kind kind;
+};
 struct RowBinding {
   std::size_t table = 0;
   QueryId scope = 0;
@@ -3976,6 +5805,7 @@ struct ModelExpression {
   std::shared_ptr<const IntervalSpec> interval = {};
   std::optional<ColumnBinding> binding;
   std::optional<RowBinding> rowBinding;
+  std::optional<CouchbaseNameBinding> couchbaseName;
   std::vector<ColumnBinding> coalescedBindings;
   QueryId query = 0;
   bool distinct = false;
@@ -4060,8 +5890,20 @@ struct ModelTrinoUnnest {
   std::vector<std::size_t> argumentTables;
   std::vector<std::string> postgresElementTypes; // Present only on a verified lowering to PostgreSQL.
 };
+struct ModelGoogleSqlUnnest {
+  BasicGoogleSqlUnnest<std::string> syntax;
+  std::vector<std::size_t> argumentTables;
+  std::optional<std::size_t> offsetColumn;
+  bool structElement = false;
+};
+struct ModelSparkGenerator {
+  BasicSparkGenerator<std::vector<std::string>> syntax;
+  std::vector<std::size_t> argumentTables;
+};
 struct ModelTable {
   std::vector<std::string> name;
+  bool xuguSubpartition = false;
+  std::vector<std::size_t> iotDbWildcards;
   std::string alias;
   JoinKind join = JoinKind::First;
   ExprId condition = 0;
@@ -4077,6 +5919,7 @@ struct ModelTable {
   std::optional<OracleFlashback> oracleFlashback = {};
   std::optional<SqliteJsonWalk> sqliteJsonWalk = {};
   std::optional<TiDbSnapshot> tiDbSnapshot;
+  std::optional<NetezzaTimeTravel> netezzaTimeTravel;
   std::optional<DoltTableRevision> doltRevision;
   bool finalRead = false;
   std::optional<ClickHouseSampling> clickHouseSampling = {};
@@ -4107,6 +5950,9 @@ struct ModelTable {
   std::optional<OracleDatabaseLinkReference> oracleDatabaseLink = {};
   std::shared_ptr<const ModelOracleRowSource> oracleRowSource = {};
   std::shared_ptr<const ModelTrinoUnnest> trinoUnnest = {};
+  std::shared_ptr<const ModelGoogleSqlUnnest> googleSqlUnnest = {};
+  std::shared_ptr<const ModelSparkGenerator> sparkGenerator = {};
+  std::optional<BasicCouchbaseSource<std::string>> couchbaseSource;
   std::optional<FirebirdProcedureSource> firebirdProcedure = {};
 };
 struct ScopeSymbol {
@@ -4131,6 +5977,7 @@ struct ModelRelation {
   bool comma = false;
   std::optional<bool> sourceLateralKeyword = {};
   std::optional<JoinKind> sourceJoinKind = {};
+  std::shared_ptr<const KsqlJoinWindow> ksqlJoinWindow;
 };
 struct ModelConflict {
   ConflictClause::Action action = ConflictClause::Action::None;
@@ -4144,10 +5991,26 @@ struct ModelConflict {
   std::optional<RowLockStrength> selectLock;
   SourceRange origin, actionRange;
 };
+struct ModelGoogleSqlValueTable {
+  GoogleSqlValueTableSyntax syntax;
+  struct Field {
+    std::string name;
+    ExprId expression = 0;
+    std::vector<ColumnBinding> bindings;
+  };
+  std::vector<Field> fields;
+  TypeId rowType = 0;
+  bool arityKnown = true;
+};
 struct ModelStatement {
   StatementKind kind = StatementKind::Select;
   std::optional<ModelDdl> ddl;
+  std::shared_ptr<const TableDefinition> derivedTableDefinition;
   std::optional<ModelInspection> inspection;
+  std::shared_ptr<const BasicIoTDbTreeCommand<std::string>> iotDbCommand;
+  std::shared_ptr<const std::vector<BasicManticoreQueryOption<std::string>>> manticoreOptions;
+  std::optional<IoTDbTreeRead> iotDbRead;
+  bool iotDbAlignedWrite = false;
   std::optional<ModelTiDbRecovery> tiDbRecovery = {};
   std::optional<ModelPragma> pragma;
   std::optional<ModelSqliteMaintenance> sqliteMaintenance;
@@ -4175,15 +6038,29 @@ struct ModelStatement {
   std::shared_ptr<const ModelSqlServerCursor> sqlServerCursor;
   std::optional<ModelCurrentOf> currentOf;
   std::shared_ptr<const ModelOracleMultiInsert> oracleMultiInsert;
+  std::optional<DruidIngestion> druidIngestion;
+  std::shared_ptr<const PinotQueryOptions> pinotOptions;
+  std::shared_ptr<const PinotQueryOptions> pinotEffectiveOptions;
+  std::optional<bool> pinotMultiStage;
   std::shared_ptr<const ModelTrigger> trigger;
   std::shared_ptr<const ModelPackage> package;
   std::shared_ptr<const ModelCopy> copy;
   std::optional<ModelTransaction> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
+  std::shared_ptr<const Db2zStorageCommand> db2zStorage = {};
+  std::shared_ptr<const ModelDb2iLabel> db2iLabel = {};
   std::optional<BasicTrinoSession<std::vector<std::string>>> trinoSession;
+  std::shared_ptr<const BasicAthenaUnload<std::string>> athenaUnload;
   std::optional<BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
+  std::optional<std::string> useSchema;
+  std::shared_ptr<const VitessRoutingTarget> vitessTarget;
+  std::shared_ptr<const ModelVitessVSchema> vitessVSchema;
+  std::shared_ptr<const ModelVitessShow> vitessShow;
+  std::shared_ptr<const VitessExplain> vitessExplain;
+  std::shared_ptr<const VitessSequenceRead> vitessSequence;
+  ExprId vitessRows = 0;
   std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
   std::shared_ptr<const BasicPgNotification<std::string>> postgresNotification = {};
   std::shared_ptr<const ModelPgRole> postgresRole = {};
@@ -4205,6 +6082,12 @@ struct ModelStatement {
   std::shared_ptr<const ModelSqlServerPermission> sqlServerPermission = {};
   std::shared_ptr<const SqlServerSet> sqlServerSet = {};
   std::shared_ptr<const std::vector<ModelSqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
+  std::optional<BasicDrillCommand<std::vector<std::string>>> drillCommand;
+  std::optional<SynapseCompatibility> synapseCompatibility;
+  std::optional<BasicYdbDeclaration<std::vector<std::string>>> ydbDeclaration;
+  std::optional<SqlAnywhereSetting> sqlAnywhereSetting;
+  std::optional<BasicSqlAnywhereVariable<std::vector<std::string>>> sqlAnywhereVariable;
+  std::optional<BasicNetezzaMaintenance<std::vector<std::string>, std::string>> netezzaMaintenance;
   std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerScalarAssignment = {};
   std::shared_ptr<const ModelPgExtension> postgresExtension = {};
   std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
@@ -4212,6 +6095,7 @@ struct ModelStatement {
   std::shared_ptr<const MySqlLoadData> mysqlLoadData = {};
   std::shared_ptr<const MySqlFileOutput> mysqlFileOutput = {};
   std::shared_ptr<const MySqlSelectInto> mysqlSelectInto = {};
+  std::optional<SourceRange> mariaDbDual;
   std::shared_ptr<const std::vector<MySqlExpressionWrite>> mysqlExpressionWrites = {};
   std::shared_ptr<const Db2PathSetting> db2SetPath = {};
   std::optional<ModelOracleRoutineAlter> oracleRoutineAlter;
@@ -4237,6 +6121,7 @@ struct ModelStatement {
   std::optional<BasicFirebirdUpsert<std::string>> firebirdUpsert = {};
   std::optional<SourceRange> mySqlDelayed = {};
   std::optional<SourceRange> cockroachUpsert = {}, cockroachReturningNothing = {};
+  std::optional<NativeUpsert> nativeUpsert;
   std::vector<std::vector<ExprId>> rows;
   std::vector<Assignment> assignments;
   QueryId source = 0;
@@ -4254,7 +6139,16 @@ struct ModelStatement {
 
   QueryId id = 0;
   NameResolutionContext context;
+  std::optional<CouchbaseProjectionMode> couchbaseProjection;
+  std::vector<BasicCouchbaseBinding<std::string>> couchbaseBindings;
+  std::vector<CouchbaseUpdateTerm> couchbaseUpdates;
+  std::optional<CouchbaseInsert> couchbaseInsert;
+  std::optional<CouchbaseProjectionMode> couchbaseReturning;
   bool distinct = false;
+  std::shared_ptr<const ModelGoogleSqlValueTable> googleSqlValueTable;
+  bool accessDistinctRow = false;
+  std::optional<SourceRange> irisDistinctBy;
+  std::optional<SourceRange> irisNoLock;
   std::vector<ExprId> distinctOn;
   std::shared_ptr<const DistinctSelectionRewrite> distinctSelection;
   bool fixedJoinOrder = false;
@@ -4263,6 +6157,13 @@ struct ModelStatement {
   std::vector<ModelTable> tables;
   ExprId where = 0, having = 0, prewhere = 0, qualify = 0, systemTime = 0;
   std::optional<GroupedRowLimit> limitBy;
+  std::optional<CqlReadOptions> cqlRead;
+  std::optional<CqlWriteOptions> cqlWrite;
+  std::optional<QuestDbLatest> questDbLatest;
+  std::optional<QuestDbSample> questDbSample;
+  std::optional<TdengineWindow> tdengineWindow;
+  std::optional<SourceRange> fabricWarehouseFromFirst;
+  std::optional<FabricWarehouseOrderAll> fabricWarehouseOrderAll;
   bool groupByAll = false;
   std::optional<GroupingSetQuantifier> groupQuantifier;
   bool groupingSetMultiplicityResolved = false;
@@ -4280,7 +6181,13 @@ struct ModelStatement {
   RowLimitUnit limitUnit = RowLimitUnit::Rows;
   std::optional<RowNumberRange> rowNumberRange;
   std::vector<ModelRowLock> rowLocks;
+  ExprId sqlAnywhereStartAt = 0;
+  std::optional<BasicSqlAnywhereCursor<std::string>> sqlAnywhereCursor;
+  std::optional<KsqlQuery> ksqlQuery;
+  ExprId cubridOrderFilter = 0;
+  std::optional<BasicCubridIndexHints<std::vector<std::string>>> cubridIndexHints;
   std::optional<Db2ReadOptions> db2Read;
+  std::optional<SapAseIsolation> sapAseIsolation;
   std::optional<Db2IsolationSetting> db2WriteIsolation;
   std::optional<Db2IsolationSetting> db2SetIsolation;
   std::optional<Db2LockTimeoutSetting> db2SetLockTimeout;

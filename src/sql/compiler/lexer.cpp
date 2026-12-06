@@ -4,7 +4,9 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/sql/warehouse_quoted_token.hpp"
 #include "sql_literal.hpp"
+#include "spark_literals.hpp"
 #include "sqlserver_local_scalar.hpp"
+#include <algorithm>
 #include <cctype>
 
 namespace navidog::sql::compiler {
@@ -14,7 +16,51 @@ bool alpha(unsigned char c) {
          c >= 128;
 }
 bool digit(unsigned char c) { return c >= '0' && c <= '9'; }
+
+// IoTDB accepts bare ISO dates and timestamps in comparison and insert expressions.
+std::size_t ioTDbDateTimeLength(std::string_view value) {
+  const auto digits = [&](std::size_t offset, std::size_t length) {
+    if (offset + length > value.size()) return false;
+    for (const auto ch : value.substr(offset, length))
+      if (!digit(ch)) return false;
+    return true;
+  };
+  if (!digits(0, 4) || !digits(5, 2) || !digits(8, 2) || value[4] != '-' || value[7] != '-')
+    return 0;
+  std::size_t end = 10;
+  if (value.size() > end && (value[end] == 'T' || value[end] == 't' || value[end] == ' ')) {
+    const bool explicitSeparator = value[end] != ' ';
+    auto time = end + 1;
+    while (!explicitSeparator && time < value.size() && value[time] == ' ') ++time;
+    if (digits(time, 2) && digits(time + 3, 2) && digits(time + 6, 2) &&
+        value[time + 2] == ':' && value[time + 5] == ':') {
+      end = time + 8;
+      if (end + 1 < value.size() && value[end] == '.' && digit(value[end + 1])) {
+        ++end;
+        while (end < value.size() && digit(value[end])) ++end;
+      }
+      if (end < value.size() && (value[end] == 'Z' || value[end] == 'z')) ++end;
+      else if (end < value.size() && (value[end] == '+' || value[end] == '-') &&
+               digits(end + 1, 2) && digits(end + 4, 2) && value[end + 3] == ':')
+        end += 6;
+    } else if (explicitSeparator) return 0;
+  }
+  if (end < value.size() && (alpha(value[end]) || digit(value[end]))) return 0;
+  return end;
+}
 bool word(unsigned char c) { return alpha(c) || digit(c) || c == '$'; }
+bool cqlHex(char ch) {
+  return digit(ch) || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+}
+bool cqlUuid(std::string_view text) {
+  if (text.size() < 36 || (text.size() > 36 && word(text[36]))) return false;
+  for (std::size_t i = 0; i < 36; ++i) {
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      if (text[i] != '-') return false;
+    } else if (!cqlHex(text[i])) return false;
+  }
+  return true;
+}
 bool space(unsigned char c) {
   return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f';
 }
@@ -69,6 +115,33 @@ public:
   void run() {
     const bool google = c.dialect == Dialect::GoogleSql;
     const bool spark = c.dialect == Dialect::SparkSql;
+    const bool flink = c.dialect == Dialect::Flink;
+    const bool cql = c.dialect == Dialect::Cassandra;
+    const bool monetDb = c.dialect == Dialect::MonetDb;
+    const bool h2 = c.dialect == Dialect::H2;
+    const bool ydb = c.dialect == Dialect::Ydb;
+    const bool crate = c.options.extension == SqlExtension::CrateDb;
+    const bool firebolt = isFireboltFamily(c.options.extension);
+    const bool yellowbrick = c.options.extension == SqlExtension::Yellowbrick;
+    const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
+    const bool drill = c.dialect == Dialect::Drill;
+    const bool pinot = c.dialect == Dialect::Pinot;
+    const bool cubrid = c.dialect == Dialect::Cubrid;
+    const bool sqlAnywhere = c.dialect == Dialect::SqlAnywhere;
+    const bool sapIq = c.options.extension == SqlExtension::SapIq;
+    const bool ksql = c.dialect == Dialect::KsqlDb;
+    const bool netezza = c.dialect == Dialect::Netezza;
+    const bool voltDb = c.dialect == Dialect::VoltDb;
+    const bool couchbase = c.dialect == Dialect::CouchbaseSql;
+    const bool db2z = c.options.extension == SqlExtension::Db2ForZos;
+    const bool rangePunctuation = pg || oracle || c.options.extension == SqlExtension::MariaDbOracle;
+    const bool db2NationalNames = isDb2ForI(c.options.extension) || db2z;
+    const auto ksqlWord = [](char ch) {
+      return (alpha(ch) && static_cast<unsigned char>(ch) < 128) || digit(ch) || ch == '@';
+    };
+    const bool snowflake = c.dialect == Dialect::Snowflake;
+    const bool impala = c.dialect == Dialect::Impala;
+    const bool databend = c.dialect == Dialect::Databend;
     while (i < s.size() && c.diagnostics.empty()) {
       checkStop(c);
       if (space(s[i]) || (pg && s[i] == '\v')) {
@@ -80,17 +153,85 @@ public:
         break;
       }
       const auto start = i;
-      if (google || spark) {
-        if (const auto literal = ::navidog::sql::detail::warehouseQuotedToken(s, i, google)) {
+      if (couchbase && couchbaseToken(start)) continue;
+      if (ydb && s.compare(i, 2, "@@") == 0) {
+        i += 2;
+        std::string value;
+        while (i < s.size() && s.compare(i, 2, "@@") != 0) {
+          if ((i & 4095u) == 0) checkStop(c);
+          value += s[i++];
+        }
+        while (s.compare(i, 4, "@@@@") == 0) {
+          value += "@@";
+          i += 4;
+          while (i < s.size() && s.compare(i, 2, "@@") != 0) {
+            if ((i & 4095u) == 0) checkStop(c);
+            value += s[i++];
+          }
+        }
+        if (i == s.size()) error(start, "unterminated YDB multi-line string");
+        else {
+          i += 2;
+          emit(TokenKind::String, start, std::move(value));
+        }
+        continue;
+      }
+      if (ydb && s[i] == '$') {
+        ++i;
+        if (i == s.size() || !alpha(s[i]) || static_cast<unsigned char>(s[i]) >= 128) {
+          error(start, "expected the name of a YDB parameter");
+          continue;
+        }
+        do {
+          if ((i & 4095u) == 0) checkStop(c);
+          ++i;
+        } while (i < s.size() && (alpha(s[i]) || digit(s[i])) && static_cast<unsigned char>(s[i]) < 128);
+        emit(TokenKind::Parameter, start);
+        continue;
+      }
+      if (cql) {
+        if (s.compare(i, 2, "$$") == 0) {
+          const auto close = s.find("$$", i + 2);
+          if (close == std::string::npos) {
+            i = s.size();
+            error(start, "unterminated CQL dollar string");
+          } else {
+            i = close + 2;
+            emit(TokenKind::String, start, s.substr(start + 2, close - start - 2));
+          }
+          continue;
+        }
+        if (cqlHex(s[i]) && cqlUuid(std::string_view(s).substr(i))) {
+          i += 36;
+          emit(TokenKind::CqlUuid, start);
+          continue;
+        }
+        if (s.compare(i, 2, "0x") == 0 || s.compare(i, 2, "0X") == 0) {
+          i += 2;
+          while (i < s.size() && cqlHex(s[i])) {
+            if ((i & 4095u) == 0) checkStop(c);
+            ++i;
+          }
+          const auto digits = i - start - 2;
+          if (digits % 2 || (i < s.size() && word(s[i])))
+            error(start, "invalid CQL hexadecimal blob literal");
+          else emit(TokenKind::BinaryLiteral, start);
+          continue;
+        }
+      }
+      if (google || spark || impala) {
+        if (const auto literal = ::navidog::sql::detail::warehouseQuotedToken(s, i, google, !impala)) {
           warehouseQuoted(start, *literal, google);
           continue;
         }
       }
       if ((s.compare(i, 2, "--") == 0 &&
            (!mysql || i + 2 == s.size() || space(s[i + 2]))) ||
-          ((mysql || google) && s[i] == '#')) {
+          ((mysql || google) && s[i] == '#') || ((drill || sqlAnywhere || h2) && s.compare(i, 2, "//") == 0)) {
         while (i < s.size() && s[i] != '\r' && s[i] != '\n')
           ++i;
+        if (ydb && c.tokens.empty() && s.compare(start, i - start, "--!ansi_lexer") == 0)
+          c.options.ydbAnsiLexer = true;
         emit(TokenKind::Comment, start);
         continue;
       }
@@ -106,7 +247,7 @@ public:
         continue;
       }
       if (s.compare(i, 2, "/*") == 0) {
-        if (!opaqueComments && i + 2 < s.size() &&
+        if (!opaqueComments && !sqlAnywhere && i + 2 < s.size() &&
             (s[i + 2] == '!' || s[i + 2] == '+' ||
              (s[i + 2] == 'M' && i + 3 < s.size() && s[i + 3] == '!'))) {
           c.report(
@@ -117,7 +258,7 @@ public:
         i += 2;
         std::size_t depth = 1;
         while (i < s.size() && depth) {
-          if (s.compare(i, 2, "/*") == 0 && (pg || mssql || spark)) {
+          if (s.compare(i, 2, "/*") == 0 && (pg || mssql || spark || sqlAnywhere || h2)) {
             ++depth;
             i += 2;
           } else if (s.compare(i, 2, "*/") == 0) {
@@ -132,7 +273,14 @@ public:
           emit(TokenKind::Comment, start);
         continue;
       }
-      if (pg && s[i] == '$') {
+      if (s[i] == '$' && (c.dialect == Dialect::InfluxDb3 || c.dialect == Dialect::QuestDb) &&
+          i + 1 < s.size() && (digit(s[i + 1]) || (c.dialect == Dialect::InfluxDb3 && alpha(s[i + 1])))) {
+        ++i;
+        while (i < s.size() && (alpha(s[i]) || digit(s[i]))) ++i;
+        emit(TokenKind::Parameter, start);
+        continue;
+      }
+      if (s[i] == '$' && (pg || ((h2 || snowflake || databend) && s.compare(i, 2, "$$") == 0))) {
         if (i + 1 < s.size() && digit(s[i + 1])) {
           i += 2;
           while (i < s.size() && digit(s[i]))
@@ -181,8 +329,38 @@ public:
         }
         continue;
       }
+      if (h2 && (s[i] == 'u' || s[i] == 'U') && i + 2 < s.size() && s[i + 1] == '&' &&
+          (s[i + 2] == '\'' || s[i + 2] == '"')) {
+        h2UnicodeQuoted(start);
+        continue;
+      }
+      if (monetDb && i + 1 < s.size() && s[i + 1] == '\'') {
+        const auto prefix = s[i];
+        if (prefix == 'e' || prefix == 'E' || prefix == 'r' || prefix == 'R') {
+          const bool escapes = prefix == 'e' || prefix == 'E';
+          ++i;
+          quoted(start, '\'', TokenKind::String, escapes);
+          continue;
+        }
+        if (prefix == 'x' || prefix == 'X') {
+          i += 2;
+          std::string digits;
+          while (i < s.size() && (cqlHex(s[i]) || space(s[i]))) {
+            if ((i & 4095u) == 0) checkStop(c);
+            if (cqlHex(s[i])) digits += s[i];
+            ++i;
+          }
+          if (i == s.size() || s[i] != '\'' || digits.size() % 2)
+            error(start, "invalid MonetDB hexadecimal blob");
+          else {
+            ++i;
+            emit(TokenKind::BinaryLiteral, start, asciiUpper(digits));
+          }
+          continue;
+        }
+      }
       if ((pg && (s[i] == 'e' || s[i] == 'E')) ||
-          (mssql && (s[i] == 'n' || s[i] == 'N'))) {
+          ((mssql || sqlAnywhere || h2) && (s[i] == 'n' || s[i] == 'N'))) {
         if (i + 1 < s.size() && s[i + 1] == '\'') {
           const bool escapes = pg;
           ++i;
@@ -195,23 +373,63 @@ public:
         firebirdBinaryString(start);
         continue;
       }
+      if (athenaLex == AthenaLex::Hive && (s[i] == '\'' || s[i] == '"')) {
+        quoted(start, s[i], TokenKind::String, true);
+        continue;
+      }
       if (s[i] == '\'') {
         quoted(start, '\'', TokenKind::String,
-               mysql && !c.options.mysqlNoBackslashEscapes);
+               monetDb || (ydb && !c.options.ydbAnsiLexer) || snowflake || databend ||
+               (cubrid && c.options.cubridBackslashEscapes) || (mysql && !c.options.mysqlNoBackslashEscapes));
         continue;
       }
-      if (s[i] == '"') {
-        const bool identifier = mssql ? c.options.sqlServerQuotedIdentifier : !mysql || c.options.mysqlAnsiQuotes;
-        quoted(start, '"',
-               identifier ? TokenKind::Identifier : TokenKind::String,
-               mysql && !identifier && !c.options.mysqlNoBackslashEscapes);
-        continue;
-      }
-      if (s[i] == '`' && (mysql || sqlite)) {
+      if ((databend || c.options.extension == SqlExtension::Athena) && s[i] == '`') {
         quoted(start, '`', TokenKind::Identifier, false);
         continue;
       }
-      if (s[i] == '[' && (mssql || sqlite)) {
+      if (c.dialect == Dialect::Access && s[i] == '#') {
+        quoted(start, '#', TokenKind::AccessDateTime, false);
+        continue;
+      }
+      if (drill) {
+        const auto mode = c.options.drillIdentifierQuote;
+        if (s[i] == '"' || s[i] == '`') {
+          const bool accepted = mode == DrillIdentifierQuote::Backtick ? s[i] == '`' :
+              mode == DrillIdentifierQuote::DoubleQuote && s[i] == '"';
+          if (accepted) quoted(start, s[i], TokenKind::Identifier, false);
+          else {
+            ++i;
+            error(start, "identifier quote does not match the configured Apache Drill lexical mode");
+          }
+          continue;
+        }
+        if (s[i] == '[' && mode == DrillIdentifierQuote::Bracket) {
+          quoted(start, ']', TokenKind::Identifier, false);
+          continue;
+        }
+      }
+      if (flink && s[i] == '"') {
+        ++i;
+        error(start, "Flink uses backticks for quoted identifiers and single quotes for strings");
+        continue;
+      }
+      if (s[i] == '"') {
+        const bool identifier = sqlAnywhere ? c.options.sqlAnywhereQuotedIdentifier :
+            cubrid ? c.options.cubridAnsiQuotes :
+            ydb ? c.options.ydbAnsiLexer : mssql ? c.options.tsqlQuotedIdentifier() :
+            c.dialect != Dialect::Access && c.dialect != Dialect::IoTDbTree &&
+                (!mysql || c.options.mysqlAnsiIdentifiers());
+        quoted(start, '"',
+               identifier ? TokenKind::Identifier : TokenKind::String,
+               (ydb && !identifier) || (cubrid && !identifier && c.options.cubridBackslashEscapes) ||
+               (mysql && !identifier && !c.options.mysqlNoBackslashEscapes));
+        continue;
+      }
+      if (s[i] == '`' && (mysql || sqlite || flink || ydb || cubrid || (sqlAnywhere && !sapIq) || ksql || c.dialect == Dialect::IoTDbTree)) {
+        quoted(start, '`', TokenKind::Identifier, ydb && !c.options.ydbAnsiLexer);
+        continue;
+      }
+      if (s[i] == '[' && (mssql || sqlite || cubrid || sqlAnywhere || c.dialect == Dialect::Access)) {
         quoted(start, ']', TokenKind::Identifier, false);
         continue;
       }
@@ -227,7 +445,7 @@ public:
         const auto nameStart = i;
         if (!system && i < s.size() && (s[i] == '`' || s[i] == '\'' || s[i] == '"')) {
           const auto delimiter = s[i];
-          const bool string = delimiter == '\'' || (delimiter == '"' && !c.options.mysqlAnsiQuotes);
+          const bool string = delimiter == '\'' || (delimiter == '"' && !c.options.mysqlAnsiIdentifiers());
           quoted(start, delimiter, TokenKind::Variable, string && !c.options.mysqlNoBackslashEscapes);
           continue;
         }
@@ -268,7 +486,32 @@ public:
         emit(TokenKind::Parameter, start);
         continue;
       }
-      if ((s[i] == ':' && (oracle || sqlite || c.dialect == Dialect::Db2) && i + 1 < s.size() &&
+      if (c.options.extension == SqlExtension::Vitess && s[i] == ':' &&
+          (i + 1 == s.size() || s[i + 1] != '=')) {
+        ++i;
+        if (i < s.size() && digit(s[i])) {
+          while (i < s.size() && digit(s[i])) {
+            if ((i & 4095u) == 0) checkStop(c);
+            ++i;
+          }
+        } else {
+          if (i < s.size() && s[i] == ':') ++i;
+          const auto bindLetter = [](char ch) {
+            return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_' || ch == '$';
+          };
+          if (i == s.size() || !bindLetter(s[i])) {
+            error(start, "expected a Vitess bind variable name");
+            continue;
+          }
+          do {
+            if ((i & 4095u) == 0) checkStop(c);
+            ++i;
+          } while (i < s.size() && (bindLetter(s[i]) || digit(s[i]) || s[i] == '.'));
+        }
+        emit(TokenKind::Parameter, start);
+        continue;
+      }
+      if ((s[i] == ':' && (oracle || sqlite || sqlAnywhere || c.dialect == Dialect::Db2) && i + 1 < s.size() &&
            s[i + 1] != ':' && s[i + 1] != '=') ||
           (s[i] == '@' && sqlite) || (s[i] == '$' && sqlite)) {
         ++i;
@@ -283,9 +526,19 @@ public:
           emit(TokenKind::Parameter, start);
         continue;
       }
+      if (ydb && s[i] == '?') {
+        ++i;
+        emit(TokenKind::Symbol, start);
+        continue;
+      }
       if (s[i] == '?' && (mysql || sqlite || c.dialect == Dialect::Firebird ||
                            c.dialect == Dialect::Trino || c.dialect == Dialect::Db2 ||
-                           c.options.extension == SqlExtension::Dameng || google ||
+                           c.options.extension == SqlExtension::Dameng || google || snowflake || c.dialect == Dialect::Dremio ||
+                           c.dialect == Dialect::Kylin || c.dialect == Dialect::SapHana || c.dialect == Dialect::Phoenix ||
+                           c.dialect == Dialect::Informix || isMppSql(c.dialect) || c.dialect == Dialect::Tdengine ||
+                           isIgniteSql(c.dialect) || isInterSystemsSql(c.dialect) || c.dialect == Dialect::Access ||
+                           isEmbeddedJavaSql(c.dialect) || cql || monetDb || crate || drill || c.dialect == Dialect::Druid || pinot || cubrid ||
+                           sqlAnywhere || voltDb || isTimesTenFamily(c.options.extension) ||
                            (spark && c.options.extension != SqlExtension::Hive))) {
         ++i;
         if (sqlite)
@@ -327,7 +580,7 @@ public:
           continue;
         }
       }
-      if ((sqlite || c.dialect == Dialect::Trino) && (s[i] == 'x' || s[i] == 'X') && i + 1 < s.size() && s[i+1] == '\'') {
+      if ((sqlite || h2 || c.dialect == Dialect::Trino) && (s[i] == 'x' || s[i] == 'X') && i + 1 < s.size() && s[i+1] == '\'') {
         const auto end = s.find('\'', i + 2);
         if (end == std::string::npos) {
           i = s.size();
@@ -338,7 +591,30 @@ public:
         }
         continue;
       }
-      if (mssql && (s.compare(i, 2, "0x") == 0 || s.compare(i, 2, "0X") == 0)) {
+      if ((google || h2) && googleSqlHexIntegerPrefix(std::string_view(s).substr(i))) {
+        i += 2;
+        const auto firstDigit = i;
+        while (i < s.size() && cqlHex(s[i])) {
+          if ((i & 4095u) == 0) checkStop(c);
+          ++i;
+          if (h2 && i + 1 < s.size() && s[i] == '_' && cqlHex(s[i + 1])) ++i;
+        }
+        if (i == firstDigit || (i < s.size() && word(s[i]))) {
+          while (i < s.size() && word(s[i])) {
+            if ((i & 4095u) == 0) checkStop(c);
+            ++i;
+          }
+          error(start, "expected a hexadecimal integer followed by a token separator");
+        } else if (h2) {
+          auto value = s.substr(start, i - start);
+          value.erase(std::remove(value.begin(), value.end(), '_'), value.end());
+          emit(TokenKind::Number, start, std::move(value));
+        } else {
+          emit(TokenKind::Number, start);
+        }
+        continue;
+      }
+      if ((mssql || sqlAnywhere) && (s.compare(i, 2, "0x") == 0 || s.compare(i, 2, "0X") == 0)) {
         i += 2;
         while (i < s.size() && word(s[i])) ++i;
         emit(TokenKind::BinaryLiteral, start);
@@ -358,9 +634,51 @@ public:
         emit(TokenKind::Number, start);
         continue;
       }
-      if (digit(s[i]) || (s[i] == '.' && i + 1 < s.size() && digit(s[i + 1]) && !mysqlBinaryName(i + 1))) {
+      if (c.dialect == Dialect::IoTDbTree && digit(s[i])) {
+        if (const auto length = ioTDbDateTimeLength(std::string_view(s).substr(i))) {
+          i += length;
+          emit(TokenKind::IoTDbTreeDateTime, start);
+          continue;
+        }
+      }
+      if (ydb && s[i] == '0' && i + 1 < s.size() &&
+          std::string_view("bBoOxX").find(s[i + 1]) != std::string_view::npos) {
+        i += 2;
+        while (i < s.size() && (alpha(s[i]) || digit(s[i]))) {
+          if ((i & 4095u) == 0) checkStop(c);
+          ++i;
+        }
+        emit(TokenKind::YdbNumber, start);
+        continue;
+      }
+      const bool leadingFraction = !couchbase && s[i] == '.' && i + 1 < s.size() && digit(s[i + 1]);
+      if (spark && (digit(s[i]) || (c.options.extension != SqlExtension::Hive && leadingFraction))) {
+        sparkNumber();
+        continue;
+      }
+      if (digit(s[i]) || (!spark && !ydb && leadingFraction && !mysqlBinaryName(i + 1))) {
         while (i < s.size() && digit(s[i]))
           ++i;
+        if (ksql && i > start && i < s.size() && ksqlWord(s[i])) {
+          const auto endDigits = i;
+          auto identifierEnd = i;
+          while (identifierEnd < s.size() && ksqlWord(s[identifierEnd])) {
+            if ((identifierEnd & 4095u) == 0) checkStop(c);
+            ++identifierEnd;
+          }
+          const bool exponent = s[i] == 'e' || s[i] == 'E';
+          const bool signedExponent = identifierEnd == i + 1 && exponent &&
+              identifierEnd + 1 < s.size() && (s[identifierEnd] == '+' || s[identifierEnd] == '-') &&
+              digit(s[identifierEnd + 1]);
+          const bool unsignedExponent = exponent && i + 1 < identifierEnd &&
+              std::all_of(s.begin() + i + 1, s.begin() + identifierEnd, digit);
+          if (!signedExponent && !unsignedExponent) {
+            i = identifierEnd;
+            emit(TokenKind::Word, start);
+            continue;
+          }
+          i = endDigits;
+        }
         // Oracle treats a storage suffix as a following word. In expression
         // context the same token can be an alias, while E+3 is an exponent.
         if (oracle && i > start && i < s.size() && std::string_view("kKmMgGtTpPeE").find(s[i]) != std::string_view::npos &&
@@ -369,7 +687,7 @@ public:
           emit(TokenKind::Number, start);
           continue;
         }
-        if (i < s.size() && s[i] == '.' && (!(pg || oracle) || s.compare(i, 2, "..") != 0)) {
+        if (i < s.size() && s[i] == '.' && (!rangePunctuation || s.compare(i, 2, "..") != 0)) {
           ++i;
           while (i < s.size() && digit(s[i]))
             ++i;
@@ -387,6 +705,32 @@ public:
           }
         }
         if (i < s.size() && alpha(s[i])) {
+          if (db2z && (s[i] == 'G' || s[i] == 'g') &&
+              (i + 1 == s.size() || (!word(s[i + 1]) && s[i + 1] != '@' && s[i + 1] != '#' && s[i + 1] != '$')) &&
+              std::string_view(s).substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos) {
+            const auto clause = std::find_if(c.tokens.rbegin(), c.tokens.rend(),
+                                             [](const Token &token) { return token.kind != TokenKind::Comment; });
+            if (clause != c.tokens.rend() && clause->kind == TokenKind::Word && asciiUpper(clause->value) == "DSSIZE") {
+              ++i;
+              emit(TokenKind::Db2zGigabytes, start);
+              continue;
+            }
+          }
+          if (ydb) {
+            while (i < s.size() && (alpha(s[i]) || digit(s[i]))) {
+              if ((i & 4095u) == 0) checkStop(c);
+              ++i;
+            }
+            emit(TokenKind::YdbNumber, start);
+            continue;
+          }
+          if ((c.dialect == Dialect::QuestDb || c.dialect == Dialect::Tdengine ||
+               c.options.extension == SqlExtension::KwDb) && s.substr(start, i - start)
+                                                  .find_first_not_of("0123456789") == std::string_view::npos) {
+            while (i < s.size() && word(s[i])) ++i;
+            emit(TokenKind::Duration, start);
+            continue;
+          }
           error(start, "unsupported numeric literal suffix");
           continue;
         }
@@ -408,34 +752,52 @@ public:
         else emit(TokenKind::Word,start);
         continue;
       }
-      if (alpha(s[i])) {
+      if ((ydb || crate || firebolt || ksql || yellowbrick) && static_cast<unsigned char>(s[i]) >= 128) {
+        i += utf8CharacterBytes(std::string_view(s).substr(i), false);
+        error(start, "names with non-ASCII characters must be quoted for this dialect");
+        continue;
+      }
+      const auto nationalIdentifierCharacter = [](char ch) { return ch == '@' || ch == '#' || ch == '$'; };
+      if (alpha(s[i]) || ((sqlAnywhere || db2NationalNames) && nationalIdentifierCharacter(s[i])) ||
+          (isInterSystemsSql(c.dialect) && s[i] == '%' && i + 1 < s.size() && alpha(s[i + 1]))) {
         ++i;
-        while (i < s.size() && word(s[i]))
+        while (i < s.size() && (ksql ? ksqlWord(s[i]) :
+               word(s[i]) || ((cubrid || edb) && s[i] == '#') ||
+               ((sqlAnywhere || db2NationalNames) && nationalIdentifierCharacter(s[i]))) &&
+               (!cubrid || s[i] != '$') && (!(ydb || crate || firebolt || yellowbrick) || static_cast<unsigned char>(s[i]) < 128) &&
+               (!(ydb || firebolt) || s[i] != '$'))
           ++i;
-        emit(TokenKind::Word, start);
+        if (yellowbrick && std::string_view(s).substr(start, i - start).find('$') != std::string_view::npos) {
+          error(start, "Yellowbrick unquoted identifiers cannot contain a dollar sign");
+        } else if (netezza && s[start] == '_') {
+          const auto name = asciiUpper(std::string_view(s).substr(start, i - start));
+          if (name == "_SYS_START" || name == "_SYS_END") emit(TokenKind::Word, start);
+          else error(start, "Netezza regular identifiers must start with a letter");
+        } else emit(TokenKind::Word, start);
         continue;
       }
       if (pg && postgresOperator()) {
         emit(TokenKind::Symbol, start);
         continue;
       }
-      if ((pg || oracle) && s.compare(i, 2, "=>") == 0) {
+      if ((pg || oracle || ksql || (spark && c.options.extension != SqlExtension::Hive)) &&
+          s.compare(i, 2, "=>") == 0) {
         i += 2;
         emit(TokenKind::Symbol, start);
         continue;
       }
       bool combined = false;
-      if ((pg || oracle) && s.compare(i, 2, "..") == 0) {
+      if (rangePunctuation && s.compare(i, 2, "..") == 0) {
         i += 2;
         emit(TokenKind::Symbol, start);
         continue;
       }
-      if ((c.dialect == Dialect::MySQL || c.dialect == Dialect::TiDB) && s.compare(i, 2, "->") == 0) {
-        i += s.compare(i, 3, "->>") == 0 ? 3 : 2;
+      if ((c.dialect == Dialect::MySQL || c.dialect == Dialect::TiDB || ksql) && s.compare(i, 2, "->") == 0) {
+        i += !ksql && s.compare(i, 3, "->>") == 0 ? 3 : 2;
         emit(TokenKind::Symbol, start);
         continue;
       }
-      if (sqlite && s.compare(i, 2, "==") == 0) {
+      if ((sqlite || couchbase) && s.compare(i, 2, "==") == 0) {
         i += 2;
         emit(TokenKind::Symbol, start);
         continue;
@@ -456,7 +818,11 @@ public:
       }
       if (combined)
         continue;
-      if ((oracle && s[i] == '@') || ((pg || google || spark || c.dialect == Dialect::H2 || c.dialect == Dialect::Trino || c.dialect == Dialect::Firebird) &&
+      if (((cql || couchbase) && std::string_view("{}[]").find(s[i]) != std::string_view::npos) ||
+          (couchbase && s[i] == '^') || (oracle && s[i] == '@') || (c.dialect == Dialect::Access && s[i] == '&') ||
+          (isInterSystemsSql(c.dialect) && s[i] == '[') || ((pg || google || spark || snowflake || isDataFusionSql(c.dialect) ||
+          c.dialect == Dialect::H2 || c.dialect == Dialect::Trino || c.dialect == Dialect::Firebird ||
+          c.dialect == Dialect::Ignite3 || drill || ksql) &&
           (s[i] == '[' || s[i] == ']')) ||
           std::string_view("+-*/%=<>!(),.;:").find(s[i]) !=
               std::string_view::npos) {
@@ -474,6 +840,131 @@ public:
   }
 
 private:
+  bool couchbaseToken(std::size_t start) {
+    const auto asciiNameStart = [](unsigned char ch) { return ch < 128 && alpha(ch); };
+    const auto asciiNamePart = [&](unsigned char ch) { return asciiNameStart(ch) || digit(ch); };
+    const auto ch = s[i];
+    if (ch == '"' || ch == '\'' || ch == '`') {
+      couchbaseQuoted(start, ch);
+      return true;
+    }
+    if (ch == '?' || ch == '$') {
+      ++i;
+      if (ch == '$') {
+        if (i < s.size() && s[i] == '0') {
+          ++i;
+          error(start, "Couchbase SQL++ parameter positions start at one");
+          return true;
+        }
+        const bool positional = i < s.size() && digit(s[i]);
+        while (i < s.size() && (positional ? digit(s[i]) : asciiNamePart(s[i]))) {
+          if ((i & 4095u) == 0) checkStop(c);
+          ++i;
+        }
+        if (i == start + 1) {
+          error(start, "expected Couchbase SQL++ parameter name or position");
+          return true;
+        }
+      }
+      emit(TokenKind::Parameter, start);
+      return true;
+    }
+    if (asciiNameStart(ch)) {
+      do {
+        if ((i & 4095u) == 0) checkStop(c);
+        ++i;
+      } while (i < s.size() && asciiNamePart(s[i]));
+      emit(TokenKind::Word, start);
+      return true;
+    }
+    if (static_cast<unsigned char>(ch) >= 128) {
+      i += utf8CharacterBytes(std::string_view(s).substr(i), false);
+      error(start, "Couchbase SQL++ non-ASCII identifiers require backticks");
+      return true;
+    }
+    if (!digit(ch)) return false;
+    const auto digits = [&] {
+      while (i < s.size() && digit(s[i])) {
+        if ((i & 4095u) == 0) checkStop(c);
+        ++i;
+      }
+    };
+    if (ch == '0') {
+      ++i;
+      if (i < s.size() && digit(s[i])) {
+        digits();
+        error(start, "Couchbase SQL++ decimal numbers cannot start with a leading zero");
+        return true;
+      }
+    } else {
+      digits();
+    }
+    if (i + 1 < s.size() && s[i] == '.' && digit(s[i + 1])) {
+      ++i;
+      digits();
+    }
+    if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+      ++i;
+      if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+      const auto exponent = i;
+      digits();
+      if (i == exponent) {
+        error(start, "expected Couchbase SQL++ exponent digits");
+        return true;
+      }
+    }
+    if (i < s.size() && asciiNameStart(s[i])) {
+      while (i < s.size() && asciiNamePart(s[i])) {
+        if ((i & 4095u) == 0) checkStop(c);
+        ++i;
+      }
+      error(start, "invalid Couchbase SQL++ number");
+      return true;
+    }
+    emit(TokenKind::Number, start);
+    return true;
+  }
+
+  void couchbaseQuoted(std::size_t start, char delimiter) {
+    const bool identifier = delimiter == '`';
+    ++i;
+    std::string value;
+    std::size_t nextCancellationCheck = i;
+    while (i < s.size()) {
+      if (i >= nextCancellationCheck) {
+        checkStop(c);
+        nextCancellationCheck = i + 4096;
+      }
+      const auto ch = s[i++];
+      if (ch == delimiter) {
+        if (delimiter != '"' && i < s.size() && s[i] == delimiter) {
+          value += delimiter;
+          ++i;
+          continue;
+        }
+        emit(identifier ? TokenKind::Identifier : TokenKind::String, start, std::move(value));
+        return;
+      }
+      if (ch == '\\' && !identifier) {
+        const auto escape = i - 1;
+        const auto decoded = decodeCouchbaseSqlEscape(std::string_view(s).substr(escape));
+        if (!decoded) {
+          c.report(DiagnosticCode::LexicalError, {escape, std::min(escape + 2, s.size())},
+                   "invalid Couchbase SQL++ escape sequence");
+          return;
+        }
+        value.append(decoded->bytes.data(), decoded->decodedWidth);
+        i = escape + decoded->encodedWidth;
+      } else if (static_cast<unsigned char>(ch) < 0x20 && !identifier) {
+        error(start, "Couchbase SQL++ string control characters must be escaped");
+        return;
+      } else {
+        value += ch;
+      }
+    }
+    error(start, "unterminated Couchbase SQL++ quoted token");
+  }
+
   void warehouseQuoted(std::size_t start, const ::navidog::sql::detail::WarehouseQuotedToken &literal,
                        bool google) {
     i = literal.end;
@@ -481,18 +972,42 @@ private:
       error(start, "unterminated quoted SQL token");
       return;
     }
-    if (literal.bytes) {
-      c.report(DiagnosticCode::UnsupportedSyntax, {start, i}, "GoogleSQL bytes literals need a dedicated literal representation");
-      return;
-    }
     const auto body = std::string_view(s).substr(literal.payloadBegin, literal.payloadEnd - literal.payloadBegin);
     std::string value;
+    if (google) {
+      std::size_t nextCancellationCheck = 0;
+      for (std::size_t pos = 0; pos < body.size();) {
+        if (pos >= nextCancellationCheck) {
+          checkStop(c);
+          nextCancellationCheck = pos + 4096;
+        }
+        const auto ch = body[pos];
+        if (ch == '\\' && !literal.raw) {
+          const auto decoded = decodeGoogleSqlEscape(body.substr(pos), literal.bytes);
+          if (!decoded) {
+            const auto offset = literal.payloadBegin + pos;
+            c.report(DiagnosticCode::LexicalError, {offset, std::min(offset + 2, literal.payloadEnd)},
+                     "invalid GoogleSQL escape sequence");
+            return;
+          }
+          value.append(decoded->bytes.data(), decoded->decodedWidth);
+          pos += decoded->encodedWidth;
+        } else {
+          value += ch;
+          ++pos;
+        }
+      }
+      if (literal.identifier && value.empty()) error(start, "empty quoted identifier");
+      else if (literal.bytes) emit(TokenKind::BinaryLiteral, start, encodeHexOctets(value));
+      else emit(literal.identifier ? TokenKind::Identifier : TokenKind::String, start, std::move(value));
+      return;
+    }
     for (std::size_t pos = 0; pos < body.size();) {
       const auto ch = body[pos++];
-      if (!google && literal.identifier && ch == '`') {
+      if (literal.identifier && ch == '`') {
         value += ch;
         ++pos;
-      } else if (ch == '\\' && !literal.raw && (google || !literal.identifier)) {
+      } else if (ch == '\\' && !literal.raw && !literal.identifier) {
         const auto escape = body[pos++];
         switch (escape) {
         case 'b': value += '\b'; break;
@@ -500,11 +1015,11 @@ private:
         case 'n': value += '\n'; break;
         case 'r': value += '\r'; break;
         case 't': value += '\t'; break;
-        case 'a': if (google) value += '\a'; else value += 'a'; break;
-        case 'v': if (google) value += '\v'; else value += 'v'; break;
+        case 'a': value += 'a'; break;
+        case 'v': value += 'v'; break;
         case '\\': case '\'': case '"': case '`': case '?': value += escape; break;
         default:
-          if (google || escape == 'u' || escape == 'U' || digit(escape)) {
+          if (escape == 'u' || escape == 'U' || digit(escape)) {
             c.report(DiagnosticCode::UnsupportedSyntax, {literal.payloadBegin + pos - 2, literal.payloadBegin + pos},
                      "this SQL escape is not modeled by the local lexer");
             return;
@@ -528,6 +1043,8 @@ private:
     DefinitionAlgorithmValue, Definer, Other
   };
   RolePrefix rolePrefix = RolePrefix::Start;
+  enum class AthenaLex { Start, Create, External, Table, Alter, AlterTable, PartitionAction, Hive, Query };
+  AthenaLex athenaLex = AthenaLex::Start;
   std::size_t i = 0, trailingSignsEnd = 0;
   void tidbFeatureComment() {
     const auto begin = i;
@@ -599,6 +1116,7 @@ private:
     }
   }
   bool postgresOperator() {
+    const bool crate = c.options.extension == SqlExtension::CrateDb;
     if (i < trailingSignsEnd) {
       ++i;
       return true;
@@ -611,7 +1129,7 @@ private:
     while (end < s.size()) {
       const auto ch = s[end];
       const bool customCharacter = custom.find(ch) != std::string_view::npos;
-      if ((!customCharacter && ordinary.find(ch) == std::string_view::npos) ||
+      if ((crate && ch == '?') || (!customCharacter && ordinary.find(ch) == std::string_view::npos) ||
           s.compare(end, 2, "--") == 0 || s.compare(end, 2, "/*") == 0)
         break;
       if ((end & 4095u) == 0) checkStop(c);
@@ -624,10 +1142,64 @@ private:
     i = keepsTrailingSigns ? end : std::max(i + 1, lastNonSign);
     return true;
   }
+  void sparkNumber() {
+    const auto start = i;
+    const bool hive = c.options.extension == SqlExtension::Hive;
+    const auto takeDigits = [&] {
+      while (i < s.size() && digit(s[i])) {
+        if ((i & 4095u) == 0) checkStop(c);
+        ++i;
+      }
+    };
+    takeDigits();
+    const auto integerEnd = i;
+    const bool dot = i < s.size() && s[i] == '.';
+    if (dot) {
+      ++i;
+      takeDigits();
+    }
+    const auto exponentStart = i;
+    if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+      ++i;
+      if (i < s.size() && (s[i] == '-' || s[i] == '+')) ++i;
+      const auto firstDigit = i;
+      takeDigits();
+      if (i == firstDigit) i = exponentStart;
+    }
+    const auto suffix = sparkNumericSuffix(std::string_view(s).substr(i), !dot && i == exponentStart, hive);
+    const auto end = i + suffix;
+    if (dot && !hive && end < s.size() && word(s[end])) {
+      // Spark requires a boundary after a decimal. Leave the dot for field access.
+      i = integerEnd;
+      if (i == start) {
+        ++i;
+        emit(TokenKind::Symbol, start);
+      } else {
+        emit(TokenKind::Number, start);
+      }
+      return;
+    }
+    i = end;
+    if (!dot && i < s.size() && word(s[i]) &&
+        std::string_view(s).substr(start, i - start).find_first_of("+-") == std::string_view::npos) {
+      while (i < s.size() && word(s[i])) {
+        if ((i & 4095u) == 0) checkStop(c);
+        ++i;
+      }
+      emit(TokenKind::Word, start);
+      return;
+    }
+    emit(TokenKind::Number, start);
+  }
   void emit(TokenKind kind, std::size_t start) {
     emit(kind, start, s.substr(start, i - start));
   }
   void emit(TokenKind kind, std::size_t start, std::string value) {
+    if (isFireboltFamily(c.options.extension) && (kind == TokenKind::Word || kind == TokenKind::Identifier) &&
+        value.size() > 255 && std::count_if(value.begin(), value.end(), [](unsigned char ch) { return (ch & 0xc0) != 0x80; }) > 255) {
+      error(start, "Firebolt identifiers are limited to 255 characters");
+      return;
+    }
     if (mysql && kind != TokenKind::Comment) {
       if (kind == TokenKind::Symbol && value == ";") {
         rolePrefix = RolePrefix::Start;
@@ -677,7 +1249,46 @@ private:
           rolePrefix = RolePrefix::Other;
       }
     }
+    if (c.options.extension == SqlExtension::Athena) updateAthenaLex(kind, value);
     c.tokens.push_back({kind, {start, i}, std::move(value)});
+  }
+  void updateAthenaLex(TokenKind kind, std::string_view value) {
+    if (kind == TokenKind::Comment) return;
+    if (kind == TokenKind::Symbol && value == ";") {
+      athenaLex = AthenaLex::Start;
+      return;
+    }
+    if (athenaLex == AthenaLex::Query || athenaLex == AthenaLex::Hive) return;
+    const auto key = kind == TokenKind::Word ? asciiUpper(value) : std::string{};
+    switch (athenaLex) {
+    case AthenaLex::Start:
+      athenaLex = key == "CREATE" ? AthenaLex::Create :
+          key == "ALTER" ? AthenaLex::Alter : AthenaLex::Query;
+      break;
+    case AthenaLex::Create:
+      athenaLex = key == "EXTERNAL" ? AthenaLex::External :
+          key == "TABLE" ? AthenaLex::Table : AthenaLex::Query;
+      break;
+    case AthenaLex::External:
+      athenaLex = key == "TABLE" ? AthenaLex::Hive : AthenaLex::Query;
+      break;
+    case AthenaLex::Table:
+      if (kind == TokenKind::Symbol && value == "(") athenaLex = AthenaLex::Hive;
+      else if (key == "AS" || key == "WITH") athenaLex = AthenaLex::Query;
+      break;
+    case AthenaLex::Alter:
+      athenaLex = key == "TABLE" ? AthenaLex::AlterTable : AthenaLex::Query;
+      break;
+    case AthenaLex::AlterTable:
+      if (key == "ADD" || key == "DROP") athenaLex = AthenaLex::PartitionAction;
+      break;
+    case AthenaLex::PartitionAction:
+      if (key == "PARTITION") athenaLex = AthenaLex::Hive;
+      else if (key != "IF" && key != "NOT" && key != "EXISTS") athenaLex = AthenaLex::Query;
+      break;
+    case AthenaLex::Query: case AthenaLex::Hive:
+      break;
+    }
   }
   void error(std::size_t start, const char *message) {
     c.report(DiagnosticCode::LexicalError, {start, i}, message);
@@ -729,16 +1340,96 @@ private:
     }
     emit(TokenKind::BinaryLiteral, start, asciiUpper(digits));
   }
+  std::size_t h2TriviaEnd(std::size_t position, bool continuingText = false) {
+    while (position < s.size()) {
+      if ((position & 4095u) == 0) checkStop(c);
+      if (space(s[position])) {
+        ++position;
+      } else if ((!continuingText && s.compare(position, 2, "--") == 0) ||
+                 s.compare(position, 2, "//") == 0) {
+        position = s.find_first_of("\r\n", position + 2);
+        if (position == std::string::npos) return s.size();
+      } else if (s.compare(position, 2, "/*") == 0) {
+        position += 2;
+        std::size_t depth = 1;
+        while (position < s.size() && depth) {
+          if ((position & 4095u) == 0) checkStop(c);
+          if (s.compare(position, 2, "/*") == 0) {
+            ++depth;
+            position += 2;
+          } else if (s.compare(position, 2, "*/") == 0) {
+            --depth;
+            position += 2;
+          } else ++position;
+        }
+      } else break;
+    }
+    return position;
+  }
+
+  void h2UnicodeQuoted(std::size_t start) {
+    i += 2;
+    const auto delimiter = s[i];
+    const auto previousCount = c.tokens.size();
+    quoted(start, delimiter, delimiter == '\'' ? TokenKind::String : TokenKind::Identifier, false);
+    if (c.tokens.size() == previousCount) return;
+    auto token = std::move(c.tokens.back());
+    c.tokens.pop_back();
+    std::string escape = "\\";
+    const auto tail = h2TriviaEnd(i);
+    if (tail + 7 <= s.size() && asciiUpper(s.substr(tail, 7)) == "UESCAPE" &&
+        (tail + 7 == s.size() || !word(s[tail + 7]))) {
+      i = h2TriviaEnd(tail + 7);
+      if (i == s.size() || s[i] != '\'') {
+        error(start, "H2 UESCAPE requires a character literal");
+        return;
+      }
+      quoted(i, '\'', TokenKind::String, false);
+      if (c.tokens.size() == previousCount) return;
+      escape = std::move(c.tokens.back().value);
+      c.tokens.pop_back();
+      if (escape.empty() || utf8CharacterBytes(escape, false) != escape.size() || space(escape.front()) ||
+          std::string_view(R"(0123456789abcdefABCDEF+'")").find(escape) != std::string_view::npos) {
+        error(start, "invalid H2 Unicode escape character");
+        return;
+      }
+    }
+    auto text = decodeH2UnicodeQuote(token.value, escape, c);
+    if (!text) error(start, "invalid H2 Unicode quoted literal");
+    else emit(token.kind, start, std::move(*text));
+  }
+
   void quoted(std::size_t start, char close, TokenKind kind, bool escapes) {
-    ++i;
-    const bool postgresString = pg && usesCoreSqlGrammar(c.options.extension) && close == '\'' &&
+    const auto opening = i++;
+    const bool databendString = c.dialect == Dialect::Databend && kind == TokenKind::String;
+    const bool postgresString = pg && (usesCoreSqlGrammar(c.options.extension) || isFireboltFamily(c.options.extension) ||
+        c.options.extension == SqlExtension::Yellowbrick) && close == '\'' &&
         kind == TokenKind::String;
+    const bool h2String = c.dialect == Dialect::H2 && close == '\'' && kind == TokenKind::String;
     const bool firebirdString = c.dialect == Dialect::Firebird && close == '\'' && kind == TokenKind::String;
+    const bool monetDbString = c.dialect == Dialect::MonetDb && close == '\'' && kind == TokenKind::String;
+    const bool ydb = c.dialect == Dialect::Ydb;
     std::string value;
     while (i < s.size()) {
       char ch = s[i++];
+      if (kind == TokenKind::Identifier && c.options.extension == SqlExtension::SapIq &&
+          ch == '\'' && i < s.size() && s[i] == '\'') {
+        value += ch;
+        ++i;
+        continue;
+      }
       if (ch == close) {
         if (i < s.size() && s[i] == close && !(sqlite && close == ']')) {
+          if (ydb && !c.options.ydbAnsiLexer) {
+            ++i;
+            error(start, "YDB C++ strings and identifiers use backslash to escape a quote");
+            return;
+          }
+          if (kind == TokenKind::Identifier && c.options.extension == SqlExtension::Yellowbrick) {
+            ++i;
+            error(start, "Yellowbrick identifiers cannot contain a double quote");
+            return;
+          }
           value += close;
           ++i;
           continue;
@@ -757,6 +1448,13 @@ private:
               }
               decoded.remove_prefix(bytes);
             }
+          }
+        }
+        if (h2String) {
+          const auto next = h2TriviaEnd(i, true);
+          if (next < s.size() && s[next] == '\'') {
+            i = next + 1;
+            continue;
           }
         }
         if (firebirdString) {
@@ -779,8 +1477,11 @@ private:
           canonical += '`';
           if (!isCanonicalMySqlUserVariable(canonical)) error(start, "invalid quoted MySQL user variable name");
           else emit(kind, start, std::move(canonical));
-        } else if (kind == TokenKind::Identifier && value.empty() && !(mssql && close == '"'))
+        } else if (kind == TokenKind::Identifier && value.empty() &&
+                   !((mssql || (c.dialect == Dialect::SqlAnywhere && c.options.extension != SqlExtension::SapIq)) && close == '"'))
           error(start, "empty quoted identifier");
+        else if (kind == TokenKind::String && c.dialect == Dialect::SqlAnywhere)
+          emit(kind, start, decodeSqlAnywhereQuoted(std::string_view(s).substr(opening, i - opening), false));
         else
           emit(kind, start, std::move(value));
         return;
@@ -788,10 +1489,25 @@ private:
       if (ch == '\\' && escapes) {
         if (i == s.size())
           break;
-        if (postgresString) {
-          const auto escape = decodePostgresStringEscape(std::string_view(s).substr(i - 1));
+        if (athenaLex == AthenaLex::Hive &&
+            (s[i] == 'u' || (s[i] >= '0' && s[i] <= '3' && i + 2 < s.size() &&
+                             s[i + 1] >= '0' && s[i + 1] <= '7' && s[i + 2] >= '0' && s[i + 2] <= '7'))) {
+          const auto escape = decodeGoogleSqlEscape(std::string_view(s).substr(i - 1), false);
           if (!escape) {
-            error(start, "invalid Unicode or zero-byte escape in PostgreSQL string");
+            error(start, "invalid Unicode or octal escape in Athena Hive string");
+            return;
+          }
+          value.append(escape->bytes.data(), escape->decodedWidth);
+          i += escape->encodedWidth - 1;
+          continue;
+        }
+        if (postgresString || monetDbString || ydb) {
+          const auto escape = decodePostgresStringEscape(std::string_view(s).substr(i - 1),
+                                                         ydb && kind == TokenKind::String);
+          if (!escape) {
+            error(start, ydb ? "invalid Unicode or zero-byte escape in YDB token"
+                             : monetDbString ? "invalid Unicode or zero-byte escape in MonetDB string"
+                                             : "invalid Unicode or zero-byte escape in PostgreSQL string");
             return;
           }
           value.append(escape->bytes.data(), escape->decodedWidth);
@@ -813,13 +1529,13 @@ private:
           value += '\b';
           break;
         case 'f':
-          if (pg)
+          if (pg || c.dialect == Dialect::Snowflake || databendString)
             value += '\f';
           else
             value += ch;
           break;
         case '0':
-          if (mysql)
+          if (mysql || databendString)
             value += '\0';
           else {
             error(start, "octal escapes are not supported yet");
@@ -829,21 +1545,25 @@ private:
         case 'Z':
           if (mysql)
             value += char(26);
-          else
+          else {
+            if (databendString) value += '\\';
             value += ch;
+          }
           break;
         case '%':
         case '_':
-          if (mysql)
+          if (mysql || databendString)
             value += '\\';
           value += ch;
           break;
         default:
-          if (pg && (digit(ch) || ch == 'x' || ch == 'u' || ch == 'U')) {
+          if ((pg || c.dialect == Dialect::Snowflake || databendString) &&
+              (digit(ch) || ch == 'x' || ch == 'u' || ch == 'U')) {
             error(start,
                   "numeric and Unicode escape strings are not supported yet");
             return;
           }
+          if (databendString && ch != '\\' && ch != '\'' && ch != '"') value += '\\';
           value += ch;
         }
       } else

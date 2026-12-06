@@ -86,7 +86,7 @@ ConnectionCategory connectionCategory(K kind) {
     case K::SapHana: case K::Teradata: case K::Vertica: case K::Exasol: case K::Doris:
     case K::SelectDb: case K::StarRocks: case K::Redshift: case K::Snowflake:
     case K::Trino: case K::PrestoSql: case K::Hive: case K::Kyuubi: case K::Impala:
-    case K::SparkSql: case K::Dremio: case K::BigQuery: case K::Kylin:
+    case K::SparkSql: case K::Dremio: case K::BigQuery: case K::Kylin: case K::SingleStore:
     case K::Ignite2: case K::Ignite3: case K::Salesforce: case K::Phoenix:
         return C::Analytics;
     case K::OpenTenBase: case K::TiDB: case K::OceanBase: case K::OceanBaseOracle:
@@ -94,7 +94,7 @@ ConnectionCategory connectionCategory(K kind) {
     case K::GreatSql: case K::GBase8a: case K::GBase8s: case K::GBase8c:
     case K::IvorySql: case K::MogDb: case K::OpenGauss: case K::GaussDb: case K::KwDb: case K::Kingbase: case K::HighGo:
     case K::UxDb: case K::YashanDb: case K::Vastbase: case K::Dameng:
-    case K::Inceptor: case K::ArgoDb: case K::SunDb: case K::Oscar: case K::XuguDb:
+    case K::Inceptor: case K::ArgoDb: case K::Hologres: case K::SunDb: case K::Oscar: case K::XuguDb:
         return C::Domestic;
     case K::SQLite: case K::Rqlite: case K::Turso: case K::CloudflareD1: case K::DuckDb:
     case K::Access: case K::H2: case K::H2Legacy:

@@ -1,0 +1,303 @@
+catalog warehouse <<SQL
+CREATE TABLE dbo.source_data (Id INT NOT NULL, region_code VARCHAR(12), event_time DATETIME2(4), enabled BIT);
+SQL
+case warehouse-column-types valid <<SQL
+CREATE TABLE [sales].[Fact] (id BIGINT, code CHAR(4), amount DECIMAL(19,4),
+  ms DATETIME2(6), d DATE, t TIME(0), label VARCHAR(MAX), bytes VARBINARY(MAX),
+  token UNIQUEIDENTIFIER, small SMALLINT, flag BIT, approx REAL, weight FLOAT(53));
+SQL
+case warehouse-qualified-table valid <<SQL
+CREATE TABLE [Sales Warehouse].[dbo].[Staging] (id INT);
+SQL
+case warehouse-case-distinct-columns valid <<SQL
+CREATE TABLE dbo.Staging (id INT, Id INT) WITH (CLUSTER BY (id, Id));
+SQL
+case warehouse-brackets-and-delimited-names valid <<SQL
+CREATE TABLE [My Schema].[Line Items] ([Item Key] BIGINT NOT NULL);
+SQL
+case warehouse-native-collation valid <<SQL
+CREATE TABLE dbo.T (a VARCHAR(200) COLLATE Latin1_General_100_BIN2_UTF8,
+  b CHAR(4) COLLATE Latin1_General_100_CI_AS_KS_WS_SC_UTF8);
+SQL
+case warehouse-database-default-collation valid <<SQL
+CREATE TABLE T (a VARCHAR(20) COLLATE database_default);
+SQL
+case warehouse-ddl-datetime-requires-precision syntax-error InvalidQueryShape <<SQL
+CREATE TABLE T (ts DATETIME2);
+SQL
+case warehouse-ddl-time-requires-precision syntax-error InvalidQueryShape <<SQL
+CREATE TABLE T (t TIME);
+SQL
+case warehouse-temporal-range syntax-error InvalidQueryShape <<SQL
+CREATE TABLE T (ts DATETIME2(7));
+SQL
+case warehouse-time-lower-bound syntax-error InvalidQueryShape <<SQL
+CREATE TABLE T (t TIME(-1));
+SQL
+case warehouse-nvarchar-not-persistable syntax-error InvalidQueryShape <<SQL
+CREATE TABLE T (label NVARCHAR(20));
+SQL
+case warehouse-tinyint-not-persistable syntax-error InvalidQueryShape <<SQL
+CREATE TABLE T (short_count TINYINT);
+SQL
+case warehouse-xml-not-persistable syntax-error InvalidQueryShape <<SQL
+CREATE TABLE T (content XML);
+SQL
+case warehouse-money-not-persistable syntax-error InvalidQueryShape <<SQL
+CREATE TABLE T (amount MONEY);
+SQL
+case warehouse-datetimeoffset-not-persistable syntax-error InvalidQueryShape <<SQL
+CREATE TABLE T (event_time DATETIMEOFFSET(6));
+SQL
+case warehouse-old-datetime-not-persistable syntax-error InvalidQueryShape <<SQL
+CREATE TABLE T (event_time DATETIME);
+SQL
+case warehouse-qualified-user-type-not-persistable syntax-error InvalidQueryShape <<SQL
+CREATE TABLE T (address dbo.AddressType);
+SQL
+case warehouse-foreign-collation syntax-error InvalidQueryShape <<SQL
+CREATE TABLE T (a VARCHAR(20) COLLATE SQL_Latin1_General_CP1_CI_AS);
+SQL
+case warehouse-inline-primary-key-is-unavailable syntax-error ExpectedToken <<SQL
+CREATE TABLE T (id INT NOT NULL, PRIMARY KEY (id));
+SQL
+case warehouse-inline-column-key-is-unavailable syntax-error InvalidQueryShape <<SQL
+CREATE TABLE T (id INT NOT NULL PRIMARY KEY NONCLUSTERED NOT ENFORCED);
+SQL
+case warehouse-default-constraint-is-unavailable syntax-error InvalidQueryShape <<SQL
+CREATE TABLE T (id INT DEFAULT 0);
+SQL
+case warehouse-computed-column-is-unavailable syntax-error InvalidQueryShape <<SQL
+CREATE TABLE T (id INT, extra AS (id + 1));
+SQL
+case warehouse-table-name-has-slash unsupported <<SQL
+CREATE TABLE dbo.[sub/name] (id INT);
+SQL
+case warehouse-schema-name-has-backslash unsupported <<SQL
+CREATE TABLE [a\b].T (id INT);
+SQL
+case warehouse-name-ends-in-dot unsupported <<SQL
+CREATE TABLE dbo.[Bad.] (id INT);
+SQL
+case warehouse-synapse-layout-is-not-accepted syntax-error ExpectedToken <<SQL
+CREATE TABLE dbo.T (id INT) WITH (DISTRIBUTION=HASH(id));
+SQL
+case warehouse-four-clustering-columns valid <<SQL
+CREATE TABLE dbo.T (a INT NOT NULL, b DATE, c CHAR(8), d REAL, e BIT)
+WITH (CLUSTER BY (a, b, c, d));
+SQL
+case warehouse-five-clustering-columns syntax-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.T (a INT, b INT, c INT, d INT, e INT)
+WITH (CLUSTER BY (a, b, c, d, e));
+SQL
+case warehouse-empty-clustering-list syntax-error ExpectedToken <<SQL
+CREATE TABLE dbo.T (a INT) WITH (CLUSTER BY ());
+SQL
+case warehouse-clustering-plain-column-only syntax-error ExpectedToken <<SQL
+CREATE TABLE dbo.T (a INT) WITH (CLUSTER BY (a DESC));
+SQL
+case warehouse-clustering-unknown-column semantic-error UnknownColumn <<SQL
+CREATE TABLE dbo.T (a INT) WITH (CLUSTER BY (missing));
+SQL
+case warehouse-clustering-case-sensitive semantic-error UnknownColumn <<SQL
+CREATE TABLE dbo.T (CamelCase INT) WITH (CLUSTER BY (camelcase));
+SQL
+case warehouse-clustering-duplicate semantic-error DuplicateAlias <<SQL
+CREATE TABLE dbo.T (a INT) WITH (CLUSTER BY (a, a));
+SQL
+case warehouse-clustering-bit semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.T (a BIT) WITH (CLUSTER BY (a));
+SQL
+case warehouse-clustering-varbinary semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.T (a VARBINARY(8)) WITH (CLUSTER BY (a));
+SQL
+case warehouse-clustering-guid semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.T (a UNIQUEIDENTIFIER) WITH (CLUSTER BY (a));
+SQL
+case warehouse-clustering-large-value semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.T (a VARCHAR(MAX)) WITH (CLUSTER BY (a));
+SQL
+case warehouse-identity valid <<SQL
+CREATE TABLE dbo.T (Id BIGINT IDENTITY, Created DATE)
+WITH (CLUSTER BY (Created));
+SQL
+case warehouse-identity-custom-seed syntax-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.T (Id BIGINT IDENTITY(1,1));
+SQL
+case warehouse-identity-type syntax-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.T (Id INT IDENTITY);
+SQL
+case warehouse-one-identity semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.T (Id BIGINT IDENTITY, SecondId BIGINT IDENTITY);
+SQL
+case warehouse-no-clustering-on-identity semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.T (Id BIGINT IDENTITY) WITH (CLUSTER BY (Id));
+SQL
+case warehouse-default-layout-ctas valid catalog=warehouse <<SQL
+CREATE TABLE dbo.Destination AS SELECT Id, region_code FROM dbo.source_data;
+SQL
+case warehouse-ctas-renamed-clustering-key valid catalog=warehouse <<SQL
+CREATE TABLE dbo.Destination WITH (CLUSTER BY (IdCopy))
+AS SELECT Id AS IdCopy, region_code FROM dbo.source_data;
+SQL
+case warehouse-ctas-conditional-clustering-key valid <<SQL
+CREATE TABLE dbo.Destination WITH (CLUSTER BY (amount))
+AS SELECT CAST(100 AS DECIMAL(12,2)) AS amount;
+SQL
+case warehouse-ctas-renamed-output-list valid <<SQL
+CREATE TABLE dbo.Destination (new_id, next_id) WITH (CLUSTER BY (new_id))
+AS SELECT 1 AS first_id, 2 AS second_id;
+SQL
+case warehouse-ctas-list-width semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.Destination (new_id, next_id) AS SELECT 1 AS first_id;
+SQL
+case warehouse-ctas-output-names-required semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.Destination AS SELECT 1 + 2;
+SQL
+case warehouse-ctas-duplicate-aliases semantic-error DuplicateAlias <<SQL
+CREATE TABLE dbo.Destination AS SELECT 1 AS repeat_name, 2 AS repeat_name;
+SQL
+case warehouse-ctas-persistable-output semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.Destination AS SELECT CAST('a' AS NVARCHAR(8)) AS text_col;
+SQL
+case warehouse-ctas-time-precision semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.Destination AS SELECT CAST('10:20:30' AS TIME(7)) AS t;
+SQL
+case warehouse-ctas-no-local-variable syntax-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.Destination AS SELECT @local AS id;
+SQL
+case warehouse-ctas-does-not-treat-text-as-variable valid <<SQL
+CREATE TABLE dbo.Destination AS SELECT CAST('@local' AS VARCHAR(12)) AS label;
+SQL
+case warehouse-ctas-no-explicit-declarations syntax-error ExpectedToken <<SQL
+CREATE TABLE dbo.Destination (Id INT) AS SELECT 1 AS Id;
+SQL
+case warehouse-ctas-incomplete-catalog-is-conservative valid <<SQL
+CREATE TABLE dbo.Destination WITH (CLUSTER BY (Id))
+AS SELECT * FROM dbo.unloaded_catalog;
+SQL
+case warehouse-nvarchar-expression-valid valid <<SQL
+SELECT CAST('example' AS NVARCHAR(16)) AS label;
+SQL
+case warehouse-temporary-local valid <<SQL
+CREATE TABLE #local (v INT);
+SQL
+case warehouse-temporary-distributed valid <<SQL
+CREATE TABLE #distributed (v INT) WITH (DISTRIBUTION=ROUND_ROBIN);
+SQL
+case warehouse-temporary-no-global syntax-error ExpectedToken <<SQL
+CREATE TABLE ##global (v INT);
+SQL
+case warehouse-temporary-only-round-robin syntax-error ExpectedToken <<SQL
+CREATE TABLE #local (v INT) WITH (DISTRIBUTION=HASH(v));
+SQL
+case warehouse-temporary-no-clustering syntax-error ExpectedToken <<SQL
+CREATE TABLE #local (v INT) WITH (CLUSTER BY (v));
+SQL
+case warehouse-add-multiple-columns valid catalog=warehouse <<SQL
+ALTER TABLE dbo.source_data ADD extra NUMERIC(9,3), changed_at DATETIME2(2) NULL;
+SQL
+case warehouse-add-nonnullable-column syntax-error InvalidQueryShape <<SQL
+ALTER TABLE dbo.source_data ADD extra INT NOT NULL;
+SQL
+case warehouse-add-identity syntax-error InvalidQueryShape <<SQL
+ALTER TABLE dbo.source_data ADD generated_id BIGINT IDENTITY;
+SQL
+case warehouse-keys-primary valid catalog=warehouse <<SQL
+ALTER TABLE dbo.source_data ADD CONSTRAINT pk_source PRIMARY KEY NONCLUSTERED (Id) NOT ENFORCED;
+SQL
+case warehouse-keys-unique valid catalog=warehouse <<SQL
+ALTER TABLE dbo.source_data ADD CONSTRAINT uq_source UNIQUE NONCLUSTERED (region_code) NOT ENFORCED;
+SQL
+case warehouse-keys-need-nonclustered syntax-error ExpectedToken <<SQL
+ALTER TABLE dbo.source_data ADD CONSTRAINT uq_source UNIQUE (region_code) NOT ENFORCED;
+SQL
+case warehouse-keys-need-not-enforced syntax-error ExpectedToken <<SQL
+ALTER TABLE dbo.source_data ADD CONSTRAINT pk_source PRIMARY KEY NONCLUSTERED (Id);
+SQL
+case warehouse-keys-no-cascade syntax-error ExpectedToken <<SQL
+ALTER TABLE dbo.child ADD CONSTRAINT fk_child FOREIGN KEY (Id) REFERENCES dbo.parent (Id)
+ON DELETE CASCADE NOT ENFORCED;
+SQL
+case warehouse-script-forward-shape script-valid <<SQL
+CREATE TABLE dbo.source_data (Id INT NOT NULL, v VARCHAR(20));
+ALTER TABLE dbo.source_data ADD extra INT NULL;
+CREATE TABLE dbo.Destination WITH (CLUSTER BY (Id)) AS SELECT Id, extra FROM dbo.source_data;
+SELECT Id, extra FROM dbo.Destination;
+SQL
+case warehouse-script-distributed-temp-can-alter script-valid <<SQL
+CREATE TABLE #work (Id INT) WITH (DISTRIBUTION=ROUND_ROBIN);
+ALTER TABLE #work ADD amount FLOAT;
+SELECT amount FROM #work;
+SQL
+case warehouse-script-mdf-temp-cannot-alter script-error InvalidQueryShape <<SQL
+CREATE TABLE #work (Id INT);
+ALTER TABLE #work ADD amount FLOAT;
+SQL
+case warehouse-script-case-sensitive script-error UnknownColumn <<SQL
+CREATE TABLE dbo.Destination (Id INT);
+SELECT id FROM dbo.Destination;
+SQL
+case warehouse-script-key-lifetime script-valid <<SQL
+CREATE TABLE dbo.master_table (Id INT NOT NULL, other_id INT);
+ALTER TABLE dbo.master_table ADD CONSTRAINT pk_master PRIMARY KEY NONCLUSTERED (Id) NOT ENFORCED;
+ALTER TABLE dbo.master_table ADD CONSTRAINT uniq_other UNIQUE NONCLUSTERED (other_id) NOT ENFORCED;
+CREATE TABLE dbo.child (ParentId INT);
+ALTER TABLE dbo.child ADD CONSTRAINT fk_child FOREIGN KEY (ParentId) REFERENCES dbo.master_table (Id) NOT ENFORCED;
+ALTER TABLE dbo.child DROP CONSTRAINT fk_child;
+ALTER TABLE dbo.child DROP COLUMN ParentId;
+SQL
+case warehouse-script-key-unknown-column script-error UnknownColumn <<SQL
+CREATE TABLE dbo.T (Id INT NOT NULL);
+ALTER TABLE dbo.T ADD CONSTRAINT pk_t PRIMARY KEY NONCLUSTERED (Missing) NOT ENFORCED;
+SQL
+case warehouse-script-key-duplicate-name script-error DuplicateAlias <<SQL
+CREATE TABLE dbo.T (Id INT NOT NULL, OtherId INT NOT NULL);
+ALTER TABLE dbo.T ADD CONSTRAINT same PRIMARY KEY NONCLUSTERED (Id) NOT ENFORCED;
+ALTER TABLE dbo.T ADD CONSTRAINT same UNIQUE NONCLUSTERED (OtherId) NOT ENFORCED;
+SQL
+case warehouse-script-foreign-target-must-have-a-key script-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.Parent (Id INT NOT NULL);
+CREATE TABLE dbo.Child (Id INT NOT NULL);
+ALTER TABLE dbo.Child ADD CONSTRAINT fk_child FOREIGN KEY (Id) REFERENCES dbo.Parent (Id) NOT ENFORCED;
+SQL
+case warehouse-script-alter-type-widening script-valid <<SQL
+CREATE TABLE dbo.T (id SMALLINT NOT NULL, label VARCHAR(12), amount DECIMAL(9,2), ts TIME(3));
+ALTER TABLE dbo.T ALTER COLUMN id BIGINT NOT NULL;
+ALTER TABLE dbo.T ALTER COLUMN label VARCHAR(24) NULL;
+ALTER TABLE dbo.T ALTER COLUMN amount DECIMAL(14,4);
+ALTER TABLE dbo.T ALTER COLUMN ts DATETIME2(4);
+SQL
+case warehouse-script-alter-type-narrowing script-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.T (id BIGINT);
+ALTER TABLE dbo.T ALTER COLUMN id INT;
+SQL
+case warehouse-script-alter-decimal-narrowing script-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.T (amount DECIMAL(10,2));
+ALTER TABLE dbo.T ALTER COLUMN amount DECIMAL(11,4);
+SQL
+case warehouse-script-alter-nullability-cannot-tighten script-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.T (id INT NULL);
+ALTER TABLE dbo.T ALTER COLUMN id BIGINT NOT NULL;
+SQL
+case warehouse-script-alter-clustering-column script-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.T (id INT NOT NULL, secondary INT) WITH (CLUSTER BY (id));
+ALTER TABLE dbo.T ALTER COLUMN id BIGINT NOT NULL;
+SQL
+case warehouse-script-drop-clustering-column script-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.T (id INT, secondary INT) WITH (CLUSTER BY (id));
+ALTER TABLE dbo.T DROP COLUMN id;
+SQL
+case warehouse-script-alter-identity-column script-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.T (id BIGINT IDENTITY, secondary INT);
+ALTER TABLE dbo.T ALTER COLUMN id BIGINT NOT NULL;
+SQL
+case warehouse-script-drop-known-constraint script-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.T (Id INT);
+ALTER TABLE dbo.T DROP CONSTRAINT missing;
+SQL
+case warehouse-script-drop-key-before-column script-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.T (id INT NOT NULL, secondary INT);
+ALTER TABLE dbo.T ADD CONSTRAINT pk_source PRIMARY KEY NONCLUSTERED (id) NOT ENFORCED;
+ALTER TABLE dbo.T DROP COLUMN id;
+SQL

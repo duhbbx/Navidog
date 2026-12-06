@@ -1,0 +1,74 @@
+catalog accounts <<SQL
+CREATE TABLE PUBLIC.accounts (id BIGINT, tenant INTEGER, label VARCHAR(50), PRIMARY KEY (id, tenant));
+SQL
+case placement-and-storage valid <<SQL
+CREATE TABLE accounts (id INT, tenant INT, label VARCHAR, PRIMARY KEY (id, tenant))
+COLOCATE BY (tenant) ZONE "Default" STORAGE PROFILE 'default';
+SQL
+case colocate-without-by valid <<SQL
+CREATE TABLE accounts (id INT PRIMARY KEY) COLOCATE (id);
+SQL
+case profile-without-zone valid <<SQL
+CREATE TABLE accounts (id INT PRIMARY KEY) STORAGE PROFILE 'default';
+SQL
+case colocation-does-not-accept-nonkey-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE accounts (id INT PRIMARY KEY, tenant INT) COLOCATE BY (tenant);
+SQL
+case colocation-does-not-accept-unknown-column semantic-error UnknownColumn <<SQL
+CREATE TABLE accounts (id INT PRIMARY KEY) COLOCATE BY (absent);
+SQL
+case no-duplicate-colocation-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE accounts (id INT PRIMARY KEY) COLOCATE BY (id, ID);
+SQL
+case colocation-matches-quoted-case valid <<SQL
+CREATE TABLE accounts ("Key" UUID, "key" UUID, PRIMARY KEY ("Key", "key")) COLOCATE BY ("key");
+SQL
+case named-sorted-primary-key valid <<SQL
+CREATE TABLE accounts (id INT, tenant INT, CONSTRAINT pk_account PRIMARY KEY USING SORTED (id DESC, tenant ASC))
+  COLOCATE BY (id, tenant) ZONE "Default" STORAGE PROFILE 'default';
+SQL
+case hash-primary-key valid <<SQL
+CREATE TABLE accounts (id INT, PRIMARY KEY USING HASH (id));
+SQL
+case hash-primary-key-has-no-column-direction syntax-error <<SQL
+CREATE TABLE accounts (id INT, PRIMARY KEY USING HASH (id DESC));
+SQL
+case bare-primary-key-has-no-column-direction syntax-error <<SQL
+CREATE TABLE accounts (id INT, PRIMARY KEY (id DESC));
+SQL
+case using-precedes-primary-key-columns syntax-error <<SQL
+CREATE TABLE accounts (id INT, PRIMARY KEY (id) USING HASH);
+SQL
+case cannot-specify-primary-key-twice semantic-error InvalidQueryShape <<SQL
+CREATE TABLE accounts (id INT PRIMARY KEY, tenant INT, PRIMARY KEY (id, tenant));
+SQL
+case primary-key-required semantic-error InvalidQueryShape <<SQL
+CREATE TABLE accounts (id INT, tenant INT);
+SQL
+case zone-is-an-identifier syntax-error <<SQL
+CREATE TABLE accounts (id INT PRIMARY KEY) ZONE 'Default';
+SQL
+case storage-profile-is-a-string syntax-error <<SQL
+CREATE TABLE accounts (id INT PRIMARY KEY) STORAGE PROFILE "default";
+SQL
+case zone-precedes-storage-profile syntax-error <<SQL
+CREATE TABLE accounts (id INT PRIMARY KEY) STORAGE PROFILE 'default' ZONE "Default";
+SQL
+case legacy-cache-options-disabled unsupported <<SQL
+CREATE TABLE accounts (id INT PRIMARY KEY) WITH "BACKUPS=0";
+SQL
+case jdbc-parameter-and-limit valid catalog=accounts <<SQL
+SELECT label FROM public.accounts WHERE tenant = ? ORDER BY id LIMIT 5 OFFSET 2;
+SQL
+case fetch-after-offset valid catalog=accounts <<SQL
+SELECT label FROM public.accounts ORDER BY id OFFSET 2 ROWS FETCH NEXT 5 ROWS ONLY;
+SQL
+case native-explain-plan valid catalog=accounts <<SQL
+EXPLAIN PLAN FOR SELECT label FROM public.accounts WHERE id = ?;
+SQL
+case modern-no-comma-limit unsupported catalog=accounts <<SQL
+SELECT * FROM public.accounts LIMIT 1, 2;
+SQL
+case check-constraints-unsupported semantic-error InvalidQueryShape <<SQL
+CREATE TABLE accounts (id INT PRIMARY KEY, balance INT CHECK (balance > 0));
+SQL

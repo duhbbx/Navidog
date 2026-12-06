@@ -1,0 +1,163 @@
+catalog pinot_input <<SQL
+CREATE TABLE "Events" ("EventId" BIGINT, "country" VARCHAR(40), amount DECIMAL(14,2), happened_at TIMESTAMP);
+CREATE TABLE "Countries" (code VARCHAR(40), "DisplayName" VARCHAR(40));
+SQL
+case pinot-double-quoted-preserves-case valid catalog=pinot_input <<SQL
+SELECT "EventId", "country" FROM "Events";
+SQL
+case pinot-unquoted-preserves-case valid catalog=pinot_input <<SQL
+SELECT EventId, country FROM Events;
+SQL
+case pinot-case-sensitive-catalog-column semantic-error UnknownColumn catalog=pinot_input <<SQL
+SELECT eventid FROM Events;
+SQL
+case pinot-case-sensitive-catalog-table semantic-error UnknownTable catalog=pinot_input <<SQL
+SELECT * FROM events;
+SQL
+case pinot-quoted-string-has-literal-quote valid <<SQL
+SELECT 'that''s Pinot' AS result;
+SQL
+case pinot-backticks-not-mysql-ansi syntax-error LexicalError <<SQL
+SELECT `EventId` FROM Events;
+SQL
+case pinot-standard-limit-offset valid catalog=pinot_input <<SQL
+SELECT EventId FROM Events ORDER BY amount DESC LIMIT 20 OFFSET 5;
+SQL
+case pinot-comma-limit valid catalog=pinot_input <<SQL
+SELECT EventId FROM Events LIMIT 5,20;
+SQL
+case pinot-offset-without-limit valid catalog=pinot_input <<SQL
+SELECT EventId FROM Events ORDER BY amount OFFSET 5;
+SQL
+case pinot-explain-basic-query valid catalog=pinot_input <<SQL
+EXPLAIN PLAN FOR SELECT country, SUM(amount) AS revenue FROM Events GROUP BY country;
+SQL
+case pinot-explain-has-semantic-catalog-binding semantic-error UnknownColumn catalog=pinot_input <<SQL
+EXPLAIN PLAN FOR SELECT amount_missing FROM Events;
+SQL
+case pinot-setting-before-select valid <<SQL
+SET timeoutMs=3000;
+SELECT 1;
+SQL
+case pinot-settings-signed-integer valid <<SQL
+SET timeoutMs=+1000;
+SELECT 1;
+SQL
+case pinot-settings-text-and-unknown-cluster-option valid <<SQL
+SET clientQueryId='summer-job';
+SET customBrokerOption='custom';
+SELECT 1;
+SQL
+case pinot-settings-quoted-key-and-boolean-string valid <<SQL
+SET "useMultistageEngine"='true';
+SELECT 1;
+SQL
+case pinot-settings-reject-expression unsupported <<SQL
+SET timeoutMs=4+3;
+SQL
+case pinot-settings-reject-unquoted-name syntax-error ExpectedToken <<SQL
+SET clientQueryId=my_job;
+SQL
+case pinot-settings-reject-qualified-name syntax-error ExpectedToken <<SQL
+SET broker.timeoutMs=1000;
+SQL
+case pinot-timeout-must-be-positive semantic-error InvalidQueryShape <<SQL
+SET timeoutMs=0;
+SELECT 1;
+SQL
+case pinot-thread-count-integer-bound semantic-error InvalidQueryShape <<SQL
+SET maxExecutionThreads=2147483648;
+SELECT 1;
+SQL
+case pinot-legacy-reject-empty-option syntax-error ExpectedToken <<SQL
+SELECT 1 OPTION(timeoutMs=);
+SQL
+case pinot-legacy-unterminated-option syntax-error ExpectedToken <<SQL
+SELECT 1 OPTION(timeoutMs=5000;
+SQL
+case pinot-legacy-unquoted-text-token valid <<SQL
+SELECT 1 OPTION(clientQueryId=local-id,timeoutMs=5000);
+SQL
+case pinot-legacy-option-case-insensitive-and-positive valid catalog=pinot_input <<SQL
+SELECT country FROM Events OPTION(TIMEOUTMS=30,MAXExecutionThreads=2);
+SQL
+case pinot-legacy-invalid-timeout semantic-error InvalidQueryShape <<SQL
+SELECT 1 OPTION(timeoutMs=-5);
+SQL
+case pinot-legacy-only-on-outer-select semantic-error InvalidQueryShape catalog=pinot_input <<SQL
+SELECT EventId FROM (SELECT EventId FROM Events OPTION(timeoutMs=42)) AS e;
+SQL
+case pinot-sse-distinct-catalog-column valid catalog=pinot_input <<SQL
+SET useMultistageEngine=false;
+SELECT DISTINCT country FROM Events;
+SQL
+case pinot-sse-distinct-wildcard semantic-error InvalidQueryShape catalog=pinot_input <<SQL
+SET useMultistageEngine=false;
+SELECT DISTINCT * FROM Events;
+SQL
+case pinot-sse-distinct-grouping semantic-error InvalidQueryShape catalog=pinot_input <<SQL
+SELECT DISTINCT country FROM Events GROUP BY country OPTION(useMultistageEngine=false);
+SQL
+case pinot-sse-rejects-join semantic-error InvalidQueryShape catalog=pinot_input <<SQL
+SET useMultistageEngine=false;
+SELECT e.EventId,c."DisplayName" FROM Events AS e JOIN Countries AS c ON c.code=e.country;
+SQL
+case pinot-mse-enables-join-and-resolves-names valid catalog=pinot_input <<SQL
+SET useMultistageEngine=true;
+SELECT e.EventId,c."DisplayName" FROM Events AS e JOIN Countries AS c ON c.code=e.country;
+SQL
+case pinot-mse-ambiguous-name semantic-error AmbiguousColumn catalog=pinot_input <<SQL
+SET useMultistageEngine=true;
+SELECT amount FROM Events AS a JOIN Events AS b ON a.EventId=b.EventId;
+SQL
+case pinot-sse-rejects-derived-source semantic-error InvalidQueryShape catalog=pinot_input <<SQL
+SET useMultistageEngine=false;
+SELECT e.EventId FROM (SELECT EventId FROM Events) AS e;
+SQL
+case pinot-sse-rejects-scalar-subquery semantic-error InvalidQueryShape catalog=pinot_input <<SQL
+SET useMultistageEngine=false;
+SELECT EventId FROM Events WHERE amount > (SELECT AVG(amount) FROM Events);
+SQL
+case pinot-sse-rejects-window semantic-error InvalidQueryShape catalog=pinot_input <<SQL
+SET useMultistageEngine=false;
+SELECT ROW_NUMBER() OVER (ORDER BY amount) AS seq FROM Events;
+SQL
+case pinot-mse-window-and-qualify valid catalog=pinot_input <<SQL
+SET useMultistageEngine=true;
+SELECT EventId, ROW_NUMBER() OVER (ORDER BY amount) AS seq FROM Events QUALIFY seq <= 3;
+SQL
+case pinot-sse-explain-rejects-set-operation semantic-error InvalidQueryShape catalog=pinot_input <<SQL
+SET useMultistageEngine=false;
+EXPLAIN PLAN FOR SELECT country FROM Events UNION ALL SELECT code FROM Countries;
+SQL
+case pinot-options-after-set-operation-scope-the-whole-query valid catalog=pinot_input <<SQL
+SELECT country FROM Events UNION ALL SELECT code FROM Countries OPTION(useMultistageEngine=true);
+SQL
+case pinot-set-overrides-legacy-option valid catalog=pinot_input <<SQL
+SET USEMULTISTAGEENGINE=true;
+SELECT e.EventId FROM (SELECT EventId FROM Events) e OPTION(useMultistageEngine=false);
+SQL
+case pinot-later-set-overrides-earlier-set valid catalog=pinot_input <<SQL
+SET useMultistageEngine=false;
+SET useMultistageEngine=true;
+SELECT e.EventId FROM (SELECT EventId FROM Events) e;
+SQL
+case pinot-request-options-reset-after-statement valid catalog=pinot_input <<SQL
+SET useMultistageEngine=false;
+SELECT EventId FROM Events;
+SELECT e.EventId FROM (SELECT EventId FROM Events) e;
+SQL
+case pinot-sse-rejects-cte semantic-error InvalidQueryShape catalog=pinot_input <<SQL
+SET useMultistageEngine=false;
+WITH e AS (SELECT EventId FROM Events) SELECT e.EventId FROM e;
+SQL
+case pinot-mse-cte-projection valid catalog=pinot_input <<SQL
+SET useMultistageEngine=true;
+WITH e AS (SELECT EventId FROM Events) SELECT e.EventId FROM e;
+SQL
+case pinot-existing-dml-update-rejected unsupported <<SQL
+UPDATE Events SET country='FR';
+SQL
+case pinot-generic-ddl-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE other_table(id BIGINT);
+SQL

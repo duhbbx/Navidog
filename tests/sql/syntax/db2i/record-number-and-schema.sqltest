@@ -1,0 +1,115 @@
+case db2i-rrn-unqualified-relation valid <<SQL
+SELECT RRN(ORDERS), ORDER_ID FROM APP.ORDERS;
+SQL
+case db2i-rrn-correlation-name valid <<SQL
+SELECT RRN(o), o.ORDER_ID FROM APP.ORDERS AS o;
+SQL
+case db2i-rrn-qualified-table-designator valid <<SQL
+SELECT RRN(APP.ORDERS), ORDER_ID FROM APP.ORDERS;
+SQL
+case db2i-rrn-alias-in-join valid <<SQL
+SELECT RRN(o), RRN(c) FROM APP.ORDERS o JOIN APP.CUSTOMERS c ON o.CUST_ID=c.ID;
+SQL
+case db2i-rrn-in-filter valid <<SQL
+SELECT ORDER_ID FROM APP.ORDERS WHERE RRN(ORDERS)>10;
+SQL
+case db2i-rrn-in-order valid <<SQL
+SELECT ORDER_ID FROM APP.ORDERS ORDER BY RRN(ORDERS) DESC;
+SQL
+case db2i-rrn-simple-derived-source valid <<SQL
+SELECT RRN(src) FROM (SELECT ORDER_ID FROM APP.ORDERS) AS src;
+SQL
+case db2i-rrn-passes-through-simple-cte valid <<SQL
+WITH src AS (SELECT ORDER_ID FROM APP.ORDERS) SELECT RRN(src) FROM src;
+SQL
+case db2i-rrn-derived-join-uses-first-source valid <<SQL
+SELECT RRN(src) FROM (
+  SELECT o.ORDER_ID FROM APP.ORDERS o JOIN APP.CUSTOMERS c ON o.CUST_ID=c.ID
+) AS src;
+SQL
+case db2i-rrn-derived-chain valid <<SQL
+WITH src AS (SELECT ORDER_ID FROM APP.ORDERS),
+     mid AS (SELECT ORDER_ID FROM src)
+SELECT RRN(mid) FROM mid;
+SQL
+case db2i-rrn-unknown-source semantic-error UnknownTable <<SQL
+SELECT RRN(c) FROM APP.ORDERS o;
+SQL
+case db2i-rrn-column-is-not-a-table-designator semantic-error UnknownTable <<SQL
+SELECT RRN(o.ORDER_ID) FROM APP.ORDERS o;
+SQL
+case db2i-rrn-alias-hides-relation-name semantic-error UnknownTable <<SQL
+SELECT RRN(ORDERS) FROM APP.ORDERS o;
+SQL
+case db2i-rrn-ambiguous-source semantic-error AmbiguousColumn <<SQL
+SELECT RRN(ORDERS) FROM APP.ORDERS JOIN WEST.ORDERS ON 1=1;
+SQL
+case db2i-rrn-in-grouped-projection semantic-error InvalidQueryShape <<SQL
+SELECT RRN(o), COUNT(*) FROM APP.ORDERS o GROUP BY o.CUST_ID;
+SQL
+case db2i-rrn-with-aggregate semantic-error InvalidQueryShape <<SQL
+SELECT COALESCE(RRN(o), 0), COUNT(*) FROM APP.ORDERS o;
+SQL
+case db2i-rrn-derived-distinct semantic-error InvalidQueryShape <<SQL
+SELECT RRN(src) FROM (SELECT DISTINCT ORDER_ID FROM APP.ORDERS) src;
+SQL
+case db2i-rrn-derived-grouping semantic-error InvalidQueryShape <<SQL
+SELECT RRN(src) FROM (SELECT CUST_ID FROM APP.ORDERS GROUP BY CUST_ID) src;
+SQL
+case db2i-rrn-derived-having semantic-error InvalidQueryShape <<SQL
+SELECT RRN(src) FROM (SELECT CUST_ID FROM APP.ORDERS GROUP BY CUST_ID HAVING COUNT(*) > 1) src;
+SQL
+case db2i-rrn-derived-aggregate semantic-error InvalidQueryShape <<SQL
+SELECT RRN(src) FROM (SELECT COUNT(*) AS N FROM APP.ORDERS) src;
+SQL
+case db2i-rrn-derived-union semantic-error InvalidQueryShape <<SQL
+SELECT RRN(src) FROM (
+  SELECT ORDER_ID FROM APP.ORDERS UNION ALL SELECT ORDER_ID FROM WEST.ORDERS
+) src;
+SQL
+case db2i-rrn-derived-values semantic-error InvalidQueryShape <<SQL
+SELECT RRN(src) FROM (VALUES (1), (2)) AS src(n);
+SQL
+case db2i-rrn-cte-values semantic-error InvalidQueryShape <<SQL
+WITH src(n) AS (VALUES (1)) SELECT RRN(src) FROM src;
+SQL
+case db2i-rrn-no-table-aliased-unknown semantic-error UnknownTable <<SQL
+SELECT RRN(missing) FROM APP.ORDERS;
+SQL
+case db2i-rrn-argument-required syntax-error ExpectedToken <<SQL
+SELECT RRN() FROM APP.ORDERS;
+SQL
+case db2i-rrn-argument-cannot-be-literal syntax-error ExpectedToken <<SQL
+SELECT RRN('ORDERS') FROM APP.ORDERS;
+SQL
+case db2i-rrn-argument-cannot-be-arithmetic syntax-error ExpectedToken <<SQL
+SELECT RRN(o+1) FROM APP.ORDERS o;
+SQL
+case db2i-rrn-one-table-designator syntax-error ExpectedToken <<SQL
+SELECT RRN(o,c) FROM APP.ORDERS o JOIN APP.CUSTOMERS c ON o.ID=c.ID;
+SQL
+case db2i-set-schema-explicit valid <<SQL
+SET SCHEMA = APP;
+CREATE TABLE ORDERS (ORDER_ID INT);
+SELECT ORDER_ID FROM ORDERS;
+SQL
+case db2i-set-schema-current-user valid <<SQL
+SET CURRENT SCHEMA CURRENT USER;
+SELECT ORDER_ID FROM ORDERS;
+SQL
+case db2i-set-schema-default valid <<SQL
+SET SCHEMA = DEFAULT;
+SELECT ORDER_ID FROM ORDERS;
+SQL
+case db2i-set-current-sqlid-default valid <<SQL
+SET CURRENT SQLID DEFAULT;
+SELECT ORDER_ID FROM ORDERS;
+SQL
+case db2i-set-schema-quoted-default-is-an-identifier valid <<SQL
+SET SCHEMA = "DEFAULT";
+CREATE TABLE ORDERS (ORDER_ID INT);
+SELECT ORDER_ID FROM "DEFAULT".ORDERS;
+SQL
+case db2i-set-schema-libl-reserved-default semantic-error InvalidQueryShape <<SQL
+SET SCHEMA '*LIBL';
+SQL

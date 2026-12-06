@@ -1,0 +1,207 @@
+case pinot-ddl-offline-table-with-key-and-roles valid version=1.6.0 <<SQL
+CREATE TABLE Events (eventid LONG NOT NULL, tags STRING DIMENSION ARRAY, payload BYTES METRIC,
+  ts LONG DATETIME FORMAT 'EPOCH|MILLISECONDS' GRANULARITY 'MILLISECONDS')
+  PRIMARY KEY (eventid) TABLE_TYPE=OFFLINE PROPERTIES ('timeColumnName'='ts', 'replication'='1');
+SELECT eventid, tags FROM Events;
+SQL
+case pinot-ddl-incomplete-before-1-6 syntax-error UnsupportedVersion version=1.5.1 <<SQL
+CREATE TABLE Events (eventid LONG) TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-realtime-with-colon-format valid <<SQL
+CREATE TABLE Events (ts LONG DATETIME FORMAT '1:MILLISECONDS:EPOCH' GRANULARITY '1:MINUTES')
+TABLE_TYPE=REALTIME PROPERTIES ('timeColumnName'='ts');
+SQL
+case pinot-ddl-catalog-database-qualified-valid valid <<SQL
+CREATE TABLE "Analytics"."Events" ("Id" INT) TABLE_TYPE=OFFLINE;
+SELECT "Id" FROM "Analytics"."Events";
+SQL
+case pinot-ddl-column-remains-case-sensitive semantic-error UnknownColumn <<SQL
+CREATE TABLE Event (UserId LONG) TABLE_TYPE=OFFLINE;
+SELECT userid FROM Event;
+SQL
+case pinot-ddl-unknown-column-after-create semantic-error UnknownColumn <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE;
+SELECT missing FROM Event;
+SQL
+case pinot-ddl-rejects-schema-level-qualifier semantic-error InvalidQueryShape <<SQL
+CREATE TABLE too.many.qualifiers (id INT) TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-empty-properties-supported valid <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE PROPERTIES ();
+SQL
+case pinot-ddl-legacy-charset-clause syntax-error ExpectedToken <<SQL
+CREATE TABLE Event (id INT NULL, txt VARCHAR(10)) DEFAULT CHARSET utf8 TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-unquoted-property-key-invalid syntax-error ExpectedToken <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE PROPERTIES (replication='1');
+SQL
+case pinot-ddl-numeric-property-value-requires-quotes syntax-error ExpectedToken <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE PROPERTIES ('replication'=1);
+SQL
+case pinot-ddl-time-column-must-exist semantic-error UnknownColumn <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE PROPERTIES ('timeColumnName'='missing');
+SQL
+case pinot-ddl-time-column-needs-datetime-role semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE PROPERTIES ('timeColumnName'='id');
+SQL
+case pinot-ddl-time-column-pipe-size-and-date-format valid <<SQL
+CREATE TABLE Event (ts STRING DATETIME FORMAT 'SIMPLE_DATE_FORMAT|yyyy-MM-dd|UTC' GRANULARITY 'DAYS|2')
+TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-time-unit-cannot-use-week-for-granularity semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event (ts LONG DATETIME FORMAT 'EPOCH|WEEKS|2' GRANULARITY 'WEEKS') TABLE_TYPE=REALTIME;
+SQL
+case pinot-ddl-native-format-month-supported valid <<SQL
+CREATE TABLE Event (ts LONG DATETIME FORMAT 'EPOCH|MONTHS' GRANULARITY 'DAYS') TABLE_TYPE=REALTIME;
+SQL
+case pinot-ddl-invalid-datetime-format semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event (ts LONG DATETIME FORMAT 'FOO' GRANULARITY 'DAYS') TABLE_TYPE=REALTIME;
+SQL
+case pinot-ddl-invalid-datetime-size semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event (ts LONG DATETIME FORMAT 'EPOCH|SECONDS|0' GRANULARITY 'DAYS') TABLE_TYPE=REALTIME;
+SQL
+case pinot-ddl-datetime-missing-granularity syntax-error ExpectedToken <<SQL
+CREATE TABLE Event (ts LONG DATETIME FORMAT 'TIMESTAMP') TABLE_TYPE=REALTIME;
+SQL
+case pinot-ddl-boolean-datetime-native-ddl-allowed valid <<SQL
+CREATE TABLE Event (ts BOOLEAN DATETIME FORMAT 'TIMESTAMP' GRANULARITY 'DAYS') TABLE_TYPE=REALTIME;
+SQL
+case pinot-ddl-clear-case-insensitive-property-conflict semantic-error DuplicateAlias <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE PROPERTIES ('custom'='a','Custom'='b');
+SQL
+case pinot-ddl-case-insensitive-column-uniqueness semantic-error DuplicateAlias <<SQL
+CREATE TABLE Event (code INT,"CODE" LONG) TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-invalid-metric-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event (name STRING METRIC) TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-metric_array-not-valid syntax-error ExpectedToken <<SQL
+CREATE TABLE Event (measure INT METRIC ARRAY) TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-native-types valid <<SQL
+CREATE TABLE Event (b BOOLEAN, a DECIMAL(16,2), b2 BIG_DECIMAL, x LONG, y STRING, z BYTES, payload JSON, f REAL)
+TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-smallint-unavailable semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event (n SMALLINT) TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-tinyint-unavailable semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event (n TINYINT) TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-default-does-not-use-null semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event (n INT DEFAULT NULL) TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-invalid-integer-default semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event (n INT DEFAULT 'invalid') TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-default-int-overflow semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event (n INT DEFAULT 2147483648) TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-valid-bounded-integers-as-defaults valid <<SQL
+CREATE TABLE Event (n INT DEFAULT '-2147483648', big LONG NOT NULL DEFAULT -9223372036854775808) TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-default-expression-not-literal syntax-error ExpectedToken <<SQL
+CREATE TABLE Event (n INT DEFAULT 1+2) TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-dimension-array-allowed-in-primary-key valid <<SQL
+CREATE TABLE Event (tags STRING DIMENSION ARRAY) PRIMARY KEY (tags) TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-pk-must-refer-exact-name semantic-error UnknownColumn <<SQL
+CREATE TABLE Event (Id INT) PRIMARY KEY (id) TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-outer-primary-key-only syntax-error ExpectedToken <<SQL
+CREATE TABLE Event (Id INT, PRIMARY KEY (Id)) TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-options-defined-requires-cluster-handler semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event WITH (type='managed', 'custom'=TRUE);
+SQL
+case pinot-ddl-broker-option-only-for-query semantic-error InvalidQueryShape <<SQL
+SET timeoutMs=3000;
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-show-tables-context valid version=1.6.0 <<SQL
+SHOW TABLES FROM "Analytics";
+SQL
+case pinot-ddl-show-tables-before-1-6 syntax-error UnsupportedVersion version=1.5.1 <<SQL
+SHOW TABLES;
+SQL
+case pinot-ddl-show-tables-no-like-condition unsupported <<SQL
+SHOW TABLES LIKE 'e%';
+SQL
+case pinot-ddl-inspect-and-drop-typed-tables valid <<SQL
+CREATE TABLE Events (id INT) TABLE_TYPE=OFFLINE;
+CREATE TABLE Events (id INT) TABLE_TYPE=REALTIME;
+SHOW CREATE TABLE Events TYPE OFFLINE;
+DROP TABLE Events TYPE REALTIME;
+SELECT id FROM Events;
+SQL
+case pinot-ddl-select-surviving-physical-variant valid <<SQL
+CREATE TABLE analytics.Event (id INT) TABLE_TYPE=OFFLINE;
+CREATE TABLE analytics.Event (id INT) TABLE_TYPE=REALTIME;
+DROP TABLE analytics.Event TYPE OFFLINE;
+SELECT id FROM analytics.Event_REALTIME;
+SQL
+case pinot-ddl-select-dropped-physical-variant semantic-error UnknownTable <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE;
+CREATE TABLE Event (id INT) TABLE_TYPE=REALTIME;
+DROP TABLE Event_OFFLINE;
+SELECT * FROM Event_OFFLINE;
+SQL
+case pinot-ddl-drop-unqualified-removes-both-variants semantic-error UnknownTable <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE;
+CREATE TABLE Event (id INT) TABLE_TYPE=REALTIME;
+DROP TABLE Event;
+SELECT * FROM Event_REALTIME;
+SQL
+case pinot-ddl-drop-name-removes-logical-table semantic-error UnknownTable <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE;
+DROP TABLE Event;
+SELECT * FROM Event;
+SQL
+case pinot-ddl-no-variant-can-be-created-twice semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE;
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE;
+SQL
+case pinot-ddl-two-variants-require-one-logical-schema semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE;
+CREATE TABLE Event (id LONG) TABLE_TYPE=REALTIME;
+SQL
+case pinot-ddl-table-physical-names-reappear-after-recreate valid <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE;
+DROP TABLE Event;
+CREATE TABLE Event (n LONG) TABLE_TYPE=REALTIME;
+SELECT n FROM Event_REALTIME;
+SQL
+case pinot-ddl-show-unavailable-physical-type semantic-error UnknownTable <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE;
+DROP TABLE Event TYPE REALTIME;
+SHOW CREATE TABLE Event TYPE REALTIME;
+SQL
+case pinot-ddl-reserved-property-conflicts-with-table-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE PROPERTIES ('tableType'='REALTIME');
+SQL
+case pinot-ddl-invalid-replication-within-bound semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE PROPERTIES ('replication'='-1');
+SQL
+case pinot-ddl-invalid-boolean-property semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE PROPERTIES ('nullHandlingEnabled'='maybe');
+SQL
+case pinot-ddl-stream-configuration-offline-forbidden semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE PROPERTIES ('stream.kafka.topic.name'='events');
+SQL
+case pinot-ddl-stream-configuration-realtime-allowed valid <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=REALTIME PROPERTIES ('stream.kafka.topic.name'='events');
+SQL
+case pinot-ddl-task-configuration-wrong-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE PROPERTIES ('task.ttl'='1d');
+SQL
+case pinot-ddl-repeated-drop-known-table-absent semantic-error UnknownTable <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE;
+DROP TABLE Event;
+DROP TABLE Event;
+SQL
+case pinot-ddl-guarded-drop-known-table-absent valid <<SQL
+CREATE TABLE Event (id INT) TABLE_TYPE=OFFLINE;
+DROP TABLE Event;
+DROP TABLE IF EXISTS Event TYPE REALTIME;
+SQL

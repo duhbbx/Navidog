@@ -1,0 +1,164 @@
+catalog inventory <<SQL
+CREATE TABLE owner.inventory (item_id UNSIGNED BIGINT NOT NULL, description VARCHAR(120), quantity UNSIGNED INTEGER, unit_price DECIMAL(48,9));
+CREATE TABLE owner.movements (item_id UNSIGNED BIGINT, delta INT, logged_at TIMESTAMP);
+SQL
+case sap-iq-bracketed-and-ansi-identifiers valid <<SQL
+CREATE TABLE [order list] ("line id" INT, [unit price] DECIMAL(20,5));
+SELECT [line id], "unit price" FROM "order list";
+SQL
+case sap-iq-quoted-apostrophe-valid valid <<SQL
+CREATE TABLE "item''s history" ([item''s name] VARCHAR(20));
+SELECT "item''s name" FROM [item''s history];
+SQL
+case sap-iq-backticks-are-not-identifier-delimiters syntax-error LexicalError <<SQL
+SELECT * FROM `inventory`;
+SQL
+case sap-iq-empty-identifier-rejected syntax-error LexicalError <<SQL
+SELECT id FROM "";
+SQL
+case sap-iq-control-in-identifier-rejected syntax-error ExpectedToken <<SQL
+SELECT col FROM "table	name";
+SQL
+case sap-iq-comment-and-byte-literal valid catalog=inventory <<SQL
+SELECT item_id, 0xD0A0 AS marker
+/* stock /* inventory */ items */
+FROM owner.inventory // retained quantities
+WHERE quantity >= 1; -- end
+SQL
+case sap-iq-double-quote-mode-switch valid <<SQL
+SET QUOTED_IDENTIFIER OFF;
+SELECT "a string" AS [label];
+SET QUOTED_IDENTIFIER ON;
+CREATE TABLE "stock table" ([number] INT);
+SELECT "number" FROM "stock table";
+SQL
+case sap-iq-first-with-order valid catalog=inventory <<SQL
+SELECT FIRST item_id AS id FROM owner.inventory ORDER BY id;
+SQL
+case sap-iq-first-without-order syntax-error InvalidQueryShape catalog=inventory <<SQL
+SELECT FIRST item_id FROM owner.inventory;
+SQL
+case sap-iq-top-with-integer-expression valid catalog=inventory <<SQL
+SELECT TOP (3*4 - 2) START AT (1+1) item_id FROM owner.inventory ORDER BY item_id;
+SQL
+case sap-iq-top-all-with-start-at valid catalog=inventory <<SQL
+SELECT TOP ALL START AT 2 item_id FROM owner.inventory ORDER BY item_id;
+SQL
+case sap-iq-top-start-at-is-one-based semantic-error InvalidQueryShape catalog=inventory <<SQL
+SELECT TOP 5 START AT 0 item_id FROM owner.inventory ORDER BY item_id;
+SQL
+case sap-iq-negative-top-is-invalid semantic-error InvalidQueryShape catalog=inventory <<SQL
+SELECT TOP (-1) item_id FROM owner.inventory ORDER BY item_id;
+SQL
+case sap-iq-limits-in-nested-select-rejected unsupported catalog=inventory <<SQL
+SELECT sku.item_id FROM (SELECT TOP 5 item_id FROM owner.inventory ORDER BY item_id) AS sku;
+SQL
+case sap-iq-limit-requires-keyword-option unsupported catalog=inventory <<SQL
+SELECT item_id FROM owner.inventory ORDER BY item_id LIMIT 2;
+SQL
+case sap-iq-limit-option-with-both-spellings valid catalog=inventory <<SQL
+SET OPTION reserved_keywords='LIMIT';
+SELECT item_id FROM owner.inventory ORDER BY item_id LIMIT 5, 10;
+SELECT item_id FROM owner.inventory ORDER BY item_id LIMIT 10 OFFSET 5;
+SQL
+case sap-iq-limit-and-top-are-exclusive syntax-error ExpectedToken catalog=inventory <<SQL
+SET OPTION reserved_keywords='LIMIT';
+SELECT TOP 2 item_id FROM owner.inventory ORDER BY item_id LIMIT 1;
+SQL
+case sap-iq-limit-without-order-rejected syntax-error InvalidQueryShape catalog=inventory <<SQL
+SET OPTION reserved_keywords='LIMIT';
+SELECT item_id FROM owner.inventory LIMIT 10;
+SQL
+case sap-iq-delete-top-unavailable syntax-error ExpectedToken catalog=inventory <<SQL
+DELETE TOP 2 FROM owner.inventory WHERE quantity = 0;
+SQL
+case sap-iq-delete-optional-from valid catalog=inventory <<SQL
+DELETE owner.inventory WHERE quantity = 0;
+SQL
+case sap-iq-update-top-unavailable syntax-error ExpectedToken catalog=inventory <<SQL
+UPDATE TOP 1 owner.inventory SET quantity = 0;
+SQL
+case sap-iq-update-order-retained valid catalog=inventory <<SQL
+UPDATE owner.inventory SET quantity = quantity + 1 WHERE item_id = 1 ORDER BY item_id;
+SQL
+case sap-iq-delete-order-unavailable unsupported catalog=inventory <<SQL
+DELETE FROM owner.inventory WHERE quantity = 0 ORDER BY item_id;
+SQL
+case sap-iq-create-table-with-store-and-native-types valid <<SQL
+CREATE TABLE IF NOT EXISTS owner.stocks (
+  item_id UNSIGNED BIGINT NOT NULL PRIMARY KEY,
+  description VARCHAR(120) IQ UNIQUE (40000),
+  long_note LONG VARCHAR IQ UNIQUE(0),
+  raw_value LONG BINARY, nonnegative TINYINT, encoded VARBINARY(32767),
+  huge_amount DECIMAL(126,38), standard_amount DECIMAL,
+  move_time SMALLDATETIME, request_key UNIQUEIDENTIFIER, legacy_key UNIQUEIDENTIFIERSTR
+) ENABLE RLV STORE IN [iq archive];
+SELECT item_id, huge_amount, encoded, request_key FROM owner.stocks;
+SQL
+case sap-iq-cardinality-is-not-unique-constraint valid <<SQL
+CREATE TABLE stocks (category VARCHAR(255) IQ UNIQUE(0) NULL, serial_no INT NOT NULL UNIQUE);
+INSERT INTO stocks (category, serial_no) VALUES ('A', 1), ('A', 2);
+SQL
+case sap-iq-store-disabled-and-default-distinct valid <<SQL
+CREATE TABLE stocks (id INT) DISABLE RLV STORE IN iq_main;
+CREATE TABLE old_stocks (id INT) IN iq_main;
+SQL
+case sap-iq-cardinality-negative-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE stocks (category VARCHAR(20) IQ UNIQUE(-2));
+SQL
+case sap-iq-cardinality-duplicate-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE stocks (category VARCHAR(20) IQ UNIQUE(5) IQ UNIQUE(7));
+SQL
+case sap-iq-cardinality-must-not-be-named syntax-error ExpectedToken <<SQL
+CREATE TABLE stocks (category VARCHAR(20) CONSTRAINT uq_category IQ UNIQUE(200));
+SQL
+case sap-iq-cardinality-large-native-count-valid valid version=16.2.0 <<SQL
+CREATE TABLE logs (id BIGINT IQ UNIQUE(2147483648));
+SQL
+case sap-iq-large-exact-facets-checked semantic-error InvalidQueryShape <<SQL
+CREATE TABLE amounts (amount NUMERIC(127, 5));
+SQL
+case sap-iq-exact-scale-checked semantic-error InvalidQueryShape <<SQL
+CREATE TABLE amounts (amount DECIMAL(5, 6));
+SQL
+case sap-iq-time-precision-fixed semantic-error InvalidQueryShape <<SQL
+CREATE TABLE logs (created_at TIMESTAMP(3));
+SQL
+case sap-iq-unsigned-smallint-is-not-supported semantic-error InvalidQueryShape <<SQL
+CREATE TABLE packed (item_count UNSIGNED SMALLINT);
+SQL
+case sap-iq-large-object-takes-no-size semantic-error InvalidQueryShape <<SQL
+CREATE TABLE logs (payload LONG VARCHAR(120));
+SQL
+case sap-iq-character-length-in-bytes semantic-error InvalidQueryShape <<SQL
+CREATE TABLE logs (payload CHAR(32768));
+SQL
+case sap-iq-temporary-commit-policy-valid valid <<SQL
+CREATE GLOBAL TEMPORARY TABLE results (id UNSIGNED INT) IN IQ_SYSTEM_TEMP ON COMMIT PRESERVE ROWS;
+SELECT id FROM results;
+SQL
+case sap-iq-temporary-table-rlv-unsupported syntax-error InvalidQueryShape <<SQL
+CREATE LOCAL TEMPORARY TABLE results (id INT) DISABLE RLV STORE;
+SQL
+case sap-iq-excludes-explicit-shared-temp-dbspace syntax-error InvalidQueryShape <<SQL
+CREATE LOCAL TEMPORARY TABLE results (id INT) IN IQ_SHARED_TEMP;
+SQL
+case sap-iq-duplicate-dbspace-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE results (id INT) IN iq_archive IN iq_main;
+SQL
+case sap-iq-duplicate-rlv-option-rejected syntax-error ExpectedToken <<SQL
+CREATE TABLE results (id INT) DISABLE RLV STORE ENABLE RLV STORE;
+SQL
+case sap-iq-view-without-row-limit-valid valid catalog=inventory <<SQL
+CREATE VIEW v_ids AS SELECT item_id FROM owner.inventory;
+SELECT item_id FROM v_ids;
+SQL
+case sap-iq-view-with-order-is-rejected syntax-error InvalidQueryShape catalog=inventory <<SQL
+CREATE VIEW v_ids AS SELECT item_id FROM owner.inventory ORDER BY item_id;
+SQL
+case sap-iq-unknown-column-is-bound semantic-error UnknownColumn catalog=inventory <<SQL
+SELECT m.item_id, i.missing FROM owner.movements AS m JOIN owner.inventory AS i ON i.item_id=m.item_id;
+SQL
+case sap-iq-unknown-table-is-bound semantic-error UnknownTable catalog=inventory <<SQL
+SELECT t.item_id FROM owner.missing_table AS t;
+SQL

@@ -1,0 +1,124 @@
+# GoogleSQL encoded STRING and BYTES literals.
+case bytes-no-prefix-ambiguity valid <<SQL
+SELECT b'', b'abc', B"def", rb'\xFF', Br"\n";
+SQL
+case bytes-preserve-all-octets valid <<SQL
+SELECT b'\000\001\177\200\377\x00\XAB\xff';
+SQL
+case bytes-unescaped-utf8 valid <<SQL
+SELECT b'é', BR'数据库';
+SQL
+case bytes-triple-marker valid <<SQL
+SELECT B'''line one
+line two''', br"""keep \x00
+and \n""";
+SQL
+case bytes-chunks-with-trivia valid <<SQL
+SELECT b'a' B"b" /* gap */ br'\n';
+SQL
+case bytes-chunks-line-comment valid <<SQL
+SELECT b'a' # gap
+B"b";
+SQL
+case bytes-chunks-empty-right valid <<SQL
+SELECT b'first' b'';
+SQL
+case bytes-chunks-no-separation syntax-error ExpectedToken <<SQL
+SELECT b'a'b"b";
+SQL
+case bytes-chunk-mixed-with-string syntax-error ExpectedToken <<SQL
+SELECT b'a' 'b';
+SQL
+case string-chunk-mixed-with-bytes syntax-error ExpectedToken <<SQL
+SELECT 'a' b'b';
+SQL
+case bytes-no-short-hex syntax-error LexicalError <<SQL
+SELECT b'\xA';
+SQL
+case bytes-no-nonhex syntax-error LexicalError <<SQL
+SELECT b'\xG1';
+SQL
+case bytes-no-octal-above-byte syntax-error LexicalError <<SQL
+SELECT b'\400';
+SQL
+case bytes-no-short-octal syntax-error LexicalError <<SQL
+SELECT b'\12';
+SQL
+case bytes-no-non-octal syntax-error LexicalError <<SQL
+SELECT b'\189';
+SQL
+case bytes-no-unicode-escape syntax-error LexicalError <<SQL
+SELECT b'\u00F1';
+SQL
+case bytes-no-long-unicode-escape syntax-error LexicalError <<SQL
+SELECT b'\U0001F600';
+SQL
+case bytes-raw-preserves-unicode-escape-text valid <<SQL
+SELECT rb'\u00F1';
+SQL
+case bytes-raw-odd-final-backslash syntax-error LexicalError <<SQL
+SELECT rb'ends\';
+SQL
+case string-simple-escapes valid <<SQL
+SELECT '\a\b\f\n\r\t\v\\\?\\"\'\`';
+SQL
+case string-hex-escape-is-fixed-width valid <<SQL
+SELECT '\x41B', '\XFFg', '\xC3\xA9';
+SQL
+case string-octal-decodes-unicode valid <<SQL
+SELECT '\000\141\377', '\1411';
+SQL
+case string-short-octal-invalid syntax-error LexicalError <<SQL
+SELECT '\0';
+SQL
+case string-octal-out-of-range-invalid syntax-error LexicalError <<SQL
+SELECT '\777';
+SQL
+case string-unicode-bmp-and-supplementary valid <<SQL
+SELECT '\u00e9\u6570\U0001F600\U0010ffff';
+SQL
+case string-short-unicode-invalid syntax-error LexicalError <<SQL
+SELECT '\u0e9';
+SQL
+case string-upper-unicode-requires-eight-digits syntax-error LexicalError <<SQL
+SELECT '\U01F600';
+SQL
+case string-unicode-out-of-range-invalid syntax-error LexicalError <<SQL
+SELECT '\U00110000';
+SQL
+case string-unicode-surrogates-rejected syntax-error LexicalError <<SQL
+SELECT '\ud83d\ude00';
+SQL
+case string-unknown-escape syntax-error LexicalError <<SQL
+SELECT '\q';
+SQL
+case string-raw-keeps-malformed-escapes valid <<SQL
+SELECT r'\q\x0\uD800';
+SQL
+case unicode-escape-backtick-name valid <<SQL
+SELECT q.`a\u00e9b` FROM (SELECT 1 AS `aéb`) q;
+SQL
+case quoted-name-unknown-escape syntax-error LexicalError <<SQL
+SELECT 1 AS `a\qb`;
+SQL
+case typed-date-chunks valid <<SQL
+SELECT DATE '20\x32\x36' r'-12' "-05";
+SQL
+case typed-time-chunks valid <<SQL
+SELECT TIME '12' /* separated */ ':30' ':00';
+SQL
+case typed-timestamp-chunks valid <<SQL
+SELECT TIMESTAMP '2026-12-05' ' ' r'10:03:25+00';
+SQL
+case typed-date-cannot-mix-with-bytes syntax-error ExpectedToken <<SQL
+SELECT DATE '2026' b'-12-05';
+SQL
+case typed-date-literal-chunks-cannot-touch syntax-error ExpectedToken <<SQL
+SELECT DATE '2026'"-12-05";
+SQL
+case lexical-source-parameter-preserves-type valid <<SQL
+SELECT @packet, b'\000\xAA', '\u0000';
+SQL
+case nested-binary-values valid <<SQL
+SELECT [b'\xAA', b'\xBB'], CAST(b'\xAA' AS BYTES);
+SQL

@@ -15,11 +15,17 @@ std::optional<std::size_t> utf8LiteralCharacters(std::string_view bytes);
 std::optional<std::size_t> postgresStringContinuation(std::string_view source,
                                                       std::size_t afterClosingQuote);
 std::optional<std::size_t> firebirdStringContinuation(std::string_view source, std::size_t afterClosingQuote);
-struct PostgresStringEscape {
+struct DecodedStringEscape {
   std::size_t encodedWidth = 0, decodedWidth = 0;
   std::array<char, 4> bytes{};
 };
-std::optional<PostgresStringEscape> decodePostgresStringEscape(std::string_view);
+std::optional<DecodedStringEscape> decodePostgresStringEscape(std::string_view, bool allowZero = false);
+std::optional<DecodedStringEscape> decodeGoogleSqlEscape(std::string_view, bool bytes);
+std::optional<DecodedStringEscape> decodeCouchbaseSqlEscape(std::string_view);
+std::optional<std::string> decodeH2UnicodeQuote(std::string_view, std::string_view escape, Compilation &);
+bool googleSqlHexIntegerPrefix(std::string_view);
+bool googleSqlIntegerToken(std::string_view);
+std::optional<std::int64_t> googleSqlInteger(std::string_view, bool leadingMinus = false);
 
 class SqlLiteralMap {
 public:

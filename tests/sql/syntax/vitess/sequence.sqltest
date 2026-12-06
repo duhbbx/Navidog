@@ -1,0 +1,144 @@
+case vitess-sequence-legacy-singular-from valid <<SQL
+SELECT NEXT VALUE FROM product.orders_seq;
+SQL
+case vitess-sequence-legacy-singular-for valid <<SQL
+SELECT NEXT VALUE FOR product.orders_seq;
+SQL
+case vitess-sequence-count-from valid <<SQL
+SELECT NEXT 2 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-count-for valid <<SQL
+SELECT NEXT 2 VALUES FOR product.orders_seq;
+SQL
+case vitess-sequence-leading-zero-is-integral valid <<SQL
+SELECT NEXT 0002 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-signed-limit-positive valid <<SQL
+SELECT NEXT 9223372036854775807 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-scalar-bind valid <<SQL
+SELECT NEXT :count VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-dotted-bind valid <<SQL
+SELECT NEXT :batch.limit VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-anonymous-bind valid <<SQL
+SELECT NEXT ? VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-cache valid <<SQL
+SELECT SQL_CACHE NEXT 8 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-no-cache valid <<SQL
+SELECT SQL_NO_CACHE NEXT 8 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-quoted-sequence valid <<SQL
+SELECT NEXT 1 VALUES FROM `product store`.`stock id`;
+SQL
+case vitess-sequence-parenthesized-top-level valid <<SQL
+(SELECT NEXT 1 VALUES FROM product.orders_seq);
+SQL
+case vitess-sequence-vexplain-can-plan-allocation valid <<SQL
+VEXPLAIN PLAN SELECT NEXT 1 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-vexplain-can-run-allocation valid <<SQL
+VEXPLAIN QUERIES SELECT NEXT 1 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-zero-increment semantic-error InvalidQueryShape <<SQL
+SELECT NEXT 0 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-overflowing-increment semantic-error InvalidQueryShape <<SQL
+SELECT NEXT 9223372036854775808 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-scalar-subquery-cannot-allocate semantic-error InvalidQueryShape <<SQL
+SELECT (SELECT NEXT 1 VALUES FROM product.orders_seq);
+SQL
+case vitess-sequence-derived-query-cannot-allocate semantic-error InvalidQueryShape <<SQL
+SELECT * FROM (SELECT NEXT 1 VALUES FROM product.orders_seq) AS s;
+SQL
+case vitess-sequence-insert-source-cannot-allocate semantic-error InvalidQueryShape <<SQL
+INSERT INTO orders (id) SELECT NEXT 1 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-left-set-operand-cannot-allocate semantic-error InvalidQueryShape <<SQL
+(SELECT NEXT 1 VALUES FROM product.orders_seq) UNION ALL SELECT 1;
+SQL
+case vitess-sequence-right-set-operand-cannot-allocate semantic-error InvalidQueryShape <<SQL
+SELECT 1 UNION (SELECT NEXT 1 VALUES FROM product.orders_seq);
+SQL
+case vitess-sequence-parenthesized-sequence-cannot-order-by-position semantic-error InvalidQueryShape <<SQL
+(SELECT NEXT 1 VALUES FROM product.orders_seq) ORDER BY 1;
+SQL
+case vitess-sequence-read-registered-sequence valid <<SQL
+ALTER VSCHEMA ADD SEQUENCE product.orders_seq;
+SELECT NEXT 1 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-use-selects-registered-sequence-keyspace valid <<SQL
+USE product;
+ALTER VSCHEMA ADD SEQUENCE orders_seq;
+SELECT NEXT VALUE FROM orders_seq;
+SQL
+case vitess-sequence-read-isolated-by-keyspace valid <<SQL
+ALTER VSCHEMA ADD SEQUENCE product.orders_seq;
+ALTER VSCHEMA ADD TABLE west.orders_seq;
+SELECT NEXT 1 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-read-dropped-sequence semantic-error UnknownTable <<SQL
+ALTER VSCHEMA ADD SEQUENCE product.orders_seq;
+ALTER VSCHEMA DROP SEQUENCE product.orders_seq;
+SELECT NEXT 1 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-read-recreated-sequence valid <<SQL
+ALTER VSCHEMA ADD SEQUENCE product.orders_seq;
+ALTER VSCHEMA DROP SEQUENCE product.orders_seq;
+ALTER VSCHEMA ADD SEQUENCE product.orders_seq;
+SELECT NEXT 1 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-known-plain-table-is-not-sequence semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA ADD TABLE product.orders_seq;
+SELECT NEXT 1 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-sharding-rejects-registered-sequence semantic-error InvalidQueryShape <<SQL
+ALTER VSCHEMA ADD SEQUENCE product.orders_seq;
+ALTER VSCHEMA CREATE VINDEX product.tenant_id USING xxhash;
+SQL
+case vitess-sequence-negative-count-is-not-grammar syntax-error ExpectedToken <<SQL
+SELECT NEXT -1 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-decimal-count-is-not-grammar syntax-error ExpectedToken <<SQL
+SELECT NEXT 1.0 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-integer-count-requires-values syntax-error ExpectedToken <<SQL
+SELECT NEXT 1 VALUE FROM product.orders_seq;
+SQL
+case vitess-sequence-singular-does-not-take-count syntax-error ExpectedToken <<SQL
+SELECT NEXT VALUE 1 FROM product.orders_seq;
+SQL
+case vitess-sequence-unknown-next-value-word syntax-error ExpectedToken <<SQL
+SELECT NEXT VAL FROM product.orders_seq;
+SQL
+case vitess-sequence-offset-not-a-count-parameter syntax-error ExpectedToken <<SQL
+SELECT NEXT :1 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-list-not-a-count-parameter syntax-error ExpectedToken <<SQL
+SELECT NEXT ::counts VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-no-distinct-quantifier syntax-error ExpectedToken <<SQL
+SELECT DISTINCT NEXT 1 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-no-alias syntax-error ExpectedToken <<SQL
+SELECT NEXT 1 VALUES FROM product.orders_seq AS s;
+SQL
+case vitess-sequence-no-unparenthesized-set-operand syntax-error ExpectedToken <<SQL
+SELECT NEXT 1 VALUES FROM product.orders_seq UNION SELECT 1;
+SQL
+case vitess-sequence-no-where-clause syntax-error ExpectedToken <<SQL
+SELECT NEXT 1 VALUES FROM product.orders_seq WHERE 1;
+SQL
+case vitess-sequence-no-leading-cte syntax-error ExpectedToken <<SQL
+WITH src AS (SELECT 1) SELECT NEXT 1 VALUES FROM product.orders_seq;
+SQL
+case vitess-sequence-no-join syntax-error ExpectedToken <<SQL
+SELECT NEXT 1 VALUES FROM product.orders_seq JOIN table2 ON 1;
+SQL
+case vitess-sequence-no-three-part-name syntax-error ExpectedToken <<SQL
+SELECT NEXT VALUE FOR upstream.product.orders_seq;
+SQL

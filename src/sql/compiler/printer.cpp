@@ -2249,6 +2249,8 @@ class Printer {
     if (control.cockroachTimestamp && control.access == TransactionAccess::ReadWrite)
       fail("AS OF SYSTEM TIME cannot be combined with READ WRITE", DiagnosticCode::InvalidQueryShape);
     switch (control.action) {
+    case TransactionAction::SetConstraintTiming:
+      fail("Aurora DSQL SET CONSTRAINTS is available for local analysis");
     case TransactionAction::OracleSet: {
       const bool access = control.access != TransactionAccess::Default;
       const bool isolation = control.isolation != TransactionIsolation::Default;
@@ -5767,6 +5769,9 @@ public:
       });
       break;
     }
+    case StatementKind::UseSchema:
+      fail("schema selection requires native session semantics");
+      break;
     case StatementKind::MySqlDo:
       if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||
           !hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlDo))
@@ -6032,6 +6037,8 @@ public:
         if (!db2SchemaAuthorization(setting.value)) fail("invalid Db2 schema authorization register");
         put(setting.value);
         break;
+      case Db2SchemaValueKind::Default:
+        fail("Db2 for i default schema changes have their own session semantics");
       }
       break;
     }
@@ -10071,6 +10078,8 @@ void Printer::ddl(const ModelStatement &q) {
     case ObjectKind::Procedure:
     case ObjectKind::Routine:
     case ObjectKind::Macro:
+    case ObjectKind::Timeseries:
+    case ObjectKind::IgniteZone:
       fail("invalid CREATE object dispatch", DiagnosticCode::InvalidQueryShape);
     }
   } else if (q.kind == StatementKind::Alter) {
@@ -10219,6 +10228,11 @@ void Printer::ddl(const ModelStatement &q) {
     }
     separated(d.actions, [&](const auto &a) {
       switch (a.kind) {
+      case AlterKind::ValidateConstraint:
+      case AlterKind::RenameConstraint:
+      case AlterKind::SetConstraintTiming:
+      case AlterKind::SetColumnStorage:
+        fail("Aurora DSQL ALTER TABLE action is available for local analysis");
       case AlterKind::PostgresForeignOptions:
         if (!d.postgresForeignTable || a.postgresForeignOptions.empty())
           fail("OPTIONS requires a foreign table", DiagnosticCode::InvalidQueryShape);
@@ -10599,10 +10613,10 @@ GeneratedSql generateSql(const ModelProgram &model, Dialect target,
 }
 GeneratedSql generateSql(const ModelProgram &model, DialectProfile target,
                          GenerationOptions options) {
-  if (isWarehouseSql(model.sourceDialect) || isWarehouseSql(target.dialect)) {
+  if (analysisOnlyProfile(model.sourceProfile()) || analysisOnlyProfile(target)) {
     GeneratedSql result;
     result.diagnostics.push_back({DiagnosticCode::UnsupportedSyntax, {},
-                                  "this warehouse SQL frontend supports syntax and IR analysis"});
+                                  "this SQL frontend supports syntax and IR analysis"});
     return result;
   }
   const bool openGaussSource = model.sourceExtension == SqlExtension::OpenGauss;

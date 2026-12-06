@@ -1,0 +1,81 @@
+catalog inventory <<SQL
+CREATE TABLE documents (id BIGINT, title TEXT, category STRING, views UINT);
+SQL
+case text-defaults valid <<SQL
+CREATE TABLE documents(title TEXT, category STRING, views UINT);
+SQL
+case text-flags valid <<SQL
+CREATE TABLE documents(title TEXT INDEXED STORED, category STRING ATTRIBUTE INDEXED, internal TEXT STORED);
+SQL
+case text-attribute-spelling valid <<SQL
+CREATE TABLE documents(title TEXT INDEXED ATTRIBUTE);
+SQL
+case repeating-field-flag-allowed valid <<SQL
+CREATE TABLE documents(title TEXT INDEXED INDEXED);
+SQL
+case stored-attribute-invalid semantic-error InvalidQueryShape <<SQL
+CREATE TABLE documents(title STRING STORED ATTRIBUTE);
+SQL
+case table-settings valid <<SQL
+CREATE TABLE documents(title TEXT, price FLOAT) morphology='stem_en' min_prefix_len='2' rt_mem_limit='64M';
+SQL
+case query-full-text valid catalog=inventory <<SQL
+SELECT id, title, WEIGHT() FROM documents WHERE MATCH('navidog') AND views >= 4 ORDER BY WEIGHT() DESC LIMIT 9 OPTION ranker=bm25, max_matches=1000;
+SQL
+case field-weights valid catalog=inventory <<SQL
+SELECT id FROM documents WHERE MATCH('@title document') OPTION field_weights=(title=5,category=0), max_matches=100;
+SQL
+case expr-ranker valid catalog=inventory <<SQL
+SELECT id FROM documents WHERE MATCH('search') OPTION ranker=expr('sum(lcs)');
+SQL
+case weights-unknown-fields-ignored valid catalog=inventory <<SQL
+SELECT id FROM documents WHERE MATCH('hello') OPTION field_weights=(missing=10);
+SQL
+case repeated-options-last-applies valid catalog=inventory <<SQL
+SELECT id FROM documents OPTION max_matches=5,max_matches=10;
+SQL
+case max-matches-positive semantic-error InvalidQueryShape catalog=inventory <<SQL
+SELECT id FROM documents OPTION max_matches=0;
+SQL
+case max-matches-numeric semantic-error InvalidQueryShape catalog=inventory <<SQL
+SELECT id FROM documents OPTION max_matches='lots';
+SQL
+case full-text-requires-string syntax-error <<SQL
+SELECT id FROM documents WHERE MATCH(100);
+SQL
+case full-text-does-not-support-where-or semantic-error InvalidQueryShape catalog=inventory <<SQL
+SELECT id FROM documents WHERE MATCH('hello') OR views > 0;
+SQL
+case full-text-only-where semantic-error InvalidQueryShape catalog=inventory <<SQL
+SELECT MATCH('hello') FROM documents;
+SQL
+case multiple-full-text-predicates semantic-error InvalidQueryShape catalog=inventory <<SQL
+SELECT id FROM documents WHERE MATCH('hello') AND MATCH('test');
+SQL
+case full-text-cannot-use-mysql-against syntax-error catalog=inventory <<SQL
+SELECT id FROM documents WHERE MATCH(title) AGAINST ('test');
+SQL
+case show-query-meta valid <<SQL
+SHOW META;
+SQL
+case show-meta-with-pattern valid <<SQL
+SHOW META LIKE 'total%';
+SQL
+case show-server-version valid <<SQL
+SHOW VERSION;
+SQL
+case show-index-list valid <<SQL
+SHOW TABLES;
+SQL
+case implicit-id-script-binding valid <<SQL
+CREATE TABLE documents(title TEXT, views UINT); SELECT id, WEIGHT() FROM documents WHERE MATCH('navidog');
+SQL
+case write-rt-with-explicit-id valid catalog=inventory <<SQL
+INSERT INTO documents (id,title,category,views) VALUES(17,'Fixture','Docs',20);
+SQL
+case wrong-column-with-catalog semantic-error UnknownColumn catalog=inventory <<SQL
+SELECT missing FROM documents WHERE MATCH('navidog');
+SQL
+case overwritten-match-limit valid catalog=inventory <<SQL
+SELECT id FROM documents OPTION max_matches=0,max_matches=100;
+SQL

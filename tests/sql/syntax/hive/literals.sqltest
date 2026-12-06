@@ -1,0 +1,49 @@
+# Hive 4 binds the sign as a separate operator and has a different number grammar.
+case hive-explicit-integer-suffixes valid <<SQL
+SELECT 127Y, 32767S, 9223372036854775807L;
+SQL
+case hive-negative-typed-literal valid <<SQL
+SELECT -127Y, -32767S, -9223372036854775807L;
+SQL
+case hive-tinyint-minimum-magnitude-overflows semantic-error InvalidQueryShape <<SQL
+SELECT -128Y;
+SQL
+case hive-smallint-minimum-magnitude-overflows semantic-error InvalidQueryShape <<SQL
+SELECT -32768S;
+SQL
+case hive-bigint-minimum-magnitude-overflows semantic-error InvalidQueryShape <<SQL
+SELECT -9223372036854775808L;
+SQL
+case hive-negative-untyped-integer-valid valid <<SQL
+SELECT -2147483648, -9223372036854775808;
+SQL
+case hive-large-integer-fallback valid <<SQL
+SELECT 9223372036854775808, 1234567890123456789012345678901234567890;
+SQL
+case hive-decimal-and-double-suffix valid <<SQL
+SELECT 123.4500BD, 1e3BD, 1e-3BD, 9D, 1e7D;
+SQL
+case hive-double-infinity-valid valid <<SQL
+SELECT 1e999d;
+SQL
+case hive-decimal-suffix-too-large semantic-error InvalidQueryShape <<SQL
+SELECT 1e1000000bd;
+SQL
+case hive-trailing-f-is-an-alias valid <<SQL
+SELECT t.f FROM (SELECT 1.25F) t;
+SQL
+case hive-contiguous-integer-f-is-an-identifier valid <<SQL
+SELECT 9F FROM (SELECT 8 AS 9F) t;
+SQL
+case hive-digit-leading-aliases valid <<SQL
+SELECT 3name, 4Sname FROM (SELECT 1 AS 3name, 2 AS 4Sname) t;
+SQL
+case hive-leading-bare-point-rejected syntax-error ExpectedToken <<SQL
+SELECT .5;
+SQL
+case hive-trailing-bare-point valid <<SQL
+SELECT 2.;
+SQL
+case hive-spark-binary-prefix-invalid syntax-error ExpectedToken <<SQL
+SELECT X'ABC';
+SQL

@@ -1,0 +1,194 @@
+case ndb-ordinary-mysql-query valid <<SQL
+SELECT CONCAT('order ', id) FROM (SELECT 10 AS id) AS recent WHERE id > 0;
+SQL
+case ndb-uses-mysql-identifier-and-string-lexer valid <<SQL
+CREATE TABLE ndb_one (`Order` INT PRIMARY KEY, `Item Id` VARCHAR(20) DEFAULT 'one''s') ENGINE=NDBCLUSTER;
+SQL
+case ndb-alternate-engine-spelling valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=ndb;
+SQL
+case ndb-registration-keeps-other-engines valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v VARCHAR(30), UNIQUE KEY idx_name(v(10)))
+ENGINE=InnoDB COMMENT='NDB_TABLE=UNRECOGNIZED=1';
+SQL
+case no-engine-retains-server-default valid <<SQL
+CREATE TEMPORARY TABLE ndb_one (id INTEGER PRIMARY KEY);
+SQL
+case explicit-ndb-temporary-table semantic-error InvalidQueryShape <<SQL
+CREATE TEMPORARY TABLE ndb_one (id INTEGER PRIMARY KEY) ENGINE=NDB;
+SQL
+case ndb-without-explicit-pk valid <<SQL
+CREATE TABLE ndb_one (a INT, b VARCHAR(20)) ENGINE=NDB;
+SQL
+case ndb-key-columns-in-primary valid <<SQL
+CREATE TABLE ndb_one(a INT, b INT, PRIMARY KEY(a,b)) ENGINE=NDB PARTITION BY KEY(b) PARTITIONS 2;
+SQL
+case ndb-linear-key-without-columns-and-without-pk valid <<SQL
+CREATE TABLE ndb_one(a INT) ENGINE=NDB PARTITION BY LINEAR KEY();
+SQL
+case ndb-key-without-columns-and-without-pk valid <<SQL
+CREATE TABLE ndb_one(a INT) ENGINE=NDB PARTITION BY KEY();
+SQL
+case ndb-key-columns-need-primary-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one(a INT) ENGINE=NDB PARTITION BY KEY(a);
+SQL
+case ndb-disjoint-partition-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one(a INT PRIMARY KEY, b INT) ENGINE=NDB PARTITION BY KEY(b);
+SQL
+case ndb-deprecated-hash-partitioning valid <<SQL
+CREATE TABLE ndb_one(a INT PRIMARY KEY) ENGINE=NDB PARTITION BY HASH(a) PARTITIONS 2;
+SQL
+case ndb-deprecated-range-partitioning valid <<SQL
+CREATE TABLE ndb_one(a INT PRIMARY KEY) ENGINE=NDB PARTITION BY RANGE (a)
+(PARTITION low_rows VALUES LESS THAN (100), PARTITION last_rows VALUES LESS THAN (MAXVALUE));
+SQL
+case ndb-fulltext-index-is-not-supported semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, msg TEXT, FULLTEXT KEY msg_idx(msg)) ENGINE=NDB;
+SQL
+case ndb-spatial-index-is-not-supported semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, pos POINT NOT NULL, SPATIAL KEY pos_idx(pos)) ENGINE=NDB;
+SQL
+case ndb-spatial-column-without-index valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, pos POINT) ENGINE=NDB;
+SQL
+case ndb-bit-column-without-index valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, flags BIT(5)) ENGINE=NDB;
+SQL
+case ndb-index-rejects-bit-columns semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, flags BIT(5), KEY flags_idx(flags)) ENGINE=NDB;
+SQL
+case ndb-primary-key-cannot-have-bit-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (flags BIT(5) PRIMARY KEY, tag VARCHAR(20)) ENGINE=NDB;
+SQL
+case ndb-unique-constraint-cannot-have-bit-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, flags BIT(5) UNIQUE) ENGINE=NDB;
+SQL
+case ndb-index-rejects-virtual-generated-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v INT AS (id+1) VIRTUAL, KEY idx(v)) ENGINE=NDB;
+SQL
+case ndb-index-allows-stored-generated-column valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v INT AS (id+1) STORED, KEY idx(v)) ENGINE=NDB;
+SQL
+case ndb-normal-index-accepts-prefix-with-whole-column-effect valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v VARCHAR(30), KEY idx(v(10))) ENGINE=NDB;
+SQL
+case ndb-unique-index-rejects-prefix semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v VARCHAR(30), UNIQUE KEY idx(v(10))) ENGINE=NDB;
+SQL
+case ndb-prefix-cannot-exceed-declared-length semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v VARCHAR(30), KEY idx(v(31))) ENGINE=NDB;
+SQL
+case ndb-integer-key-ignores-prefix valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v INT, KEY idx(v(4))) ENGINE=NDB;
+SQL
+case ndb-default-literal-and-current-timestamp valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v INT DEFAULT 0, note VARCHAR(20) DEFAULT '', created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP) ENGINE=NDB;
+SQL
+case ndb-default-expression-is-not-supported semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, v INT DEFAULT (1+1)) ENGINE=NDB;
+SQL
+case ndb-auto-increment-on-primary-key valid <<SQL
+CREATE TABLE ndb_one (id INT AUTO_INCREMENT PRIMARY KEY) ENGINE=NDB;
+SQL
+case ndb-auto-increment-with-independent-primary-key valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, seq INT AUTO_INCREMENT, KEY idx(seq)) ENGINE=NDB;
+SQL
+case ndb-auto-increment-must-have-explicit-primary-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (seq INT AUTO_INCREMENT, KEY idx(seq)) ENGINE=NDB;
+SQL
+case ndb-auto-increment-must-be-indexed semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, seq INT AUTO_INCREMENT) ENGINE=NDB;
+SQL
+case ndb-only-one-auto-increment semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT AUTO_INCREMENT PRIMARY KEY, seq INT AUTO_INCREMENT, KEY idx(seq)) ENGINE=NDB;
+SQL
+case ndb-table-comment-full-set valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB
+COMMENT='NDB_TABLE=NOLOGGING=0,READ_BACKUP=1,FULLY_REPLICATED=0,PARTITION_BALANCE=FOR_RP_BY_NODE';
+SQL
+case ndb-table-comment-has-case-insensitive-option-spelling valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB
+COMMENT='ndb_table=read_backup=1,partition_balance=for_ra_by_ldm_x_2';
+SQL
+case ndb-table-comment-allows-trailing-description valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB
+COMMENT='table notes NDB_TABLE=READ_BACKUP=1 migration complete';
+SQL
+case ndb-table-comment-boolean-shorthand-enables-option valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB COMMENT='NDB_TABLE=READ_BACKUP';
+SQL
+case ndb-table-comment-unknown-layout-is-warning-only valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB COMMENT='NDB_TABLE=PARTITION_BALANCE=unknown';
+SQL
+case ndb-table-comment-invalid-boolean semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB COMMENT='NDB_TABLE=NOLOGGING=2';
+SQL
+case ndb-table-comment-invalid-padded-boolean semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB COMMENT='NDB_TABLE=READ_BACKUP=01';
+SQL
+case ndb-table-comment-invalid-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB COMMENT='NDB_TABLE=UNKNOWN=1';
+SQL
+case ndb-table-comment-repeated-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB COMMENT='NDB_TABLE=READ_BACKUP=1,read_backup=0';
+SQL
+case ndb-table-comment-empty-value semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB COMMENT='NDB_TABLE=READ_BACKUP=';
+SQL
+case ndb-table-comment-requires-read-backup-for-full-replication semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY) ENGINE=NDB COMMENT='NDB_TABLE=FULLY_REPLICATED=1,READ_BACKUP=0';
+SQL
+case ndb-column-comment-good-blob-options valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, payload BLOB COMMENT 'NDB_COLUMN=BLOB_INLINE_SIZE=240,MAX_BLOB_PART_SIZE') ENGINE=NDB;
+SQL
+case ndb-column-comment-inline-zero-uses-native-default valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, payload TEXT COMMENT 'NDB_COLUMN=BLOB_INLINE_SIZE=0') ENGINE=NDB;
+SQL
+case ndb-column-comment-inline-negative-uses-native-default valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, payload BLOB COMMENT 'NDB_COLUMN=BLOB_INLINE_SIZE=-1') ENGINE=NDB;
+SQL
+case ndb-column-comment-inline-too-large semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, payload BLOB COMMENT 'NDB_COLUMN=BLOB_INLINE_SIZE=29981') ENGINE=NDB;
+SQL
+case ndb-column-comment-max-part-size-boolean-validation semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, payload BLOB COMMENT 'NDB_COLUMN=MAX_BLOB_PART_SIZE=2') ENGINE=NDB;
+SQL
+case ndb-tinyblob-inline-option-ignored valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, payload TINYBLOB COMMENT 'NDB_COLUMN=BLOB_INLINE_SIZE=20') ENGINE=NDB;
+SQL
+case ndb-json-inline-size-tunable valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, payload JSON COMMENT 'NDB_COLUMN=BLOB_INLINE_SIZE=20,MAX_BLOB_PART_SIZE=1') ENGINE=NDB;
+SQL
+case ndb-column-name-longer-than-old-release-limit valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, warehouse_receipt_item_external_reference INT) ENGINE=NDB;
+SQL
+case ndb-four-json-columns-with-a-small-row valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, packet1 JSON, packet2 JSON, packet3 JSON, packet4 JSON) ENGINE=NDB;
+SQL
+case ndb-smoke-load-from-a-cluster-table script-valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, info VARCHAR(30), KEY idx(info)) ENGINE=NDB;
+INSERT INTO ndb_one VALUES (1, 'order one');
+SELECT info FROM ndb_one WHERE id=1;
+UPDATE ndb_one SET info='renamed' WHERE id=1;
+DELETE FROM ndb_one WHERE id=1;
+SQL
+case ndb-can-declare-foreign-key-set-default valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, pid INT,
+  CONSTRAINT ndb_parent FOREIGN KEY(pid) REFERENCES ndb_one(id) ON UPDATE SET DEFAULT) ENGINE=NDB;
+SQL
+case ndb-foreign-key-cannot-cascade-primary-key-update semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, pid INT,
+  CONSTRAINT ndb_parent FOREIGN KEY(pid) REFERENCES ndb_one(id) ON UPDATE CASCADE) ENGINE=NDB;
+SQL
+case ndb-foreign-key-cannot-delete-cascade-with-blob-child semantic-error InvalidQueryShape <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, pid INT, data BLOB,
+  CONSTRAINT ndb_parent FOREIGN KEY(pid) REFERENCES ndb_one(id) ON DELETE CASCADE) ENGINE=NDB;
+SQL
+case ndb-foreign-key-delete-cascade-with-scalar-child valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, pid INT,
+  CONSTRAINT ndb_parent FOREIGN KEY(pid) REFERENCES ndb_one(id) ON DELETE CASCADE) ENGINE=NDB;
+SQL
+case ndb-foreign-key-restrict-and-no-action valid <<SQL
+CREATE TABLE ndb_one (id INT PRIMARY KEY, pid INT,
+  CONSTRAINT ndb_parent FOREIGN KEY(pid) REFERENCES ndb_one(id) ON DELETE NO ACTION ON UPDATE RESTRICT) ENGINE=NDB;
+SQL

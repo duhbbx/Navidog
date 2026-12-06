@@ -1,0 +1,194 @@
+catalog cubrid_paging <<SQL
+CREATE TABLE stock (id INTEGER, sku VARCHAR(32), qty INTEGER);
+CREATE TABLE routes (id INTEGER, stock_id INTEGER);
+SQL
+
+case cubrid-limit-arithmetic-with-offset valid catalog=cubrid_paging <<SQL
+SELECT id FROM stock ORDER BY id LIMIT (4 + 5*2)/2 OFFSET (3-2);
+SQL
+case cubrid-limit-arithmetic-comma valid catalog=cubrid_paging <<SQL
+SELECT id FROM stock LIMIT (1+1), (3*2)-1;
+SQL
+case cubrid-limit-arithmetic-with-parameters valid catalog=cubrid_paging <<SQL
+SELECT id FROM stock LIMIT (2 + ?*?) OFFSET ?;
+SQL
+case cubrid-limit-arithmetic-no-unary syntax-error ExpectedToken catalog=cubrid_paging <<SQL
+SELECT id FROM stock LIMIT -1;
+SQL
+case cubrid-negative-limit-result-is-valid valid catalog=cubrid_paging <<SQL
+SELECT id FROM stock LIMIT (0-1);
+SQL
+case cubrid-division-limit-is-valid valid catalog=cubrid_paging <<SQL
+SELECT id FROM stock LIMIT 3/2;
+SQL
+case cubrid-division-by-zero-limit semantic-error InvalidQueryShape catalog=cubrid_paging <<SQL
+SELECT id FROM stock LIMIT 1/(0);
+SQL
+case cubrid-limit-long-literal valid catalog=cubrid_paging <<SQL
+SELECT id FROM stock LIMIT 9223372036854775808;
+SQL
+case cubrid-limit-identifier-is-disallowed syntax-error InvalidQueryShape catalog=cubrid_paging <<SQL
+SELECT id FROM stock LIMIT qty;
+SQL
+case cubrid-limit-no-modulo unsupported catalog=cubrid_paging <<SQL
+SELECT id FROM stock LIMIT 3 % 2;
+SQL
+case cubrid-limit-set-query valid catalog=cubrid_paging <<SQL
+SELECT id FROM stock UNION ALL SELECT id FROM routes ORDER BY id LIMIT (3*2) OFFSET 2;
+SQL
+case cubrid-orderby-num-filter valid catalog=cubrid_paging <<SQL
+SELECT id FROM stock ORDER BY id FOR ORDERBY_NUM() < 3;
+SQL
+case cubrid-orderby-num-filter-with-lock valid catalog=cubrid_paging <<SQL
+SELECT id FROM stock ORDER BY id FOR ORDERBY_NUM() < 4 FOR UPDATE;
+SQL
+case cubrid-orderby-num-conflicts-with-limit semantic-error InvalidQueryShape catalog=cubrid_paging <<SQL
+SELECT id FROM stock ORDER BY id FOR ORDERBY_NUM() < 3 LIMIT 5;
+SQL
+case cubrid-orderby-for-column-predicate-and-limit valid catalog=cubrid_paging <<SQL
+SELECT id FROM stock ORDER BY id FOR qty < 10 LIMIT 5;
+SQL
+case cubrid-orderby-for-column-must-bind semantic-error UnknownColumn catalog=cubrid_paging <<SQL
+SELECT id FROM stock ORDER BY id FOR absent < 10 LIMIT 5;
+SQL
+case cubrid-orderby-for-no-subquery semantic-error InvalidQueryShape catalog=cubrid_paging <<SQL
+SELECT id FROM stock ORDER BY id FOR ORDERBY_NUM() < (SELECT 10);
+SQL
+case cubrid-groupby-num-projection-and-limit valid catalog=cubrid_paging <<SQL
+SELECT sku, GROUPBY_NUM() FROM stock GROUP BY sku LIMIT 3;
+SQL
+case cubrid-groupby-num-having-conflicts-with-limit semantic-error InvalidQueryShape catalog=cubrid_paging <<SQL
+SELECT sku FROM stock GROUP BY sku HAVING GROUPBY_NUM() < 4 LIMIT 3;
+SQL
+case cubrid-update-order-and-limit-expression valid catalog=cubrid_paging <<SQL
+UPDATE stock SET qty=qty+1 WHERE id > 0 USING INDEX stock.idx_id ORDER BY qty DESC LIMIT (1+2);
+SQL
+case cubrid-update-limit-count-only unsupported catalog=cubrid_paging <<SQL
+UPDATE stock SET qty=1 LIMIT 2 OFFSET 1;
+SQL
+case cubrid-update-limit-conflicts-with-rownum semantic-error InvalidQueryShape catalog=cubrid_paging <<SQL
+UPDATE stock SET qty=1 WHERE ROWNUM < 10 LIMIT 2;
+SQL
+case cubrid-update-orderby-num valid catalog=cubrid_paging <<SQL
+UPDATE stock SET qty=9 ORDER BY id FOR ORDERBY_NUM()<2;
+SQL
+case cubrid-delete-limit-expression valid catalog=cubrid_paging <<SQL
+DELETE FROM stock WHERE id < 0 USING INDEX stock.idx_id LIMIT (5-2);
+SQL
+case cubrid-delete-without-limit-offset unsupported catalog=cubrid_paging <<SQL
+DELETE FROM stock WHERE id < 0 LIMIT 1,2;
+SQL
+case cubrid-delete-without-order-by unsupported catalog=cubrid_paging <<SQL
+DELETE FROM stock WHERE id < 0 ORDER BY id LIMIT 1;
+SQL
+case cubrid-delete-limit-conflicts-with-rownum semantic-error InvalidQueryShape catalog=cubrid_paging <<SQL
+DELETE FROM stock WHERE ROWNUM < 2 AND id < 0 LIMIT 2;
+SQL
+
+case cubrid-index-all-except valid catalog=cubrid_paging <<SQL
+SELECT id FROM stock s USING INDEX ALL EXCEPT s.idx_id, s.idx_qty;
+SQL
+case cubrid-index-all-except-force-invalid semantic-error InvalidQueryShape catalog=cubrid_paging <<SQL
+SELECT id FROM stock s USING INDEX ALL EXCEPT s.idx_id(+);
+SQL
+case cubrid-index-all-except-ignore-invalid semantic-error InvalidQueryShape catalog=cubrid_paging <<SQL
+SELECT id FROM stock s USING INDEX ALL EXCEPT s.idx_id(-);
+SQL
+case cubrid-index-none-for-one-join-input valid catalog=cubrid_paging <<SQL
+SELECT s.id FROM stock s JOIN routes r ON r.stock_id=s.id USING INDEX s.NONE, r.idx_route_id(+);
+SQL
+case cubrid-index-all-except-table-none valid catalog=cubrid_paging <<SQL
+SELECT id FROM stock s USING INDEX ALL EXCEPT s.NONE;
+SQL
+case cubrid-index-keylimit-and-following-index valid catalog=cubrid_paging <<SQL
+SELECT id FROM stock USING INDEX idx_id KEYLIMIT (2+1), idx_qty;
+SQL
+case cubrid-index-keylimit-on-forced-index valid catalog=cubrid_paging <<SQL
+SELECT id FROM stock USING INDEX idx_id(+) KEYLIMIT 2,3;
+SQL
+case cubrid-index-ignore-rejects-one-keylimit semantic-error InvalidQueryShape catalog=cubrid_paging <<SQL
+SELECT id FROM stock USING INDEX idx_id(-) KEYLIMIT 3;
+SQL
+case cubrid-index-ignore-accepts-two-keylimit-arguments valid catalog=cubrid_paging <<SQL
+SELECT id FROM stock USING INDEX idx_id(-) KEYLIMIT 1,3;
+SQL
+case cubrid-index-none-rejects-keylimit semantic-error InvalidQueryShape catalog=cubrid_paging <<SQL
+SELECT id FROM stock USING INDEX stock.NONE KEYLIMIT 1;
+SQL
+case cubrid-index-advisory-unknown-name-valid valid catalog=cubrid_paging <<SQL
+SELECT id FROM stock USING INDEX stock.does_not_exist, absent.idx_id;
+SQL
+case cubrid-index-qualifier-too-deep syntax-error ExpectedToken catalog=cubrid_paging <<SQL
+SELECT id FROM stock USING INDEX dba.stock.idx_id;
+SQL
+case cubrid-set-operands-own-index-hints valid catalog=cubrid_paging <<SQL
+SELECT id FROM stock USING INDEX idx_id UNION ALL SELECT id FROM routes USING INDEX NONE;
+SQL
+
+case cubrid-serial-owner-change-with-comment valid <<SQL
+CREATE SERIAL dba.relocated;
+ALTER SERIAL dba.relocated OWNER TO sales COMMENT 'sales owns it';
+SELECT sales.relocated.CURRVAL;
+SQL
+case cubrid-serial-previous-owner-no-longer-resolves semantic-error InvalidQueryShape <<SQL
+CREATE SERIAL dba.relocated;
+ALTER SERIAL dba.relocated OWNER TO sales;
+SELECT dba.relocated.CURRVAL;
+SQL
+case cubrid-serial-owner-conflict semantic-error InvalidQueryShape <<SQL
+CREATE SERIAL dba.relocated;
+CREATE SERIAL sales.relocated;
+ALTER SERIAL dba.relocated OWNER TO sales;
+SQL
+case cubrid-serial-no-owner-with-other-options unsupported <<SQL
+ALTER SERIAL dba.current_serial INCREMENT BY 2 OWNER TO dba;
+SQL
+case cubrid-serial-quoted-member valid <<SQL
+CREATE SERIAL quoted_member;
+SELECT quoted_member."NEXTVAL";
+SQL
+case cubrid-serial-next-value-count-can-be-expression valid <<SQL
+CREATE SERIAL check_count;
+SELECT SERIAL_NEXT_VALUE(check_count, 1+2), SERIAL_NEXT_VALUE(check_count, NULL);
+SQL
+case cubrid-serial-count-must-be-positive semantic-error InvalidQueryShape <<SQL
+CREATE SERIAL check_count;
+SELECT SERIAL_NEXT_VALUE(check_count, 0), SERIAL_NEXT_VALUE(check_count, -1);
+SQL
+case cubrid-serial-rejects-39-digit-bound semantic-error InvalidQueryShape <<SQL
+CREATE SERIAL seq_beyond MAXVALUE 999999999999999999999999999999999999999;
+SQL
+case cubrid-serial-large-negative-bound-is-valid valid <<SQL
+CREATE SERIAL seq_low MINVALUE -99999999999999999999999999999999999999 START WITH -2;
+SQL
+case cubrid-serial-start-with-zero-valid valid <<SQL
+CREATE SERIAL seq_zero START WITH 0;
+SQL
+case cubrid-serial-automatic-bounds-reject-start-at-max semantic-error InvalidQueryShape <<SQL
+CREATE SERIAL seq_big START WITH 99999999999999999999999999999999999999;
+SQL
+case cubrid-serial-cache-size-int32 semantic-error InvalidQueryShape <<SQL
+CREATE SERIAL seq_cache CACHE 2147483648;
+SQL
+case cubrid-serial-cache-negative syntax-error ExpectedToken <<SQL
+CREATE SERIAL seq_cache CACHE -1;
+SQL
+case cubrid-serial-increment-exceeds-width semantic-error InvalidQueryShape <<SQL
+CREATE SERIAL seq_increment MINVALUE 0 MAXVALUE 10 INCREMENT BY 11;
+SQL
+case cubrid-serial-increment-equals-width valid <<SQL
+CREATE SERIAL seq_increment MINVALUE -5 MAXVALUE 5 INCREMENT BY -10;
+SQL
+case cubrid-serial-cache-exceeds-width semantic-error InvalidQueryShape <<SQL
+CREATE SERIAL seq_cache MINVALUE -5 MAXVALUE 5 INCREMENT BY -4 CACHE 3;
+SQL
+case cubrid-quoted-table-name-forbids-dot syntax-error InvalidQueryShape <<SQL
+CREATE TABLE "name.with.dot" (id INT);
+SQL
+case cubrid-quoted-column-name-permits-dot valid <<SQL
+CREATE TABLE quoted_attribute ("part.id" INT);
+SELECT "part.id" FROM quoted_attribute;
+SQL
+case cubrid-quoted-column-name-forbids-brackets syntax-error InvalidQueryShape <<SQL
+CREATE TABLE quoted_attribute ("part[id]" INT);
+SQL

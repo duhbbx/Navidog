@@ -10,6 +10,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "postgres_temporal_constraints.hpp"
 #include "sql_literal.hpp"
+#include "spark_literals.hpp"
 #include "sqlserver_syntax.hpp"
 #include "sqlserver_type_methods.hpp"
 #include "trino_types.hpp"
@@ -26,19 +27,47 @@
 
 namespace navidog::sql::compiler {
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &syntax,Dialect dialect) {
+  return declaredColumn(syntax, DialectProfile{dialect});
+}
+ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &syntax, DialectProfile profile) {
+  const auto dialect = profile.dialect;
   ColumnDefinition column;column.name=syntax.name;
+  column.cqlStatic = syntax.cqlStatic;
+  column.db2iSystemColumn = syntax.db2iSystemColumn;
+  if (profile.extension == SqlExtension::MySqlNdb) {
+    column.mysqlNdbBit = !syntax.type.name.empty() && asciiUpper(syntax.type.name.back()) == "BIT";
+    column.mysqlNdbVirtual = syntax.generated && !syntax.stored;
+  }
   column.hidden = syntax.visibility && !syntax.visibility->visible;
+  if (dialect == Dialect::Flink)
+    column.writable = !syntax.generated && !(syntax.flinkMetadata && syntax.flinkMetadata->virtualColumn);
+  if (dialect == Dialect::H2) column.writable = !syntax.generated;
   if (dialect == Dialect::PostgreSQL) {
     column.postgresGenerated = PostgresGeneratedStorage::Ordinary;
     if (syntax.generated)
       column.postgresGenerated = syntax.stored ? PostgresGeneratedStorage::Stored : PostgresGeneratedStorage::Virtual;
   }
   column.type=syntax.type.arrayDimensions?ValueType::Unknown:typeCategory(syntax.type.name,dialect);
-  auto type=resolveDeclaredType(syntax.type,dialect).type;
+  auto type=resolveDeclaredType(syntax.type, profile).type;
+  if (profile.extension == SqlExtension::AuroraDsql && type.family == TypeFamily::Decimal &&
+      syntax.type.arguments.empty() && !type.arrayDimensions) {
+    type.precision = 18;
+    type.scale = 6;
+  }
+  if (profile.extension == SqlExtension::Vastbase || profile.extension == SqlExtension::SapAse ||
+      profile.extension == SqlExtension::Yellowbrick || profile.extension == SqlExtension::Babelfish ||
+      profile.extension == SqlExtension::SapIq || dialect == Dialect::H2)
+    column.type = valueCategory(type);
+  if (profile.extension == SqlExtension::Babelfish && type.flavor == "rowversion") column.writable = false;
   type.nullability=syntax.nullable?(*syntax.nullable?Nullability::Nullable:Nullability::NotNull):
       dialect==Dialect::SQLServer?Nullability::Unknown:Nullability::Nullable;
   column.nonNullKnown=syntax.nullable && !*syntax.nullable;
-  for(const auto &key:syntax.constraints)if(key.kind==ConstraintKind::PrimaryKey) {
+  if (syntax.auroraDsqlIdentity) {
+    column.nonNullKnown = true;
+    type.nullability = Nullability::NotNull;
+  }
+  for(const auto &key:syntax.constraints)if(key.kind==ConstraintKind::PrimaryKey &&
+      dialect != Dialect::Netezza && profile.extension != SqlExtension::Spanner) {
     const bool sqliteInteger=dialect==Dialect::SQLite && syntax.type.name.size()==1 && asciiUpper(syntax.type.name[0])=="INTEGER" && syntax.type.arguments.empty() &&
       (syntax.type.nameQuoted.empty() || !syntax.type.nameQuoted[0]);
     if(key.deferrable!=true && (dialect!=Dialect::SQLite || sqliteInteger))type.nullability=Nullability::NotNull;
@@ -273,6 +302,21 @@ SqlType mysqlNumericLiteral(std::string_view spelling, bool negative = false) {
   if (precision <= mysqlMaxPrecision && scale <= mysqlMaxScale) {
     type.precision = std::max(1, static_cast<int>(precision));
     type.scale = static_cast<int>(scale);
+  }
+  return type;
+}
+
+SqlType mariaDbOracleConcatType(const std::vector<SqlType> &operands) {
+  SqlType type;
+  type.family = TypeFamily::VarCharacter;
+  type.lengthUnit = LengthUnit::Characters;
+  type.nullability = Nullability::Nullable;
+  for (const auto &operand : operands) {
+    if (operand.family == TypeFamily::Binary || operand.family == TypeFamily::VarBinary || operand.family == TypeFamily::Bytes) {
+      type.family = TypeFamily::VarBinary;
+      type.lengthUnit = LengthUnit::Bytes;
+    }
+    if (operand.nullability == Nullability::NotNull) type.nullability = Nullability::NotNull;
   }
   return type;
 }
@@ -560,6 +604,8 @@ class Inference {
   std::unordered_map<std::uint32_t, OracleIteratorTypeSource> oracleIteratorTypes;
   std::map<std::pair<QueryId, std::size_t>, SqlType> valuesTypes;
   std::map<std::pair<QueryId, std::size_t>, std::optional<std::vector<ColumnDefinition>>> trinoUnnestTypes;
+  std::map<QueryId, SqlType> googleSqlValueTypes;
+  std::map<std::pair<QueryId, std::size_t>, std::optional<std::vector<ColumnDefinition>>> sparkSourceTypes;
   std::map<std::tuple<QueryId,std::size_t,std::size_t>,SqlType> unpivotTypes;
   std::map<std::pair<QueryId,ExprId>, SqlType> arrayCastTypes;
   std::map<std::pair<QueryId,ExprId>,std::vector<std::size_t>> arrayShapes;
@@ -652,6 +698,223 @@ class Inference {
     result.structured = std::move(merged);
     return result;
   }
+  static bool googleSqlDateLiteral(std::string_view text) {
+    const auto first = text.find('-'), last = text.rfind('-');
+    if (first != 4 || first == last || last - first < 2 || last - first > 3 ||
+        text.size() - last < 2 || text.size() - last > 3) return false;
+    const auto digits = [](std::string_view field) {
+      int number = 0;
+      for (char digit : field) {
+        if (digit < '0' || digit > '9') return 0;
+        number = number * 10 + digit - '0';
+      }
+      return number;
+    };
+    const auto year = digits(text.substr(0, first));
+    const auto month = digits(text.substr(first + 1, last - first - 1));
+    const auto day = digits(text.substr(last + 1));
+    if (!year || !month || month > 12 || !day) return false;
+    constexpr int days[]{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    const bool leap = month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    return day <= days[month - 1] + leap;
+  }
+
+  bool googleSqlTimeLiteral(std::string_view text) {
+    const auto first = text.find(':'), last = text.rfind(':'), point = text.find('.');
+    if (first == text.npos || first == last || (point != text.npos && point < last)) return false;
+    const auto secondsEnd = point == text.npos ? text.size() : point;
+    const auto fieldWithin = [](std::string_view field, int maximum) {
+      if (field.empty() || field.size() > 2 || field.front() < '0' || field.front() > '9') return false;
+      int number = 0;
+      const auto end = field.data() + field.size();
+      const auto result = std::from_chars(field.data(), end, number);
+      return result.ec == std::errc{} && result.ptr == end && number <= maximum;
+    };
+    if (!fieldWithin(text.substr(0, first), 23) ||
+        !fieldWithin(text.substr(first + 1, last - first - 1), 59) ||
+        !fieldWithin(text.substr(last + 1, secondsEnd - last - 1), 60)) return false;
+    if (point == text.npos) return true;
+    if (point == text.size() - 1) return false;
+    for (char digit : text.substr(point + 1)) {
+      tick(0);
+      if (digit < '0' || digit > '9') return false;
+    }
+    return true;
+  }
+
+  bool googleSqlDecimalLiteral(std::string_view text, const SqlType &type) {
+    const auto first = text.find_first_not_of(" \t\r\n");
+    if (first == text.npos) return false;
+    text = text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+    if (text.front() == '+' || text.front() == '-') text.remove_prefix(1);
+    std::int64_t digits = 0, integerDigits = 0;
+    std::optional<std::int64_t> firstSignificant;
+    bool point = false;
+    std::size_t offset = 0;
+    for (; offset < text.size(); ++offset) {
+      tick(0);
+      const char ch = text[offset];
+      if (ch == '.' && !point) {
+        point = true;
+      } else if (ch >= '0' && ch <= '9') {
+        if (ch != '0' && !firstSignificant) firstSignificant = digits;
+        ++digits;
+        if (!point) ++integerDigits;
+      } else {
+        break;
+      }
+    }
+    if (!digits) return false;
+    int exponent = 0;
+    if (offset < text.size()) {
+      const char marker = text[offset++];
+      if (marker != 'e' && marker != 'E') return false;
+      auto exp = text.substr(offset);
+      if (!exp.empty() && exp.front() == '+') {
+        exp.remove_prefix(1);
+        if (!exp.empty() && exp.front() == '-') return false;
+      }
+      const auto parsed = std::from_chars(exp.data(), exp.data() + exp.size(), exponent);
+      if (parsed.ec != std::errc{} || parsed.ptr != exp.data() + exp.size()) return false;
+    }
+    if (!firstSignificant || !type.precision || !type.scale) return true;
+    const auto whole = integerDigits - *firstSignificant + exponent;
+    // BIGNUMERIC has part of a 39th integral digit. Leave its exact boundary to the engine.
+    const int limit = *type.precision - *type.scale + int(type.flavor == "bignumeric");
+    return whole <= limit;
+  }
+
+  bool googleSqlCoercible(const ModelStatement &q, ExprId id,
+                           const SqlType &input, const SqlType &target, std::size_t depth) {
+    tick(depth);
+    if (input.family == TypeFamily::Null) return true;
+    if (input.arrayDimensions != target.arrayDimensions) return false;
+    if (input.structured && target.structured) {
+      const auto &left = *input.structured, &right = *target.structured;
+      if (left.kind != right.kind || left.fields.size() != right.fields.size()) return false;
+      const ModelExpression *expr = id ? &q.expressions.at(id) : nullptr;
+      for (std::size_t field = 0; field < left.fields.size(); ++field) {
+        const auto child = expr && expr->kind == ExprKind::Row && field < expr->operands.size()
+            ? expr->operands[field] : ExprId{};
+        if (!googleSqlCoercible(q, child, left.fields[field], right.fields[field], depth + 1)) return false;
+      }
+      return true;
+    }
+    if (input.family == TypeFamily::Unknown && input.opaqueName.empty() && !input.structured) return true;
+    if (target.family == TypeFamily::Unknown && target.opaqueName.empty() && !target.structured) return true;
+    if (input.family == target.family && !input.structured && !target.structured) {
+      if (!input.opaqueName.empty() && !target.opaqueName.empty()) return input.opaqueName == target.opaqueName;
+      if (input.family == TypeFamily::Timestamp && input.timeZone != TimeZoneKind::Unknown &&
+          target.timeZone != TimeZoneKind::Unknown) return input.timeZone == target.timeZone;
+      if (input.family == TypeFamily::Decimal && input.flavor == "bignumeric")
+        return target.flavor == "bignumeric";
+      return !input.arrayDimensions || input.bits == target.bits;
+    }
+    if (input.arrayDimensions) return false;
+    if (input.family == TypeFamily::Integer &&
+        (target.family == TypeFamily::Floating || target.family == TypeFamily::Decimal)) return true;
+    if (input.family == TypeFamily::Decimal && target.family == TypeFamily::Floating) return true;
+    if (c.options.extension != SqlExtension::Spanner && input.family == TypeFamily::Date &&
+        target.family == TypeFamily::Timestamp && target.timeZone == TimeZoneKind::Without) return true;
+    if (!id) return false;
+    const auto &value = q.expressions.at(id);
+    if (value.kind == ExprKind::String && input.family == TypeFamily::String) {
+      if (target.family == TypeFamily::Date) return googleSqlDateLiteral(value.value);
+      if (target.family == TypeFamily::Time) return googleSqlTimeLiteral(value.value);
+      return target.family == TypeFamily::Timestamp;
+    }
+    if (input.family == TypeFamily::Floating && target.family == TypeFamily::Decimal) {
+      const bool sign = value.kind == ExprKind::Unary && (value.value == "+" || value.value == "-");
+      const auto &literal = sign ? q.expressions.at(value.operands.front()) : value;
+      return literal.kind == ExprKind::Number && googleSqlDecimalLiteral(literal.value, target);
+    }
+    return false;
+  }
+
+  bool googleSqlComparable(const SqlType &type, std::size_t depth = 0) {
+    tick(depth);
+    if (type.arrayDimensions) return false;
+    if (type.structured)
+      return std::all_of(type.structured->fields.begin(), type.structured->fields.end(),
+                         [&](const auto &field) { return googleSqlComparable(field, depth + 1); });
+    if (type.opaqueName.size() != 1) return true;
+    const auto name = asciiUpper(type.opaqueName.front());
+    return name != "JSON" && name != "GEOGRAPHY";
+  }
+
+  SqlType googleSqlInUnnest(const ModelStatement &q, const ModelExpression &predicate,
+                           const SqlType &subject, SqlType input) {
+    const auto &array = q.expressions.at(predicate.operands[1]);
+    if (!input.arrayDimensions) {
+      if (input.family != TypeFamily::Unknown || !input.opaqueName.empty() || input.structured)
+        c.report(DiagnosticCode::InvalidQueryShape, array.origin, "GoogleSQL IN UNNEST requires an array argument");
+      return categoryType(ValueType::Boolean, Nullability::Nullable);
+    }
+    --input.arrayDimensions;
+    const bool emptyConstructor = array.kind == ExprKind::ArrayConstructor && !array.query && array.operands.empty();
+    const bool emptyUntyped = emptyConstructor && !array.castType;
+    const auto &value = q.expressions.at(predicate.operands.front());
+    if (!googleSqlComparable(subject) || (!emptyUntyped && !googleSqlComparable(input)))
+      c.report(DiagnosticCode::InvalidQueryShape, value.origin, "GoogleSQL IN UNNEST requires equality-comparable values");
+    else if (!emptyUntyped && !googleSqlCoercible(q, predicate.operands.front(), subject, input, 0))
+      c.report(DiagnosticCode::InvalidQueryShape, value.origin, "GoogleSQL IN UNNEST value does not coerce to the array element type");
+    const bool castNull = array.kind == ExprKind::Cast && !array.operands.empty() &&
+        q.expressions.at(array.operands.front()).kind == ExprKind::Null;
+    return categoryType(ValueType::Boolean, emptyConstructor || castNull ? Nullability::NotNull : Nullability::Nullable);
+  }
+
+  SqlType googleSqlArrayType(const ModelStatement &query, const ModelExpression &e,
+                             const std::vector<SqlType> &elements) {
+    if (std::any_of(elements.begin(), elements.end(), [](const auto &element) { return element.arrayDimensions > 0; })) {
+      c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL ARRAY elements cannot be arrays");
+      return {};
+    }
+    SqlType type;
+    if (e.castType) {
+      const auto declared = resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Literal);
+      if (!declared.error.empty()) {
+        c.report(DiagnosticCode::InvalidQueryShape, e.castType->origin, declared.error);
+        return {};
+      }
+      type = declared.type;
+      --type.arrayDimensions;
+      for (std::size_t i = 0; i < elements.size(); ++i)
+        if (!googleSqlCoercible(query, e.operands[i], elements[i], type, 0))
+          c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(e.operands[i]).origin,
+                   "GoogleSQL ARRAY element does not coerce to its declared type");
+    } else {
+      type = trinoCommonTypes(elements, 0);
+      if (std::all_of(elements.begin(), elements.end(), [](const auto &item) { return item.family == TypeFamily::Null; })) {
+        type.family = TypeFamily::Integer;
+        type.bits = 64;
+        type.unsignedInteger = false;
+      } else if (type.family == TypeFamily::Unknown && !type.structured && type.opaqueName.empty()) {
+        const SqlType *supertype = nullptr;
+        for (const auto &item : elements) {
+          tick(0);
+          const int rank = item.family == TypeFamily::Floating ? 3 : item.family == TypeFamily::Decimal ? 2 : 1;
+          const int current = !supertype ? 0 : supertype->family == TypeFamily::Floating ? 3 :
+              supertype->family == TypeFamily::Decimal ? 2 : 1;
+          if (item.family != TypeFamily::Null && item.family != TypeFamily::Unknown && rank > current)
+            supertype = &item;
+        }
+        if (supertype) {
+          for (std::size_t i = 0; i < elements.size(); ++i) {
+            if (!googleSqlCoercible(query, e.operands[i], elements[i], *supertype, 0)) {
+              c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(e.operands[i]).origin,
+                       "GoogleSQL ARRAY elements have incompatible types");
+              return {};
+            }
+          }
+          type = *supertype;
+        }
+      }
+    }
+    ++type.arrayDimensions;
+    type.nullability = Nullability::NotNull;
+    return type;
+  }
+
   SqlType arrayType(QueryId query,ExprId id,const ModelExpression &e,std::vector<SqlType> elements) {
     if (c.options.extension == SqlExtension::DuckDb) {
       const auto type = common(elements);
@@ -661,33 +924,9 @@ class Inference {
       list.nullability = Nullability::NotNull;
       return list;
     }
+    if (c.dialect == Dialect::GoogleSql) return googleSqlArrayType(c.model.at(query - 1), e, elements);
     if (c.dialect == Dialect::Trino || isWarehouseSql(c.dialect)) {
-      if (c.dialect == Dialect::GoogleSql && std::any_of(elements.begin(), elements.end(),
-              [](const auto &element) { return element.arrayDimensions > 0; })) {
-        c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL ARRAY elements cannot be arrays");
-        return {};
-      }
       auto type = trinoCommonTypes(elements, 0);
-      if (c.dialect == Dialect::GoogleSql && type.family == TypeFamily::Unknown && !elements.empty()) {
-        const auto numeric = [](TypeFamily family) {
-          return family == TypeFamily::Integer || family == TypeFamily::Decimal || family == TypeFamily::Floating;
-        };
-        bool hasFloat = false, hasNumber = false, hasTextOrBool = false, numericOnly = true;
-        for (const auto &element : elements) {
-          hasFloat |= element.family == TypeFamily::Floating;
-          hasNumber |= numeric(element.family);
-          hasTextOrBool |= element.family == TypeFamily::String || element.family == TypeFamily::Boolean;
-          numericOnly &= numeric(element.family) || element.family == TypeFamily::Null;
-        }
-        if (hasNumber && hasTextOrBool) {
-          c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL ARRAY elements have incompatible types");
-          return {};
-        }
-        if (hasFloat && numericOnly) {
-          type.family = TypeFamily::Floating;
-          type.bits = 64;
-        }
-      }
       if (elements.empty()) type.family = TypeFamily::Null;
       ++type.arrayDimensions;
       type.nullability = Nullability::NotNull;
@@ -776,8 +1015,13 @@ class Inference {
     auto definition=*q.tables.front().definition;
     for(std::size_t i=0;i<definition.columns.size() && i<q.ddl->definitions.size();++i) {
       const auto &syntax=q.ddl->definitions[i];
-      auto column=declaredColumn(syntax,c.dialect);auto type=*column.sqlType;
-      for(const auto &key:q.ddl->constraints)if(key.kind==ConstraintKind::PrimaryKey &&
+      const bool spanner = c.options.extension == SqlExtension::Spanner;
+      const bool auroraDsql = c.options.extension == SqlExtension::AuroraDsql;
+      const bool nativeType = spanner || auroraDsql || c.options.extension == SqlExtension::MariaDbOracle ||
+          c.options.extension == SqlExtension::EdbAdvancedServer || c.dialect == Dialect::H2;
+      auto column=declaredColumn(syntax, nativeType ? c.model.sourceProfile() : DialectProfile{c.dialect});
+      auto type=*column.sqlType;
+      for(const auto &key:q.ddl->constraints)if(!spanner && key.kind==ConstraintKind::PrimaryKey &&
           std::find(key.columns.begin(),key.columns.end(),syntax.name)!=key.columns.end()) {
         const bool rowid=c.dialect==Dialect::SQLite && key.columns.size()==1 && syntax.type.name.size()==1 &&
           asciiUpper(syntax.type.name[0])=="INTEGER" && syntax.type.arguments.empty() &&
@@ -1086,11 +1330,136 @@ class Inference {
     return trinoUnnestTypes.emplace(key, std::move(columns)).first->second;
   }
 
+  std::optional<SqlType> mergeGoogleSqlValues(const ModelStatement &q, SqlType left, const SqlType &right,
+                                               std::size_t depth) {
+    tick(depth);
+    const auto nullability = combined({left, right});
+    if (left.family == TypeFamily::Null ||
+        (left.family == TypeFamily::Unknown && !left.structured && left.opaqueName.empty()))
+      left = right;
+    else if (right.family != TypeFamily::Null &&
+             (right.family != TypeFamily::Unknown || right.structured || !right.opaqueName.empty())) {
+      if (left.arrayDimensions == right.arrayDimensions && left.structured && right.structured &&
+          left.structured->fields.size() == right.structured->fields.size()) {
+        auto unionRow = std::make_shared<StructuredSqlType>(*left.structured);
+        for (std::size_t i = 0; i < unionRow->fields.size(); ++i) {
+          auto field = mergeGoogleSqlValues(q, unionRow->fields[i], right.structured->fields[i], depth + 1);
+          if (!field) return {};
+          unionRow->fields[i] = std::move(*field);
+        }
+        left.structured = std::move(unionRow);
+      } else if (googleSqlCoercible(q, 0, left, right, depth + 1)) {
+        left = right;
+      } else if (!googleSqlCoercible(q, 0, right, left, depth + 1)) {
+        return {};
+      }
+    }
+    left.nullability = nullability;
+    return left;
+  }
+
+  const SqlType &googleSqlValueType(const ModelStatement &q, std::size_t depth) {
+    tick(depth);
+    auto [cached, fresh] = googleSqlValueTypes.try_emplace(q.id);
+    if (!fresh) return cached->second;
+    if (q.setOperation) {
+      const auto &set = *q.setOperation;
+      const auto left = googleSqlValueType(c.model.queries.at(set.left - 1), depth + 1);
+      const auto &right = googleSqlValueType(c.model.queries.at(set.right - 1), depth + 1);
+      if (auto combined = mergeGoogleSqlValues(q, left, right, depth + 1))
+        cached->second = std::move(*combined);
+      else
+        c.report(DiagnosticCode::InvalidQueryShape, set.origin, "GoogleSQL value-table set operands have incompatible types");
+      return cached->second;
+    }
+    const auto &value = *q.googleSqlValueTable;
+    if (!value.arityKnown) return cached->second;
+    const auto fieldType = [&](const ModelGoogleSqlValueTable::Field &field) {
+      if (field.expression) return expression(q.id, field.expression, depth + 1);
+      if (field.bindings.size() == 1) return binding(field.bindings.front(), depth + 1);
+      std::vector<SqlType> types;
+      for (const auto &reference : field.bindings)
+        types.push_back(binding(reference, depth + 1));
+      return commonResult(types);
+    };
+    if (value.syntax.mode == GoogleSqlSelectAs::Value) {
+      if (value.fields.size() == 1) cached->second = fieldType(value.fields.front());
+      return cached->second;
+    }
+    auto row = std::make_shared<StructuredSqlType>();
+    row->kind = StructuredTypeKind::Row;
+    for (const auto &field : value.fields) {
+      tick(depth);
+      row->names.push_back(field.name);
+      row->fields.push_back(fieldType(field));
+    }
+    cached->second.structured = std::move(row);
+    cached->second.nullability = Nullability::NotNull;
+    return cached->second;
+  }
+
+  SqlType googleSqlValueColumn(const ModelStatement &q, std::size_t column, std::size_t depth) {
+    const auto &value = googleSqlValueType(q, depth + 1);
+    if (value.structured && !value.arrayDimensions) {
+      if (column >= value.structured->fields.size()) return {};
+      auto field = value.structured->fields[column];
+      if (value.nullability == Nullability::Nullable) field.nullability = Nullability::Nullable;
+      return field;
+    }
+    return column == 0 ? value : SqlType{};
+  }
+
+  SqlType googleSqlUnnestElement(const ModelStatement &q, const ModelGoogleSqlUnnest &source, std::size_t depth) {
+    auto input = expression(q.id, source.syntax.expression, depth + 1);
+    if (input.arrayDimensions != 1) return {};
+    --input.arrayDimensions;
+    input.nullability = Nullability::Nullable;
+    return input;
+  }
+
+  const std::optional<std::vector<ColumnDefinition>> &sparkSourceColumns(
+      const ModelStatement &query, std::size_t table, std::size_t depth) {
+    const auto key = std::make_pair(query.id, table);
+    auto [cached, fresh] = sparkSourceTypes.try_emplace(key);
+    if (!fresh) return cached->second;
+    const auto &view = query.tables.at(table).sparkGenerator->syntax;
+    if (view.kind == SparkGeneratorKind::Custom) return cached->second;
+    std::vector<SqlType> arguments;
+    arguments.reserve(view.arguments.size());
+    for (const auto argument : view.arguments) arguments.push_back(expression(query.id, argument, depth + 1));
+    cached->second = sparkGeneratorColumns(query, view, arguments, c.options.extension, &c);
+    return cached->second;
+  }
+
   SqlType binding(const ColumnBinding &binding,std::size_t depth) {
     if(!binding.scope || binding.scope>c.model.queries.size())return {};
     const auto &q=c.model.queries[binding.scope-1];
     if(binding.table>=q.tables.size())return {};
     const auto &table=q.tables[binding.table];SqlType type;
+    if (table.sparkGenerator && table.sparkGenerator->syntax.kind != SparkGeneratorKind::Custom) {
+      const auto &columns = sparkSourceColumns(q, binding.table, depth);
+      if (columns && binding.column < columns->size()) {
+        type = *columns->at(binding.column).sqlType;
+        if (nullableTables[q.id - 1][binding.table]) type.nullability = Nullability::Nullable;
+        return type;
+      }
+    }
+    if (const auto &source = table.googleSqlUnnest) {
+      if (source->offsetColumn == binding.column) {
+        type = categoryType(ValueType::Integer, Nullability::NotNull);
+        type.bits = 64;
+        type.unsignedInteger = false;
+      } else {
+        type = googleSqlUnnestElement(q, *source, depth);
+        if (source->structElement && type.structured && binding.column < type.structured->fields.size()) {
+          auto field = type.structured->fields[binding.column];
+          field.nullability = Nullability::Nullable;
+          type = std::move(field);
+        }
+      }
+      if (nullableTables[q.id - 1][binding.table]) type.nullability = Nullability::Nullable;
+      return type;
+    }
     if (table.trinoUnnest) {
       const auto &columns = trinoUnnestColumns(q, binding.table, depth);
       if (columns && binding.column < columns->size()) return *columns->at(binding.column).sqlType;
@@ -1137,6 +1506,8 @@ class Inference {
         type=commonResult(cells);
         valuesTypes.emplace(key,type);
       }
+    } else if(q.setOperation && binding.table==0 && q.googleSqlValueTable) {
+      type = googleSqlValueColumn(q, binding.column, depth);
     } else if(q.setOperation && binding.table==0) {
       type=projected(q.setOperation->left,binding.column,depth);
       if (!q.setOperation->recursive) {
@@ -1170,13 +1541,17 @@ class Inference {
     } else if (table.ordinalityColumn && binding.column==1 && table.definition &&
                table.definition->columns.size()==2 && table.definition->columns.back().sqlType) {
       type=*table.definition->columns.back().sqlType;
+    } else if (table.query && c.model.queries.at(table.query - 1).googleSqlValueTable) {
+      type = googleSqlValueColumn(c.model.queries.at(table.query - 1), binding.column, depth);
     } else if(table.query)type=projected(table.query,binding.column,depth);
     if(type.family==TypeFamily::Unknown && table.definition && binding.column<table.definition->columns.size()) {
       const auto &column=table.definition->columns[binding.column];
       type=column.sqlType?*column.sqlType:categoryType(column.type);
       if (table.h2RowFunction) type.nullability = Nullability::Nullable;
       else if(!q.catalogChecked)type.nullability=Nullability::Unknown;
-      else if(column.nonNullKnown || (table.definition->primaryKeyKnown && std::find(table.definition->primaryKey.begin(),table.definition->primaryKey.end(),column.name)!=table.definition->primaryKey.end()))type.nullability=Nullability::NotNull;
+      else if (column.nonNullKnown || (c.options.extension != SqlExtension::Spanner && table.definition->primaryKeyKnown &&
+               std::find(table.definition->primaryKey.begin(), table.definition->primaryKey.end(), column.name) !=
+                   table.definition->primaryKey.end())) type.nullability = Nullability::NotNull;
     }
     const bool mergeOutputNullable=c.dialect==Dialect::SQLServer && q.kind==StatementKind::Merge &&
         (table.pseudo || (q.targetTable!=binding.table &&
@@ -1627,6 +2002,18 @@ class Inference {
                  DiagnosticCode::UnsupportedSyntax, origin, message);
     return false;
   }
+  void checkAlloyDbVectorLiteral(SqlType &type, const std::string &value, SourceRange origin) {
+    const auto size = alloyDbVectorLiteralSize(c, value);
+    if (!size)
+      c.report(DiagnosticCode::InvalidQueryShape, origin,
+               "AlloyDB vector literal requires a nonempty bracketed list of finite values");
+    else if (type.length && type.length != size)
+      c.report(DiagnosticCode::InvalidQueryShape, origin,
+               "AlloyDB vector literal size does not match its declared dimension");
+    else
+      type.length = size;
+  }
+
   SqlType postgresJsonBinary(const ModelStatement &query, const ModelExpression &e,
                              PostgresJsonOperator op, const std::vector<SqlType> &inputs) {
     using Operand = PostgresOperatorOperand;
@@ -1730,6 +2117,19 @@ class Inference {
       type = e.expandedOutputField ? projectedComposite(q, projection, e.expandedOutputField - 1, depth)
                                    : expression(query, projection.expression, depth + 1);
     }
+    else if (e.couchbaseName && e.couchbaseName->kind == CouchbaseNameBinding::Kind::Variable &&
+             e.name.size() == 1) {
+      const auto &binding = *e.couchbaseName;
+      const auto &declaration = c.model.queries.at(binding.scope - 1).couchbaseBindings.at(binding.index);
+      if (declaration.kind == CouchbaseBindingKind::GroupRows) {
+        type.flavor = "json-array";
+        type.arrayDimensions = 1;
+        type.nullability = Nullability::NotNull;
+      } else if (declaration.kind != CouchbaseBindingKind::IterationItem &&
+                 declaration.kind != CouchbaseBindingKind::IterationPosition) {
+        type = expression(binding.scope, declaration.value, depth + 1);
+      }
+    }
     else if (e.oracleSubscriptReceiver || e.kind == ExprKind::OracleRecordField) {
       if (e.routineType) type = *e.routineType;
     }
@@ -1819,18 +2219,29 @@ class Inference {
     else if(e.binding)type=binding(*e.binding,depth+1);
     else if(e.kind == ExprKind::Name && e.value == "ORACLE_RETURNING_ROWID")type.opaqueName = {"ROWID"};
     else if(e.oracleVersionColumn)type=oracleVersionColumnType(e.name.back()).value_or(SqlType{});
-    else if(e.rowBinding) {
+    else if(e.rowBinding && e.kind != ExprKind::Db2iRelativeRecordNumber) {
       const auto &row = *e.rowBinding;
       const auto &owner = c.model.queries.at(row.scope - 1);
-      type = {};
-      type.opaqueName = owner.target ? owner.target->name : std::vector<std::string>{"record"};
-      type.nullability = nullableTables.at(row.scope - 1).at(row.table) ? Nullability::Nullable : Nullability::NotNull;
+      const auto &table = owner.tables.at(row.table);
+      if (const auto &unnest = table.googleSqlUnnest) {
+        type = googleSqlUnnestElement(owner, *unnest, depth);
+      } else if (table.query && c.model.queries.at(table.query - 1).googleSqlValueTable) {
+        type = googleSqlValueType(c.model.queries.at(table.query - 1), depth + 1);
+        if (nullableTables.at(row.scope - 1).at(row.table)) type.nullability = Nullability::Nullable;
+      } else {
+        type = {};
+        type.opaqueName = owner.target ? owner.target->name : std::vector<std::string>{"record"};
+        type.nullability = nullableTables.at(row.scope - 1).at(row.table) ? Nullability::Nullable : Nullability::NotNull;
+      }
     }
     else if(!e.coalescedBindings.empty()) {
       std::vector<SqlType> columns;for(const auto &column:e.coalescedBindings)columns.push_back(binding(column,depth+1));
       type=common(columns);type.nullability=Nullability::Unknown;
     } else switch(e.kind) {
-    case ExprKind::Null:type=categoryType(ValueType::Null);break;
+    case ExprKind::Null:
+      type = c.options.extension == SqlExtension::H2Oracle
+          ? categoryType(ValueType::Null, Nullability::Nullable) : categoryType(ValueType::Null);
+      break;
     case ExprKind::MariaDbTriggerPredicate:
       type = categoryType(ValueType::Boolean, Nullability::NotNull);
       break;
@@ -1858,14 +2269,46 @@ class Inference {
                                                             "SQLERRM error code must be numeric");
       break;
     }
+    case ExprKind::Db2iRelativeRecordNumber:
+      type.family = TypeFamily::Decimal;
+      type.precision = 15;
+      type.scale = 0;
+      type.nullability = Nullability::Nullable;
+      break;
+    case ExprKind::VitessSequenceValue:
+      type.family = TypeFamily::Integer;
+      type.bits = 64;
+      type.unsignedInteger = false;
+      type.nullability = Nullability::NotNull;
+      break;
     case ExprKind::HierarchyValue:
+      if (q.context.edbCompatibility) {
+        type.family = TypeFamily::Integer;
+        type.bits = 32;
+        type.unsignedInteger = false;
+        type.nullability = Nullability::NotNull;
+        break;
+      }
+      [[fallthrough]];
     case ExprKind::OracleSequenceValue:
       type.family=TypeFamily::Decimal; // Oracle NUMBER without declared precision or scale.
       type.nullability=Nullability::NotNull;
       break;
     case ExprKind::SequenceValue:
-      type = mariaDbSequenceResultType(c.options, c.model.types.get(e.sqlType).unsignedInteger);
-      e.type = ValueType::Integer;
+      if (c.dialect == Dialect::H2) {
+        type = c.model.types.get(e.sqlType);
+        type.nullability = Nullability::NotNull;
+        e.type = valueCategory(type);
+      } else if (c.dialect == Dialect::Cubrid) {
+        type.family = TypeFamily::Decimal;
+        type.precision = 38;
+        type.scale = 0;
+        type.nullability = Nullability::NotNull;
+        e.type = ValueType::Decimal;
+      } else {
+        type = mariaDbSequenceResultType(c.options, c.model.types.get(e.sqlType).unsignedInteger);
+        e.type = ValueType::Integer;
+      }
       e.routineVolatility = FunctionVolatility::Volatile;
       break;
     case ExprKind::PostgresMultiUnnest:
@@ -2020,10 +2463,21 @@ class Inference {
       }
       else if (c.dialect == Dialect::H2) {
         type.family = TypeFamily::VarCharacter;
-        type.lengthUnit = LengthUnit::Characters;
+        type.lengthUnit = LengthUnit::Utf16CodeUnits;
+        type.length = 0;
+        for (const unsigned char byte : e.value)
+          if ((byte & 0xc0) != 0x80) *type.length += byte < 0xf0 ? 1 : 2;
       }
       break;
     case ExprKind::Parameter:
+      if (q.vitessSequence && q.vitessSequence->count == id) {
+        type.family = TypeFamily::Integer;
+        type.bits = 64;
+        type.unsignedInteger = false;
+        type.nullability = Nullability::NotNull;
+      }
+      if ((c.dialect == Dialect::Ydb || c.dialect == Dialect::Netezza || isTimesTenFamily(c.options.extension)) && e.sqlType)
+        type = c.model.types.get(e.sqlType);
       if (c.dialect == Dialect::SQLite && q.sqliteMaintenance && q.sqliteMaintenance->filename == id)
         type = categoryType(ValueType::String);
       if (e.sqlServerScalar && q.context.sqlServerScalars &&
@@ -2043,7 +2497,31 @@ class Inference {
       }
       break;
     case ExprKind::Number:
-      if (c.dialect == Dialect::Firebird) {
+      if (c.dialect == Dialect::H2 && googleSqlHexIntegerPrefix(e.value)) {
+        auto digits = std::string_view(e.value).substr(2);
+        const auto first = digits.find_first_not_of('0');
+        if (first == std::string_view::npos) digits = {};
+        else digits.remove_prefix(first);
+        const auto fits32 = digits.size() < 8 || (digits.size() == 8 && digits.front() < '8');
+        const auto fits64 = digits.size() < 16 || (digits.size() == 16 && digits.front() < '8');
+        type.family = fits64 ? TypeFamily::Integer : TypeFamily::Numeric;
+        if (fits64) {
+          type.bits = fits32 ? 32 : 64;
+          type.unsignedInteger = false;
+        } else type.scale = 0;
+        type.nullability = Nullability::NotNull;
+        break;
+      }
+      if (c.dialect == Dialect::Ydb) {
+        type = sqlServerNumericLiteral(e.value);
+        if (e.value.find('.') != std::string::npos) {
+          type = categoryType(ValueType::Decimal);
+          type.family = TypeFamily::Floating;
+          type.bits = 64;
+          type.nullability = Nullability::NotNull;
+        }
+        e.type = valueCategory(type);
+      } else if (c.dialect == Dialect::Firebird) {
         type = firebirdNumericLiteral(e.value, false,
             featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available);
         e.type = valueCategory(type);
@@ -2054,13 +2532,22 @@ class Inference {
       } else if (c.dialect == Dialect::SQLServer) {
         type = sqlServerNumericLiteral(e.value);
         e.type = valueCategory(type);
-      } else if (c.dialect == Dialect::Trino &&
-                 e.value.find_first_not_of("0123456789") == std::string::npos) {
+      } else if (c.dialect == Dialect::SparkSql) {
+        auto literal = sparkNumericType(e.value, c.options.extension == SqlExtension::Hive);
+        if (!literal.error.empty()) c.report(DiagnosticCode::InvalidQueryShape, e.origin, std::move(literal.error));
+        type = std::move(literal.type);
+        e.type = valueCategory(type);
+      } else if (c.dialect == Dialect::Trino && e.value.find_first_not_of("0123456789") == std::string::npos) {
         type = trinoIntegerLiteralType(e.value);
       } else if (c.dialect == Dialect::GoogleSql) {
-        type.family = e.value.find_first_of(".eE") == std::string::npos ? TypeFamily::Integer : TypeFamily::Floating;
+        const bool integer = googleSqlIntegerToken(e.value);
+        type.family = integer ? TypeFamily::Integer : TypeFamily::Floating;
         type.bits = 64;
-        if (type.family == TypeFamily::Integer) type.unsignedInteger = false;
+        if (integer) {
+          type.unsignedInteger = false;
+          if (!googleSqlInteger(e.value))
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL integer literal is outside the INT64 range");
+        }
         type.nullability = Nullability::NotNull;
         e.type = valueCategory(type);
       } else if (c.dialect == Dialect::MySQL) {
@@ -2112,8 +2599,17 @@ class Inference {
     case ExprKind::TypedLiteral:
       if(e.castType) {
         validate(*e.castType,TypeUse::Literal);
-        const auto resolved=resolveDeclaredType(*e.castType,c.dialect,TypeUse::Literal);
+        const auto resolved = c.dialect == Dialect::GoogleSql || c.options.extension == SqlExtension::AlloyDb
+            ? resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Literal)
+            : resolveDeclaredType(*e.castType, c.dialect, TypeUse::Literal);
         type=resolved.error.empty()?resolved.type:SqlType{};
+        if (c.dialect == Dialect::GoogleSql && resolved.error.empty() &&
+            ((type.family == TypeFamily::Date && !googleSqlDateLiteral(e.value)) ||
+             (type.family == TypeFamily::Time && !googleSqlTimeLiteral(e.value)) ||
+             (type.family == TypeFamily::Decimal && !googleSqlDecimalLiteral(e.value, type))))
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin, "invalid GoogleSQL typed literal");
+        if (c.options.extension == SqlExtension::AlloyDb && isAlloyDbVector(type))
+          checkAlloyDbVectorLiteral(type, e.value, e.origin);
         if (c.dialect == Dialect::Firebird &&
             (type.family == TypeFamily::Date || type.family == TypeFamily::Time || type.family == TypeFamily::Timestamp)) {
           const bool modern = featureStatus(c.dialect, c.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available;
@@ -2186,8 +2682,16 @@ class Inference {
     case ExprKind::Cast:case ExprKind::Convert:
       if(e.castType) {
         validate(*e.castType, TypeUse::Cast);
-        const auto resolved = resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Cast);
+        const auto ivory = c.options.extension == SqlExtension::IvorySql
+            ? resolveIvorySqlType(*e.castType, q.context.ivorySqlMode, TypeUse::Cast) : std::nullopt;
+        const auto resolved = ivory ? *ivory : resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Cast);
+        if (ivory && !ivory->error.empty() && e.castType->name.size() == 1)
+          c.report(DiagnosticCode::InvalidQueryShape, e.castType->origin, ivory->error);
         type=resolved.error.empty()?resolved.type:SqlType{};
+        if (c.options.extension == SqlExtension::AlloyDb && isAlloyDbVector(type) && !e.operands.empty()) {
+          const auto &input = q.expressions.at(e.operands.front());
+          if (input.kind == ExprKind::String) checkAlloyDbVectorLiteral(type, input.value, input.origin);
+        }
         if (c.dialect == Dialect::SQLServer && sqlServerMethodOwner(type.opaqueName) == SqlServerMethodOwner::HierarchyId &&
             child(0).family == TypeFamily::Integer)
           c.report(DiagnosticCode::InvalidQueryShape, e.origin,
@@ -2231,7 +2735,7 @@ class Inference {
           c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[1]).origin,
                    "GetAncestor does not accept a negative level count");
       if (*owner == SqlServerMethodOwner::Xml) {
-        if (!q.context.sqlServerQuotedIdentifier.value_or(c.options.sqlServerQuotedIdentifier))
+        if (!q.context.sqlServerQuotedIdentifier.value_or(c.options.tsqlQuotedIdentifier()))
           c.report(DiagnosticCode::InvalidQueryShape, e.origin,
                    "XML scalar methods require SET QUOTED_IDENTIFIER ON");
         for (std::size_t i = 1; i < e.operands.size(); ++i) {
@@ -2260,15 +2764,45 @@ class Inference {
       break;
     }
     case ExprKind::Exists:type=categoryType(ValueType::Boolean,Nullability::NotNull);break;
-    case ExprKind::IsNull:case ExprKind::TruthTest:type=categoryType(ValueType::Boolean,Nullability::NotNull);break;
+    case ExprKind::IsNull:case ExprKind::TruthTest:
+    case ExprKind::CouchbasePresenceTest:
+      type=categoryType(ValueType::Boolean,Nullability::NotNull);break;
+    case ExprKind::CouchbaseMissing:
+      type.flavor = "missing";
+      break;
+    case ExprKind::CouchbaseObject:
+      type.flavor = "json-object";
+      break;
+    case ExprKind::CouchbaseSlice:
+      type.flavor = "json-array";
+      type.arrayDimensions = 1;
+      break;
+    case ExprKind::CouchbaseField:
+      break;
     case ExprKind::PostgresJsonPredicate:
       type = categoryType(ValueType::Boolean, child(0).nullability);
       break;
-    case ExprKind::Subquery:type=projected(e.query,0,depth+1);type.nullability=Nullability::Nullable;break;
+    case ExprKind::Subquery:
+      if (c.dialect == Dialect::CouchbaseSql) {
+        type.flavor = "json-array";
+        type.arrayDimensions = 1;
+        type.nullability = Nullability::NotNull;
+        break;
+      }
+      type = e.query && c.model.queries.at(e.query - 1).googleSqlValueTable
+          ? googleSqlValueType(c.model.queries.at(e.query - 1), depth + 1)
+          : projected(e.query, 0, depth + 1);
+      type.nullability = Nullability::Nullable;
+      break;
     case ExprKind::Unary:
       if(e.value=="IS NULL" || e.value=="IS NOT NULL")type=categoryType(ValueType::Boolean,Nullability::NotNull);
       else {type=e.value=="NOT"?categoryType(ValueType::Boolean):child(0);type.nullability=combined(operands);}
       if (e.value == "PRIOR") type.nullability = Nullability::Nullable;
+      if (c.dialect == Dialect::GoogleSql && e.value == "-" && type.family == TypeFamily::Integer) {
+        const auto &operand = q.expressions.at(e.operands.front());
+        if (operand.kind == ExprKind::Number && googleSqlInteger(operand.value) == std::numeric_limits<std::int64_t>::min())
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin, "negating the GoogleSQL INT64 minimum would overflow");
+      }
       if (c.dialect == Dialect::PostgreSQL && e.value == "-" && e.operands.size() == 1) {
         // PostgreSQL folds chains of raw negative constants before choosing
         // int4/int8/numeric. Unary plus and casts remain actual operators.
@@ -2351,6 +2885,93 @@ class Inference {
     }
     case ExprKind::Binary: {
       const auto a=child(0),b=child(1);
+      if (q.context.edbCompatibility && (e.value == "**" || e.value == "^")) {
+        const auto numericRank = std::max(pgNumericRank(a), pgNumericRank(b));
+        for (std::size_t index = 0; index < operands.size(); ++index) {
+          const auto &operand = operands[index];
+          const auto category = knownPgCategory(operand);
+          if (operand.arrayDimensions || (category && *category != PgTypeCategory::Numeric &&
+                                          *category != PgTypeCategory::Text && operand.opaqueName.empty()))
+            c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[index]).origin,
+                     "EDB exponentiation requires numeric operands");
+        }
+        if (numericRank >= 5) {
+          type.family = TypeFamily::Floating;
+          type.bits = 64;
+        } else if (knownPgCategory(a) == PgTypeCategory::Numeric && knownPgCategory(b) == PgTypeCategory::Numeric) {
+          type.family = TypeFamily::Numeric;
+        }
+        type.nullability = combined(operands);
+        e.type = valueCategory(type);
+        break;
+      }
+      if (q.context.edbCompatibility && q.context.edbCompatibility->concatenateNullAsEmpty && e.value == "CONCAT") {
+        const auto text = [](const SqlType &input) {
+          return !input.arrayDimensions && input.opaqueName.empty() && (input.family == TypeFamily::String ||
+              input.family == TypeFamily::Character || input.family == TypeFamily::VarCharacter ||
+              input.family == TypeFamily::Null || pgUntyped(input));
+        };
+        if (text(a) && text(b)) {
+          type = categoryType(ValueType::String);
+          type.nullability = a.nullability == Nullability::NotNull || b.nullability == Nullability::NotNull
+              ? Nullability::NotNull : Nullability::Unknown;
+          break;
+        }
+      }
+      if (c.options.extension == SqlExtension::H2Oracle && e.value == "CONCAT" &&
+          !a.arrayDimensions && !b.arrayDimensions && a.family != TypeFamily::Unknown && b.family != TypeFamily::Unknown) {
+        using Family = TypeFamily;
+        const auto binary = [](const SqlType &value) {
+          return value.family == Family::Null || value.family == Family::Binary ||
+              value.family == Family::VarBinary || value.family == Family::Bytes;
+        };
+        const bool bothBinary = binary(a) && binary(b);
+        type.family = bothBinary ? Family::VarBinary : Family::VarCharacter;
+        type.lengthUnit = bothBinary ? LengthUnit::Bytes : LengthUnit::Utf16CodeUnits;
+        type.nullability = bothBinary ? combined(operands) :
+            a.nullability == Nullability::NotNull || b.nullability == Nullability::NotNull
+                ? Nullability::NotNull : Nullability::Nullable;
+        if (a.length && b.length && a.lengthUnit == type.lengthUnit && b.lengthUnit == type.lengthUnit &&
+            *a.length <= std::numeric_limits<std::uint64_t>::max() - *b.length)
+          type.length = *a.length + *b.length;
+        else if (!bothBinary && a.family == Family::Null) type.length = b.length;
+        else if (!bothBinary && b.family == Family::Null) type.length = a.length;
+        break;
+      }
+      if (c.options.extension == SqlExtension::MariaDbOracle && e.value == "CONCAT") {
+        type = mariaDbOracleConcatType(operands);
+        break;
+      }
+      if (c.options.extension == SqlExtension::AlloyDb && isAlloyDbVectorDistance(e.value)) {
+        const auto dimensions = [&](SqlType input, ExprId id) -> std::optional<std::uint64_t> {
+          const auto &expr = q.expressions.at(id);
+          if (isAlloyDbVector(input)) return input.length;
+          if (expr.kind == ExprKind::String) {
+            input.length.reset();
+            checkAlloyDbVectorLiteral(input, expr.value, expr.origin);
+            return input.length;
+          }
+          if (input.arrayDimensions || (input.family != TypeFamily::Unknown && input.family != TypeFamily::Null))
+            c.report(DiagnosticCode::InvalidQueryShape, expr.origin, "AlloyDB distance operators require vector operands");
+          return {};
+        };
+        const auto left = dimensions(a, e.operands.at(0));
+        const auto right = dimensions(b, e.operands.at(1));
+        if (left && right && left != right)
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin, "AlloyDB vector distance requires equal dimensions");
+        type.family = TypeFamily::Floating;
+        type.bits = 64;
+        type.nullability = combined(operands);
+        break;
+      }
+      if (isInterSystemsSql(c.dialect) && (e.value == "%STARTSWITH" || e.value == "[")) {
+        type = categoryType(ValueType::Boolean, combined(operands));
+        break;
+      }
+      if (c.dialect == Dialect::Access && e.value == "&") {
+        type = categoryType(ValueType::String);
+        break;
+      }
       if (c.options.extension == SqlExtension::DuckDb && (e.value == "/" || e.value == "//")) {
         type = inferDuckDbDivision(q, e, a, b, c.options.duckDbIntegerDivision);
         type.nullability = Nullability::Nullable;
@@ -2504,9 +3125,12 @@ class Inference {
       break;
     }
     case ExprKind::In:
+      if (c.dialect == Dialect::GoogleSql && (e.value == "IN UNNEST" || e.value == "NOT IN UNNEST")) {
+        type = googleSqlInUnnest(q, e, child(0), child(1));
+        break;
+      }
       type.nullability = e.query ? Nullability::Nullable :
-          c.dialect == Dialect::SQLite && operands.size() == 1 ?
-              Nullability::NotNull : combined(operands);
+          operands.size() == 1 ? Nullability::NotNull : combined(operands);
       break;
     case ExprKind::Quantified: {
       type.nullability=Nullability::Nullable;
@@ -2543,9 +3167,24 @@ class Inference {
     }
     case ExprKind::Between:type.nullability=combined(operands);break;
     case ExprKind::Row:
-      if (c.dialect == Dialect::Trino) {
+      if (c.dialect == Dialect::GoogleSql && e.castType) {
+        const auto declared = resolveDeclaredType(*e.castType, c.model.sourceProfile(), TypeUse::Literal);
+        if (!declared.error.empty() || !declared.type.structured || declared.type.structured->fields.size() != operands.size()) {
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin, declared.error.empty() ?
+                   "GoogleSQL STRUCT values must match the declared field count" : declared.error);
+          break;
+        }
+        type = declared.type;
+        for (std::size_t i = 0; i < operands.size(); ++i)
+          if (!googleSqlCoercible(q, e.operands[i], operands[i], type.structured->fields[i], 0))
+            c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands[i]).origin,
+                     "GoogleSQL STRUCT field does not coerce to its declared type");
+        type.nullability = Nullability::NotNull;
+      } else if (c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql ||
+                 (c.dialect == Dialect::SparkSql && e.value == "STRUCT")) {
         auto row = std::make_shared<StructuredSqlType>();
         row->kind = StructuredTypeKind::Row;
+        if (c.dialect != Dialect::Trino) row->names = e.name;
         row->names.resize(operands.size());
         row->fields = operands;
         type.structured = std::move(row);
@@ -2553,9 +3192,23 @@ class Inference {
       }
       break;
     case ExprKind::ArrayConstructor:
+      if (c.dialect == Dialect::CouchbaseSql) {
+        type.flavor = "json-array";
+        type.arrayDimensions = 1;
+        type.nullability = Nullability::NotNull;
+        break;
+      }
       if (e.query) {
-        type=commonResult({projected(e.query,0,depth+1)});
-        if (type.family!=TypeFamily::Unknown || !type.opaqueName.empty()) type.arrayDimensions=1;
+        const auto &nested = c.model.queries.at(e.query - 1);
+        type = nested.googleSqlValueTable ? googleSqlValueType(nested, depth + 1) :
+            commonResult({projected(e.query, 0, depth + 1)});
+        if (c.dialect == Dialect::GoogleSql && type.arrayDimensions) {
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL ARRAY subqueries cannot produce nested arrays");
+          type = {};
+        } else if (type.family != TypeFamily::Unknown || !type.opaqueName.empty() || type.structured ||
+                   c.dialect == Dialect::GoogleSql) {
+          type.arrayDimensions = 1;
+        }
         type.nullability=Nullability::NotNull;
       } else type=arrayType(query,id,e,std::move(operands));
       break;
@@ -2607,7 +3260,58 @@ class Inference {
       break;
     }
     case ExprKind::Subscript: {
+      if (c.dialect == Dialect::CouchbaseSql) break;
       type=child(0);
+      if (c.dialect == Dialect::Drill) {
+        for (std::size_t i = 1; i < e.operands.size(); ++i) {
+          const auto &key = q.expressions.at(e.operands[i]);
+          if (key.kind == ExprKind::Number) {
+            if (key.value.find_first_not_of("0123456789") != std::string::npos)
+              c.report(DiagnosticCode::InvalidQueryShape, key.origin, "Drill array indexes must be nonnegative integer literals");
+            if (type.arrayDimensions) --type.arrayDimensions;
+            else type = {};
+          } else if (type.structured && type.structured->kind == StructuredTypeKind::Row) {
+            const auto row = type.structured;
+            const auto field = std::find_if(row->names.begin(), row->names.end(), [&](const auto &name) {
+              return asciiUpper(name) == asciiUpper(key.value);
+            });
+            if (field == row->names.end()) {
+              c.report(DiagnosticCode::UnknownColumn, key.origin, "unknown Drill field: " + key.value);
+              type = {};
+            } else type = row->fields.at(static_cast<std::size_t>(field - row->names.begin()));
+          } else type = {};
+        }
+        type.nullability = Nullability::Nullable;
+        break;
+      }
+      if (isDataFusionSql(c.dialect)) {
+        const auto &key = q.expressions.at(e.operands.at(1));
+        if (type.structured && type.structured->kind == StructuredTypeKind::Row) {
+          const auto &row = *type.structured;
+          const auto field = std::find(row.names.begin(), row.names.end(), key.value);
+          if (field != row.names.end()) {
+            type = row.fields.at(std::size_t(field - row.names.begin()));
+            type.nullability = Nullability::Nullable;
+            break;
+          }
+          c.report(DiagnosticCode::InvalidQueryShape, key.origin,
+                   "struct field does not exist: " + key.value);
+        } else if (type.family != TypeFamily::Unknown && type.family != TypeFamily::Null) {
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin, "string-key field access requires a struct");
+        }
+        type = {};
+        break;
+      }
+      if (c.dialect == Dialect::Snowflake) {
+        if (type.family != TypeFamily::Unknown && type.family != TypeFamily::Null)
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                   "Snowflake path access requires a VARIANT, OBJECT or ARRAY value");
+        type = {};
+        type.opaqueName = {"VARIANT"};
+        type.flavor = "snowflake-semi-structured";
+        type.nullability = Nullability::Nullable;
+        break;
+      }
       type.nullability=Nullability::Nullable;
       if (c.options.extension == SqlExtension::DuckDb && type.arrayDimensions) {
         for (const auto axis : e.value)
@@ -2688,6 +3392,7 @@ class Inference {
         break;
       }
       type.family = TypeFamily::VarBinary;
+      if (c.dialect == Dialect::GoogleSql) type.family = TypeFamily::Bytes;
       if (isMySqlDialect(c.dialect) && mySqlBinaryLiteral(e.value)) {
         const auto prefix = asciiUpper(std::string_view(e.value).substr(0, 2));
         const bool quoted = e.value[1] == '\'';
@@ -2743,6 +3448,55 @@ class Inference {
       break;
     case ExprKind::Call: {
       if (e.oracleMacroOperand) break;
+      if (c.dialect == Dialect::SparkSql)
+        if (auto construct = sparkConstructedType(q, e, operands, &c)) {
+          type = std::move(*construct);
+          break;
+        }
+      if (c.dialect == Dialect::Tdengine && e.value == "KEYWORD" && e.name.size() == 1) {
+        const auto &name = e.name.front();
+        if (name == "_WSTART" || name == "_WEND") {
+          type.family = TypeFamily::Timestamp;
+          type.timeZone = TimeZoneKind::Without;
+          break;
+        }
+        if (name == "_WDURATION") {
+          type.family = TypeFamily::Integer;
+          type.bits = 64;
+          break;
+        }
+      }
+      if (isDataFusionSql(c.dialect) && e.name.size() == 1 && operands.size() >= 2) {
+        const auto name = asciiUpper(e.name.front());
+        if (name == "DATE_BIN" || (name == "DATE_BIN_GAPFILL" && c.dialect == Dialect::InfluxDb3)) {
+          type = child(1);
+          if (type.family == TypeFamily::Unknown || type.family == TypeFamily::String) {
+            type = {};
+            type.family = TypeFamily::Timestamp;
+            type.precision = 9;
+          }
+          break;
+        }
+        if (c.dialect == Dialect::InfluxDb3 && operands.size() == 2 &&
+            (name == "SELECTOR_FIRST" || name == "SELECTOR_LAST" ||
+             name == "SELECTOR_MIN" || name == "SELECTOR_MAX")) {
+          auto time = child(1);
+          if (time.family == TypeFamily::Unknown) {
+            time.family = TypeFamily::Timestamp;
+            time.precision = 9;
+          } else if (time.family != TypeFamily::Timestamp && time.family != TypeFamily::Null) {
+            c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                     "InfluxDB selector time argument must be a timestamp");
+          }
+          auto row = std::make_shared<StructuredSqlType>();
+          row->kind = StructuredTypeKind::Row;
+          row->names = {"time", "value"};
+          row->fields = {std::move(time), child(0)};
+          type.structured = std::move(row);
+          type.nullability = Nullability::Nullable;
+          break;
+        }
+      }
       if (c.dialect == Dialect::Trino && e.value == "KEYWORD" && e.name.size() == 1 &&
           (e.name.front() == "CURRENT_PATH" || e.name.front() == "CURRENT_SCHEMA" || e.name.front() == "CURRENT_CATALOG")) {
         type.family = TypeFamily::VarCharacter;
@@ -2824,6 +3578,12 @@ class Inference {
         break;
       }
       const auto op=builtinOperator(c.model.sourceProfile(),e.name,e.nameQuoted,e.argumentCount());
+      if (c.dialect == Dialect::H2 && op && op->name == "ROWNUM" && !e.routineResolved && op->nativeResult) {
+        type = *op->nativeResult;
+        type.nullability = Nullability::NotNull;
+        e.routineVolatility = op->volatility;
+        break;
+      }
       if (op && op->nativeProfile == SqlExtension::TimescaleDb && !e.routineResolved &&
           e.name.size() == 1 && e.argumentCount() == 2 &&
           std::none_of(e.operands.begin(), e.operands.end(), [&](const auto id) {
@@ -3263,6 +4023,19 @@ class Inference {
         }
       }
       const bool h2 = c.dialect == Dialect::H2;
+      if (c.options.extension == SqlExtension::H2Oracle && name == "HEXTORAW" && operands.size() == 1) {
+        type.family = TypeFamily::VarBinary;
+        type.lengthUnit = LengthUnit::Bytes;
+        type.nullability = child(0).nullability;
+        const auto &argument = q.expressions.at(e.operands.front());
+        if (argument.kind == ExprKind::String) {
+          const auto size = argument.value.size();
+          if (size % 2 || argument.value.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+            c.report(DiagnosticCode::InvalidQueryShape, argument.origin, "H2 HEXTORAW requires pairs of hexadecimal digits");
+          else type.length = size / 2;
+        }
+        break;
+      }
       const bool openGaussMySql = c.options.extension == SqlExtension::OpenGauss &&
           c.options.openGaussMode == OpenGaussMode::MySql;
       if(pg || ora || my || h2 || c.dialect==Dialect::SQLServer) {
@@ -3270,7 +4043,18 @@ class Inference {
            (c.dialect==Dialect::SQLServer && (name=="GETUTCDATE" || name=="SYSUTCDATETIME" || name=="SYSDATETIMEOFFSET"))) {
           type={};type.family=TypeFamily::Timestamp;
           type.timeZone=(pg && (name=="NOW" || name=="CURRENT_TIMESTAMP")) || (ora && (name=="SYSTIMESTAMP" || name=="CURRENT_TIMESTAMP"))?TimeZoneKind::With:TimeZoneKind::Without;
-          if (h2 && name == "CURRENT_TIMESTAMP") type.timeZone = TimeZoneKind::With;
+          if (h2 && (name == "CURRENT_TIMESTAMP" || name == "SYSTIMESTAMP")) type.timeZone = TimeZoneKind::With;
+          if (c.options.extension == SqlExtension::H2Oracle) {
+            if (name == "SYSDATE") type.precision = 0;
+            if (name == "SYSTIMESTAMP") {
+              if (e.operands.empty()) type.precision = 6;
+              else {
+                const auto &value = q.expressions.at(e.operands.front()).value;
+                if (value.size() == 1 && value.front() >= '0' && value.front() <= '9')
+                  type.precision = value.front() - '0';
+              }
+            }
+          }
           if (c.options.extension == SqlExtension::OpenGauss && (name == "CURRENT_TIMESTAMP" || name == "NOW")) {
             if (openGaussMySql) type.timeZone = TimeZoneKind::Without;
             else if (!c.options.openGaussMode) type.timeZone = TimeZoneKind::Unknown;
@@ -3365,14 +4149,32 @@ class Inference {
           type.unsignedInteger = false;
         }
         if(c.dialect==Dialect::SQLServer && (name=="COUNT" || name=="COUNT_BIG"))type.nullability=Nullability::Unknown;
-      } else if(name=="COALESCE") {
-
+      } else if(name=="COALESCE" || ((c.dialect == Dialect::H2 || c.dialect == Dialect::MariaDB || q.context.edbCompatibility) && name=="NVL")) {
         type=commonResult(operands, e.origin);
         for(const auto &operand:operands)if(operand.nullability==Nullability::NotNull){type.nullability=Nullability::NotNull;break;}
+      } else if ((c.dialect == Dialect::H2 || c.dialect == Dialect::MariaDB || q.context.edbCompatibility) && name == "NVL2" && operands.size() == 3) {
+        type = commonResult({operands[1], operands[2]}, e.origin);
+      } else if (c.options.extension == SqlExtension::MariaDbOracle && name == "CONCAT") {
+        type = mariaDbOracleConcatType(operands);
+      } else if ((c.options.extension == SqlExtension::MariaDbOracle || q.context.edbCompatibility) &&
+                 name == "DECODE" && operands.size() >= 3) {
+        std::vector<SqlType> results;
+        for (std::size_t i = 2; i < operands.size(); i += 2) results.push_back(operands[i]);
+        if (operands.size() % 2 == 0) results.push_back(operands.back());
+        else results.push_back(categoryType(ValueType::Null, Nullability::Nullable));
+        type = commonResult(results, e.origin);
+        if (q.context.edbCompatibility) e.type = valueCategory(type);
       } else if (pg && (name=="GREATEST" || name=="LEAST")) {
-
-        type=commonResult(operands, e.origin);
-        for(const auto &operand:operands)if(operand.nullability==Nullability::NotNull){type.nullability=Nullability::NotNull;break;}
+        type = commonResult(operands, e.origin);
+        if (q.context.edbCompatibility && q.context.edbCompatibility->greatestLeastPropagateNull) {
+          type.nullability = combined(operands);
+        } else {
+          for (const auto &operand : operands)
+            if (operand.nullability == Nullability::NotNull) {
+              type.nullability = Nullability::NotNull;
+              break;
+            }
+        }
       } else if (name=="NULLIF") {
         const auto left = child(0), right = child(1);
         type = left;
@@ -3450,6 +4252,9 @@ class Inference {
     const auto text = catalogTypeFromText(Dialect::PostgreSQL, "text").value_or(SqlType{});
     const auto integer = pgNumericLiteral("0");
     const auto bigint = pgNumericLiteral("2147483648");
+    SqlType percentage;
+    percentage.family = TypeFamily::Floating;
+    percentage.bits = 64;
     // Lowering reserves a root before visiting its subqueries, so contiguous
     // query IDs between roots belong to one SQL statement's parameter scope.
     for (std::size_t root = 0; root < c.model.roots.size(); ++root) {
@@ -3490,6 +4295,11 @@ class Inference {
           const auto &args = e.operands;
           if (args.size() == 1 && e.kind == ExprKind::Cast) {
             here(args.front(), c.model.types.get(e.sqlType));
+          } else if (e.kind == ExprKind::Binary && args.size() == 2 &&
+                     c.options.extension == SqlExtension::AlloyDb && isAlloyDbVectorDistance(e.value)) {
+            const auto &left = typeOf(args.front()), &right = typeOf(args.back());
+            if (isAlloyDbVector(left)) here(args.back(), left);
+            if (isAlloyDbVector(right)) here(args.front(), right);
           } else if (e.kind == ExprKind::Binary && args.size() == 2 && c.options.extension == SqlExtension::None &&
                      (e.value == "&&" || e.value == "@>" || e.value == "<@") &&
                      (typeOf(args.front()).arrayDimensions || typeOf(args.back()).arrayDimensions)) {
@@ -3721,7 +4531,7 @@ class Inference {
             }
           }
         }
-        here(q.limit, bigint);
+        here(q.limit, q.limitUnit == RowLimitUnit::Percent ? percentage : bigint);
         here(q.offset, bigint);
         if (q.valuesQuery) {
           for (const auto &row : q.rows)
@@ -3825,6 +4635,35 @@ public:
     for(std::size_t i=0;i<c.model.queries.size();++i) {
       auto &q=c.model.queries[i];states[i].resize(q.expressions.size());
       declarations(q);outerNullable(i);
+      if (c.dialect == Dialect::Netezza) {
+        SqlType timestamp;
+        timestamp.family = TypeFamily::Timestamp;
+        timestamp.timeZone = TimeZoneKind::Without;
+        for (const auto &table : q.tables) {
+          tick(0);
+          if (!table.netezzaTimeTravel) continue;
+          for (const auto id : {table.netezzaTimeTravel->lower, table.netezzaTimeTravel->upper}) {
+            if (id && q.expressions.at(id).kind == ExprKind::Parameter)
+              q.expressions.at(id).sqlType = intern(timestamp);
+          }
+        }
+      }
+      if (isTimesTenFamily(c.options.extension) &&
+          (q.limitSyntax == LimitSyntax::TimesTenFirst || q.limitSyntax == LimitSyntax::TimesTenRows)) {
+        SqlType integer;
+        integer.family = TypeFamily::Integer;
+        integer.bits = 32;
+        integer.unsignedInteger = false;
+        const auto seed = [&](ExprId id) {
+          if (id && q.expressions.at(id).kind == ExprKind::Parameter)
+            q.expressions.at(id).sqlType = intern(integer);
+        };
+        seed(q.limit);
+        if (q.rowNumberRange) {
+          seed(q.rowNumberRange->first);
+          seed(q.rowNumberRange->last);
+        }
+      }
       if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
         for (const auto &choice : q.expressions) {
           tick(0);
@@ -3895,6 +4734,8 @@ public:
       // binding completion order so a chain of CTEs reuses inferred types.
       for (auto query : bindingOrder) {
         const auto &q = c.model.queries.at(query - 1);
+        for (const auto &binding : q.couchbaseBindings)
+          if (binding.value) expression(q.id, binding.value, 0);
         for (ExprId id = 1; id < q.expressions.size(); ++id) expression(q.id,id,0);
       }
     };
@@ -3930,6 +4771,8 @@ public:
       // occurrence inside RETURNING, a CTE or a scalar subquery.
       valuesTypes.clear();
       trinoUnnestTypes.clear();
+      googleSqlValueTypes.clear();
+      sparkSourceTypes.clear();
       arrayShapes.clear();
       for (auto &queryStates : states) std::fill(queryStates.begin(), queryStates.end(), 0);
       inferExpressions();
@@ -3949,6 +4792,57 @@ public:
         projection.compositeFields = std::make_shared<const TableDefinition>(std::move(fields));
       }
     }
+    if (c.dialect == Dialect::GoogleSql)
+      for (auto &q : c.model.queries) {
+        if (q.googleSqlValueTable) {
+          auto output = std::make_shared<ModelGoogleSqlValueTable>(*q.googleSqlValueTable);
+          output->rowType = intern(googleSqlValueType(q, 0));
+          q.googleSqlValueTable = std::move(output);
+        }
+        for (std::size_t index = 0; index < q.tables.size(); ++index) {
+          auto &table = q.tables[index];
+          if (!table.googleSqlUnnest) continue;
+          const auto argument = table.googleSqlUnnest->syntax.expression;
+          const auto input = expression(q.id, argument, 0);
+          if (!input.arrayDimensions) {
+            if (input.family != TypeFamily::Unknown || !input.opaqueName.empty() || input.structured)
+              c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(argument).origin,
+                       "GoogleSQL UNNEST requires an array argument");
+            continue;
+          }
+          if (!table.definition || !table.definition->complete) continue;
+          auto definition = *table.definition;
+          for (std::size_t column = 0; column < definition.columns.size(); ++column) {
+            tick(0);
+            auto type = binding({index, column, q.id}, 0);
+            definition.columns[column].type = valueCategory(type);
+            definition.columns[column].nonNullKnown = type.nullability == Nullability::NotNull;
+            definition.columns[column].sqlType = std::make_shared<const SqlType>(std::move(type));
+          }
+          table.definition = std::make_shared<const TableDefinition>(std::move(definition));
+        }
+      }
+    if (c.dialect == Dialect::SparkSql)
+      for (auto &q : c.model.queries)
+        for (std::size_t index = 0; index < q.tables.size(); ++index) {
+          auto &table = q.tables[index];
+          if (!table.sparkGenerator || table.sparkGenerator->syntax.kind == SparkGeneratorKind::Custom) continue;
+          const auto &columns = sparkSourceColumns(q, index, 0);
+          if (!columns) continue;
+          if (columns->size() > c.options.limits.columnsPerQuery) limit("row generator output column limit exceeded");
+          if (!table.columnAliases.empty() && table.columnAliases.size() != columns->size()) {
+            c.report(DiagnosticCode::InvalidQueryShape, table.sparkGenerator->syntax.origin,
+                     "output alias count does not match its row generator");
+            continue;
+          }
+          auto definition = *table.definition;
+          definition.columns = *columns;
+          definition.complete = definition.arityKnown = true;
+          if (!table.columnAliases.empty())
+            for (std::size_t i = 0; i < table.columnAliases.size(); ++i)
+              definition.columns[i].name = table.columnAliases[i];
+          table.definition = std::make_shared<const TableDefinition>(std::move(definition));
+        }
     if (c.dialect == Dialect::Trino)
       for (auto &q : c.model.queries)
         for (std::size_t index = 0; index < q.tables.size(); ++index) {

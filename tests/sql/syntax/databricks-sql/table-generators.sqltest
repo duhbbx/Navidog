@@ -1,0 +1,45 @@
+case dbx-modern-table-explode valid version=12.2 <<SQL
+SELECT e.v FROM explode(array(1,2)) e(v);
+SQL
+case dbx-modern-table-explode-too-old syntax-error UnsupportedVersion version=12.1 <<SQL
+SELECT * FROM explode(array(1,2));
+SQL
+case dbx-old-lateral-view-still-valid valid version=12.1 <<SQL
+SELECT v FROM (SELECT 1) t LATERAL VIEW explode(array(1,2)) g AS v;
+SQL
+case dbx-table-explode-outer-named valid version=13.3 <<SQL
+SELECT g.col FROM explode_outer(collection => array()) g;
+SQL
+case dbx-table-explode-named-too-old syntax-error UnsupportedVersion version=13.2 <<SQL
+SELECT * FROM explode(collection => array(1));
+SQL
+case dbx-table-posexplode-without-named-valid-before-16-1 valid version=15.4 <<SQL
+SELECT g.pos,g.col FROM posexplode(array(1)) g;
+SQL
+case dbx-table-posexplode-named valid version=16.1 <<SQL
+SELECT g.pos,g.col FROM posexplode(collection => array(1)) g;
+SQL
+case dbx-table-posexplode-named-too-old syntax-error UnsupportedVersion version=16.0 <<SQL
+SELECT * FROM posexplode(collection => array(1));
+SQL
+case dbx-table-inline-named valid version=16.1 <<SQL
+SELECT g.a FROM inline(input => array(struct(1 AS a))) g;
+SQL
+case dbx-table-inline-wrong-formal semantic-error RoutineArgumentName version=16.1 <<SQL
+SELECT * FROM inline(collection => array(struct(1)));
+SQL
+case dbx-accepts-qualified-table-function valid <<SQL
+SELECT g.result FROM demo.test.lookup_records(1) AS g(result);
+SQL
+case dbx-table-lateral-scope valid <<SQL
+SELECT x.n,y.col FROM range(4) x(n), LATERAL explode(array(x.n,10L)) y;
+SQL
+case dbx-table-json-tuple valid version=12.2 <<SQL
+SELECT j.c0 FROM json_tuple('{"a":1}','a') j;
+SQL
+case dbx-table-stack valid version=12.2 <<SQL
+SELECT * FROM stack(2,1,2) s;
+SQL
+case dbx-table-range-empty-start-end-valid valid <<SQL
+SELECT id FROM range(0,0);
+SQL

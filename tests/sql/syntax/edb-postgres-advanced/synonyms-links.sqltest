@@ -1,0 +1,257 @@
+catalog targets <<SQL
+CREATE TABLE accounting.invoices (invoice_id BIGINT NOT NULL, subtotal NUMBER(12,2));
+CREATE TABLE reporting.summary (report_id BIGINT NOT NULL);
+CREATE TABLE staging.messages (message_id integer);
+SQL
+case create-qualified-synonym valid <<SQL
+CREATE SYNONYM reporting.open_invoices FOR accounting.invoices;
+SQL
+case create-public-synonym valid <<SQL
+CREATE PUBLIC SYNONYM sales FOR accounting.invoices;
+SQL
+case create-public-over-existing-allowed-with-replace valid <<SQL
+CREATE OR REPLACE PUBLIC SYNONYM sales FOR accounting.invoices;
+SQL
+case create-public-with-unqualified-target-example valid <<SQL
+CREATE PUBLIC SYNONYM invoice_shortcut FOR invoices;
+SQL
+case create-with-remote-target valid <<SQL
+CREATE SYNONYM reporting.remote_items FOR stock.items@odbc_reporting;
+SQL
+case synonym-quoted-remote-link valid <<SQL
+CREATE SYNONYM reporting.items FOR stock."Inventory"@"Remote East";
+SQL
+case synonym-requires-for syntax-error ExpectedToken <<SQL
+CREATE SYNONYM reporting.open_invoices accounting.invoices;
+SQL
+case public-synonym-cannot-have-schema syntax-error ExpectedToken <<SQL
+CREATE PUBLIC SYNONYM reporting.sales FOR accounting.invoices;
+SQL
+case synonym-name-cannot-have-database syntax-error ExpectedToken <<SQL
+CREATE SYNONYM db.reporting.sales FOR accounting.invoices;
+SQL
+case synonym-target-cannot-have-database syntax-error ExpectedToken <<SQL
+CREATE SYNONYM reporting.sales FOR db.accounting.invoices;
+SQL
+case synonym-target-link-requires-name syntax-error ExpectedToken <<SQL
+CREATE SYNONYM reporting.sales FOR accounting.invoices@;
+SQL
+case oracle-editioning-is-not-an-edb-synonym-clause unsupported <<SQL
+CREATE EDITIONABLE SYNONYM reporting.sales FOR accounting.invoices;
+SQL
+case drop-qualified-synonym valid <<SQL
+DROP SYNONYM reporting.sales;
+SQL
+case drop-public-synonym valid <<SQL
+DROP PUBLIC SYNONYM sales;
+SQL
+case drop-force-is-not-an-edb-synonym-clause syntax-error ExpectedToken <<SQL
+DROP SYNONYM reporting.sales FORCE;
+SQL
+case drop-guard-is-not-an-edb-synonym-clause syntax-error ExpectedToken <<SQL
+DROP SYNONYM IF EXISTS reporting.sales;
+SQL
+case alter-synonym-owner valid <<SQL
+ALTER SYNONYM public.sales OWNER TO "Sales Team";
+SQL
+case alter-synonym-requires-owner syntax-error ExpectedToken <<SQL
+ALTER SYNONYM reporting.sales COMPILE;
+SQL
+case synonym-round-trip-column-binding script-valid <<SQL
+CREATE TABLE public.invoices (id NUMBER(10), subtotal NUMBER(12,2));
+CREATE SYNONYM public.open_invoices FOR public.invoices;
+SELECT s.id, s.subtotal FROM public.open_invoices AS s;
+INSERT INTO public.open_invoices(id, subtotal) VALUES (12, 5.25);
+UPDATE public.open_invoices s SET subtotal = 6.50 WHERE id = 12;
+DELETE FROM public.open_invoices WHERE id = 12;
+SQL
+case unknown-column-on-a-verified-synonym-target script-error UnknownColumn <<SQL
+CREATE TABLE public.invoices (id NUMBER(10));
+CREATE SYNONYM public.open_invoices FOR public.invoices;
+SELECT wrong_name FROM public.open_invoices;
+SQL
+case unknown-column-in-update-through-synonym script-error UnknownColumn <<SQL
+CREATE TABLE accounting.invoices (id integer, amount NUMBER(13,2));
+CREATE SYNONYM reporting.current_invoices FOR accounting.invoices;
+UPDATE reporting.current_invoices SET missing = 9 WHERE id = 1;
+SQL
+case public-synonym-can-be-shadowed-by-a-cte script-valid <<SQL
+CREATE TABLE public.invoices (invoice_id integer);
+CREATE PUBLIC SYNONYM sales FOR public.invoices;
+WITH sales(report_id) AS (VALUES(1))
+SELECT report_id FROM sales;
+SQL
+case lookup-prefers-earliest-visible-synonym script-valid catalog=targets <<SQL
+CREATE SYNONYM reporting.daily_snapshot FOR accounting.invoices;
+SET search_path TO reporting,staging;
+CREATE TABLE staging.daily_snapshot (message_id integer);
+SELECT invoice_id FROM daily_snapshot;
+SQL
+case lookup-prefers-earliest-visible-table script-valid catalog=targets <<SQL
+CREATE SYNONYM reporting.daily_snapshot FOR accounting.invoices;
+SET search_path TO staging,reporting;
+CREATE TABLE staging.daily_snapshot (message_id integer);
+SELECT message_id FROM daily_snapshot;
+SQL
+case lookup-first-visible-alias-validates-late-table-column script-error UnknownColumn catalog=targets <<SQL
+CREATE SYNONYM reporting.daily_snapshot FOR accounting.invoices;
+SET search_path TO reporting,staging;
+CREATE TABLE staging.daily_snapshot (message_id integer);
+SELECT message_id FROM daily_snapshot;
+SQL
+case public-schema-not-in-search-path script-error UnknownTable catalog=targets <<SQL
+CREATE PUBLIC SYNONYM daily_snapshot FOR accounting.invoices;
+SET search_path TO reporting;
+SELECT invoice_id FROM daily_snapshot;
+SQL
+case public-schema-can-be-qualified script-valid catalog=targets <<SQL
+CREATE PUBLIC SYNONYM daily_snapshot FOR accounting.invoices;
+SET search_path TO reporting;
+SELECT invoice_id FROM public.daily_snapshot;
+SQL
+case duplicate-synonym-bind-scoped-name script-error DuplicateAlias catalog=targets <<SQL
+CREATE SYNONYM reporting.daily_snapshot FOR accounting.invoices;
+CREATE SYNONYM reporting.daily_snapshot FOR reporting.summary;
+SQL
+case public-synonym-collides-with-public-table script-error DuplicateAlias <<SQL
+CREATE TABLE public.sales(invoice_id integer);
+CREATE PUBLIC SYNONYM sales FOR public.invoices;
+SQL
+case unqualified-create-uses-first-known-search-schema script-valid catalog=targets <<SQL
+CREATE SCHEMA user_reports;
+SET search_path TO user_reports,accounting;
+CREATE SYNONYM chosen FOR accounting.invoices;
+SELECT invoice_id FROM user_reports.chosen;
+SQL
+case synonym-replace-refreshes-the-row-type script-valid catalog=targets <<SQL
+CREATE SYNONYM reporting.chosen FOR accounting.invoices;
+SELECT invoice_id FROM reporting.chosen;
+CREATE OR REPLACE SYNONYM reporting.chosen FOR reporting.summary;
+SELECT report_id FROM reporting.chosen;
+SQL
+case drop-unqualified-removes-first-visible-synonym script-valid catalog=targets <<SQL
+CREATE SYNONYM reporting.chosen FOR accounting.invoices;
+CREATE SYNONYM staging.chosen FOR reporting.summary;
+SET search_path TO reporting,staging;
+DROP SYNONYM chosen;
+SELECT report_id FROM chosen;
+SQL
+case transaction-rollback-restores-the-previous-target script-valid catalog=targets <<SQL
+CREATE SYNONYM reporting.chosen FOR accounting.invoices;
+BEGIN;
+CREATE OR REPLACE SYNONYM reporting.chosen FOR reporting.summary;
+SELECT report_id FROM reporting.chosen;
+ROLLBACK;
+SELECT invoice_id FROM reporting.chosen;
+SQL
+case transaction-rollback-removes-new-synonym script-error UnknownTable catalog=targets <<SQL
+BEGIN;
+CREATE SYNONYM reporting.chosen FOR accounting.invoices;
+ROLLBACK;
+SELECT invoice_id FROM reporting.chosen;
+SQL
+case savepoint-restores-a-dropped-synonym script-valid catalog=targets <<SQL
+CREATE SYNONYM reporting.chosen FOR accounting.invoices;
+BEGIN;
+SAVEPOINT keep_it;
+DROP SYNONYM reporting.chosen;
+ROLLBACK TO SAVEPOINT keep_it;
+SELECT invoice_id FROM reporting.chosen;
+COMMIT;
+SQL
+case target-does-not-have-to-exist-at-create-time script-valid catalog=targets <<SQL
+CREATE SYNONYM reporting.pending FOR other_schema.future_table;
+SQL
+case broken-target-on-use script-error UnknownTable catalog=targets <<SQL
+CREATE SYNONYM reporting.pending FOR accounting.invoices;
+DROP TABLE accounting.invoices;
+SELECT invoice_id FROM reporting.pending;
+SQL
+case known-circular-reference script-error InvalidQueryShape catalog=targets <<SQL
+CREATE SYNONYM reporting.alias_left FOR reporting.alias_right;
+CREATE SYNONYM reporting.alias_right FOR reporting.alias_left;
+SELECT id FROM reporting.alias_left;
+SQL
+case known-public-self-reference script-error InvalidQueryShape catalog=targets <<SQL
+CREATE PUBLIC SYNONYM daily_snapshot FOR public.daily_snapshot;
+SELECT invoice_id FROM public.daily_snapshot;
+SQL
+case remote-synonym-is-not-validated-against-local-column-list script-valid catalog=targets <<SQL
+CREATE SYNONYM reporting.remote_items FOR accounting.invoices@"Warehouse";
+SELECT remote_only_column FROM reporting.remote_items;
+SQL
+case create-postgres-fdw-database-link valid <<SQL
+CREATE DATABASE LINK receiving CONNECT TO operator IDENTIFIED BY 'local-test-value'
+USING postgres_fdw 'host=db.example.test dbname=warehouse';
+SQL
+case create-oracle-oci-database-link valid <<SQL
+CREATE PUBLIC DATABASE LINK warehouse CONNECT TO atlas IDENTIFIED BY 'local-test-value'
+USING oci 'db.example.test/warehouse';
+SQL
+case create-link-with-default-connector valid <<SQL
+CREATE DATABASE LINK warehouse CONNECT TO CURRENT_USER USING 'db.example.test/warehouse';
+SQL
+case database-link-connect-required syntax-error ExpectedToken <<SQL
+CREATE DATABASE LINK warehouse USING 'db.example.test/warehouse';
+SQL
+case database-link-password-is-not-an-identifier syntax-error ExpectedToken <<SQL
+CREATE DATABASE LINK warehouse CONNECT TO atlas IDENTIFIED BY "unquoted_as_string"
+USING oci 'db.example.test/warehouse';
+SQL
+case database-link-connector-must-be-known syntax-error ExpectedToken <<SQL
+CREATE DATABASE LINK warehouse CONNECT TO CURRENT_USER USING other_fdw 'db.example.test/warehouse';
+SQL
+case database-link-connect-string-is-required syntax-error ExpectedToken <<SQL
+CREATE DATABASE LINK warehouse CONNECT TO CURRENT_USER USING postgres_fdw '';
+SQL
+case no-schema-prefix-for-link-name syntax-error ExpectedToken <<SQL
+CREATE DATABASE LINK accounting.warehouse CONNECT TO CURRENT_USER USING 'db.example.test/warehouse';
+SQL
+case alter-database-link-owner valid <<SQL
+ALTER DATABASE LINK warehouse OWNER TO SESSION_USER;
+SQL
+case alter-public-database-link-credentials valid <<SQL
+ALTER PUBLIC DATABASE LINK IF EXISTS warehouse CONNECT TO atlas IDENTIFIED BY 'local-new-value'
+USING 'db.example.test/new_warehouse';
+SQL
+case alter-public-database-link-change-dsn-only valid <<SQL
+ALTER PUBLIC DATABASE LINK warehouse USING 'db.example.test/new_warehouse';
+SQL
+case alter-database-link-cannot-omit-clause syntax-error ExpectedToken <<SQL
+ALTER DATABASE LINK warehouse;
+SQL
+case drop-public-database-link valid <<SQL
+DROP PUBLIC DATABASE LINK "Warehouse East";
+SQL
+case drop-database-link-cannot-use-cascade syntax-error ExpectedToken <<SQL
+DROP DATABASE LINK warehouse CASCADE;
+SQL
+case select-from-a-remote-database valid catalog=targets <<SQL
+SELECT i.remote_subtotal, s.remote_name
+FROM accounting.invoices@"Warehouse" AS i
+JOIN staging.ref@legacy AS s ON s.id = i.reference;
+SQL
+case insert-update-delete-remote-targets script-valid catalog=targets <<SQL
+INSERT INTO accounting.invoices@warehouse (invoice_id, remote_col) VALUES (1, 7);
+UPDATE accounting.invoices@warehouse SET remote_col = 8 WHERE invoice_id = 1;
+DELETE FROM accounting.invoices@warehouse WHERE remote_col = 8;
+SQL
+case cte-does-not-intercept-remote-read valid catalog=targets <<SQL
+WITH invoices(local_value) AS (VALUES(1))
+SELECT remote_col FROM invoices@warehouse;
+SQL
+case database-link-repeated-in-same-script script-error InvalidQueryShape <<SQL
+CREATE DATABASE LINK warehouse CONNECT TO CURRENT_USER USING 'db.example.test/warehouse';
+CREATE DATABASE LINK warehouse CONNECT TO CURRENT_USER USING 'db.example.test/new_warehouse';
+SQL
+case database-link-rollback-is-catalog-transactional script-valid <<SQL
+BEGIN;
+CREATE DATABASE LINK warehouse CONNECT TO CURRENT_USER USING 'db.example.test/warehouse';
+ROLLBACK;
+CREATE DATABASE LINK warehouse CONNECT TO CURRENT_USER USING 'db.example.test/warehouse';
+SQL
+case repeated-dropped-database-link script-error InvalidQueryShape <<SQL
+CREATE PUBLIC DATABASE LINK warehouse CONNECT TO CURRENT_USER USING 'db.example.test/warehouse';
+DROP PUBLIC DATABASE LINK warehouse;
+DROP PUBLIC DATABASE LINK warehouse;
+SQL

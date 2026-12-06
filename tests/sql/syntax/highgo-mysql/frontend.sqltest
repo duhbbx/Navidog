@@ -1,0 +1,58 @@
+catalog inventory <<SQL
+CREATE TABLE sales.orders(id INT, item VARCHAR(20));
+CREATE TABLE archive.orders(id INT, closed_date DATE);
+SQL
+case use-unquoted-schema valid <<SQL
+USE sales;
+SQL
+case use-quoted-schema valid <<SQL
+USE `reporting data`;
+SQL
+case use-one-identifier syntax-error ExpectedToken <<SQL
+USE app.sales;
+SQL
+case mysql-ddl-auto-increment valid version=9.0.5 <<SQL
+CREATE TABLE orders (id INT NOT NULL AUTO_INCREMENT, PRIMARY KEY(id), name VARCHAR(50)) COMMENT 'orders';
+SQL
+case mysql-ddl-inline-index valid version=9.0.5 <<SQL
+CREATE TABLE orders (id INT, name VARCHAR(50), INDEX idx_name(name));
+SQL
+case mysql-ddl-index-too-old syntax-error UnsupportedVersion version=9.0.4 <<SQL
+CREATE INDEX ix ON orders(id);
+SQL
+case mysql-ddl-table-too-old syntax-error UnsupportedVersion version=9.0.4 <<SQL
+CREATE TABLE orders (id INT);
+SQL
+case mysql-ddl-table-version-family valid version=9.0 <<SQL
+CREATE TABLE orders (id INT);
+SQL
+case mysql-ddl-index-valid valid version=9.0.5 catalog=inventory <<SQL
+CREATE INDEX ix ON sales.orders(id);
+SQL
+case use-preserves-qualified-reference valid catalog=inventory <<SQL
+USE archive; SELECT item FROM sales.orders;
+SQL
+case use-enters-selected-schema valid catalog=inventory <<SQL
+USE sales; SELECT item FROM orders;
+SQL
+case use-switches-name-context valid catalog=inventory <<SQL
+USE sales; SELECT item FROM orders; USE archive; SELECT closed_date FROM orders;
+SQL
+case use-rejects-column-from-other-schema semantic-error UnknownColumn catalog=inventory <<SQL
+USE archive; SELECT item FROM orders;
+SQL
+case use-keeps-declarations-in-own-schema valid <<SQL
+USE sales; CREATE TABLE orders (id INT); USE archive; CREATE TABLE orders (closed_on DATE); SELECT id FROM sales.orders; SELECT closed_on FROM orders;
+SQL
+case use-keeps-catalog-keys-distinct semantic-error UnknownColumn catalog=inventory <<SQL
+USE sales; CREATE TABLE shipments (id INT); USE archive; SELECT closed_on FROM sales.shipments;
+SQL
+case replace-into valid <<SQL
+REPLACE INTO orders (id, name) VALUES (2, 'two');
+SQL
+case update-order-with-limit valid <<SQL
+UPDATE orders SET name = 'updated' WHERE id > 2 ORDER BY id LIMIT 1;
+SQL
+case select-mysql-quoting valid <<SQL
+SELECT `Name`, CONCAT('a', 'b') FROM `orders` LIMIT 2;
+SQL

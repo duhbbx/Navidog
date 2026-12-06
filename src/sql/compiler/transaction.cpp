@@ -23,7 +23,8 @@ bool Parser::transactionAhead() const {
          ((pg || sqlite || dmlGrammar().mysql) && at("RELEASE")) ||
          ((pg || sqlite) && at("END")) || (pg && at("ABORT")) ||
          ((pg || dmlGrammar().mysql) && at("START")) ||
-         (at("BEGIN") && (pg || sqlite || dmlGrammar().mysql ||
+         (at("BEGIN") && (pg || sqlite || dmlGrammar().mysql || context_.dialect == Dialect::Netezza ||
+                        context_.dialect == Dialect::H2 ||
                         (mssql && (at("TRAN", 1) || at("TRANSACTION", 1)))));
 }
 
@@ -186,7 +187,7 @@ Statement Parser::transactionStatement() {
       else if (eat("IMMEDIATE")) control.mode = TransactionStartMode::Immediate;
       else if (eat("EXCLUSIVE")) control.mode = TransactionStartMode::Exclusive;
       eat("TRANSACTION");
-    } else if (!eat("WORK") && pg) {
+    } else if (!eat("WORK") && (pg || context_.dialect == Dialect::H2)) {
       eat("TRANSACTION");
     }
 

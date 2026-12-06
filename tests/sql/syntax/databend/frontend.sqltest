@@ -1,0 +1,61 @@
+catalog events <<SQL
+CREATE TABLE events (id UINT64, ts TIMESTAMP, payload VARIANT, `Case_ID` STRING) ENGINE = FUSE;
+SQL
+case quoted-column-preserved valid catalog=events <<SQL
+SELECT e.`Case_ID`, e.ID FROM events e;
+SQL
+case quoted-column-wrong-case semantic-error UnknownColumn catalog=events <<SQL
+SELECT e.`case_id` FROM events e;
+SQL
+case quoted-double-quote-identifier valid catalog=events <<SQL
+SELECT e."Case_ID" FROM events e;
+SQL
+case dollar-quoted-string valid <<SQL
+SELECT $$a;b
+still literal$$ AS note;
+SQL
+case unterminated-dollar-quote syntax-error <<SQL
+SELECT $$a;b;
+SQL
+case casts-and-comma-limit valid <<SQL
+SELECT 3::UINT64 AS n LIMIT 0,1;
+SQL
+case qualify-without-from valid <<SQL
+SELECT 'a' AS a, ROW_NUMBER() OVER (ORDER BY 1) AS rn QUALIFY rn = 1;
+SQL
+case qualify-without-window valid catalog=events <<SQL
+SELECT id FROM events QUALIFY id = 1;
+SQL
+case typed-clustering-expressions valid <<SQL
+CREATE TABLE t (id UINT64, ts TIMESTAMP, payload VARIANT) ENGINE = FUSE CLUSTER BY (to_date(ts), id);
+SQL
+case cluster-key-missing-column semantic-error UnknownColumn <<SQL
+CREATE TABLE t (id UINT64) CLUSTER BY (missing);
+SQL
+case cluster-key-invalid-engine semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id UINT64) ENGINE = MEMORY CLUSTER BY (id);
+SQL
+case cluster-key-constant semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id UINT64) CLUSTER BY (1 + 2);
+SQL
+case repeated-clustering-clause syntax-error <<SQL
+CREATE TABLE t (id UINT64) CLUSTER BY (id) CLUSTER BY (id);
+SQL
+case explicit-linear-clustering valid <<SQL
+CREATE TABLE t (id UINT64) CLUSTER BY LINEAR(id);
+SQL
+case hilbert-clustering valid <<SQL
+CREATE TABLE t (latitude BIGINT, longitude BIGINT) CLUSTER BY HILBERT(latitude,longitude);
+SQL
+case hilbert-requires-two-dimensions semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (latitude BIGINT) CLUSTER BY HILBERT(latitude);
+SQL
+case ctas-clustering-binds-source-output valid <<SQL
+CREATE TABLE t CLUSTER BY (derived_id) AS SELECT 1 AS derived_id;
+SQL
+case structured-partition-key valid <<SQL
+CREATE TABLE t (id UINT64, day_id DATE) PARTITION BY (day_id);
+SQL
+case partition-key-missing-column semantic-error UnknownColumn <<SQL
+CREATE TABLE t (id UINT64) PARTITION BY (absent);
+SQL

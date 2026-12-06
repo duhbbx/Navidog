@@ -1,0 +1,258 @@
+case db2z-table-physical-space valid <<SQL
+CREATE TABLE APP.ORDERS (ID INT NOT NULL) IN SALES.TSORDERS;
+SQL
+case db2z-table-physical-database valid <<SQL
+CREATE TABLE APP.ORDERS (ID INT) IN DATABASE SALES CCSID UNICODE;
+SQL
+case db2z-table-unqualified-storage-target valid <<SQL
+CREATE TABLE APP.ORDERS (ID INT) IN TSORDERS;
+SQL
+case db2z-table-physical-quoted-name valid <<SQL
+CREATE TABLE APP.ORDERS (ID INT) IN "Db"."Space";
+SQL
+case db2z-table-all-table-options valid <<SQL
+CREATE TABLE APP.ORDERS (ID INT) IN DATABASE SALES EDITPROC EDITROW WITH ROW ATTRIBUTES VALIDPROC VCHECK AUDIT CHANGES OBID 2 DATA CAPTURE CHANGES WITH RESTRICT ON DROP CCSID UNICODE VOLATILE CARDINALITY LOGGED APPEND YES;
+SQL
+case db2z-table-editproc-without-attributes valid <<SQL
+CREATE TABLE APP.T (ID INT) EDITPROC EDITROW WITHOUT ROW ATTRIBUTES;
+SQL
+case db2z-table-editproc-xml-row-independent valid <<SQL
+CREATE TABLE APP.T (A XML) EDITPROC EDITROW WITHOUT ROW ATTRIBUTES;
+SQL
+case db2z-table-no-audit-or-capture valid <<SQL
+CREATE TABLE APP.T (ID INT) AUDIT NONE DATA CAPTURE NONE NOT VOLATILE CARDINALITY NOT LOGGED APPEND NO;
+SQL
+case db2z-table-transaction-safe-protection valid <<SQL
+CREATE TABLE APP.T (ID INT) WITH RESTRICT ON DROP;
+ALTER TABLE APP.T DROP RESTRICT ON DROP;
+DROP TABLE APP.T;
+SQL
+case db2z-table-alter-audit-capture-and-removal valid <<SQL
+CREATE TABLE APP.T (ID INT);
+ALTER TABLE APP.T AUDIT ALL DATA CAPTURE CHANGES VALIDPROC NULL APPEND NO;
+SQL
+case db2z-table-alter-protection-on-external-table valid <<SQL
+ALTER TABLE APP.T ADD RESTRICT ON DROP;
+SQL
+case db2z-table-storage-column-bind valid <<SQL
+CREATE TABLESPACE TSPACE IN SALES;
+CREATE TABLE APP.T (ID INT) IN SALES.TSPACE;
+SELECT ID FROM APP.T;
+SQL
+case db2z-table-physical-schema-separation valid <<SQL
+CREATE DATABASE SALES;
+CREATE TABLESPACE TSPACE IN SALES;
+CREATE TABLE APP.T (PRICE INT) IN SALES.TSPACE;
+SELECT PRICE FROM APP.T;
+SQL
+case db2z-table-multiple-physical-dbs-distinct valid <<SQL
+CREATE TABLE APP.T (ID INT) IN ADB.TS;
+CREATE TABLE APP.T2 (ID INT) IN BDB.TS;
+SQL
+case db2z-table-only-dropped-table-releases-space valid <<SQL
+CREATE TABLE APP.T (ID INT) IN SALES.TSPACE;
+DROP TABLE APP.T;
+CREATE TABLE APP.T2 (ID INT) IN SALES.TSPACE;
+SQL
+case db2z-table-can-change-database-metadata-without-retargeting-tables valid <<SQL
+CREATE DATABASE SALES;
+CREATE TABLESPACE TSPACE IN SALES;
+CREATE TABLE APP.T (ID INT) IN SALES.TSPACE;
+ALTER DATABASE SALES BUFFERPOOL BP32K;
+SELECT ID FROM APP.T;
+SQL
+case db2z-table-preserve-other-db-table-after-drop valid <<SQL
+CREATE TABLE APP.T (ID INT) IN DB1.TS;
+CREATE TABLE APP.T2 (VALUE_ID INT) IN DB2.TS;
+DROP DATABASE DB1;
+SELECT VALUE_ID FROM APP.T2;
+SQL
+case db2z-table-replace-dropped-table-after-space-drop valid <<SQL
+CREATE TABLESPACE TS IN DB1;
+CREATE TABLE APP.T (OLD_ID INT) IN DB1.TS;
+DROP TABLESPACE DB1.TS;
+CREATE TABLESPACE TS IN DB1;
+CREATE TABLE APP.T (NEW_ID INT) IN DB1.TS;
+SELECT NEW_ID FROM APP.T;
+SQL
+case db2z-table-restrict-removed-allows-storage-drop valid <<SQL
+CREATE TABLE APP.T (ID INT) IN DB1.TS WITH RESTRICT ON DROP;
+ALTER TABLE APP.T DROP RESTRICT ON DROP;
+DROP TABLESPACE DB1.TS;
+SQL
+case db2z-table-new-space-explicit-unicode valid <<SQL
+CREATE DATABASE DB1 CCSID ASCII;
+CREATE TABLESPACE TS IN DB1 CCSID UNICODE;
+CREATE TABLE APP.T(ID INT) IN DB1.TS CCSID UNICODE;
+SQL
+case db2z-table-cdc-clear-before-disabling-log valid <<SQL
+CREATE TABLESPACE TS IN DB1;
+CREATE TABLE APP.T(ID INT) IN DB1.TS DATA CAPTURE CHANGES;
+ALTER TABLE APP.T DATA CAPTURE NONE;
+ALTER TABLESPACE DB1.TS NOT LOGGED;
+SQL
+case db2z-table-cdc-after-enabling-logging valid <<SQL
+CREATE TABLESPACE TS IN DB1 NOT LOGGED;
+CREATE TABLE APP.T(ID INT) IN DB1.TS;
+ALTER TABLESPACE DB1.TS LOGGED;
+ALTER TABLE APP.T DATA CAPTURE CHANGES;
+SQL
+case db2z-table-allow-explicit-db-implicitly-created-table-space-logging valid <<SQL
+CREATE DATABASE SALES;
+CREATE TABLE APP.T (ID INT) IN DATABASE SALES LOGGED;
+SQL
+case db2z-table-rollback-invalidates-restriction valid <<SQL
+CREATE TABLE APP.T (ID INT) IN SALES.TS WITH RESTRICT ON DROP;
+ROLLBACK;
+DROP TABLESPACE SALES.TS;
+SQL
+case db2z-table-location-double-cut syntax-error ExpectedToken <<SQL
+CREATE TABLE APP.T(ID INT) IN SALES.TS.EXTRA;
+SQL
+case db2z-table-malformed-location-lacks-tablespace syntax-error ExpectedToken <<SQL
+CREATE TABLE APP.T(ID INT) IN SALES.;
+SQL
+case db2z-table-malformed-location-lacks-database syntax-error ExpectedToken <<SQL
+CREATE TABLE APP.T(ID INT) IN DATABASE;
+SQL
+case db2z-table-unknown-capture-mode syntax-error ExpectedToken <<SQL
+CREATE TABLE APP.T(ID INT) DATA CAPTURE ALL;
+SQL
+case db2z-table-unknown-audit-mode syntax-error ExpectedToken <<SQL
+CREATE TABLE APP.T(ID INT) AUDIT YES;
+SQL
+case db2z-table-missing-editproc-attributes syntax-error ExpectedToken <<SQL
+CREATE TABLE APP.T(ID INT) EDITPROC EDITROW WITHOUT ROW;
+SQL
+case db2z-table-bad-append-value syntax-error ExpectedToken <<SQL
+CREATE TABLE APP.T(ID INT) APPEND FALSE;
+SQL
+case db2z-table-bad-encoding-number syntax-error ExpectedToken <<SQL
+CREATE TABLE APP.T(ID INT) CCSID 1208;
+SQL
+case db2z-table-duplicate-physical-location syntax-error ExpectedToken <<SQL
+CREATE TABLE APP.T(ID INT) IN SALES.TS IN DATABASE SALES;
+SQL
+case db2z-table-duplicate-drop-protection syntax-error ExpectedToken <<SQL
+CREATE TABLE APP.T(ID INT) WITH RESTRICT ON DROP WITH RESTRICT ON DROP;
+SQL
+case db2z-table-duplicate-audit syntax-error ExpectedToken <<SQL
+ALTER TABLE APP.T AUDIT NONE AUDIT ALL;
+SQL
+case db2z-table-duplicate-inconsistent-alter-drop-protection syntax-error ExpectedToken <<SQL
+ALTER TABLE APP.T ADD RESTRICT ON DROP DROP RESTRICT ON DROP;
+SQL
+case db2z-table-only-create-can-set-physical-location syntax-error ExpectedToken <<SQL
+ALTER TABLE APP.T AUDIT ALL IN DB1.TS;
+SQL
+case db2z-table-dropped-physical-database semantic-error InvalidQueryShape <<SQL
+DROP DATABASE DB1;
+CREATE TABLE APP.T(ID INT) IN DATABASE DB1;
+SQL
+case db2z-table-dropped-physical-space semantic-error InvalidQueryShape <<SQL
+DROP TABLESPACE DB1.TS;
+CREATE TABLE APP.T(ID INT) IN DB1.TS;
+SQL
+case db2z-table-no-base-tables-in-workfile-db semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(ID INT) IN DSNDB07.TS;
+SQL
+case db2z-table-no-base-tables-in-custom-workfile-db semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE WRK AS WORKFILE;
+CREATE TABLE APP.T(ID INT) IN WRK.TS;
+SQL
+case db2z-table-no-base-tables-in-implicit-db semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(ID INT) IN DATABASE DSN01234;
+SQL
+case db2z-table-no-base-tables-in-catalog-db semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(ID INT) IN DSNDB06.TS;
+SQL
+case db2z-table-explicit-space-rejects-table-logging semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(ID INT) IN DB1.TS LOGGED;
+SQL
+case db2z-table-check-explicit-physical-db-name semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(ID INT) IN DATABASE LONGPHYSICAL;
+SQL
+case db2z-table-check-physical-space-name semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(ID INT) IN DB1.LONGPHYSICAL;
+SQL
+case db2z-table-known-universal-space-conflict semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(ID INT) IN DB1.TS;
+CREATE TABLE APP.T2(ID INT) IN DB1.TS;
+SQL
+case db2z-table-mismatched-space-encoding semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE TS IN SALES CCSID EBCDIC;
+CREATE TABLE APP.T(ID INT) IN SALES.TS CCSID UNICODE;
+SQL
+case db2z-table-mismatched-inherited-space-encoding semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE SALES CCSID EBCDIC;
+CREATE TABLESPACE TS IN SALES;
+CREATE TABLE APP.T(ID INT) IN SALES.TS CCSID UNICODE;
+SQL
+case db2z-table-bad-obid semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(ID INT) OBID 1;
+SQL
+case db2z-table-editproc-rejects-lob semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(PAYLOAD CLOB(80)) EDITPROC EDITROW WITHOUT ROW ATTRIBUTES;
+SQL
+case db2z-table-editproc-with-attrs-rejects-xml semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(PAYLOAD XML) EDITPROC EDITROW WITH ROW ATTRIBUTES;
+SQL
+case db2z-table-editproc-with-default-rejects-xml semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(PAYLOAD XML) EDITPROC EDITROW;
+SQL
+case db2z-table-editproc-name-width-limit semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(CUSTOMER_PREFERENCE_ID INT) EDITPROC EDITROW;
+SQL
+case db2z-table-no-cdc-when-table-implicit-space-unlogged semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(ID INT) IN DATABASE DB1 NOT LOGGED DATA CAPTURE CHANGES;
+SQL
+case db2z-table-no-cdc-when-explicit-space-unlogged semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE TS IN SALES NOT LOGGED;
+CREATE TABLE APP.T(ID INT) IN SALES.TS DATA CAPTURE CHANGES;
+SQL
+case db2z-table-no-alter-cdc-when-space-unlogged semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE TS IN SALES NOT LOGGED;
+CREATE TABLE APP.T(ID INT) IN SALES.TS;
+ALTER TABLE APP.T DATA CAPTURE CHANGES;
+SQL
+case db2z-table-cdc-prevents-disabling-log semantic-error InvalidQueryShape <<SQL
+CREATE TABLESPACE TS IN SALES;
+CREATE TABLE APP.T(ID INT) IN SALES.TS DATA CAPTURE CHANGES;
+ALTER TABLESPACE SALES.TS NOT LOGGED;
+SQL
+case db2z-table-drop-protected-table semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(ID INT) WITH RESTRICT ON DROP;
+DROP TABLE APP.T;
+SQL
+case db2z-table-alter-add-drop-protection semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(ID INT);
+ALTER TABLE APP.T ADD RESTRICT ON DROP;
+DROP TABLE APP.T;
+SQL
+case db2z-table-dropped-default-space-with-protected-table semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(ID INT) IN DSNDB04.TS WITH RESTRICT ON DROP;
+DROP TABLESPACE TS;
+SQL
+case db2z-table-dropped-db-with-protected-table semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(ID INT) IN DATABASE DB1 WITH RESTRICT ON DROP;
+DROP DATABASE DB1;
+SQL
+case db2z-table-dropped-db-with-implicitly-created-protected-table semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(ID INT) IN DB1.TS WITH RESTRICT ON DROP;
+DROP DATABASE DB1;
+SQL
+case db2z-table-dropped-physical-relation-from-lookup semantic-error UnknownTable <<SQL
+CREATE TABLE APP.T(ID INT) IN DB1.TS;
+DROP TABLESPACE DB1.TS;
+SELECT ID FROM APP.T;
+SQL
+case db2z-table-dropped-db-relation-from-lookup semantic-error UnknownTable <<SQL
+CREATE TABLE APP.T(ID INT) IN DATABASE DB1;
+DROP DATABASE DB1;
+SELECT ID FROM APP.T;
+SQL
+case db2z-table-alter-table-target-view semantic-error InvalidQueryShape <<SQL
+CREATE TABLE APP.T(ID INT);
+CREATE VIEW APP.V AS SELECT ID FROM APP.T;
+ALTER TABLE APP.V AUDIT ALL;
+SQL

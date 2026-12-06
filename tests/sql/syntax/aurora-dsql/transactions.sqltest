@@ -1,0 +1,166 @@
+catalog work <<SQL
+CREATE TABLE app.jobs (id BIGINT, status TEXT);
+SQL
+case aurora-dsql-tx-repeatable-read-valid valid catalog=work <<SQL
+BEGIN WORK ISOLATION LEVEL REPEATABLE READ, READ WRITE;
+UPDATE app.jobs SET status='ready' WHERE id=1;
+END WORK AND NO CHAIN;
+SQL
+case aurora-dsql-tx-start-read-only-valid valid catalog=work <<SQL
+START TRANSACTION READ ONLY;
+SELECT id FROM app.jobs;
+ABORT TRANSACTION AND NO CHAIN;
+SQL
+case aurora-dsql-tx-read-committed-unsupported unsupported <<SQL
+BEGIN ISOLATION LEVEL READ COMMITTED;
+SQL
+case aurora-dsql-tx-read-uncommitted-unsupported unsupported <<SQL
+BEGIN ISOLATION LEVEL READ UNCOMMITTED;
+SQL
+case aurora-dsql-tx-serializable-unsupported unsupported <<SQL
+BEGIN ISOLATION LEVEL SERIALIZABLE;
+SQL
+case aurora-dsql-tx-deferrable-unsupported unsupported <<SQL
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY DEFERRABLE;
+SQL
+case aurora-dsql-tx-and-chain-unsupported unsupported <<SQL
+COMMIT AND CHAIN;
+SQL
+case aurora-dsql-tx-rollback-and-chain-unsupported unsupported <<SQL
+ROLLBACK AND CHAIN;
+SQL
+case aurora-dsql-tx-savepoint-unsupported unsupported <<SQL
+SAVEPOINT step_one;
+SQL
+case aurora-dsql-tx-release-savepoint-unsupported unsupported <<SQL
+RELEASE SAVEPOINT step_one;
+SQL
+case aurora-dsql-tx-rollback-to-unsupported unsupported <<SQL
+ROLLBACK TO SAVEPOINT step_one;
+SQL
+case aurora-dsql-tx-ddl-one-allowed valid <<SQL
+BEGIN;
+CREATE TABLE app.jobs (id BIGINT);
+COMMIT;
+SELECT id FROM app.jobs;
+SQL
+case aurora-dsql-tx-ddl-then-write-disallowed semantic-error InvalidQueryShape <<SQL
+BEGIN;
+CREATE TABLE app.jobs (id BIGINT);
+INSERT INTO app.jobs VALUES(1);
+COMMIT;
+SQL
+case aurora-dsql-tx-write-then-ddl-disallowed semantic-error InvalidQueryShape catalog=work <<SQL
+BEGIN;
+UPDATE app.jobs SET status='ready';
+ALTER TABLE app.jobs ADD COLUMN received_at TIMESTAMP;
+ROLLBACK;
+SQL
+case aurora-dsql-tx-two-ddl-disallowed semantic-error InvalidQueryShape <<SQL
+BEGIN;
+CREATE TABLE app.jobs (id BIGINT);
+ALTER TABLE app.jobs ADD COLUMN status TEXT;
+ROLLBACK;
+SQL
+case aurora-dsql-tx-unwrapped-ddl-and-dml-valid valid <<SQL
+CREATE TABLE app.jobs (id INT);
+INSERT INTO app.jobs VALUES (42);
+SQL
+case aurora-dsql-tx-distinct-ddl-and-dml-valid valid <<SQL
+BEGIN;
+CREATE TABLE app.jobs (id INT);
+COMMIT;
+BEGIN;
+INSERT INTO app.jobs VALUES (42);
+COMMIT;
+SQL
+case aurora-dsql-tx-rollback-clears-usage-valid valid <<SQL
+BEGIN;
+CREATE TABLE app.jobs (id INT);
+ROLLBACK;
+BEGIN;
+CREATE TABLE app.jobs (id INT);
+COMMIT;
+SQL
+case aurora-dsql-tx-read-only-write-disallowed semantic-error InvalidQueryShape catalog=work <<SQL
+START TRANSACTION READ ONLY;
+UPDATE app.jobs SET status='wrong';
+ROLLBACK;
+SQL
+case aurora-dsql-tx-read-only-catalog-change-disallowed semantic-error InvalidQueryShape <<SQL
+BEGIN READ ONLY;
+CREATE TABLE app.jobs (id INT);
+COMMIT;
+SQL
+case aurora-dsql-tx-plain-explain-does-not-write valid catalog=work <<SQL
+BEGIN;
+EXPLAIN DELETE FROM app.jobs WHERE id=1;
+ALTER TABLE app.jobs ADD COLUMN archived_at TIMESTAMP;
+COMMIT;
+SQL
+case aurora-dsql-tx-explain-analyze-write-counted semantic-error InvalidQueryShape catalog=work <<SQL
+BEGIN;
+ALTER TABLE app.jobs ADD COLUMN archived_at TIMESTAMP;
+EXPLAIN (ANALYZE TRUE) DELETE FROM app.jobs WHERE id=1;
+ROLLBACK;
+SQL
+case aurora-dsql-tx-writing-cte-counts-as-dml semantic-error InvalidQueryShape catalog=work <<SQL
+BEGIN;
+ALTER TABLE app.jobs ADD COLUMN archived_at TIMESTAMP;
+WITH changed AS (UPDATE app.jobs SET status='closed' RETURNING id)
+SELECT id FROM changed;
+ROLLBACK;
+SQL
+case aurora-dsql-set-all-constraints-immediate-valid valid <<SQL
+BEGIN;
+SET CONSTRAINTS ALL IMMEDIATE;
+COMMIT;
+SQL
+case aurora-dsql-set-all-constraints-deferred-valid valid <<SQL
+BEGIN;
+SET CONSTRAINTS ALL DEFERRED;
+ROLLBACK;
+SQL
+case aurora-dsql-set-known-deferrable-key-valid valid <<SQL
+CREATE TABLE app.parents (id INT PRIMARY KEY);
+CREATE TABLE app.children (id INT, CONSTRAINT fk FOREIGN KEY(id) REFERENCES app.parents DEFERRABLE);
+BEGIN;
+SET CONSTRAINTS app.fk, unknown_catalog_key DEFERRED;
+SET CONSTRAINTS app.fk IMMEDIATE;
+ROLLBACK;
+SQL
+case aurora-dsql-set-non-deferrable-key-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.parents (id INT PRIMARY KEY);
+CREATE TABLE app.children (id INT, CONSTRAINT fk FOREIGN KEY(id) REFERENCES app.parents);
+BEGIN;
+SET CONSTRAINTS app.fk DEFERRED;
+ROLLBACK;
+SQL
+case aurora-dsql-set-check-timing-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (id INT, CONSTRAINT positive CHECK(id > 0));
+BEGIN;
+SET CONSTRAINTS app.positive IMMEDIATE;
+ROLLBACK;
+SQL
+case aurora-dsql-set-check-in-different-schema-unknown valid <<SQL
+CREATE TABLE app.jobs (id INT, CONSTRAINT positive CHECK(id > 0));
+BEGIN;
+SET CONSTRAINTS other.positive IMMEDIATE;
+ROLLBACK;
+SQL
+case aurora-dsql-set-constraint-scope-explicit-search-path semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (id INT, CONSTRAINT positive CHECK(id > 0));
+SET search_path TO app;
+BEGIN;
+SET CONSTRAINTS positive DEFERRED;
+ROLLBACK;
+SQL
+case aurora-dsql-set-none-syntax-error syntax-error ExpectedToken <<SQL
+SET CONSTRAINTS DEFERRED;
+SQL
+case aurora-dsql-set-all-and-name-syntax-error syntax-error ExpectedToken <<SQL
+SET CONSTRAINTS ALL, other DEFERRED;
+SQL
+case aurora-dsql-set-constraint-invalid-mode syntax-error ExpectedToken <<SQL
+SET CONSTRAINTS mykey ALWAYS;
+SQL

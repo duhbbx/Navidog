@@ -1,0 +1,34 @@
+# The corresponding GoogleSQL constructions and types in Cloud Spanner.
+case spanner-arrays-explicit-type-and-null valid <<SQL
+SELECT ARRAY<INT64>[], ARRAY<STRING>[NULL,'x'];
+SQL
+case spanner-arrays-bytes-and-date valid <<SQL
+SELECT ARRAY<BYTES>[b'\xFF'], ARRAY<DATE>['2024-2-29'];
+SQL
+case spanner-arrays-array-constructor-with-query valid <<SQL
+SELECT ARRAY(SELECT 1);
+SQL
+case spanner-arrays-array-constructor-with-struct valid <<SQL
+SELECT ARRAY(SELECT STRUCT(1 AS id, 'x' AS name));
+SQL
+case spanner-arrays-array-constructor-cannot-nest semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY(SELECT [1]);
+SQL
+case spanner-arrays-numeric-coercion valid <<SQL
+SELECT ARRAY<NUMERIC>[2, 1.5, NUMERIC ' -1.25e+2 '];
+SQL
+case spanner-arrays-typed-null valid <<SQL
+SELECT ARRAY<INT64>[NULL];
+SQL
+case spanner-arrays-bignumeric-unavailable semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<BIGNUMERIC>[1];
+SQL
+case spanner-arrays-date-validation semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<DATE>['2024-02-30'];
+SQL
+case spanner-arrays-explicit-struct-members valid <<SQL
+SELECT ARRAY<STRUCT<id INT64, label STRING>>[(1,'two')];
+SQL
+case spanner-arrays-explicit-struct-members-mismatch semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY<STRUCT<id INT64, label STRING>>[('two',1)];
+SQL

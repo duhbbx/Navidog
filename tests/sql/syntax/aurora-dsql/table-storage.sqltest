@@ -1,0 +1,72 @@
+case aurora-dsql-explicit-column-storage valid <<SQL
+CREATE TABLE app.jobs (
+  id UUID STORAGE PLAIN PRIMARY KEY,
+  label VARCHAR(120) STORAGE MAIN,
+  body TEXT STORAGE EXTENDED NOT NULL,
+  raw BYTEA STORAGE EXTERNAL,
+  attributes JSONB STORAGE DEFAULT,
+  counter INT STORAGE DEFAULT
+);
+SQL
+case aurora-dsql-unrecognized-storage-mode syntax-error ExpectedToken <<SQL
+CREATE TABLE app.jobs (body TEXT STORAGE COMPRESSED);
+SQL
+case aurora-dsql-column-incorrect-storage-order syntax-error ExpectedToken <<SQL
+CREATE TABLE app.jobs (body TEXT NOT NULL STORAGE EXTERNAL);
+SQL
+case aurora-dsql-column-duplicate-storage syntax-error ExpectedToken <<SQL
+CREATE TABLE app.jobs (body TEXT STORAGE MAIN STORAGE EXTENDED);
+SQL
+case aurora-dsql-column-fixed-integer-external semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (id INT STORAGE EXTERNAL);
+SQL
+case aurora-dsql-column-fixed-uuid-main semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (id UUID STORAGE MAIN);
+SQL
+case aurora-dsql-column-fixed-time-extended semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (submitted_at TIMESTAMPTZ STORAGE EXTENDED);
+SQL
+case aurora-dsql-column-variable-precision-storage valid <<SQL
+CREATE TABLE app.jobs (rate DECIMAL(1000,-1000) STORAGE MAIN, factor NUMERIC(3,5), price DECIMAL);
+SQL
+case aurora-dsql-column-numeric-precision-limit semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (rate DECIMAL(1001,2));
+SQL
+case aurora-dsql-column-numeric-scale-limit semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (rate DECIMAL(5,-1001));
+SQL
+case aurora-dsql-column-stored-array-disallowed semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (codes TEXT[]);
+SQL
+case aurora-dsql-column-stored-inet-disallowed semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (addr INET);
+SQL
+case aurora-dsql-column-stored-pg-catalog-inet-disallowed semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (addr pg_catalog.inet);
+SQL
+case aurora-dsql-runtime-array-expression valid <<SQL
+SELECT ARRAY[1,2]::int[], string_to_array('a,b', ',');
+SQL
+case aurora-dsql-runtime-inet-cast valid <<SQL
+SELECT '2001:db8::1'::inet, CAST('127.0.0.1' AS inet);
+SQL
+case aurora-dsql-runtime-array-function-result valid <<SQL
+CREATE FUNCTION app.values_to_array(value TEXT) RETURNS TEXT[] LANGUAGE SQL
+AS $$ SELECT string_to_array(value, ',') $$;
+SQL
+case aurora-dsql-add-column-storage valid <<SQL
+CREATE TABLE app.jobs (id INT);
+ALTER TABLE app.jobs ADD COLUMN info TEXT STORAGE MAIN;
+SELECT info FROM app.jobs;
+SQL
+case aurora-dsql-add-column-runtime-only-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (id INT);
+ALTER TABLE app.jobs ADD COLUMN info TEXT[];
+SQL
+case aurora-dsql-add-column-storage-rejects-fixed-width semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.jobs (id INT);
+ALTER TABLE app.jobs ADD COLUMN active BOOLEAN STORAGE EXTERNAL;
+SQL
+case aurora-dsql-shadowing-inet-domain-conservative valid <<SQL
+CREATE TABLE app.jobs (addr named_domains.inet);
+SQL

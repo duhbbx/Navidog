@@ -1,0 +1,39 @@
+case db2i-system-library-qualified-table valid <<SQL
+CREATE TABLE APP/ORDERS (ORDER_ID BIGINT, ORDER_TOTAL DECIMAL(9, 2));
+SQL
+case db2i-system-server-qualified-table valid <<SQL
+SELECT o.ORDER_ID FROM IBMIRDB/APP/ORDERS AS o;
+SQL
+case db2i-system-period-qualifier-also-valid valid <<SQL
+SELECT o.ORDER_ID FROM APP.ORDERS AS o;
+SQL
+case db2i-system-slash-in-expression-stays-division valid <<SQL
+SELECT o.ORDER_TOTAL / o.ORDER_COUNT FROM APP/ORDERS AS o;
+SQL
+case db2i-system-mixed-context-valid valid <<SQL
+CREATE TABLE APP/ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (ORDER_TOTAL FOR COLUMN AMT BIGINT, ORDER_COUNT FOR COLUMN ORDCOUNT BIGINT) RCDFMT ORDRCD;
+SELECT AMT / ORDCOUNT FROM APP/ORDHIST;
+SQL
+case db2i-system-qualified-write-target valid <<SQL
+UPDATE APP/ORDERS SET ORDER_TOTAL = ORDER_TOTAL / 2 WHERE ORDER_ID = 11;
+SQL
+case db2i-system-qualified-insert-target valid <<SQL
+INSERT INTO APP/ORDERS(ORDER_ID) VALUES (1);
+SQL
+case db2i-system-qualified-delete-target valid <<SQL
+DELETE FROM APP/ORDERS WHERE ORDER_ID = 18;
+SQL
+case db2i-system-fk-qualified-source valid <<SQL
+CREATE TABLE APP/ORDER_ITEMS (ORDER_ID BIGINT REFERENCES APP/ORDERS (ORDER_ID));
+SQL
+case db2i-system-qualified-index valid <<SQL
+CREATE INDEX APP/ORDER_ACTIVITY_INDEX FOR SYSTEM NAME ORDIDX ON APP/ORDERS (ORDER_ID);
+SQL
+case db2i-system-qualified-procedure-call valid <<SQL
+CALL APP/REFRESH_ORDERS();
+SQL
+case db2i-system-library-qualified-drop-removes-alias semantic-error UnknownTable <<SQL
+CREATE TABLE APP/ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (ID INT);
+DROP TABLE APP/ORDHIST;
+SELECT ID FROM APP/ORDER_ACTIVITY_HISTORY;
+SQL

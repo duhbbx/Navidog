@@ -1,0 +1,380 @@
+case maria-pl-function-parameter-and-return routine-valid <<SQL
+CREATE OR REPLACE FUNCTION f(p IN NUMBER) RETURN NUMBER AS
+BEGIN RETURN p + 1; END f;
+SQL
+case maria-pl-function-returns-varchar2 routine-valid <<SQL
+CREATE FUNCTION f(p VARCHAR2) RETURN VARCHAR2 IS
+BEGIN RETURN p; END;
+SQL
+case maria-pl-procedure-inout routine-valid <<SQL
+CREATE PROCEDURE p(v IN OUT INT) AS
+BEGIN v := v + 1; END p;
+SQL
+case maria-pl-procedure-out routine-valid <<SQL
+CREATE PROCEDURE p(v OUT INT) AS
+BEGIN v := 55; END;
+SQL
+case maria-pl-omitted-params routine-valid <<SQL
+CREATE PROCEDURE p AS BEGIN SELECT 7; END;
+SQL
+case maria-pl-empty-params routine-valid <<SQL
+CREATE PROCEDURE p() AS BEGIN NULL; END;
+SQL
+case maria-pl-procedure-return-early routine-valid <<SQL
+CREATE PROCEDURE p AS BEGIN RETURN; END;
+SQL
+case maria-pl-empty-proc-body routine-valid <<SQL
+CREATE PROCEDURE p AS BEGIN END;
+SQL
+case maria-pl-parameter-default routine-valid version=11.8 <<SQL
+CREATE FUNCTION f(v IN NUMBER DEFAULT 6) RETURN NUMBER AS
+BEGIN RETURN v; END;
+SQL
+case maria-pl-in-parameter-writable routine-valid <<SQL
+CREATE FUNCTION f(v IN NUMBER) RETURN NUMBER AS
+BEGIN v := v + 1; RETURN v; END;
+SQL
+case maria-pl-numeric-successive-declarations routine-valid <<SQL
+CREATE FUNCTION f(v NUMBER) RETURN NUMBER AS
+ total NUMBER(12,3) := v;
+ other NUMBER DEFAULT total + 1;
+BEGIN
+ total := total + other;
+ RETURN total;
+END;
+SQL
+case maria-pl-date-and-bounded-varchar-local routine-valid <<SQL
+CREATE FUNCTION f(v VARCHAR2) RETURN VARCHAR2 AS
+ result_text VARCHAR2(40) := v;
+ clock_time DATE;
+BEGIN
+ clock_time := SYSDATE;
+ RETURN result_text;
+END;
+SQL
+case maria-pl-local-type-anchor routine-valid <<SQL
+CREATE FUNCTION f(v NUMBER) RETURN NUMBER AS
+ other v%TYPE := v;
+BEGIN RETURN other; END;
+SQL
+case maria-pl-table-type-anchor routine-valid <<SQL
+CREATE FUNCTION f(v table_probe.amount%TYPE) RETURN NUMBER AS
+ other table_probe.amount%TYPE := v;
+BEGIN RETURN other; END;
+SQL
+case maria-pl-local-case-insensitive-binding routine-valid <<SQL
+CREATE FUNCTION f(in_value INT) RETURN INT AS
+ MixedName INT := in_value;
+BEGIN MIXEDNAME := mixedname + 1; RETURN MiXeDnAmE; END;
+SQL
+case maria-pl-nested-scope-shadowing routine-valid <<SQL
+CREATE FUNCTION f(in_value INT) RETURN INT AS
+ n INT := in_value;
+BEGIN
+ DECLARE n INT := 2;
+ BEGIN n := n + 1; END;
+ RETURN n;
+END;
+SQL
+case maria-pl-nested-begin-not-atomic routine-valid <<SQL
+CREATE PROCEDURE p AS
+BEGIN
+ BEGIN NOT ATOMIC NULL; END;
+END;
+SQL
+case maria-pl-anonymous-declare routine-valid <<SQL
+DECLARE
+  value_to_read INT := 7;
+BEGIN
+  SELECT value_to_read;
+END;
+SQL
+case maria-pl-anonymous-begin routine-valid <<SQL
+BEGIN SELECT 123; END;
+SQL
+case maria-pl-anonymous-begin-not-atomic routine-valid <<SQL
+BEGIN NOT ATOMIC SELECT 123; END;
+SQL
+case maria-pl-if-elsif-else routine-valid <<SQL
+CREATE FUNCTION f(n INT) RETURN INT AS
+  result_value INT DEFAULT 1;
+BEGIN
+  IF n > 5 THEN result_value := 3;
+  ELSIF n = 5 THEN result_value := 2;
+  ELSE NULL;
+  END IF;
+  RETURN result_value;
+END;
+SQL
+case maria-pl-simple-case routine-valid <<SQL
+CREATE FUNCTION f(n INT) RETURN INT AS
+BEGIN
+  CASE n
+    WHEN 1 THEN RETURN 5;
+    WHEN 2 THEN RETURN 6;
+    ELSE RETURN 7;
+  END CASE;
+END;
+SQL
+case maria-pl-while-exit-when routine-valid <<SQL
+CREATE PROCEDURE p(n IN OUT INT) AS
+BEGIN
+  WHILE n < 10 LOOP
+    n := n + 1;
+    EXIT WHEN n >= 4;
+  END LOOP;
+END;
+SQL
+case maria-pl-numeric-for-touching-dots routine-valid <<SQL
+CREATE FUNCTION f(p_limit INT) RETURN NUMBER AS
+  total NUMBER := 0;
+BEGIN
+  FOR i IN 1..p_limit LOOP
+    total := total + i;
+  END LOOP;
+  RETURN total;
+END;
+SQL
+case maria-pl-reverse-range-and-mutable-index routine-valid <<SQL
+CREATE FUNCTION f(p_limit INT) RETURN NUMBER AS
+  total NUMBER := 0;
+BEGIN
+  FOR i IN REVERSE 1 .. p_limit LOOP
+    i := i - 1;
+    total := total + i;
+  END LOOP;
+  RETURN total;
+END;
+SQL
+case maria-pl-continue-when routine-valid <<SQL
+CREATE PROCEDURE p AS
+BEGIN
+  FOR i IN 1..4 LOOP
+    CONTINUE WHEN i = 2;
+  END LOOP;
+END;
+SQL
+case maria-pl-return-from-loop routine-valid <<SQL
+CREATE FUNCTION f(n INT) RETURN INT AS
+BEGIN
+  LOOP
+    RETURN n;
+  END LOOP;
+END;
+SQL
+case maria-pl-cursor-declare-open-fetch-close routine-valid <<SQL
+CREATE FUNCTION f() RETURN NUMBER AS
+  CURSOR c IS SELECT 3 AS result_value FROM DUAL;
+  n NUMBER;
+BEGIN
+  OPEN c;
+  FETCH c INTO n;
+  CLOSE c;
+  RETURN n;
+END;
+SQL
+case maria-pl-cursor-uses-outer-variable routine-valid <<SQL
+CREATE FUNCTION f(p_value INT) RETURN INT AS
+  CURSOR c IS SELECT p_value FROM DUAL;
+  n INT;
+BEGIN
+  OPEN c; FETCH c INTO n; CLOSE c; RETURN n;
+END;
+SQL
+case maria-pl-select-into-and-exception routine-valid <<SQL
+CREATE FUNCTION f(p_value INT) RETURN INT AS
+  v INT;
+BEGIN
+  SELECT 10 INTO v FROM DUAL WHERE 1 = p_value;
+  RETURN v;
+EXCEPTION
+  WHEN NO_DATA_FOUND THEN RETURN -9;
+END;
+SQL
+case maria-pl-dml-keeps-maria-grammar routine-valid <<SQL
+CREATE PROCEDURE p(in_id INT, new_value VARCHAR2) AS
+BEGIN
+  UPDATE app.data SET value = new_value WHERE id = in_id;
+END;
+SQL
+case maria-pl-wrong-function-returns-token routine-error ExpectedToken <<SQL
+CREATE FUNCTION f(p INT) RETURNS INT BEGIN RETURN p; END;
+SQL
+case maria-pl-missing-as-is routine-error ExpectedToken <<SQL
+CREATE FUNCTION f(p INT) RETURN INT BEGIN RETURN p; END;
+SQL
+case maria-pl-wrong-end-name routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION f(p INT) RETURN INT AS BEGIN RETURN p; END different;
+SQL
+case maria-pl-oracle-constant-syntax-rejected routine-error ExpectedToken <<SQL
+CREATE FUNCTION f(p INT) RETURN INT AS
+  n CONSTANT INT := 1;
+BEGIN RETURN p + n; END;
+SQL
+case maria-pl-oracle-not-null-local-is-rejected routine-error ExpectedToken <<SQL
+CREATE FUNCTION f(p INT) RETURN INT AS
+  n INT NOT NULL := 1;
+BEGIN RETURN p + n; END;
+SQL
+case maria-pl-required-varchar-length-local routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION f(p VARCHAR2) RETURN VARCHAR2 AS
+  n VARCHAR2 := p;
+BEGIN RETURN n; END;
+SQL
+case maria-pl-oracle-pls-integer-unsupported routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION f(p PLS_INTEGER) RETURN PLS_INTEGER AS BEGIN RETURN p; END;
+SQL
+case maria-pl-no-equals-in-local-default routine-error ExpectedToken <<SQL
+CREATE FUNCTION f(p INT) RETURN INT AS
+  n INT = 1;
+BEGIN RETURN p + n; END;
+SQL
+case maria-pl-no-equals-in-direct-assignment routine-error ExpectedToken <<SQL
+CREATE FUNCTION f(p INT) RETURN INT AS BEGIN p = p + 1; RETURN p; END;
+SQL
+case maria-pl-duplicate-parameters routine-error DuplicateAlias <<SQL
+CREATE FUNCTION f(p INT, P INT) RETURN INT AS BEGIN RETURN p; END;
+SQL
+case maria-pl-duplicate-locals routine-error DuplicateAlias <<SQL
+CREATE FUNCTION f(p INT) RETURN INT AS
+  n INT := p;
+  N INT := p;
+BEGIN RETURN n; END;
+SQL
+case maria-pl-unknown-assignment-target routine-error UnknownColumn <<SQL
+CREATE FUNCTION f(p INT) RETURN INT AS BEGIN missing := 1; RETURN p; END;
+SQL
+case maria-pl-unknown-anchored-local routine-error UnknownColumn <<SQL
+CREATE FUNCTION f(p INT) RETURN INT AS
+  n undisclosed%TYPE := p;
+BEGIN RETURN n; END;
+SQL
+case maria-pl-do-while-is-psm-not-sqlpl routine-error ExpectedToken <<SQL
+CREATE PROCEDURE p() AS BEGIN WHILE 1 > 0 DO NULL; END WHILE; END;
+SQL
+case maria-pl-elseif-is-psm-not-sqlpl routine-error ExpectedToken <<SQL
+CREATE PROCEDURE p(n INT) AS
+BEGIN
+  IF n > 1 THEN NULL;
+  ELSEIF n > 0 THEN NULL;
+  END IF;
+END;
+SQL
+case maria-pl-default-version-gate routine-error UnsupportedVersion version=11.7 <<SQL
+CREATE PROCEDURE p(n INT DEFAULT 4) AS BEGIN SELECT n; END;
+SQL
+case maria-pl-function-needs-return routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION f() RETURN INT AS BEGIN NULL; END;
+SQL
+case maria-pl-cursor-without-declaration routine-error InvalidQueryShape <<SQL
+CREATE FUNCTION f() RETURN INT AS BEGIN OPEN no_such_cursor; RETURN 0; END;
+SQL
+case maria-pl-others-can-precede-specific-handler routine-valid <<SQL
+CREATE PROCEDURE p AS BEGIN NULL;
+  EXCEPTION WHEN OTHERS THEN NULL; WHEN NO_DATA_FOUND THEN NULL;
+END;
+SQL
+case maria-pl-named-state-and-raise routine-valid <<SQL
+CREATE PROCEDURE p AS
+  missing CONDITION FOR SQLSTATE '45000';
+BEGIN
+  RAISE MISSING;
+EXCEPTION
+  WHEN missing THEN RAISE;
+END;
+SQL
+case maria-pl-predefined-error-numbers routine-valid <<SQL
+CREATE PROCEDURE p AS BEGIN RAISE DUP_VAL_ON_INDEX;
+  EXCEPTION WHEN 1062 THEN NULL; WHEN TOO_MANY_ROWS THEN NULL;
+  WHEN INVALID_CURSOR THEN NULL;
+END;
+SQL
+case maria-pl-explicit-sqlstate routine-valid <<SQL
+CREATE PROCEDURE p AS BEGIN RAISE SQLSTATE '45001';
+  EXCEPTION WHEN SQLSTATE '45001' THEN NULL;
+END;
+SQL
+case maria-pl-handler-aliases-cannot-repeat routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE p AS BEGIN NULL;
+  EXCEPTION WHEN 1062 THEN NULL; WHEN DUP_VAL_ON_INDEX THEN NULL;
+END;
+SQL
+case maria-pl-others-cannot-repeat routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE p AS BEGIN NULL;
+  EXCEPTION WHEN OTHERS THEN NULL; WHEN OTHERS THEN NULL;
+END;
+SQL
+case maria-pl-unknown-handler-name routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE p AS BEGIN NULL;
+  EXCEPTION WHEN ZERO_DIVIDE THEN NULL;
+END;
+SQL
+case maria-pl-unknown-raise-name routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE p AS BEGIN RAISE mystery; END;
+SQL
+case maria-pl-handler-cannot-list-or routine-error ExpectedToken <<SQL
+CREATE PROCEDURE p AS BEGIN NULL;
+  EXCEPTION WHEN NO_DATA_FOUND OR TOO_MANY_ROWS THEN NULL;
+END;
+SQL
+case maria-pl-handler-cannot-be-empty routine-error ExpectedToken <<SQL
+CREATE PROCEDURE p AS BEGIN NULL; EXCEPTION WHEN OTHERS THEN END;
+SQL
+case maria-pl-raise-cannot-be-catchall routine-error ExpectedToken <<SQL
+CREATE PROCEDURE p AS BEGIN RAISE OTHERS; END;
+SQL
+case maria-pl-inline-query-loop routine-valid <<SQL
+CREATE FUNCTION f() RETURN INT AS
+  total INT := 0;
+BEGIN
+  FOR item IN (SELECT 1 AS id UNION ALL SELECT 2) LOOP
+    total := total + item.id;
+  END LOOP;
+  RETURN total;
+END;
+SQL
+case maria-pl-parameterized-cursor-loop routine-valid <<SQL
+CREATE FUNCTION f(limit_id INT) RETURN INT AS
+  CURSOR c(p IN INT) IS SELECT p AS id;
+  total INT := 0;
+BEGIN
+  FOR row_item IN C(limit_id) LOOP
+    row_item.id := row_item.id + 1;
+    total := total + row_item.id;
+  END LOOP;
+  RETURN total;
+END;
+SQL
+case maria-pl-parameterized-cursor-and-anchored-row routine-valid <<SQL
+CREATE FUNCTION f() RETURN VARCHAR2 AS
+  CURSOR c(p VARCHAR(8)) IS SELECT p AS title;
+  row_item c%ROWTYPE;
+BEGIN
+  OPEN c('sample');
+  FETCH NEXT FROM c INTO row_item;
+  CLOSE c;
+  RETURN row_item.title;
+END;
+SQL
+case maria-pl-cursor-requires-positional-parameters routine-error ExpectedToken <<SQL
+CREATE PROCEDURE p AS CURSOR c(n INT) IS SELECT n;
+BEGIN OPEN c(n => 1); END;
+SQL
+case maria-pl-cursor-missing-parameter routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE p AS CURSOR c(n INT) IS SELECT n;
+BEGIN OPEN c; END;
+SQL
+case maria-pl-cursor-parameter-default-is-unsupported routine-error ExpectedToken <<SQL
+CREATE PROCEDURE p AS CURSOR c(n INT DEFAULT 1) IS SELECT n;
+BEGIN OPEN c; END;
+SQL
+case maria-pl-undefined-loop-cursor routine-error InvalidQueryShape <<SQL
+CREATE PROCEDURE p AS BEGIN FOR row_item IN missing_cursor LOOP NULL; END LOOP; END;
+SQL
+case maria-pl-cursor-loop-body-is-required routine-error ExpectedToken <<SQL
+CREATE PROCEDURE p AS BEGIN FOR row_item IN (SELECT 1 AS id) LOOP END LOOP; END;
+SQL
+case maria-pl-out-parameter-readable routine-valid <<SQL
+CREATE PROCEDURE p(initial INT, counter OUT INT) AS
+BEGIN counter := COALESCE(counter, initial) + 1; END;
+SQL

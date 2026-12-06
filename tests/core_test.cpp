@@ -3023,6 +3023,77 @@ private slots:
         QVERIFY(result.statements.front().generatedSql.contains("OPTIMIZE FOR 2 ROWS WITH UR"));
         QVERIFY(!result.statements.front().unifiedAst.isEmpty());
     }
+    void hologresUsesTheNativePostgresProtocolAndItsOwnParser() {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        const auto kind = DatabaseKind::Hologres;
+        QCOMPARE(databaseKindFromKey("hologres"), kind);
+        QCOMPARE(scriptDialect(kind), sql::Dialect::PostgreSQL);
+        const auto profile = compilerProfileFor(kind);
+        QVERIFY(profile);
+        QCOMPARE(profile->extension, SqlExtension::Hologres);
+        QCOMPARE(profile->dialect, Dialect::PostgreSQL);
+    }
+
+    void singleStoreUsesTheNativeMySqlProtocolAndItsOwnParser() {
+        using namespace navidog;
+        using namespace navidog::sql::compiler;
+        const auto kind = DatabaseKind::SingleStore;
+        QCOMPARE(databaseKindKey(kind), QString("singlestore"));
+        QCOMPARE(databaseKindFromKey("singlestore"), kind);
+        QCOMPARE(scriptDialect(kind), sql::Dialect::MySQL);
+        const auto profile = compilerProfileFor(kind);
+        QVERIFY(profile);
+        QCOMPARE(profile->dialect, Dialect::MySQL);
+        QCOMPARE(profile->extension, SqlExtension::SingleStore);
+    }
+    void kyuubiQueryEngineUsesTheExplicitSessionConfiguration() {
+        using namespace navidog;
+        using namespace sql::compiler;
+        const auto selected = kyuubiQueryProfile(
+            "jdbc:hive2://host:10009/default;transportMode=http?kyuubi.engine.type=flink_sql#kyuubi.engine.type=TRINO");
+        QVERIFY(selected);
+        QCOMPARE(selected->dialect, Dialect::Flink);
+        ServerVersionOptions versions;
+        versions.queryEngine = selected;
+        QCOMPARE(compilerProfileFor(DatabaseKind::Kyuubi, versions)->dialect, Dialect::Flink);
+        QCOMPARE(compilerProfileFor(DatabaseKind::PostgreSQL, versions)->dialect, Dialect::PostgreSQL);
+        const auto query = [&](const QString &settings) {
+            return kyuubiQueryProfile("jdbc:kyuubi://host:10009/default?" + settings);
+        };
+        QCOMPARE(query("kyuubi.engine.type=SPARK_SQL")->dialect, Dialect::SparkSql);
+        QCOMPARE(query("kyuubi.engine.type=HIVE_SQL")->extension, SqlExtension::Hive);
+        QCOMPARE(query("kyuubi.engine.type=TRINO")->dialect, Dialect::Trino);
+        QCOMPARE(query("kyuubi.engine.jdbc.type=postgresql;kyuubi.engine.type=JDBC")->dialect, Dialect::PostgreSQL);
+        QCOMPARE(query("kyuubi.engine.type=JDBC;kyuubi.engine.jdbc.type=StarRocks")->extension, SqlExtension::StarRocks);
+        QCOMPARE(query("kyuubi.engine.type=%46LINK_SQL")->dialect, Dialect::Flink);
+        QVERIFY(!query("kyuubi.engine.type=JDBC"));
+        QVERIFY(!query("kyuubi.engine.type=CHAT"));
+        QVERIFY(!kyuubiQueryProfile("jdbc:hive2://host:10009/default"));
+        QVERIFY(!kyuubiQueryProfile("jdbc:hive2://host:10009/default#var=x?kyuubi.engine.type=TRINO"));
+    }
+    void queryAnalysisUsesTheKyuubiFlinkFrontend() {
+        using namespace navidog;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Kyuubi;
+        profile.database = "default";
+        profile.jdbcConnectionUrl = "jdbc:hive2://host:10009/default?kyuubi.engine.type=FLINK_SQL";
+        const std::string source =
+            "CREATE TABLE Events(Id INT, Ts TIMESTAMP(3), WATERMARK FOR Ts AS Ts) "
+            "WITH ('connector'='datagen'); SELECT Id FROM Events;";
+        const auto spans = sql::splitStatements(source, scriptDialect(profile.driver));
+        const auto result = analyzeQueryScript(profile, "default", source, spans, cancellation());
+        QCOMPARE(result.statements.size(), 2);
+        QCOMPARE(result.statements.front().state, SqlAnalysisState::Parsed);
+        const auto ast = result.statements.front().unifiedAst;
+        QCOMPARE(ast["sourceDialect"].toString(), QString("flink"));
+        const auto ddl = ast["queries"].toArray().first().toObject()["ddl"].toObject();
+        QVERIFY(ddl.contains("flinkLayout"));
+        QCOMPARE(result.statements.back().state, SqlAnalysisState::Parsed);
+        profile.jdbcConnectionUrl = "jdbc:hive2://host:10009/default";
+        const auto missing = analyzeQueryScript(profile, "default", source, spans, cancellation());
+        QVERIFY(missing.statements.isEmpty());
+    }
     void queryAnalysisRecognizesPostgresDoSource() {
         using namespace navidog;
         auto profile = profile_;
@@ -3710,7 +3781,7 @@ private slots:
     }
 
     void nativeDriverRegistry() {
-        auto drivers=navidog::driverRegistry(); QCOMPARE(drivers.size(),137); QVector<navidog::DatabaseKind> ids;
+        auto drivers=navidog::driverRegistry(); QCOMPARE(drivers.size(),139); QVector<navidog::DatabaseKind> ids;
         for(const auto& d:drivers) { QVERIFY(!d.provider.isEmpty()); QVERIFY(!d.status.isEmpty()); ids<<d.id; }
         QVERIFY(ids.contains(navidog::DatabaseKind::Oracle)); QVERIFY(ids.contains(navidog::DatabaseKind::SQLServer)); QVERIFY(ids.contains(navidog::DatabaseKind::OceanBase));
         const auto tidb = std::find_if(drivers.begin(), drivers.end(), [](const auto &driver) {
@@ -3724,7 +3795,8 @@ private slots:
         QVERIFY(dameng != drivers.end());
         QCOMPARE(dameng->defaultPort, 5236);
         for (const auto &[kind, port] : {std::pair{navidog::DatabaseKind::IvorySql, 1521},
-                                         std::pair{navidog::DatabaseKind::MogDb, 5432}}) {
+                                         std::pair{navidog::DatabaseKind::MogDb, 5432},
+                                         std::pair{navidog::DatabaseKind::Hologres, 80}}) {
             const auto driver = std::find_if(drivers.cbegin(), drivers.cend(),
                 [kind](const auto &entry) { return entry.id == kind; });
             QVERIFY(driver != drivers.cend());
@@ -4033,6 +4105,76 @@ private slots:
                  std::size_t{2});
         QCOMPARE(sql::splitStatements("SELECT `a;b` FROM t; SELECT 2;", scriptDialect(Kind::SparkSql)).size(),
                  std::size_t{2});
+        for (const auto kind : {Kind::SpannerPostgres, Kind::Redshift, Kind::Snowflake}) {
+            const auto profile = compilerProfileFor(kind);
+            QVERIFY(profile);
+            QCOMPARE(QString::fromStdString(std::string(dialectProfileName(*profile))), databaseKindKey(kind));
+            const bool snowflake = kind == Kind::Snowflake;
+            QCOMPARE(profile->dialect, snowflake ? Dialect::Snowflake : Dialect::PostgreSQL);
+            QCOMPARE(scriptDialect(kind), snowflake ? sql::Dialect::Snowflake : sql::Dialect::PostgreSQL);
+        }
+        QCOMPARE(sql::splitStatements("SELECT $$a;b\nc$$; SELECT 'it\\'s; fine';", scriptDialect(Kind::Snowflake)).size(),
+                 std::size_t{2});
+        for (const auto kind : {Kind::Impala, Kind::Dremio, Kind::Databend}) {
+            const auto profile = compilerProfileFor(kind);
+            QVERIFY(profile && isLakehouseSql(profile->dialect));
+            QCOMPARE(QString::fromStdString(std::string(dialectProfileName(*profile))), databaseKindKey(kind));
+        }
+        QCOMPARE(scriptDialect(Kind::Impala), sql::Dialect::Impala);
+        QCOMPARE(scriptDialect(Kind::Dremio), sql::Dialect::Dremio);
+        QCOMPARE(scriptDialect(Kind::Databend), sql::Dialect::Databend);
+        QCOMPARE(sql::splitStatements("SELECT $$a;b$$; SELECT `a;b` FROM t;", scriptDialect(Kind::Databend)).size(),
+                 std::size_t{2});
+        for (const auto kind : {Kind::Kylin, Kind::SapHana, Kind::Phoenix}) {
+            const auto profile = compilerProfileFor(kind);
+            QVERIFY(profile);
+            QCOMPARE(QString::fromStdString(std::string(dialectProfileName(*profile))), databaseKindKey(kind));
+        }
+        QCOMPARE(scriptDialect(Kind::Kylin), sql::Dialect::Kylin);
+        QCOMPARE(scriptDialect(Kind::SapHana), sql::Dialect::SapHana);
+        QCOMPARE(scriptDialect(Kind::Phoenix), sql::Dialect::Phoenix);
+        for (const auto kind : {Kind::Informix, Kind::Vertica, Kind::Teradata, Kind::Exasol}) {
+            const auto profile = compilerProfileFor(kind);
+            QVERIFY(profile && analysisOnlyProfile(*profile));
+            QCOMPARE(QString::fromStdString(std::string(dialectProfileName(*profile))), databaseKindKey(kind));
+        }
+        QCOMPARE(scriptDialect(Kind::Informix), sql::Dialect::Informix);
+        QCOMPARE(scriptDialect(Kind::Vertica), sql::Dialect::Vertica);
+        QCOMPARE(scriptDialect(Kind::Teradata), sql::Dialect::Teradata);
+        QCOMPARE(scriptDialect(Kind::Exasol), sql::Dialect::Exasol);
+        for (const auto kind : {Kind::QuestDb, Kind::InfluxDb3, Kind::CnosDb}) {
+            const auto profile = compilerProfileFor(kind);
+            QVERIFY(profile && analysisOnlyProfile(*profile));
+            QCOMPARE(QString::fromStdString(std::string(dialectProfileName(*profile))), databaseKindKey(kind));
+        }
+        QCOMPARE(scriptDialect(Kind::QuestDb), sql::Dialect::QuestDb);
+        QCOMPARE(scriptDialect(Kind::InfluxDb3), sql::Dialect::InfluxDb3);
+        QCOMPARE(scriptDialect(Kind::CnosDb), sql::Dialect::CnosDb);
+        const auto tdengine = compilerProfileFor(Kind::Tdengine);
+        QVERIFY(tdengine && tdengine->dialect == Dialect::Tdengine && analysisOnlyProfile(*tdengine));
+        const auto iotdbTable = compilerProfileFor(Kind::IoTDb, true);
+        QVERIFY(iotdbTable && iotdbTable->dialect == Dialect::IoTDbTable && analysisOnlyProfile(*iotdbTable));
+        const auto iotdbTree = compilerProfileFor(Kind::IoTDb, false);
+        QVERIFY(iotdbTree && iotdbTree->dialect == Dialect::IoTDbTree && analysisOnlyProfile(*iotdbTree));
+        for (const auto kind : {Kind::Ignite2, Kind::Ignite3, Kind::Cloudberry, Kind::RisingWave,
+                                Kind::Materialize, Kind::Access, Kind::Iris, Kind::Cache, Kind::HsqlDb, Kind::Derby,
+                                Kind::YashanDb, Kind::KwDb, Kind::TdSql, Kind::OpenTenBase, Kind::PolarDbX,
+                                Kind::GBase8a, Kind::GBase8s, Kind::GBase8c, Kind::XuguDb, Kind::GoldenDb, Kind::ManticoreSearch, Kind::Inceptor, Kind::ArgoDb, Kind::Doltgres, Kind::IvorySql, Kind::SunDb, Kind::Oscar, Kind::Vastbase, Kind::HighGo, Kind::Cassandra, Kind::ScyllaDb}) {
+            const auto profile = compilerProfileFor(kind);
+            QVERIFY(profile && analysisOnlyProfile(*profile));
+            QCOMPARE(QString::fromStdString(std::string(dialectProfileName(*profile))), databaseKindKey(kind));
+        }
+        QCOMPARE(compilerProfileFor(Kind::Ignite2)->dialect, Dialect::Ignite2);
+        QCOMPARE(compilerProfileFor(Kind::Ignite3)->dialect, Dialect::Ignite3);
+        QCOMPARE(scriptDialect(Kind::Access), sql::Dialect::Access);
+        QCOMPARE(scriptDialect(Kind::Iris), sql::Dialect::InterSystems);
+        const auto script = sql::splitStatements("SELECT #2026-12-03# FROM [Orders; daily]; SELECT 1;", sql::Dialect::Access);
+        QCOMPARE(script.size(), std::size_t{2});
+        QCOMPARE(scriptDialect(Kind::Tdengine), sql::Dialect::Tdengine);
+        QCOMPARE(scriptDialect(Kind::IoTDb, true), sql::Dialect::IoTDbTable);
+        QCOMPARE(scriptDialect(Kind::IoTDb), sql::Dialect::IoTDbTree);
+        const auto treeScript = sql::splitStatements("SELECT * FROM root.site.`a;b`; SHOW DEVICES;", sql::Dialect::IoTDbTree);
+        QCOMPARE(treeScript.size(), std::size_t{2});
         for (const auto alias : {Kind::Kingbase, Kind::UxDb, Kind::GaussDb}) {
             const auto profile = compilerProfileFor(alias);
             QVERIFY(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::None);

@@ -1,0 +1,76 @@
+catalog caches <<SQL
+CREATE TABLE PUBLIC.users (id BIGINT, city_id INT, name VARCHAR(50), PRIMARY KEY (id, city_id));
+SQL
+case legacy-cache-options valid <<SQL
+CREATE TABLE users (id BIGINT, city_id INT, name VARCHAR(50), PRIMARY KEY (id, city_id))
+WITH "TEMPLATE=partitioned, BACKUPS=1, AFFINITY_KEY=city_id, CACHE_NAME=Users";
+SQL
+case split-cache-option-blocks valid <<SQL
+CREATE TABLE users (id INT PRIMARY KEY, name VARCHAR) WITH "TEMPLATE=partitioned", "BACKUPS=0";
+SQL
+case cache-owned-type-flags valid <<SQL
+CREATE TABLE users (id INT PRIMARY KEY, name VARCHAR) WITH "ATOMICITY=atomic,ENCRYPTED=false,WRAP_VALUE=false";
+SQL
+case affinity-must-be-a-key-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE users (id INT PRIMARY KEY, city_id INT) WITH "AFFINITY_KEY=city_id";
+SQL
+case unknown-affinity-key semantic-error UnknownColumn <<SQL
+CREATE TABLE users (id INT PRIMARY KEY, city_id INT) WITH "AFFINITY_KEY=absent";
+SQL
+case quoted-affinity-key-matches-case valid <<SQL
+CREATE TABLE users ("City" INT PRIMARY KEY, note VARCHAR) WITH "AFFINITY_KEY='City'";
+SQL
+case quoted-affinity-key-is-case-sensitive semantic-error UnknownColumn <<SQL
+CREATE TABLE users ("City" INT PRIMARY KEY, note VARCHAR) WITH "AFFINITY_KEY='city'";
+SQL
+case affinity-uses-exact-spelling-before-folding valid <<SQL
+CREATE TABLE users ("City" INT PRIMARY KEY, note VARCHAR) WITH "AFFINITY_KEY=City";
+SQL
+case unknown-cache-option syntax-error InvalidQueryShape <<SQL
+CREATE TABLE users (id INT PRIMARY KEY, name VARCHAR) WITH "UNRECOGNIZED=33";
+SQL
+case duplicate-cache-option syntax-error InvalidQueryShape <<SQL
+CREATE TABLE users (id INT PRIMARY KEY, name VARCHAR) WITH "BACKUPS=0", "backups=1";
+SQL
+case negative-backup-count syntax-error InvalidQueryShape <<SQL
+CREATE TABLE users (id INT PRIMARY KEY, name VARCHAR) WITH "BACKUPS=-1";
+SQL
+case backup-count-overflow syntax-error InvalidQueryShape <<SQL
+CREATE TABLE users (id INT PRIMARY KEY, name VARCHAR) WITH "BACKUPS=2147483648";
+SQL
+case option-value-required syntax-error InvalidQueryShape <<SQL
+CREATE TABLE users (id INT PRIMARY KEY, name VARCHAR) WITH "BACKUPS";
+SQL
+case string-literal-is-not-a-cache-option syntax-error <<SQL
+CREATE TABLE users (id INT PRIMARY KEY, name VARCHAR) WITH 'BACKUPS=0';
+SQL
+case primary-key-required semantic-error InvalidQueryShape <<SQL
+CREATE TABLE users (id INT, name VARCHAR);
+SQL
+case non-key-column-required semantic-error InvalidQueryShape <<SQL
+CREATE TABLE users (id INT PRIMARY KEY);
+SQL
+case unknown-key-column semantic-error UnknownColumn <<SQL
+CREATE TABLE users (id INT, name VARCHAR, PRIMARY KEY (missing));
+SQL
+case unsupported-check-constraint semantic-error InvalidQueryShape <<SQL
+CREATE TABLE users (id INT PRIMARY KEY, city_id INT CHECK (city_id > 0));
+SQL
+case jdbc-parameter-and-limit valid catalog=caches <<SQL
+SELECT name FROM public.users WHERE id = ? ORDER BY city_id LIMIT 5 OFFSET 2;
+SQL
+case offset-and-fetch valid catalog=caches <<SQL
+SELECT name FROM public.users ORDER BY city_id OFFSET 2 ROWS FETCH NEXT 5 ROWS ONLY;
+SQL
+case native-explain-plan valid catalog=caches <<SQL
+EXPLAIN PLAN FOR SELECT name FROM public.users WHERE id = ?;
+SQL
+case unsupported-ctas unsupported <<SQL
+CREATE TABLE users AS SELECT 1 AS id;
+SQL
+case legacy-top valid catalog=caches <<SQL
+SELECT TOP 2 * FROM public.users;
+SQL
+case legacy-comma-limit valid catalog=caches <<SQL
+SELECT * FROM public.users LIMIT 1, 2;
+SQL

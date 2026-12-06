@@ -40,9 +40,14 @@ public:
     else out << "null";
     key("unique");
     value(index.unique);
+    if (index.global) {
+      key("global");
+      value(true);
+    }
     key("method");
     out << int(index.method);
     if (index.mysqlSpecialIndex) mysqlSpecialIndex(*index.mysqlSpecialIndex);
+    if (index.polarDbX) polarDbXIndex(*index.polarDbX);
     if (index.visibility) mysqlIndexVisibility(*index.visibility);
     if (index.predicate) {
       key("predicate");
@@ -65,6 +70,10 @@ public:
       if (part.mysqlExpressionKey) {
         key("mysqlExpressionKey");
         value(true);
+      }
+      if (part.mysqlNdbIgnoredPrefix) {
+        key("mysqlNdbIgnoredPrefix");
+        out << part.mysqlNdbIgnoredPrefix;
       }
       out << '}';
     }
@@ -89,11 +98,67 @@ public:
     out << ",\"quoted\":" << (p.quoted ? "true" : "false") << '}';
   }
   void value(bool b) { out << (b ? "true" : "false"); }
+  void value(const Db2iPhysicalName &name) {
+    out << "{\"name\":";
+    value(name.name);
+    if (name.delimited) { key("delimited"); value(true); }
+    key("origin");
+    range(name.origin);
+    out << '}';
+  }
   template <class T> void value(const std::optional<T> &opt) {
     if (opt)
       value(*opt);
     else
       out << "null";
+  }
+  template <class Name> void value(const BasicCrateColumnPath<Name> &path) {
+    out << "{\"column\":";
+    value(path.column);
+    key("fields"); list(path.fields);
+    key("range"); range(path.origin);
+    out << '}';
+  }
+  template <class Name> void value(const BasicCrateFullText<Name> &index) {
+    out << "{\"name\":";
+    value(index.name);
+    key("columns"); list(index.columns);
+    if (index.analyzer) { key("analyzer"); value(*index.analyzer); }
+    key("range"); range(index.origin);
+    out << '}';
+  }
+  void value(const CrateTableSetting &setting) {
+    out << "{\"name\":";
+    value(setting.name);
+    if (setting.expression) { key("expression"); out << setting.expression; }
+    if (setting.reset) { key("reset"); value(true); }
+    key("range"); range(setting.origin);
+    out << '}';
+  }
+  void value(const HologresPropertyColumn &column) {
+    constexpr const char *modes[]{"default", "asc", "desc", "on", "off", "auto"};
+    out << "{\"name\":";
+    value(column.name);
+    key("mode"); value(std::string(modes[static_cast<std::size_t>(column.mode)]));
+    out << '}';
+  }
+  void value(const HologresProperty &property) {
+    out << "{\"name\":";
+    value(property.name);
+    key("value"); value(property.value);
+    key("range"); range(property.origin);
+    key("valueRange"); range(property.valueOrigin);
+    if (property.ttlSeconds) {
+      key("ttlSeconds"); out << *property.ttlSeconds;
+    }
+    if (property.orientation) {
+      constexpr const char *orientations[]{"row", "column", "row,column"};
+      key("orientation"); value(std::string(orientations[static_cast<std::size_t>(*property.orientation)]));
+    }
+    if (!property.columns.empty()) {
+      key("columns"); list(property.columns);
+    }
+    out << '}';
   }
   template <class T> void list(const std::vector<T> &values) {
     out << '[';
@@ -297,6 +362,88 @@ public:
     out << ']';
   }
 
+  template<class Name>
+  void mysqlPartition(const BasicTablePartition<Name> &partition) {
+    out << "{\"method\":";
+    value(std::string(partition.method == PartitionMethod::Hash ? "hash" : partition.method == PartitionMethod::Key ? "key" :
+                      partition.method == PartitionMethod::Range ? "range" : "list"));
+    key("linear");
+    value(partition.linear);
+    key("columnList");
+    value(partition.columnList);
+    key("keyExpression");
+    out << partition.keyExpression;
+    key("columns");
+    list(partition.columns);
+    key("count");
+    if (partition.count) out << *partition.count; else out << "null";
+    key("algorithm");
+    if (partition.algorithm) out << *partition.algorithm; else out << "null";
+    if (partition.subpartition) {
+      const auto &sub = *partition.subpartition;
+      key("subpartition");
+      out << "{\"method\":";
+      value(std::string(sub.method == PartitionMethod::Key ? "key" : "hash"));
+      key("linear"); value(sub.linear);
+      key("keyExpression"); out << sub.keyExpression;
+      key("columns"); list(sub.columns);
+      key("count");
+      if (sub.count) out << *sub.count; else out << "null";
+      key("algorithm");
+      if (sub.algorithm) out << *sub.algorithm; else out << "null";
+      key("origin"); range(sub.origin);
+      out << '}';
+    }
+    key("definitions"); partitionDefinitions(partition.definitions);
+    out << '}';
+  }
+  template<class Name>
+  void drdsLayout(const BasicDrdsLayout<Name> &layout) {
+    out << "{\"locality\":";
+    value(layout.locality);
+    const auto rule = [&](const char *label, const auto &rule) {
+      if (!rule) return;
+      key(label);
+      out << "{\"algorithm\":";
+      value(rule->algorithm);
+      key("columns");
+      list(rule->columns);
+      if (rule->argument) {
+        key("argument");
+        out << *rule->argument;
+      }
+      key("range");
+      range(rule->origin);
+      out << '}';
+    };
+    rule("database", layout.database);
+    rule("table", layout.table);
+    if (layout.tablePartitions) {
+      key("tablePartitions");
+      out << *layout.tablePartitions;
+    }
+    out << '}';
+  }
+
+  template<class Name>
+  void polarDbXIndex(const BasicPolarDbXIndex<Name> &index) {
+    key("polarDbXIndex");
+    out << "{\"kind\":";
+    constexpr const char *kinds[]{"local", "global", "clustered"};
+    value(std::string(kinds[static_cast<std::size_t>(index.kind)]));
+    key("coveringColumns"); list(index.coveringColumns);
+    if (index.partition) {
+      key("partition");
+      mysqlPartition(*index.partition);
+    }
+    if (index.drds) {
+      key("drdsLayout");
+      drdsLayout(*index.drds);
+    }
+    key("origin"); range(index.origin);
+    out << '}';
+  }
+
   void range(SourceRange origin) {
     out << '[' << origin.begin << ',' << origin.end << ']';
   }
@@ -407,6 +554,23 @@ public:
     value(k.deferrable);
     key("initiallyDeferred");
     value(k.initiallyDeferred);
+    if (k.cqlPartitionCount) {
+      key("cqlPartitionCount");
+      out << *k.cqlPartitionCount;
+    }
+    if (k.voltAssumeUnique) { key("voltAssumeUnique"); value(true); }
+    if (k.auroraDsql) {
+      const auto &spec = *k.auroraDsql;
+      if (spec.notValid) { key("notValid"); range(*spec.notValid); }
+      if (spec.usingIndex) { key("usingIndex"); value(*spec.usingIndex); }
+      if (!spec.deleteActionColumns.empty()) {
+        key("deleteActionColumns"); list(spec.deleteActionColumns);
+      }
+    }
+    if (k.notEnforced) {
+      key("notEnforced");
+      value(true);
+    }
     if (k.postgres) {
       const auto &options = *k.postgres;
       if (options.withoutOverlaps) { key("withoutOverlaps"); range(*options.withoutOverlaps); }
@@ -431,6 +595,21 @@ public:
       key("sqlServerHashBuckets"); out << k.sqlServerHashBuckets->count;
     }
     if (k.sqlServerIgnoreDuplicateKeys) { key("sqlServerIgnoreDuplicateKeys"); value(*k.sqlServerIgnoreDuplicateKeys); }
+    if (!k.spannerKeyDescending.empty()) {
+      key("spannerKeyDescending");
+      list(k.spannerKeyDescending);
+    }
+    if (k.ignitePrimaryKey) {
+      const auto &index = *k.ignitePrimaryKey;
+      key("ignitePrimaryKey");
+      out << "{\"method\":";
+      value(std::string(index.method == IgnitePrimaryIndex::Sorted ? "SORTED" : "HASH"));
+      key("descending");
+      list(index.descending);
+      key("range");
+      range(index.origin);
+      out << '}';
+    }
     if (!k.yugabyteKeyOrder.empty()) {
       key("yugabyteKeyOrder");
       out << '[';
@@ -475,6 +654,45 @@ public:
     }
     out << ']';
   }
+  void mppEncoding(const MppColumnEncoding &encoding) {
+    out << "{\"range\":";
+    range(encoding.origin);
+    if (encoding.compression) {
+      constexpr const char *methods[]{"none", "zlib", "zstd", "rle_type"};
+      key("compression");
+      value(std::string(methods[static_cast<std::size_t>(*encoding.compression)]));
+    }
+    if (encoding.compressionLevel) { key("compressionLevel"); out << *encoding.compressionLevel; }
+    if (encoding.blockSize) { key("blockSize"); out << *encoding.blockSize; }
+    out << '}';
+  }
+  void sequenceOptions(const SequenceOptions &options) {
+    key("sequenceOptions");
+    out << '[';
+    bool comma = false;
+    for (const auto &[kind, value] : options) {
+      if (comma) out << ',';
+      comma = true;
+      out << "{\"kind\":" << int(kind) << ",\"value\":" << value << '}';
+    }
+    out << ']';
+  }
+  template <class Q> void auroraDsqlSequence(const BasicAuroraDsqlSequence<Q> &seq, const char *field) {
+    key(field); out << "{\"range\":"; range(seq.origin);
+    if (seq.explicitBigint) { key("explicitBigint"); range(*seq.explicitBigint); }
+    if (seq.ownedBy) { key("ownedBy"); list(*seq.ownedBy); }
+    if (!seq.identitySequenceName.empty()) { key("sequenceName"); list(seq.identitySequenceName); }
+    if (!seq.identityOptions.empty()) sequenceOptions(seq.identityOptions);
+    out << '}';
+  }
+  void auroraDsqlStorage(const AuroraDsqlColumnStorage &storage) {
+    constexpr const char *modes[]{"PLAIN", "EXTERNAL", "EXTENDED", "MAIN", "DEFAULT"};
+    key("auroraDsqlStorage");
+    out << "{\"mode\":";
+    value(std::string(modes[static_cast<std::size_t>(storage.mode)]));
+    key("range"); range(storage.origin);
+    out << '}';
+  }
   template <class N, class Q> void column(const BasicColumnSpec<N, Q> &col) {
     out << "{\"name\":";
     value(col.name);
@@ -491,6 +709,44 @@ public:
     out << col.generated;
     key("identity");
     out << int(col.identity);
+    if (col.mysqlNdbBlob) {
+      const auto &blob = *col.mysqlNdbBlob;
+      key("mysqlNdbBlob");
+      out << "{\"range\":";
+      range(blob.origin);
+      if (blob.inlineBytes) { key("inlineBytes"); out << *blob.inlineBytes; }
+      if (blob.maximumPartSize) { key("maximumPartSize"); value(*blob.maximumPartSize); }
+      out << '}';
+    }
+    if (col.ksqlColumn && col.ksqlColumn->role != KsqlColumnRole::Value) {
+      const auto &column = *col.ksqlColumn;
+      constexpr const char *roles[]{"value", "key", "primary-key", "header", "headers"};
+      key("ksqlColumn"); out << "{\"role\":";
+      value(std::string(roles[static_cast<std::size_t>(column.role)]));
+      if (column.role == KsqlColumnRole::Header) { key("header"); value(column.header); }
+      key("range"); range(column.origin);
+      out << '}';
+    }
+    if (col.sqlAnywhereNumbering) {
+      const auto &spec = *col.sqlAnywhereNumbering;
+      constexpr const char *modes[]{"identity", "auto-increment", "global-auto-increment"};
+      key("sqlAnywhereNumbering");
+      out << "{\"mode\":";
+      value(std::string(modes[static_cast<std::size_t>(spec.mode)]));
+      if (spec.partitionSize) { key("partitionSize"); out << *spec.partitionSize; }
+      key("range"); range(spec.origin);
+      out << '}';
+    }
+    if (col.auroraDsqlIdentity) auroraDsqlSequence(*col.auroraDsqlIdentity, "auroraDsqlIdentity");
+    if (col.auroraDsqlStorage) auroraDsqlStorage(*col.auroraDsqlStorage);
+    if (col.db2iSystemColumn) { key("db2iSystemColumn"); value(*col.db2iSystemColumn); }
+    if (col.sapIqCardinality) {
+      key("sapIqCardinality");
+      out << "{\"distinctValues\":" << col.sapIqCardinality->distinctValues;
+      key("range");
+      range(col.sapIqCardinality->origin);
+      out << '}';
+    }
     if (col.autoRandom) {
       key("autoRandom");
       out << "{\"shardBits\":";
@@ -505,14 +761,94 @@ public:
     out << col.identityStart;
     key("identityIncrement");
     out << col.identityIncrement;
+    if (col.identityCycle) {
+      key("identityCycle");
+      value(*col.identityCycle);
+    }
     key("stored");
     value(col.stored);
+    if (col.manticoreText) {
+      key("manticoreText");
+      out << "{\"indexed\":";
+      value(col.manticoreText->indexed);
+      key("stored");
+      value(col.manticoreText->stored);
+      key("attribute");
+      value(col.manticoreText->attribute);
+      out << '}';
+    }
+    if (col.iotDbRole) {
+      key("iotDbRole");
+      const char *role = "";
+      switch (*col.iotDbRole) {
+      case IoTDbColumnRole::Time: role = "TIME"; break;
+      case IoTDbColumnRole::Tag: role = "TAG"; break;
+      case IoTDbColumnRole::Attribute: role = "ATTRIBUTE"; break;
+      case IoTDbColumnRole::Field: role = "FIELD"; break;
+      }
+      value(std::string(role));
+    }
+    if (col.cnosDbCodec) {
+      key("codec");
+      value(col.cnosDbCodec->name);
+    }
     if (col.visibility) {
       key("visible");
       value(col.visibility->visible);
     }
     key("collation");
     list(col.collation);
+    if (col.fireboltCompression) {
+      const auto &compression = *col.fireboltCompression;
+      key("fireboltCompression");
+      out << "{\"range\":";
+      range(compression.origin);
+      if (compression.codec) { key("codec"); value(*compression.codec); }
+      if (compression.level) { key("level"); out << *compression.level; }
+      out << '}';
+    }
+    if (col.mppEncoding) { key("mppEncoding"); mppEncoding(*col.mppEncoding); }
+    if (col.pinot) {
+      const auto &role = *col.pinot;
+      constexpr const char *names[]{"DIMENSION", "METRIC", "DATETIME"};
+      key("pinot"); out << "{\"role\":";
+      value(std::string(names[static_cast<std::size_t>(role.role)]));
+      key("explicitRole"); value(role.explicitRole);
+      key("multiValue"); value(role.multiValue);
+      if (role.format) { key("format"); value(*role.format); }
+      if (role.granularity) { key("granularity"); value(*role.granularity); }
+      out << '}';
+    }
+    if (col.crateIndex) {
+      const auto &index = *col.crateIndex;
+      constexpr const char *kinds[]{"off", "plain", "fulltext"};
+      key("crateIndex"); out << "{\"kind\":";
+      value(std::string(kinds[static_cast<std::size_t>(index.kind)]));
+      if (index.analyzer) { key("analyzer"); value(*index.analyzer); }
+      key("range"); range(index.origin);
+      out << '}';
+    }
+    if (col.cqlStatic) {
+      key("cqlStatic");
+      value(true);
+    }
+    if (col.singleStoreSeriesTimestamp) {
+      key("singleStoreSeriesTimestamp");
+      range(*col.singleStoreSeriesTimestamp);
+    }
+    if (col.flinkMetadata) {
+      key("flinkMetadata");
+      out << "{\"key\":";
+      value(col.flinkMetadata->key);
+      key("virtual");
+      value(col.flinkMetadata->virtualColumn);
+      out << '}';
+    }
+    if (col.vastbaseCompression) {
+      constexpr const char *modes[]{"DELTA", "PREFIX", "DICTIONARY", "NUMSTR", "NOCOMPRESS"};
+      key("vastbaseCompression");
+      value(std::string(modes[static_cast<unsigned>(*col.vastbaseCompression)]));
+    }
     key("characterSet");
     list(col.characterSet);
     key("comment");
@@ -545,11 +881,95 @@ public:
     }
     out << ']';
   }
+  void cqlOptions(const std::vector<CqlOptionEntry> &options) {
+    out << '[';
+    bool comma = false;
+    for (const auto &option : options) {
+      if (comma) out << ',';
+      comma = true;
+      out << "{\"name\":";
+      value(option.name);
+      key("value"); value(option.value.value);
+      key("range"); range(option.origin);
+      out << '}';
+    }
+    out << ']';
+  }
+  void db2zTable(const Db2zTableOptions &table) {
+    const auto identifier = [&](const Db2zIdentifier &name) {
+      out << "{\"name\":";
+      value(name.name);
+      key("range"); range(name.origin);
+      out << '}';
+    };
+    const auto option = [&](const char *name, const auto &setting, auto emit) {
+      if (!setting) return;
+      key(name);
+      out << "{\"value\":";
+      emit(setting->value);
+      key("range"); range(setting->origin);
+      out << '}';
+    };
+    const auto boolean = [&](bool enabled) { value(enabled); };
+    key("db2zTable");
+    out << "{\"location\":";
+    if (table.location) {
+      constexpr const char *kinds[]{"unqualified", "database", "tablespace"};
+      out << "{\"kind\":";
+      value(std::string(kinds[static_cast<unsigned>(table.location->kind)]));
+      if (table.location->database) { key("database"); identifier(*table.location->database); }
+      if (table.location->target) { key("target"); identifier(*table.location->target); }
+      key("range"); range(table.location->origin);
+      out << '}';
+    } else {
+      out << "null";
+    }
+    if (table.encoding) {
+      constexpr const char *encodings[]{"ascii", "ebcdic", "unicode"};
+      key("encoding");
+      out << "{\"scheme\":";
+      value(std::string(encodings[static_cast<unsigned>(table.encoding->scheme)]));
+      key("range"); range(table.encoding->origin);
+      out << '}';
+    }
+    if (table.editProcedure) {
+      key("editProcedure");
+      out << "{\"program\":";
+      identifier(table.editProcedure->program);
+      option("rowAttributes", table.editProcedure->rowAttributes, boolean);
+      out << '}';
+    }
+    if (table.validationProcedure) {
+      key("validationProcedure");
+      identifier(*table.validationProcedure);
+    }
+    option("obid", table.obid, [&](std::uint64_t id) { out << id; });
+    option("audit", table.audit, [&](Db2zTableAudit audit) {
+      constexpr const char *audits[]{"none", "changes", "all"};
+      value(std::string(audits[static_cast<unsigned>(audit)]));
+    });
+    option("restrictOnDrop", table.restrictOnDrop, boolean);
+    option("dataCapture", table.dataCapture, boolean);
+    option("logged", table.logged, boolean);
+    option("volatile", table.volatileTable, boolean);
+    option("append", table.append, boolean);
+    out << '}';
+  }
   template <class N, class Q> void ddl(const BasicDdl<N, Q> &d) {
     out << "{\"object\":";
     value(std::string(objectKindName(d.object)));
     key("name");
     list(d.name);
+    if (d.db2zTable) db2zTable(*d.db2zTable);
+    if (d.db2iObject) {
+      const auto &options = *d.db2iObject;
+      key("db2iObject");
+      out << "{\"systemName\":";
+      value(options.systemName);
+      if (options.recordFormat) { key("recordFormat"); value(*options.recordFormat); }
+      if (options.volatileTable) { key("volatile"); value(*options.volatileTable); }
+      out << '}';
+    }
     if (d.postgresEnumLabels) {
       key("enumLabels");
       out << '[';
@@ -804,6 +1224,9 @@ public:
           out << ",\"triggerSelector\":" << int(a.triggerSelector);
       }
       postgresForeignOptions(a.postgresForeignOptions);
+      if (a.auroraDsqlStorage) auroraDsqlStorage(*a.auroraDsqlStorage);
+      if (a.auroraDsqlDeferrable) { key("deferrable"); value(a.auroraDsqlDeferrable); }
+      if (a.auroraDsqlInitiallyDeferred) { key("initiallyDeferred"); value(a.auroraDsqlInitiallyDeferred); }
       if (a.kind == AlterKind::PostgresReplicaIdentity)
         out << ",\"replicaIdentity\":" << int(a.replicaIdentity);
       key("name");
@@ -866,6 +1289,10 @@ public:
       if (k.mysqlExpressionKey) {
         key("mysqlExpressionKey");
         value(true);
+      }
+      if (k.mysqlNdbIgnoredPrefix) {
+        key("mysqlNdbIgnoredPrefix");
+        out << k.mysqlNdbIgnoredPrefix;
       }
       if (k.yugabyteOrder != YugabyteIndexOrder::Implicit) {
         key("yugabyteOrder");
@@ -1165,6 +1592,10 @@ public:
     value(d.unlogged);
     key("unique");
     value(d.unique);
+    if (d.globalIndex) {
+      key("globalIndex");
+      value(true);
+    }
     key("withNoData");
     value(d.withNoData);
     if (const auto &settings = d.timescaleContinuousAggregate) {
@@ -1391,9 +1822,189 @@ public:
     }
     key("tableComment");
     value(d.tableComment);
+    if (d.mysqlNdbTable) {
+      const auto &ndb = *d.mysqlNdbTable;
+      key("mysqlNdbTable");
+      out << "{\"range\":";
+      range(ndb.origin);
+      if (ndb.deprecatedPartitioning) { key("deprecatedPartitioning"); value(true); }
+      if (ndb.noLogging) { key("noLogging"); value(*ndb.noLogging); }
+      if (ndb.readBackup) { key("readBackup"); value(*ndb.readBackup); }
+      if (ndb.fullyReplicated) { key("fullyReplicated"); value(*ndb.fullyReplicated); }
+      if (ndb.partitionBalance) {
+        constexpr const char *schemes[]{"FOR_RP_BY_NODE", "FOR_RA_BY_NODE", "FOR_RP_BY_LDM", "FOR_RA_BY_LDM",
+                                        "FOR_RA_BY_LDM_X_2", "FOR_RA_BY_LDM_X_3", "FOR_RA_BY_LDM_X_4"};
+        key("partitionBalance");
+        value(std::string(schemes[static_cast<std::size_t>(*ndb.partitionBalance)]));
+      }
+      out << '}';
+    }
     if (d.damengAutoIncrementStart) {
       key("damengAutoIncrementStart");
       out << *d.damengAutoIncrementStart;
+    }
+    if (d.yellowbrickLayout) {
+      const auto &layout = *d.yellowbrickLayout;
+      key("yellowbrickLayout");
+      out << "{\"distributionColumn\":";
+      value(layout.distributionColumn);
+      if (layout.placement) {
+        key("placement");
+        out << static_cast<unsigned>(*layout.placement);
+      }
+      key("orderColumns"); list(layout.orderColumns);
+      key("clustered"); value(layout.clustered);
+      key("withData"); value(layout.withData);
+      key("distributionRange"); range(layout.distributionOrigin);
+      key("orderRange"); range(layout.orderOrigin);
+      if (!layout.partitions.empty()) {
+        key("partitionRange"); range(layout.partitionOrigin);
+        key("partitions");
+        out << '[';
+        bool comma = false;
+        for (const auto &entry : layout.partitions) {
+          if (comma) out << ',';
+          comma = true;
+          out << "{\"column\":";
+          value(entry.column);
+          if (entry.buckets) {
+            key("buckets"); out << *entry.buckets;
+          } else {
+            key("start"); out << entry.start;
+            key("end"); out << entry.end;
+            key("step"); out << entry.step;
+          }
+          key("outside"); value(entry.outside);
+          key("nulls"); value(entry.nulls);
+          key("range"); range(entry.origin);
+          out << '}';
+        }
+        out << ']';
+      }
+      out << '}';
+    }
+    if (d.sapAseSelectInto) {
+      key("sapAseSelectInto");
+      out << "{\"segment\":";
+      value(d.sapAseSelectInto->segment);
+      if (d.sapAseSelectInto->logging) {
+        out << ",\"logging\":";
+        value(std::string(*d.sapAseSelectInto->logging == SapAseDmlLogging::Full ? "FULL" : "MINIMAL"));
+      }
+      out << ",\"range\":";
+      range(d.sapAseSelectInto->origin);
+      out << '}';
+    }
+    if (d.auroraDsqlAsync) {
+      key("auroraDsqlAsync");
+      range(*d.auroraDsqlAsync);
+    }
+    if (d.sapIqIndex) {
+      const auto &index = *d.sapIqIndex;
+      key("sapIqIndex");
+      out << "{\"kind\":";
+      value(std::string(sapIqIndexKindName(index.kind)));
+      key("explicitKind");
+      value(index.explicitKind);
+      if (index.notifyRows) { key("notifyRows"); out << *index.notifyRows; }
+      if (index.delimiters) { key("delimiters"); value(*index.delimiters); }
+      if (index.wordLimit) { key("wordLimit"); out << *index.wordLimit; }
+      key("range");
+      range(index.origin);
+      out << '}';
+    }
+    if (d.sapIqRlvStore) {
+      key("sapIqRlvStore");
+      value(*d.sapIqRlvStore);
+    }
+    if (d.sapAseTableLock) {
+      key("sapAseTableLock");
+      out << "{\"scheme\":";
+      switch (d.sapAseTableLock->scheme) {
+      case SapAseLockScheme::AllPages: value(std::string("ALLPAGES")); break;
+      case SapAseLockScheme::DataPages: value(std::string("DATAPAGES")); break;
+      case SapAseLockScheme::DataRows: value(std::string("DATAROWS")); break;
+      }
+      out << ",\"range\":";
+      range(d.sapAseTableLock->origin);
+      out << '}';
+    }
+    if (d.athenaPartitionChange) {
+      const auto &change = *d.athenaPartitionChange;
+      key("athenaPartitionChange");
+      out << "{\"action\":" << static_cast<unsigned>(change.action);
+      key("guarded"); value(change.guarded);
+      key("partitions"); out << '[';
+      for (std::size_t i = 0; i < change.partitions.size(); ++i) {
+        if (i) out << ',';
+        const auto &partition = change.partitions[i];
+        out << "{\"location\":"; value(partition.location);
+        key("locationOrigin"); range(partition.locationOrigin);
+        key("origin"); range(partition.origin);
+        key("keys"); out << '[';
+        for (std::size_t j = 0; j < partition.keys.size(); ++j) {
+          if (j) out << ',';
+          const auto &entry = partition.keys[j];
+          out << "{\"column\":"; value(entry.column);
+          key("value"); out << entry.value;
+          key("origin"); range(entry.origin);
+          out << '}';
+        }
+        out << "]}";
+      }
+      out << ']';
+      key("origin"); range(change.origin);
+      out << '}';
+    }
+    if (d.athenaTable) {
+      const auto &table = *d.athenaTable;
+      key("athenaTable");
+      out << "{\"external\":";
+      value(table.external);
+      key("dataColumns"); out << table.dataColumns;
+      key("partitions"); out << '[';
+      for (std::size_t i = 0; i < table.partitions.size(); ++i) {
+        if (i) out << ',';
+        const auto &partition = table.partitions[i];
+        out << "{\"column\":"; value(partition.column);
+        key("transform"); out << static_cast<unsigned>(partition.transform);
+        if (partition.width) { key("width"); out << *partition.width; }
+        key("origin"); range(partition.origin);
+        out << '}';
+      }
+      out << ']';
+      key("bucketColumns"); out << '[';
+      for (std::size_t i = 0; i < table.bucketColumns.size(); ++i) {
+        if (i) out << ',';
+        value(table.bucketColumns[i]);
+      }
+      out << ']';
+      if (table.bucketCount) { key("bucketCount"); out << *table.bucketCount; }
+      key("rowFormat"); out << static_cast<unsigned>(table.rowFormat);
+      key("serde"); value(table.serde);
+      key("storageFormat"); value(table.storageFormat);
+      key("inputFormat"); value(table.inputFormat);
+      key("outputFormat"); value(table.outputFormat);
+      key("location"); value(table.location);
+      key("locationOrigin"); range(table.locationOrigin);
+      const auto properties = [&](const auto &entries) {
+        out << '[';
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+          if (i) out << ',';
+          const auto &entry = entries[i];
+          out << "{\"name\":"; value(entry.key);
+          key("value"); value(entry.value);
+          key("origin"); range(entry.origin);
+          key("valueOrigin"); range(entry.valueOrigin);
+          out << '}';
+        }
+        out << ']';
+      };
+      key("delimiters"); properties(table.delimiters);
+      key("serdeProperties"); properties(table.serdeProperties);
+      key("tableProperties"); properties(table.tableProperties);
+      key("origin"); range(table.origin);
+      out << '}';
     }
     if (d.trino) {
       const auto &native = *d.trino;
@@ -1471,6 +2082,1534 @@ public:
         key("whenStale");
         value(std::string(*native.whenStale == TrinoStaleViewAction::Inline ? "INLINE" : "FAIL"));
       }
+      out << '}';
+    }
+    if (d.redshiftLayout) {
+      const auto &layout = *d.redshiftLayout;
+      key("redshiftLayout");
+      out << "{\"range\":";
+      range(layout.origin);
+      if (layout.distribution) {
+        key("distribution");
+        switch (*layout.distribution) {
+        case RedshiftDistribution::Auto: value(std::string("AUTO")); break;
+        case RedshiftDistribution::Even: value(std::string("EVEN")); break;
+        case RedshiftDistribution::Key: value(std::string("KEY")); break;
+        case RedshiftDistribution::All: value(std::string("ALL")); break;
+        }
+      }
+      if (layout.distributionKey) { key("distributionKey"); value(*layout.distributionKey); }
+      if (layout.sortStyle) {
+        key("sortStyle");
+        switch (*layout.sortStyle) {
+        case RedshiftSortStyle::Auto: value(std::string("AUTO")); break;
+        case RedshiftSortStyle::Compound: value(std::string("COMPOUND")); break;
+        case RedshiftSortStyle::Interleaved: value(std::string("INTERLEAVED")); break;
+        }
+        key("sortKeys");
+        list(layout.sortKeys);
+      }
+      if (layout.backup) { key("backup"); out << (*layout.backup ? "true" : "false"); }
+      key("automaticEncoding");
+      out << (layout.automaticEncoding ? "true" : "false") << '}';
+    }
+    if (d.spannerInterleave) {
+      const auto &interleave = *d.spannerInterleave;
+      key("spannerInterleave");
+      out << "{\"parent\":";
+      list(interleave.parent);
+      key("enforceParent");
+      out << (interleave.enforceParent ? "true" : "false");
+      if (interleave.onDelete) {
+        key("onDelete");
+        value(std::string(*interleave.onDelete == ReferenceAction::Cascade ? "CASCADE" : "NO ACTION"));
+      }
+      key("range");
+      range(interleave.origin);
+      out << '}';
+    }
+    if (d.spannerIndexInterleave) {
+      key("spannerIndexInterleave"); out << "{\"parent\":";
+      list(d.spannerIndexInterleave->parent);
+      key("range"); range(d.spannerIndexInterleave->origin);
+      out << '}';
+    }
+    if (d.spannerTtl) {
+      const auto &ttl = *d.spannerTtl;
+      key("spannerTtl"); out << "{\"action\":";
+      constexpr const char *actions[]{"create", "add", "alter", "drop"};
+      value(std::string(actions[static_cast<std::size_t>(ttl.action)]));
+      if (ttl.column) {
+        key("column"); value(*ttl.column);
+        key("interval"); value(ttl.interval);
+        key("days"); if (ttl.days) out << *ttl.days; else out << "null";
+        key("columnOrigin"); range(ttl.columnOrigin);
+        key("intervalOrigin"); range(ttl.intervalOrigin);
+      }
+      key("range"); range(ttl.origin);
+      out << '}';
+    }
+    if (d.tdengineSuperTable) {
+      key("tdengineSuperTable");
+      out << "true";
+      key("tdengineTags");
+      out << '[';
+      for (std::size_t i = 0; i < d.tdengineTags.size(); ++i) {
+        if (i) out << ',';
+        column(d.tdengineTags[i]);
+      }
+      out << ']';
+    }
+    if (d.tdengineSubtable) {
+      const auto &child = *d.tdengineSubtable;
+      key("tdengineSubtable");
+      out << "{\"range\":";
+      range(child.origin);
+      key("tagColumns");
+      out << '[';
+      for (std::size_t i = 0; i < child.columns.size(); ++i) {
+        if (i) out << ',';
+        value(child.columns[i]);
+      }
+      out << ']';
+      key("tagValues");
+      out << '[';
+      for (std::size_t i = 0; i < child.values.size(); ++i) {
+        if (i) out << ',';
+        out << child.values[i];
+      }
+      out << "]}";
+    }
+    if (d.iotDbTtl) {
+      key("iotDbTtl");
+      out << "{\"range\":";
+      range(d.iotDbTtl->origin);
+      if (d.iotDbTtl->kind == IoTDbTtlKind::Default)
+        out << ",\"default\":true";
+      else
+        out << ",\"milliseconds\":" << d.iotDbTtl->milliseconds;
+      out << '}';
+    }
+    if (d.questDbTable) {
+      const auto &layout = *d.questDbTable;
+      key("questDbTable");
+      out << '{';
+      if (layout.timestamp) {
+        out << "\"timestamp\":";
+        value(*layout.timestamp);
+      }
+      if (layout.partition) {
+        if (layout.timestamp) out << ',';
+        const char *unit = "";
+        switch (*layout.partition) {
+        case QuestDbPartition::None: unit = "NONE"; break;
+        case QuestDbPartition::Hour: unit = "HOUR"; break;
+        case QuestDbPartition::Day: unit = "DAY"; break;
+        case QuestDbPartition::Week: unit = "WEEK"; break;
+        case QuestDbPartition::Month: unit = "MONTH"; break;
+        case QuestDbPartition::Year: unit = "YEAR"; break;
+        }
+        out << "\"partition\":";
+        value(std::string(unit));
+        key("partitionRange");
+        range(layout.partitionRange);
+      }
+      out << '}';
+    }
+    if (!d.cnosDbTags.empty()) {
+      key("cnosDbTags");
+      out << '[';
+      for (std::size_t i = 0; i < d.cnosDbTags.size(); ++i) {
+        if (i) out << ',';
+        value(d.cnosDbTags[i]);
+      }
+      out << ']';
+    }
+    if (d.informixNoLog) {
+      key("informixNoLog");
+      range(*d.informixNoLog);
+    }
+    if (d.teradataMultiset) {
+      key("teradataMultiset");
+      out << (*d.teradataMultiset ? "true" : "false");
+    }
+    if (d.transwarpLayout) {
+      const auto &layout = *d.transwarpLayout;
+      key("transwarpLayout");
+      out << "{\"format\":";
+      value(layout.format);
+      key("external");
+      value(layout.external);
+      key("location");
+      value(layout.location);
+      key("range");
+      range(layout.origin);
+      if (layout.bucketCount) {
+        key("bucketCount");
+        out << *layout.bucketCount;
+      }
+      const auto list = [&](const char *label, const auto &nodes, auto write) {
+        key(label);
+        out << '[';
+        bool first = true;
+        for (const auto &node : nodes) {
+          if (!first) out << ',';
+          first = false;
+          write(node);
+        }
+        out << ']';
+      };
+      list("bucketColumns", layout.bucketColumns, [&](const auto &entry) { value(entry); });
+      list("rowKey", layout.rowKey, [&](const auto &entry) { value(entry); });
+      list("partitionColumns", layout.partitionColumns, [&](const auto &entry) { column(entry); });
+      list("order", layout.order, [&](const auto &entry) {
+        out << "{\"column\":";
+        value(entry.column);
+        key("descending");
+        value(entry.descending);
+        key("range");
+        range(entry.origin);
+        out << '}';
+      });
+      list("properties", layout.properties, [&](const auto &entry) {
+        out << "{\"name\":";
+        value(entry.name);
+        key("value");
+        value(entry.value);
+        key("range");
+        range(entry.origin);
+        out << '}';
+      });
+      out << '}';
+    }
+    if (d.transwarpSecondaryIndex) {
+      key("transwarpSecondaryIndex");
+      out << "{\"column\":";
+      value(d.transwarpSecondaryIndex->column);
+      key("add");
+      value(d.transwarpSecondaryIndex->add);
+      key("range");
+      range(d.transwarpSecondaryIndex->origin);
+      out << '}';
+    }
+    if (d.cqlIndex) {
+      const auto &index = *d.cqlIndex;
+      constexpr const char *implementations[]{"default", "local-table", "storage-attached", "custom"};
+      constexpr const char *selectors[]{"column", "keys", "values", "entries", "full"};
+      key("cqlIndex");
+      out << "{\"range\":";
+      range(index.origin);
+      key("implementation"); value(std::string(implementations[static_cast<std::size_t>(index.implementation)]));
+      key("custom"); value(index.custom);
+      if (index.className) { key("class"); value(*index.className); }
+      key("localPartition"); list(index.localPartition);
+      key("targets");
+      out << '[';
+      bool comma = false;
+      for (const auto &target : index.targets) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"column\":";
+        value(target.column);
+        key("selector"); value(std::string(selectors[static_cast<std::size_t>(target.selector)]));
+        key("range"); range(target.origin);
+        out << '}';
+      }
+      out << ']';
+      if (index.optionsSpecified) { key("options"); cqlOptions(index.options); }
+      out << '}';
+    }
+    if (d.couchbaseIndex) {
+      const auto &index = *d.couchbaseIndex;
+      constexpr const char *actions[]{"create", "build", "drop"};
+      key("couchbaseIndex");
+      out << "{\"action\":";
+      value(std::string(actions[static_cast<std::size_t>(index.action)]));
+      key("engine"); value(std::string(index.engine == CouchbaseIndexEngine::Fts ? "fts" : "gsi"));
+      if (index.engine != CouchbaseIndexEngine::ImplicitGsi) { key("explicitUsing"); value(true); }
+      if (index.primary) { key("primary"); value(true); }
+      if (index.legacyDropTarget) { key("legacyDropTarget"); value(true); }
+      if (index.nameSpace) { key("namespace"); value(*index.nameSpace); }
+      if (index.guard != CouchbaseExistencePlacement::None) {
+        key("existenceGuard");
+        value(std::string(index.guard == CouchbaseExistencePlacement::Prefix ? "prefix" : "suffix"));
+      }
+      if (!index.includeMissing.empty()) {
+        key("includeMissing");
+        out << '[';
+        bool first = true;
+        for (const auto &[position, origin] : index.includeMissing) {
+          if (!first) out << ',';
+          first = false;
+          out << "{\"key\":";
+          value(position);
+          key("range"); range(origin);
+          out << '}';
+        }
+        out << ']';
+      }
+      if (index.options) { key("options"); value(index.options); }
+      if (!index.hashPartitionKeys.empty()) {
+        key("hashPartitionKeys");
+        out << '[';
+        bool first = true;
+        for (const auto part : index.hashPartitionKeys) {
+          if (!first) out << ',';
+          first = false;
+          value(part);
+        }
+        out << ']';
+      }
+      if (!index.build.empty()) {
+        key("build");
+        out << '[';
+        bool first = true;
+        for (const auto &entry : index.build) {
+          if (!first) out << ',';
+          first = false;
+          out << '{';
+          if (const auto *expression = std::get_if<ExprId>(&entry.value)) {
+            out << "\"expression\":";
+            value(*expression);
+          } else {
+            out << "\"name\":";
+            value(std::get<N>(entry.value));
+          }
+          key("range"); range(entry.origin);
+          out << '}';
+        }
+        out << ']';
+      }
+      key("range"); range(index.origin);
+      out << '}';
+    }
+    if (d.couchbaseNamespace) {
+      const auto &spec = *d.couchbaseNamespace;
+      key("couchbaseNamespace");
+      out << "{\"object\":";
+      value(std::string(spec.object == CouchbaseNamespaceObject::Scope ? "scope" : "collection"));
+      if (spec.nameSpace) { key("namespace"); value(*spec.nameSpace); }
+      if (spec.guard != CouchbaseExistencePlacement::None) {
+        key("existenceGuard");
+        value(std::string(spec.guard == CouchbaseExistencePlacement::Prefix ? "prefix" : "suffix"));
+      }
+      if (spec.options) { key("options"); value(spec.options); }
+      key("nameRange"); range(spec.nameOrigin);
+      key("range"); range(spec.origin);
+      out << '}';
+    }
+    if (d.cqlKeyspace) {
+      const auto &spec = *d.cqlKeyspace;
+      key("cqlKeyspace");
+      out << "{\"range\":";
+      range(spec.origin);
+      if (spec.durableWrites) { key("durableWrites"); value(*spec.durableWrites); }
+      if (spec.replication) {
+        const auto &policy = *spec.replication;
+        constexpr const char *strategies[]{"default", "simple", "network-topology", "local", "custom"};
+        key("replication");
+        out << "{\"strategy\":";
+        value(std::string(strategies[static_cast<std::size_t>(policy.strategy)]));
+        if (policy.className) { key("class"); value(*policy.className); }
+        key("range"); range(policy.origin);
+        key("options"); cqlOptions(policy.options);
+        out << '}';
+      }
+      if (spec.tablets) {
+        key("tablets");
+        out << "{\"range\":";
+        range(spec.tablets->origin);
+        if (spec.tablets->enabled) { key("enabled"); value(*spec.tablets->enabled); }
+        if (spec.tablets->initial) { key("initial"); out << *spec.tablets->initial; }
+        out << '}';
+      }
+      out << '}';
+    }
+    if (d.cqlLayout) {
+      const auto &layout = *d.cqlLayout;
+      key("cqlLayout");
+      out << "{\"clusteringOrder\":[";
+      for (std::size_t i = 0; i < layout.clusteringOrder.size(); ++i) {
+        if (i) out << ',';
+        const auto &column = layout.clusteringOrder[i];
+        out << "{\"column\":";
+        value(column.name);
+        key("descending");
+        value(column.descending);
+        out << '}';
+      }
+      out << ']';
+      if (layout.defaultTtl) {
+        key("defaultTtl");
+        out << *layout.defaultTtl;
+      }
+      out << '}';
+    }
+    if (d.flinkLayout) {
+      const auto &layout = *d.flinkLayout;
+      key("flinkLayout");
+      out << "{\"partitionColumns\":";
+      list(layout.partitionColumns);
+      if (layout.watermark) {
+        key("watermark");
+        out << "{\"column\":";
+        value(layout.watermark->column);
+        key("expression");
+        out << layout.watermark->expression;
+        out << '}';
+      }
+      key("options");
+      out << '[';
+      bool first = true;
+      for (const auto &option : layout.options) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"key\":";
+        value(option.key);
+        key("value");
+        value(option.value);
+        out << '}';
+      }
+      out << "]}";
+    }
+    if (d.vastbaseLayout) {
+      const auto &layout = *d.vastbaseLayout;
+      key("vastbaseLayout");
+      out << "{\"clusterKey\":";
+      list(layout.clusterKey);
+      if (layout.orientation) {
+        key("orientation");
+        value(std::string(*layout.orientation == TableStorageOrientation::Column ? "COLUMN" : "ROW"));
+      }
+      if (layout.compressed) {
+        key("compressed");
+        value(*layout.compressed);
+      }
+      key("parameters");
+      out << '[';
+      bool first = true;
+      for (const auto &parameter : layout.parameters) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"name\":";
+        value(parameter.name);
+        key("kind");
+        out << static_cast<int>(parameter.kind);
+        key("value");
+        value(parameter.value);
+        key("range");
+        range(parameter.origin);
+        out << '}';
+      }
+      out << "]}";
+    }
+    if (d.sunDbLayout) {
+      constexpr std::string_view placements[]{"CLONED", "HASH", "RANGE", "LIST", "REBALANCE"};
+      constexpr std::string_view boundaries[]{"VALUES", "MAXVALUE", "DEFAULT"};
+      const auto &layout = *d.sunDbLayout;
+      key("sunDbLayout");
+      out << "{\"placement\":";
+      value(std::string(placements[static_cast<unsigned>(layout.placement)]));
+      key("keys");
+      list(layout.keys);
+      key("clusterWide");
+      value(layout.clusterWide);
+      key("groups");
+      list(layout.groups);
+      if (layout.count) {
+        key("count");
+        out << *layout.count;
+      }
+      key("shards");
+      out << '[';
+      bool first = true;
+      for (const auto &shard : layout.shards) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"name\":";
+        value(shard.name);
+        if (shard.group) {
+          key("group");
+          value(*shard.group);
+        }
+        key("boundary");
+        value(std::string(boundaries[static_cast<unsigned>(shard.boundary)]));
+        key("values");
+        out << '[';
+        for (std::size_t i = 0; i < shard.values.size(); ++i) {
+          if (i) out << ',';
+          out << shard.values[i];
+        }
+        out << ']';
+        key("range");
+        range(shard.origin);
+        out << '}';
+      }
+      out << ']';
+      key("range");
+      range(layout.origin);
+      out << '}';
+    }
+    if (d.goldenDistribution) {
+      const auto &distribution = *d.goldenDistribution;
+      key("goldenDistribution");
+      out << "{\"method\":";
+      value(std::string(distribution.range ? "RANGE" : "HASH"));
+      key("keys");
+      out << '[';
+      for (std::size_t i = 0; i < distribution.keys.size(); ++i) {
+        if (i) out << ',';
+        value(distribution.keys[i]);
+      }
+      out << ']';
+      key("shards");
+      out << '[';
+      bool first = true;
+      for (const auto &shard : distribution.shards) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"group\":";
+        value(shard.group);
+        key("maximum");
+        value(shard.maximum);
+        key("bound");
+        out << '[';
+        for (std::size_t i = 0; i < shard.bound.size(); ++i) {
+          if (i) out << ',';
+          out << shard.bound[i];
+        }
+        out << ']';
+        key("range");
+        range(shard.origin);
+        out << '}';
+      }
+      out << ']';
+      key("range");
+      range(distribution.origin);
+      out << '}';
+    }
+    if (!d.manticoreTableOptions.empty()) {
+      key("manticoreTableOptions");
+      out << '[';
+      bool first = true;
+      for (const auto &option : d.manticoreTableOptions) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"name\":";
+        value(option.name);
+        key("value");
+        value(option.value);
+        key("range");
+        range(option.origin);
+        out << '}';
+      }
+      out << ']';
+    }
+    if (d.xuguPartitions) {
+      const auto write = [&](const auto &level) {
+        out << "{\"method\":";
+        value(std::string(level.method == PartitionMethod::Hash ? "HASH" :
+                          level.method == PartitionMethod::Range ? "RANGE" : "LIST"));
+        key("range");
+        range(level.origin);
+        key("keys");
+        out << '[';
+        bool first = true;
+        for (const auto &column : level.keys) {
+          if (!first) out << ',';
+          first = false;
+          value(column);
+        }
+        out << ']';
+        if (level.count) {
+          key("count");
+          out << *level.count;
+        }
+        if (level.interval) {
+          key("interval");
+          out << "{\"amount\":" << level.interval->amount;
+          key("unit");
+          value(std::string(intervalUnitName(level.interval->unit)));
+          out << '}';
+        }
+        key("entries");
+        out << '[';
+        first = true;
+        for (const auto &entry : level.entries) {
+          if (!first) out << ',';
+          first = false;
+          out << "{\"name\":";
+          value(entry.name);
+          constexpr const char *boundaries[]{"VALUES", "MAXVALUES", "OTHERVALUES"};
+          key("boundary");
+          value(std::string(boundaries[static_cast<std::size_t>(entry.boundary)]));
+          key("range");
+          range(entry.origin);
+          key("values");
+          out << '[';
+          for (std::size_t i = 0; i < entry.values.size(); ++i) {
+            if (i) out << ',';
+            out << entry.values[i];
+          }
+          out << "]}";
+        }
+        out << "]}";
+      };
+      key("xuguPartitions");
+      out << "{\"primary\":";
+      write(d.xuguPartitions->primary);
+      if (d.xuguPartitions->secondary) {
+        key("secondary");
+        write(*d.xuguPartitions->secondary);
+      }
+      out << '}';
+    }
+    if (d.mppStorage) {
+      const auto &storage = *d.mppStorage;
+      key("mppStorage");
+      out << "{\"range\":";
+      range(storage.origin);
+      key("accessMethod");
+      list(storage.accessMethod);
+      if (storage.orientation) {
+        key("orientation");
+        value(std::string(*storage.orientation == MppStorageOrientation::Row ? "row" : "column"));
+      }
+      if (storage.appendOptimized) { key("appendOptimized"); value(*storage.appendOptimized); }
+      if (storage.checksum) { key("checksum"); value(*storage.checksum); }
+      if (storage.encoding) { key("encoding"); mppEncoding(*storage.encoding); }
+      if (!storage.relOptions.empty()) { key("options"); indexOptions(storage.relOptions); }
+      key("columnEncodings");
+      out << '[';
+      bool comma = false;
+      for (const auto &column : storage.columnEncodings) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"column\":";
+        value(column.column);
+        key("encoding"); mppEncoding(column.encoding);
+        out << '}';
+      }
+      out << "]}";
+    }
+    if (d.gbase8cStorage) {
+      const auto &storage = *d.gbase8cStorage;
+      key("gbase8cStorage");
+      out << "{\"range\":";
+      range(storage.origin);
+      if (storage.orientation) {
+        key("orientation");
+        value(std::string(*storage.orientation == GBase8cOrientation::Row ? "ROW" : "COLUMN"));
+      }
+      if (storage.fillFactor) {
+        key("fillFactor");
+        out << *storage.fillFactor;
+      }
+      if (storage.compressed) {
+        key("compressed");
+        value(*storage.compressed);
+      }
+      out << '}';
+    }
+    if (d.iotDbTree) {
+      const auto &tree = *d.iotDbTree;
+      key("iotDbTree");
+      out << "{\"aligned\":";
+      value(tree.aligned);
+      key("measurements");
+      out << '[';
+      bool first = true;
+      for (const auto &measurement : tree.measurements) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"name\":";
+        value(measurement.name);
+        key("alias");
+        value(measurement.alias);
+        key("type");
+        value(measurement.type);
+        key("encoding");
+        value(measurement.encoding);
+        key("compressor");
+        value(measurement.compressor);
+        const auto properties = [&](const char *label, const auto &entries) {
+          key(label);
+          out << '[';
+          bool firstProperty = true;
+          for (const auto &[name, property] : entries) {
+            if (!firstProperty) out << ',';
+            firstProperty = false;
+            out << "{\"key\":";
+            value(name);
+            key("value");
+            value(property);
+            out << '}';
+          }
+          out << ']';
+        };
+        properties("tags", measurement.tags);
+        properties("attributes", measurement.attributes);
+        key("range");
+        range(measurement.origin);
+        out << '}';
+      }
+      out << "]}";
+    }
+    if (d.gbase8sLayout) {
+      const auto &layout = *d.gbase8sLayout;
+      key("gbase8sLayout");
+      out << "{\"dbspace\":";
+      value(layout.dbspace);
+      if (layout.tableKind) {
+        key("tableKind");
+        value(std::string(*layout.tableKind == GBase8sTableKind::Raw ? "RAW" : "STANDARD"));
+      }
+      if (layout.logging) {
+        constexpr const char *modes[]{"UNBUFFERED", "BUFFERED", "ANSI"};
+        key("logging");
+        value(std::string(modes[static_cast<std::size_t>(*layout.logging)]));
+      }
+      if (layout.nlsCaseInsensitive) {
+        key("nlsCaseInsensitive");
+        value(*layout.nlsCaseInsensitive);
+      }
+      if (layout.lockMode) {
+        key("lockMode");
+        value(std::string(*layout.lockMode == GBase8sLockMode::Row ? "ROW" : "PAGE"));
+      }
+      if (layout.fragmentation) {
+        const auto &fragments = *layout.fragmentation;
+        key("fragmentation");
+        out << "{\"strategy\":";
+        value(std::string(fragments.roundRobin ? "ROUND ROBIN" : "EXPRESSION"));
+        key("range");
+        range(fragments.origin);
+        key("entries");
+        out << '[';
+        bool first = true;
+        for (const auto &entry : fragments.entries) {
+          if (!first) out << ',';
+          first = false;
+          out << "{\"name\":";
+          value(entry.name);
+          key("dbspace");
+          value(entry.dbspace);
+          key("remainder");
+          value(entry.remainder);
+          key("predicate");
+          out << entry.predicate;
+          key("range");
+          range(entry.origin);
+          out << '}';
+        }
+        out << "]}";
+      }
+      out << '}';
+    }
+    if (d.sharding) {
+      const auto &sharding = *d.sharding;
+      constexpr const char *placements[]{"DEFAULT", "HASH", "BROADCAST", "SINGLE", "SHARD"};
+      key("sharding");
+      out << "{\"placement\":";
+      value(std::string(placements[static_cast<std::size_t>(sharding.placement)]));
+      key("key");
+      value(sharding.key);
+      key("group");
+      value(sharding.group);
+      key("range");
+      range(sharding.origin);
+      out << '}';
+    }
+    if (d.drdsLayout) {
+      key("drdsLayout");
+      drdsLayout(*d.drdsLayout);
+    }
+    if (d.fireboltTable) {
+      const auto &layout = *d.fireboltTable;
+      key("fireboltTable"); out << "{\"kind\":";
+      value(std::string(layout.kind == FireboltTableKind::Dimension ? "dimension" : "fact"));
+      if (layout.kindOrigin) { key("kindRange"); range(*layout.kindOrigin); }
+      if (layout.clone) { key("clone"); value(true); }
+      if (layout.primaryOrigin) {
+        constexpr const char *actions[]{"none", "define", "replace", "drop"};
+        key("primaryIndexAction"); value(std::string(actions[static_cast<std::size_t>(layout.primaryIndexAction)]));
+        key("primaryIndex"); list(layout.primaryIndex);
+        key("primaryRange"); range(*layout.primaryOrigin);
+      }
+      if (layout.partitionOrigin) {
+        key("partitionExpressions"); out << '[';
+        bool comma = false;
+        for (const auto expression : layout.partitions) {
+          if (comma) out << ',';
+          comma = true;
+          out << expression;
+        }
+        out << ']';
+        key("partitionRange"); range(*layout.partitionOrigin);
+      }
+      if (layout.optionsOrigin) {
+        key("options"); out << '[';
+        bool comma = false;
+        for (const auto &option : layout.options) {
+          if (comma) out << ',';
+          comma = true;
+          out << "{\"name\":"; value(option.name);
+          key("expression"); out << option.expression;
+          key("range"); range(option.origin);
+          out << '}';
+        }
+        out << ']';
+        key("optionsRange"); range(*layout.optionsOrigin);
+      }
+      out << '}';
+    }
+    if (d.synapseTable) {
+      const auto &layout = *d.synapseTable;
+      constexpr const char *distributions[]{"default", "round-robin", "hash", "replicate"};
+      constexpr const char *storage[]{"default", "heap", "clustered-index", "columnstore"};
+      key("synapseTable"); out << "{\"distribution\":";
+      value(std::string(distributions[static_cast<std::size_t>(layout.distribution)]));
+      key("distributionKeys"); list(layout.distributionKeys);
+      key("storage"); value(std::string(storage[static_cast<std::size_t>(layout.storage)]));
+      if (layout.maxDop) { key("maxDop"); out << *layout.maxDop; }
+      if (layout.maxDopOrigin) { key("maxDopRange"); range(*layout.maxDopOrigin); }
+      if (!layout.indexKeys.empty()) {
+        key("indexKeys"); out << '[';
+        bool comma = false;
+        for (const auto &index : layout.indexKeys) {
+          if (comma) out << ',';
+          comma = true;
+          out << "{\"column\":"; value(index.column);
+          if (index.descending) { key("descending"); value(*index.descending); }
+          key("range"); range(index.origin);
+          out << '}';
+        }
+        out << ']';
+      }
+      if (layout.partition) {
+        key("partition"); out << "{\"column\":"; value(layout.partition->column);
+        key("right"); value(layout.partition->right);
+        key("boundaries"); out << '[';
+        bool comma = false;
+        for (const auto bound : layout.partition->boundaries) {
+          if (comma) out << ',';
+          comma = true;
+          out << bound;
+        }
+        out << ']';
+        key("range"); range(layout.partition->origin);
+        out << '}';
+      }
+      key("range"); range(layout.origin);
+      out << '}';
+    }
+    if (d.fabricWarehouseTable) {
+      const auto &table = *d.fabricWarehouseTable;
+      constexpr const char *storage[] = {"warehouse", "local-temporary", "distributed-temporary"};
+      key("fabricWarehouseTable"); out << "{\"storage\":";
+      value(std::string(storage[static_cast<std::size_t>(table.storage)]));
+      key("clusteringColumns"); list(table.clusteringColumns);
+      key("range"); range(table.options);
+      out << '}';
+    }
+    if (d.cubridSerial) { key("cubridSerial"); range(*d.cubridSerial); }
+    if (d.cubridSerialOwner) { key("cubridSerialOwner"); value(*d.cubridSerialOwner); }
+    if (d.voltDbTable) {
+      const auto &table = *d.voltDbTable;
+      key("voltDbTable"); out << "{\"range\":"; range(table.origin);
+      key("stream"); value(table.stream);
+      if (table.partition) { key("partition"); value(*table.partition); }
+      if (table.dropTtl) { key("dropTtl"); value(true); }
+      if (table.ttl) {
+        const auto &ttl = *table.ttl;
+        key("ttl"); out << "{\"column\":"; value(ttl.column);
+        key("value"); out << ttl.value;
+        key("unit"); out << int(ttl.unit);
+        if (ttl.batchSize) { key("batchSize"); out << *ttl.batchSize; }
+        if (ttl.maxFrequency) { key("maxFrequency"); out << *ttl.maxFrequency; }
+        key("range"); range(ttl.origin); out << '}';
+      }
+      if (table.route) {
+        const auto &route = *table.route;
+        key("route"); out << "{\"target\":"; value(route.target);
+        key("topic"); value(route.topic);
+        key("migrate"); value(route.migrate);
+        const auto columns = [&](const char *label, const auto &values) {
+          key(label); out << '[';
+          for (std::size_t i = 0; i < values.size(); ++i) {
+            if (i) out << ',';
+            value(values[i]);
+          }
+          out << ']';
+        };
+        columns("keyColumns", route.key);
+        columns("valueColumns", route.value);
+        key("events"); out << '[';
+        bool comma = false;
+        constexpr const char *events[]{"insert", "delete", "update-old", "update-new"};
+        for (const auto event : route.events) {
+          if (comma) out << ',';
+          comma = true;
+          value(std::string(events[static_cast<std::size_t>(event)]));
+        }
+        out << ']';
+        key("range"); range(route.origin); out << '}';
+      }
+      out << '}';
+    }
+    if (d.timesTenTable) {
+      const auto &table = *d.timesTenTable;
+      key("timesTenTable"); out << "{\"range\":"; range(table.origin);
+      if (table.hashPages) {
+        key("hashColumns"); list(table.hashColumns);
+        key("hashPages"); out << *table.hashPages;
+      }
+      if (table.distribution) {
+        constexpr const char *modes[]{"hash", "reference", "duplicate"};
+        key("distribution"); value(std::string(modes[static_cast<std::size_t>(*table.distribution)]));
+        if (!table.distributionColumns.empty()) { key("distributionColumns"); list(table.distributionColumns); }
+        if (table.foreignKey) { key("foreignKey"); value(*table.foreignKey); }
+      }
+      if (table.aging) {
+        key("aging"); out << "{\"enabled\":"; value(table.aging->enabled);
+        if (table.aging->column) { key("column"); value(*table.aging->column); }
+        const auto writePeriod = [&](const char *field, const TimesTenAgingPeriod &period) {
+          key(field); out << "{\"amount\":" << period.amount;
+          key("unit"); value(std::string(intervalUnitName(period.unit)));
+          key("range"); range(period.origin); out << '}';
+        };
+        if (table.aging->lifetime) writePeriod("lifetime", *table.aging->lifetime);
+        if (table.aging->cycle) writePeriod("cycle", *table.aging->cycle);
+        out << '}';
+      }
+      out << '}';
+    }
+    if (d.netezzaTable) {
+      const auto &table = *d.netezzaTable;
+      key("netezzaTable"); out << "{\"range\":"; range(table.origin);
+      if (table.backup) {
+        constexpr const char *options[]{"on", "off", "data-off"};
+        key("backup"); value(std::string(options[static_cast<std::size_t>(*table.backup)]));
+      }
+      if (table.storage) {
+        key("storage"); value(std::string(*table.storage == NetezzaStorage::Block ? "block" : "object"));
+      }
+      if (table.retentionDays) { key("retentionDays"); out << *table.retentionDays; }
+      key("organizeNone"); value(table.organizeNone);
+      key("rowSecurity"); value(table.rowSecurity);
+      out << '}';
+    }
+    if (d.alloyDbScann) {
+      const auto &index = *d.alloyDbScann;
+      const auto &putInteger = [&](const char *name, const std::optional<std::uint64_t> &n) {
+        if (n) { key(name); out << *n; }
+      };
+      key("alloyDbScann"); out << "{\"range\":"; range(index.origin);
+      if (index.distance) {
+        constexpr const char *names[]{"l2", "dot_product", "cosine"};
+        key("distance"); value(std::string(names[static_cast<std::size_t>(*index.distance)]));
+      }
+      if (index.mode) { key("mode"); value(std::string(*index.mode == AlloyDbScannMode::Auto ? "auto" : "manual")); }
+      if (index.quantizer) {
+        constexpr const char *names[]{"flat", "sq8", "ah"};
+        key("quantizer"); value(std::string(names[static_cast<std::size_t>(*index.quantizer)]));
+      }
+      if (index.optimization) {
+        key("optimization");
+        value(std::string(*index.optimization == AlloyDbScannOptimization::Balanced ? "balanced" : "search-optimized"));
+      }
+      putInteger("dimensions", index.dimensions);
+      putInteger("leaves", index.leaves);
+      putInteger("levels", index.levels);
+      if (index.pca) { key("pca"); value(*index.pca); }
+      if (index.autoMaintenance) { key("autoMaintenance"); value(*index.autoMaintenance); }
+      out << '}';
+    }
+    if (d.ksqlSource) {
+      const auto &source = *d.ksqlSource;
+      key("ksqlSource"); out << "{\"kind\":";
+      value(std::string(source.kind == KsqlSourceKind::Stream ? "stream" : "table"));
+      key("readOnly"); value(source.readOnly);
+      key("deleteTopic"); value(source.deleteTopic);
+      key("properties"); out << '[';
+      bool comma = false;
+      for (const auto &property : source.properties) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"name\":"; value(property.name);
+        key("value"); value(property.value);
+        key("valueKind"); out << int(property.valueKind);
+        key("range"); range(property.origin);
+        out << '}';
+      }
+      out << ']';
+      key("range"); range(source.origin);
+      out << '}';
+    }
+    if (d.sqlAnywhereTemporaryTable) {
+      const auto &table = *d.sqlAnywhereTemporaryTable;
+      constexpr const char *scopes[]{"global", "local", "declared-local", "hash-local"};
+      constexpr const char *policies[]{"delete", "preserve", "non-transactional"};
+      key("sqlAnywhereTemporaryTable");
+      out << "{\"scope\":"; value(std::string(scopes[static_cast<std::size_t>(table.scope)]));
+      key("commitRows"); value(std::string(policies[static_cast<std::size_t>(table.commitRows())]));
+      key("explicitCommitPolicy"); value(table.writtenCommit.has_value());
+      key("shared"); value(table.shared);
+      key("range"); range(table.origin);
+      out << '}';
+    }
+    if (d.pinotTable) {
+      const auto &table = *d.pinotTable;
+      key("pinotTable"); out << "{\"externalOptions\":";
+      value(table.externalOptions);
+      if (table.type) {
+        key("type"); value(std::string(*table.type == PinotTableType::Offline ? "OFFLINE" : "REALTIME"));
+      }
+      key("properties"); out << '[';
+      bool comma = false;
+      for (const auto &property : table.properties) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"key\":"; value(property.key);
+        key("value"); value(property.value);
+        key("range"); range(property.origin);
+        out << '}';
+      }
+      out << "]}";
+    }
+    if (d.drillTable) {
+      key("drillTable"); out << "{\"partitionColumns\":";
+      list(d.drillTable->partitions);
+      out << '}';
+    }
+    if (d.crateTable) {
+      const auto &table = *d.crateTable;
+      key("crateTable"); out << "{\"partitions\":";
+      list(table.partitions);
+      if (table.routing) { key("routing"); value(*table.routing); }
+      if (table.shards) { key("shards"); out << *table.shards; }
+      if (table.clusterOrigin) { key("clusterRange"); range(*table.clusterOrigin); }
+      if (table.settingsOrigin) { key("settingsRange"); range(*table.settingsOrigin); }
+      if (!table.fullTextIndexes.empty()) { key("fullTextIndexes"); list(table.fullTextIndexes); }
+      if (!table.settings.empty()) { key("settings"); list(table.settings); }
+      out << '}';
+    }
+    if (d.ydbTable) {
+      const auto &layout = *d.ydbTable;
+      key("ydbTable"); out << "{\"partitions\":";
+      list(layout.partitions);
+      if (layout.storage) {
+        key("storage");
+        value(std::string(*layout.storage == YdbStorage::Row ? "row" : "column"));
+      }
+      if (layout.settingsOrigin) { key("settingsRange"); range(*layout.settingsOrigin); }
+      if (!layout.settings.empty()) {
+        key("settings"); out << '[';
+        bool comma = false;
+        for (const auto &setting : layout.settings) {
+          if (comma) out << ',';
+          comma = true;
+          out << "{\"name\":";
+          value(setting.name);
+          key("value"); value(setting.value);
+          key("range"); range(setting.origin);
+          if (setting.reset) { key("reset"); value(true); }
+          if (setting.integer) { key("integer"); out << *setting.integer; }
+          if (setting.enabled) { key("enabled"); value(*setting.enabled); }
+          if (setting.expression) { key("expression"); out << setting.expression; }
+          out << '}';
+        }
+        out << ']';
+      }
+      if (layout.ttl) {
+        const auto &policy = *layout.ttl;
+        key("ttl"); out << "{\"column\":";
+        value(policy.column);
+        key("columnRange"); range(policy.columnOrigin);
+        key("range"); range(policy.origin);
+        if (policy.unit) {
+          constexpr const char *units[]{"seconds", "milliseconds", "microseconds", "nanoseconds"};
+          key("unit"); value(std::string(units[static_cast<std::size_t>(*policy.unit)]));
+        }
+        key("tiers"); out << '[';
+        bool comma = false;
+        for (const auto &tier : policy.tiers) {
+          if (comma) out << ',';
+          comma = true;
+          out << "{\"duration\":";
+          value(tier.duration);
+          if (tier.microseconds) { key("microseconds"); out << *tier.microseconds; }
+          key("externalSource"); list(tier.externalSource);
+          key("range"); range(tier.origin);
+          out << '}';
+        }
+        out << "]}";
+      }
+      if (layout.resetTtl) { key("resetTtl"); value(true); }
+      out << '}';
+    }
+    if (d.monetDbTable) {
+      constexpr const char *kinds[]{"regular", "merge", "replica"};
+      constexpr const char *strategies[]{"none", "range", "values"};
+      const auto &layout = *d.monetDbTable;
+      key("monetDbTable");
+      out << "{\"kind\":";
+      value(std::string(kinds[static_cast<std::size_t>(layout.kind)]));
+      key("partitionStrategy"); value(std::string(strategies[static_cast<std::size_t>(layout.strategy)]));
+      key("range"); range(layout.origin);
+      if (layout.key) {
+        key("key"); out << layout.key;
+        key("namedColumn"); value(layout.namedColumn);
+      }
+      out << '}';
+    }
+    if (d.monetDbLink) {
+      constexpr const char *actions[]{"add", "set", "drop"};
+      constexpr const char *bounds[]{"none", "range", "values", "null-only"};
+      const auto &link = *d.monetDbLink;
+      key("monetDbLink");
+      out << "{\"action\":";
+      value(std::string(actions[static_cast<std::size_t>(link.action)]));
+      key("relation"); list(link.relation);
+      key("relationRange"); range(link.relationOrigin);
+      key("bound"); value(std::string(bounds[static_cast<std::size_t>(link.bound)]));
+      key("range"); range(link.origin);
+      key("withNullValues"); value(link.withNullValues);
+      if (link.lower) { key("lower"); out << link.lower; }
+      if (link.upper) { key("upper"); out << link.upper; }
+      if (!link.values.empty()) {
+        key("values");
+        out << '[';
+        bool comma = false;
+        for (const auto expression : link.values) {
+          if (comma) out << ',';
+          comma = true;
+          out << expression;
+        }
+        out << ']';
+      }
+      if (link.restrict) { key("restrict"); value(true); }
+      if (link.cascade) { key("cascade"); value(true); }
+      out << '}';
+    }
+    if (d.hologresProperties) {
+      key("hologresProperties");
+      list(*d.hologresProperties);
+    }
+    if (d.singleStoreLayout) {
+      const auto &layout = *d.singleStoreLayout;
+      key("singleStoreLayout"); out << "{\"rowstore\":";
+      value(layout.rowstore);
+      key("reference"); value(layout.reference);
+      key("prefix"); range(layout.prefix);
+      const auto writeKey = [&](const char *label, const auto &spec) {
+        if (!spec) return;
+        key(label); out << "{\"name\":";
+        value(spec->name);
+        key("columns"); list(spec->columns);
+        if (!spec->descending.empty()) {
+          key("descending"); out << '[';
+          bool first = true;
+          for (const auto &descending : spec->descending) {
+            if (!first) out << ',';
+            first = false;
+            if (descending) value(*descending); else out << "null";
+          }
+          out << ']';
+        }
+        if (spec->method) {
+          key("method"); value(std::string(*spec->method == TableIndexMethod::Hash ? "hash" : "btree"));
+        }
+        key("metadataOnly"); value(spec->metadataOnly);
+        key("range"); range(spec->origin);
+        out << '}';
+      };
+      writeKey("shard", layout.shard);
+      writeKey("sort", layout.sort);
+      if (layout.columnGroup) {
+        key("columnGroupName"); value(layout.columnGroupName);
+        key("columnGroup"); range(*layout.columnGroup);
+      }
+      key("options"); out << '[';
+      bool first = true;
+      constexpr const char *options[]{"AUTOSTATS_CARDINALITY_MODE", "AUTOSTATS_HISTOGRAM_MODE",
+                                      "AUTOSTATS_SAMPLING", "SQL_MODE"};
+      for (const auto &option : layout.options) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"name\":";
+        value(std::string(options[static_cast<std::size_t>(option.kind)]));
+        key("value"); value(option.value);
+        key("range"); range(option.origin);
+        out << '}';
+      }
+      out << "]}";
+    }
+    if (d.polarDbXPartitionPrefix) {
+      key("polarDbXPartitionPrefix");
+      range(*d.polarDbXPartitionPrefix);
+    }
+    if (d.polarDbXIndex) polarDbXIndex(*d.polarDbXIndex);
+    if (d.polarDbXDatabase) {
+      const auto &options = *d.polarDbXDatabase;
+      key("polarDbXDatabase");
+      out << "{\"mode\":";
+      if (options.mode) value(std::string(*options.mode == PolarDbXDatabaseMode::Auto ? "auto" : "drds"));
+      else out << "null";
+      key("defaultSingle");
+      if (options.defaultSingle) value(*options.defaultSingle); else out << "null";
+      key("locality"); value(options.locality);
+      out << '}';
+    }
+    if (d.yashanTable) {
+      const auto &table = *d.yashanTable;
+      key("yashanTable");
+      out << "{\"organization\":";
+      if (table.organization) {
+        constexpr const char *names[]{"HEAP", "TAC", "LSC"};
+        value(std::string(names[static_cast<std::size_t>(*table.organization)]));
+      } else out << "null";
+      key("sortColumns");
+      list(table.sortColumns);
+      key("sortDescending");
+      value(table.sortDescending);
+      key("sortNullsFirst");
+      value(table.sortNullsFirst);
+      key("sortScol");
+      value(table.sortScol);
+      key("maintenance");
+      out << '[';
+      for (std::size_t i = 0; i < table.maintenance.size(); ++i) {
+        if (i) out << ',';
+        const auto &option = table.maintenance[i];
+        constexpr const char *actions[]{"TRANSFORM", "COMPACT", "BUILD AC", "MCOL"};
+        out << "{\"action\":";
+        value(std::string(actions[static_cast<std::size_t>(option.action)]));
+        key("enable");
+        value(option.enable);
+        key("range");
+        range(option.origin);
+        out << '}';
+      }
+      out << "]}";
+    }
+    const auto duration = [&](const char *label, const std::optional<KwDbRetention> &spec) {
+      if (!spec) return;
+      constexpr const char *units[]{"second", "minute", "hour", "day", "week", "month", "year"};
+      key(label);
+      out << "{\"amount\":" << spec->amount;
+      key("unit");
+      value(std::string(units[static_cast<std::size_t>(spec->unit)]));
+      key("range");
+      range(spec->origin);
+      out << '}';
+    };
+    if (d.kwDbTimeSeriesDatabase) {
+      const auto &database = *d.kwDbTimeSeriesDatabase;
+      key("kwDbTimeSeriesDatabase");
+      out << "{\"range\":";
+      range(database.origin);
+      duration("retention", database.retention);
+      duration("partitionInterval", database.partitionInterval);
+      out << '}';
+    }
+    if (d.kwDbTimeSeriesTable) {
+      const auto &table = *d.kwDbTimeSeriesTable;
+      key("kwDbTimeSeriesTable");
+      out << "{\"range\":";
+      range(table.origin);
+      key("tags");
+      out << '[';
+      for (std::size_t i = 0; i < table.tags.size(); ++i) {
+        if (i) out << ',';
+        column(table.tags[i]);
+      }
+      out << ']';
+      key("primaryTags");
+      list(table.primaryTags);
+      if (table.hashSize) {
+        key("hashSize");
+        out << *table.hashSize;
+      }
+      duration("retention", table.retention);
+      out << '}';
+    }
+    if (d.hsqlTableStorage) {
+      key("hsqlTableStorage");
+      const auto storage = *d.hsqlTableStorage;
+      value(std::string(storage == HsqlTableStorage::Memory ? "MEMORY" :
+                        storage == HsqlTableStorage::Cached ? "CACHED" : "TEXT"));
+    }
+    if (d.igniteIndex) {
+      const auto &index = *d.igniteIndex;
+      key("igniteIndex");
+      out << "{\"kind\":";
+      constexpr const char *kinds[]{"SORTED", "HASH", "SPATIAL"};
+      value(std::string(kinds[static_cast<std::size_t>(index.kind)]));
+      if (index.inlineSize) {
+        key("inlineSize"); out << *index.inlineSize;
+      }
+      if (index.parallel) {
+        key("parallel"); out << *index.parallel;
+      }
+      key("origin"); range(index.origin);
+      out << '}';
+    }
+    if (d.igniteZone) {
+      const auto &zone = *d.igniteZone;
+      key("igniteZone");
+      out << "{\"makeDefault\":";
+      value(zone.makeDefault);
+      key("legacySyntax"); value(zone.legacySyntax);
+      key("renameTo"); value(zone.renameTo);
+      key("origin"); range(zone.origin);
+      key("storageProfiles"); out << '[';
+      bool first = true;
+      for (const auto &profile : zone.storageProfiles) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"name\":"; value(profile.name);
+        key("origin"); range(profile.origin);
+        out << '}';
+      }
+      out << ']';
+      key("options"); out << '[';
+      first = true;
+      for (const auto &option : zone.options) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"kind\":"; value(std::string(igniteZoneParameterName(option.kind)));
+        key("value");
+        if (const auto *n = std::get_if<std::int64_t>(&option.value)) out << *n;
+        else if (const auto *text = std::get_if<std::string>(&option.value)) value(*text);
+        else value(std::string(std::get<IgniteZoneKeywordValue>(option.value) == IgniteZoneKeywordValue::All ? "ALL" : "OFF"));
+        key("origin"); range(option.origin);
+        out << '}';
+      }
+      out << "]}";
+    }
+    if (d.igniteTable) {
+      const auto &table = *d.igniteTable;
+      key("igniteTable");
+      out << "{\"zone\":";
+      value(table.zone);
+      key("storageProfile");
+      value(table.storageProfile);
+      key("colocation");
+      list(table.colocation);
+      key("cacheOptions");
+      out << '[';
+      for (std::size_t i = 0; i < table.cacheOptions.size(); ++i) {
+        if (i) out << ',';
+        const auto &option = table.cacheOptions[i];
+        out << "{\"name\":";
+        value(option.name);
+        key("value");
+        value(option.value);
+        key("range");
+        range(option.origin);
+        out << '}';
+      }
+      out << "]}";
+    }
+    if (d.risingWaveWatermark) {
+      const auto &watermark = *d.risingWaveWatermark;
+      key("risingWaveWatermark");
+      out << "{\"column\":";
+      value(watermark.column);
+      key("expression");
+      out << watermark.expression;
+      key("withTtl");
+      value(watermark.withTtl);
+      key("range");
+      range(watermark.origin);
+      out << '}';
+    }
+    if (d.risingWaveAppendOnly) {
+      key("risingWaveAppendOnly");
+      value(true);
+    }
+    if (d.risingWaveEmit) {
+      key("risingWaveEmit");
+      value(std::string(*d.risingWaveEmit == RisingWaveEmit::OnWindowClose ? "ON WINDOW CLOSE" : "ON UPDATE"));
+    }
+    if (d.materializeView) {
+      const auto &view = *d.materializeView;
+      key("materializeView");
+      out << "{\"cluster\":";
+      value(view.cluster);
+      const auto list = [&](const char *label, const auto &columns) {
+        key(label);
+        out << '[';
+        for (std::size_t i = 0; i < columns.size(); ++i) {
+          if (i) out << ',';
+          value(columns[i].name);
+        }
+        out << ']';
+      };
+      list("assertNotNull", view.assertNotNull);
+      list("partitionBy", view.partitionBy);
+      out << '}';
+    }
+    if (d.mppLayout) {
+      const auto &layout = *d.mppLayout;
+      key("mppLayout");
+      out << "{\"range\":";
+      range(layout.origin);
+      const auto list = [&](const char *label, const auto &columns) {
+        if (columns.empty()) return;
+        key(label);
+        out << '[';
+        bool first = true;
+        for (const auto &column : columns) {
+          if (!first) out << ',';
+          first = false;
+          value(column);
+        }
+        out << ']';
+      };
+      list("distributionColumns", layout.distributionColumns);
+      if (layout.placement) {
+        key("placement");
+        constexpr const char *placements[]{"HASH", "RANDOMLY", "REPLICATED", "MODULO"};
+        value(std::string(placements[static_cast<std::size_t>(*layout.placement)]));
+      }
+      if (layout.targetGroup) {
+        key("targetGroup");
+        value(layout.targetGroup);
+      }
+      list("targetNodes", layout.targetNodes);
+      if (!layout.distributionOperatorClasses.empty()) {
+        key("distributionOperatorClasses");
+        out << '[';
+        for (std::size_t i = 0; i < layout.distributionOperatorClasses.size(); ++i) {
+          if (i) out << ',';
+          out << '[';
+          const auto &parts = layout.distributionOperatorClasses[i];
+          for (std::size_t j = 0; j < parts.size(); ++j) {
+            if (j) out << ',';
+            value(parts[j]);
+          }
+          out << ']';
+        }
+        out << ']';
+      }
+      list("partitionColumns", layout.partitionColumns);
+      list("sortColumns", layout.sortColumns);
+      if (layout.segmentation) {
+        key("segmentation");
+        out << layout.segmentation;
+      }
+      if (layout.replicated) {
+        key("replicated");
+        out << "true";
+      }
+      if (layout.primaryIndex) {
+        key("primaryIndex");
+        const auto index = *layout.primaryIndex;
+        value(std::string(index == TeradataPrimaryIndex::None ? "NONE" :
+                          index == TeradataPrimaryIndex::Unique ? "UNIQUE" : "NONUNIQUE"));
+      }
+      if (layout.primaryIndexName) {
+        key("primaryIndexName");
+        value(*layout.primaryIndexName);
+      }
+      out << '}';
+    }
+    if (d.hanaStorage) {
+      const auto &storage = *d.hanaStorage;
+      key("hanaStorage");
+      out << '{';
+      if (storage.store) {
+        out << "\"store\":";
+        value(std::string(*storage.store == HanaTableStore::Row ? "ROW" : "COLUMN"));
+      }
+      if (storage.loadUnit) {
+        if (storage.store) out << ',';
+        out << "\"loadUnit\":";
+        const auto unit = *storage.loadUnit;
+        value(std::string(unit == HanaLoadUnit::Page ? "PAGE" :
+                          unit == HanaLoadUnit::Column ? "COLUMN" : "DEFAULT"));
+      }
+      out << '}';
+    }
+    if (d.phoenixLayout) {
+      const auto &layout = *d.phoenixLayout;
+      key("phoenixLayout");
+      out << "{\"range\":";
+      range(layout.origin);
+      if (layout.saltBuckets) {
+        key("saltBuckets");
+        out << *layout.saltBuckets;
+      }
+      if (layout.immutableRows) {
+        key("immutableRows");
+        out << (*layout.immutableRows ? "true" : "false");
+      }
+      key("splitPoints");
+      out << '[';
+      for (std::size_t i = 0; i < layout.splitPoints.size(); ++i) {
+        if (i) out << ',';
+        out << layout.splitPoints[i];
+      }
+      out << "]}";
+    }
+    if (d.lakehouseLayout) {
+      const auto &layout = *d.lakehouseLayout;
+      key("lakehouseLayout");
+      out << "{\"range\":";
+      range(layout.origin);
+      key("partitions");
+      out << '[';
+      bool first = true;
+      for (const auto &part : layout.partitions) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"column\":";
+        value(part.column);
+        key("transform");
+        const char *transform = "IDENTITY";
+        switch (part.transform) {
+        case LakehouseTransform::Identity: break;
+        case LakehouseTransform::Year: transform = "YEAR"; break;
+        case LakehouseTransform::Month: transform = "MONTH"; break;
+        case LakehouseTransform::Day: transform = "DAY"; break;
+        case LakehouseTransform::Hour: transform = "HOUR"; break;
+        case LakehouseTransform::Bucket: transform = "BUCKET"; break;
+        case LakehouseTransform::Truncate: transform = "TRUNCATE"; break;
+        }
+        value(std::string(transform));
+        if (part.size) {
+          key("size");
+          out << *part.size;
+        }
+        key("range");
+        range(part.origin);
+        out << '}';
+      }
+      out << ']';
+      key("localSort");
+      list(layout.localSort);
+      const auto expressions = [&](const char *label, const std::vector<ExprId> &keys) {
+        if (keys.empty()) return;
+        key(label);
+        out << '[';
+        bool comma = false;
+        for (const auto expression : keys) {
+          if (comma) out << ',';
+          comma = true;
+          out << expression;
+        }
+        out << ']';
+      };
+      expressions("clustering", layout.clustering);
+      if (layout.clusteringMethod) {
+        key("clusteringMethod");
+        value(std::string(*layout.clusteringMethod == LakehouseClustering::Hilbert ? "HILBERT" : "LINEAR"));
+      }
+      expressions("partitionExpressions", layout.partitionExpressions);
+      if (!layout.fileFormat.empty()) { key("fileFormat"); value(layout.fileFormat); }
+      if (layout.location) { key("location"); value(*layout.location); }
       out << '}';
     }
     if (d.tabletCount) {
@@ -1601,56 +3740,20 @@ public:
       out << '}';
     }
     if (d.partition) {
-      const auto &partition = *d.partition;
       key("partition");
-      out << "{\"method\":";
-      value(std::string(partition.method == PartitionMethod::Hash ? "hash" : partition.method == PartitionMethod::Key ? "key" :
-                        partition.method == PartitionMethod::Range ? "range" : "list"));
-      key("linear");
-      value(partition.linear);
-      key("columnList");
-      value(partition.columnList);
-      key("keyExpression");
-      out << partition.keyExpression;
-      key("columns");
-      list(partition.columns);
-      key("count");
-      if (partition.count) out << *partition.count; else out << "null";
-      key("algorithm");
-      if (partition.algorithm) out << *partition.algorithm; else out << "null";
-      if (partition.subpartition) {
-        const auto &sub = *partition.subpartition;
-        key("subpartition");
-        out << "{\"method\":";
-        value(std::string(sub.method == PartitionMethod::Key ? "key" : "hash"));
-        key("linear"); value(sub.linear);
-        key("keyExpression"); out << sub.keyExpression;
-        key("columns"); list(sub.columns);
-        key("count");
-        if (sub.count) out << *sub.count; else out << "null";
-        key("algorithm");
-        if (sub.algorithm) out << *sub.algorithm; else out << "null";
-        key("origin"); range(sub.origin);
-        out << '}';
-      }
-      key("definitions"); partitionDefinitions(partition.definitions);
-      out << '}';
+      mysqlPartition(*d.partition);
+    }
+    if (d.h2SequenceType) {
+      key("h2SequenceType");
+      type(*d.h2SequenceType);
     }
     if (d.mariaDbSequenceType) {
       key("mariaDbSequenceType");
       type(*d.mariaDbSequenceType);
     }
-    key("sequenceOptions");
-    out << '[';
-    comma = false;
-    for (const auto &option : d.sequenceOptions) {
-      if (comma)
-        out << ',';
-      comma = true;
-      out << "{\"kind\":" << int(option.first) << ",\"value\":" << option.second
-          << '}';
-    }
-    out << "]}";
+    if (d.auroraDsqlSequence) auroraDsqlSequence(*d.auroraDsqlSequence, "auroraDsqlSequence");
+    sequenceOptions(d.sequenceOptions);
+    out << '}';
   }
 };
 } // namespace

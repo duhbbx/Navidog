@@ -1,0 +1,121 @@
+# Athena UNLOAD uses a query output schema and its own export options.
+catalog exports <<SQL
+CREATE TABLE events AS SELECT 1 AS id, 'eu' AS region, DATE '2026-12-06' AS report_date WITH NO DATA;
+SQL
+case athena-unload-parquet valid catalog=exports <<SQL
+UNLOAD (SELECT id, region FROM events)
+TO 's3://example-export/rows/' WITH (format='PARQUET');
+SQL
+case athena-unload-cte-and-localized-alias valid <<SQL
+UNLOAD (WITH q AS (SELECT 1 AS id) SELECT id AS "编号" FROM q)
+TO 's3://example-export/rows/' WITH (format='JSON');
+SQL
+case athena-unload-source-binding-invalid semantic-error UnknownColumn catalog=exports <<SQL
+UNLOAD (SELECT unknown_name FROM events)
+TO 's3://example-export/rows/' WITH (format='PARQUET');
+SQL
+case athena-unload-missing-table semantic-error UnknownTable catalog=exports <<SQL
+UNLOAD (SELECT id FROM missing_events)
+TO 's3://example-export/rows/' WITH (format='PARQUET');
+SQL
+case athena-unload-avro-without-compression valid <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/path/' WITH (format='AVRO');
+SQL
+case athena-unload-avro-rejects-compression semantic-error InvalidQueryShape <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/path/' WITH (format='AVRO', compression='SNAPPY');
+SQL
+case athena-unload-orc-compression valid version=3 <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/path/' WITH (format='ORC', compression='ZLIB');
+SQL
+case athena-unload-uppercase-format-property-valid valid <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/path/' WITH (FORMAT='PARQUET');
+SQL
+case athena-unload-s3-uri-is-required semantic-error InvalidQueryShape <<SQL
+UNLOAD (SELECT 1 AS id) TO 'file:///tmp/path' WITH (format='JSON');
+SQL
+case athena-unload-s3-uri-needs-bucket semantic-error InvalidQueryShape <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3:///json' WITH (format='JSON');
+SQL
+case athena-unload-destination-must-be-literal syntax-error ExpectedToken <<SQL
+UNLOAD (SELECT 1 AS id) TO concat('s3://example-export','/x') WITH (format='JSON');
+SQL
+case athena-unload-destination-placeholder-disallowed syntax-error ExpectedToken <<SQL
+UNLOAD (SELECT 1 AS id) TO ? WITH (format='JSON');
+SQL
+case athena-unload-requires-with-clause syntax-error ExpectedToken <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/j';
+SQL
+case athena-unload-format-property-required semantic-error InvalidQueryShape <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/p/' WITH (compression='ZSTD');
+SQL
+case athena-unload-csv-format-name-unsupported semantic-error InvalidQueryShape <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/p/' WITH (format='CSV');
+SQL
+case athena-unload-format-must-be-text semantic-error InvalidQueryShape <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/p/' WITH (format=1);
+SQL
+case athena-unload-format-default-is-invalid semantic-error InvalidQueryShape <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/p/' WITH (format=DEFAULT);
+SQL
+case athena-unload-field-delimiter-valid valid <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/p/' WITH (format='TEXTFILE', field_delimiter=',');
+SQL
+case athena-unload-multichar-delimiter-invalid semantic-error InvalidQueryShape <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/p/' WITH (format='TEXTFILE', field_delimiter='||');
+SQL
+case athena-unload-delimiter-with-apache-orc-invalid semantic-error InvalidQueryShape <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/p/' WITH (format='ORC', field_delimiter='|');
+SQL
+case athena-unload-zstd-level-valid valid version=3 <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/p/' WITH (format='PARQUET', compression='ZSTD', compression_level=8);
+SQL
+case athena-unload-zstd-level-outside-range semantic-error InvalidQueryShape version=3 <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/p/' WITH (format='ORC', compression='ZSTD', compression_level=23);
+SQL
+case athena-unload-zstd-level-requires-codec semantic-error InvalidQueryShape version=3 <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/p/' WITH (format='PARQUET', compression='SNAPPY', compression_level=5);
+SQL
+case athena-unload-zstd-level-requires-new-engine semantic-error UnsupportedVersion version=2 <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/p/' WITH (format='PARQUET', compression='ZSTD', compression_level=8);
+SQL
+case athena-unload-partitions-are-last valid catalog=exports <<SQL
+UNLOAD (SELECT id, region, report_date FROM events)
+TO 's3://example-export/p/' WITH (format='ORC', partitioned_by=ARRAY['region','report_date']);
+SQL
+case athena-unload-partitions-in-wrong-order semantic-error InvalidQueryShape catalog=exports <<SQL
+UNLOAD (SELECT id, region, report_date FROM events)
+TO 's3://example-export/p/' WITH (format='ORC', partitioned_by=ARRAY['report_date','region']);
+SQL
+case athena-unload-partitions-not-at-end semantic-error InvalidQueryShape catalog=exports <<SQL
+UNLOAD (SELECT region, report_date, id FROM events)
+TO 's3://example-export/p/' WITH (format='ORC', partitioned_by=ARRAY['region','report_date']);
+SQL
+case athena-unload-partition-column-must-exist semantic-error UnknownColumn catalog=exports <<SQL
+UNLOAD (SELECT id, region, report_date FROM events)
+TO 's3://example-export/p/' WITH (format='JSON', partitioned_by=ARRAY['date_no']);
+SQL
+case athena-unload-partition-column-duplicates semantic-error DuplicateAlias catalog=exports <<SQL
+UNLOAD (SELECT id, region, report_date FROM events)
+TO 's3://example-export/p/' WITH (format='JSON', partitioned_by=ARRAY['region','REGION']);
+SQL
+case athena-unload-partition-array-must-contain-strings semantic-error InvalidQueryShape <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/p/' WITH (format='PARQUET', partitioned_by=ARRAY[1]);
+SQL
+case athena-unload-unknown-star-defers-partition-binds valid <<SQL
+UNLOAD (SELECT * FROM analytics.events)
+TO 's3://example-export/p/' WITH (format='PARQUET', partitioned_by=ARRAY['region']);
+SQL
+case athena-unload-partition-order-checks-unnamed-prefix semantic-error InvalidQueryShape <<SQL
+UNLOAD (SELECT 1, 'eu' AS region, DATE '2026-12-06' AS d)
+TO 's3://example-export/p/' WITH (format='JSON', partitioned_by=ARRAY['region']);
+SQL
+case athena-unload-cannot-read-columns-in-export-options semantic-error InvalidQueryShape catalog=exports <<SQL
+UNLOAD (SELECT id FROM events) TO 's3://example-export/p/' WITH (format=id);
+SQL
+case athena-unload-duplicate-option syntax-error DuplicateAlias <<SQL
+UNLOAD (SELECT 1 AS id) TO 's3://example-export/p/' WITH (format='ORC', FORMAT='PARQUET');
+SQL
+case athena-unload-prepared-query-parameters valid catalog=exports <<SQL
+PREPARE my_export FROM UNLOAD (SELECT id FROM events WHERE id > ?)
+TO 's3://example-export/p/' WITH (format='PARQUET');
+SQL

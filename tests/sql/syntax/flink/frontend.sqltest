@@ -1,0 +1,127 @@
+catalog inventory <<SQL
+CREATE TABLE Orders (OrderId BIGINT, amount DECIMAL(12,2), stamp TIMESTAMP(3)) WITH ('connector'='datagen');
+CREATE TABLE Sink (id INT, virtualOffset BIGINT METADATA FROM 'offset' VIRTUAL, doubled AS id * 2) WITH ('connector'='blackhole');
+SQL
+case basic-filter-and-pagination valid catalog=inventory <<SQL
+SELECT OrderId, amount FROM Orders WHERE amount > 10 ORDER BY OrderId LIMIT 10;
+SQL
+case exact-table-case semantic-error UnknownTable catalog=inventory <<SQL
+SELECT OrderId FROM orders;
+SQL
+case exact-column-case semantic-error UnknownColumn catalog=inventory <<SQL
+SELECT orderid FROM Orders;
+SQL
+case quoted-identifiers-retain-case valid catalog=inventory <<SQL
+SELECT `OrderId` FROM `Orders`;
+SQL
+case double-quotes-rejected syntax-error LexicalError <<SQL
+SELECT "OrderId" FROM Orders;
+SQL
+case ordinary-string-quote valid <<SQL
+SELECT 'can''t', 'C:\data\x', '`quoted`';
+SQL
+case table-comments valid <<SQL
+CREATE TABLE events (id BIGINT COMMENT 'event id', body STRING) COMMENT 'events' WITH ('connector'='datagen');
+SQL
+case stream-table-watermark-and-pk valid <<SQL
+CREATE TABLE events (
+ id BIGINT NOT NULL,
+ event_time TIMESTAMP(3),
+ payload STRING,
+ WATERMARK FOR event_time AS event_time - INTERVAL '5' SECOND,
+ CONSTRAINT pk PRIMARY KEY(id) NOT ENFORCED
+) WITH ('connector'='datagen', 'rows-per-second'='10');
+SQL
+case inline-external-primary-key valid <<SQL
+CREATE TABLE event_log (id BIGINT PRIMARY KEY NOT ENFORCED, label STRING) WITH ('connector'='datagen');
+SQL
+case ordered-watermark valid <<SQL
+CREATE TABLE event_log (ts TIMESTAMP(3), WATERMARK FOR ts AS ts) WITH ('connector'='datagen');
+SQL
+case localized-timestamp-watermark valid <<SQL
+CREATE TABLE event_log (ts TIMESTAMP_LTZ(3), WATERMARK FOR ts AS ts - INTERVAL '0.001' SECOND) WITH ('connector'='datagen');
+SQL
+case computed-and-metadata-columns valid <<SQL
+CREATE TEMPORARY TABLE events (
+ id BIGINT,
+ payload STRING,
+ offset_id BIGINT METADATA FROM 'offset' VIRTUAL,
+ source_ts TIMESTAMP_LTZ(3) METADATA,
+ cost AS id * 5,
+ arrival AS PROCTIME(),
+ WATERMARK FOR source_ts AS source_ts
+) WITH ('connector'='kafka', 'topic'='events', 'format'='json');
+SQL
+case virtual-columns-are-readable valid <<SQL
+CREATE TABLE sink_data (id INT, computed AS id + 10, broker_offset BIGINT METADATA FROM 'offset' VIRTUAL) WITH ('connector'='blackhole');
+SELECT computed, broker_offset FROM sink_data;
+SQL
+case not-enforced-required syntax-error ExpectedToken <<SQL
+CREATE TABLE t (id INT, PRIMARY KEY(id)) WITH ('connector'='datagen');
+SQL
+case inline-not-enforced-required syntax-error ExpectedToken <<SQL
+CREATE TABLE t (id INT PRIMARY KEY) WITH ('connector'='datagen');
+SQL
+case duplicate-watermark syntax-error ExpectedToken <<SQL
+CREATE TABLE t (ts TIMESTAMP(3), WATERMARK FOR ts AS ts, WATERMARK FOR ts AS ts) WITH ('connector'='datagen');
+SQL
+case watermark-key-missing semantic-error UnknownColumn <<SQL
+CREATE TABLE t (ts TIMESTAMP(3), WATERMARK FOR other AS ts) WITH ('connector'='datagen');
+SQL
+case watermark-expression-column-missing semantic-error UnknownColumn <<SQL
+CREATE TABLE t (ts TIMESTAMP(3), WATERMARK FOR ts AS other) WITH ('connector'='datagen');
+SQL
+case watermark-key-must-be-time semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (ts BIGINT, WATERMARK FOR ts AS ts) WITH ('connector'='datagen');
+SQL
+case watermark-precision-over-milliseconds semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (ts TIMESTAMP(6), WATERMARK FOR ts AS ts) WITH ('connector'='datagen');
+SQL
+case watermark-expression-result-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (ts TIMESTAMP(3), WATERMARK FOR ts AS 1) WITH ('connector'='datagen');
+SQL
+case repeated-table-options valid <<SQL
+CREATE TABLE t (id INT) WITH ('connector'='datagen', 'connector'='blackhole');
+SQL
+case unquoted-table-option syntax-error ExpectedToken <<SQL
+CREATE TABLE t (id INT) WITH (connector='datagen');
+SQL
+case metadata-key-requires-string syntax-error ExpectedToken <<SQL
+CREATE TABLE t (id BIGINT METADATA FROM offset VIRTUAL) WITH ('connector'='kafka');
+SQL
+case unknown-primary-key-column semantic-error UnknownColumn <<SQL
+CREATE TABLE t (id INT, PRIMARY KEY(other) NOT ENFORCED) WITH ('connector'='datagen');
+SQL
+case primary-key-must-be-physical semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INT, derived AS id + 1, PRIMARY KEY(derived) NOT ENFORCED) WITH ('connector'='datagen');
+SQL
+case multiple-primary-keys semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (a INT PRIMARY KEY NOT ENFORCED, b INT PRIMARY KEY NOT ENFORCED) WITH ('connector'='datagen');
+SQL
+case partitioned-sink valid <<SQL
+CREATE TABLE t (id INT, region STRING) PARTITIONED BY (region) WITH ('connector'='filesystem','path'='/tmp/example','format'='csv');
+SQL
+case partition-column-must-exist semantic-error UnknownColumn <<SQL
+CREATE TABLE t (id INT, region STRING) PARTITIONED BY (other) WITH ('connector'='blackhole');
+SQL
+case duplicate-partition-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE t (id INT, region STRING) PARTITIONED BY (region, region) WITH ('connector'='blackhole');
+SQL
+case nested-collection-types valid <<SQL
+CREATE TABLE t (id INT, payload ROW<name STRING, flags ARRAY<BOOLEAN>, tags MAP<STRING,INT>>) WITH ('connector'='datagen');
+SQL
+case inferred-table-from-query valid <<SQL
+CREATE TABLE t WITH ('connector'='blackhole') AS SELECT 1 AS id;
+SQL
+case insert-implicit-count-skips-read-only valid catalog=inventory <<SQL
+INSERT INTO Sink VALUES (7);
+SQL
+case insert-computed-column semantic-error InvalidQueryShape catalog=inventory <<SQL
+INSERT INTO Sink (doubled) VALUES (7);
+SQL
+case insert-virtual-column semantic-error InvalidQueryShape catalog=inventory <<SQL
+INSERT INTO Sink (virtualOffset) VALUES (7);
+SQL
+case insert-width-excludes-read-only-columns semantic-error InvalidQueryShape catalog=inventory <<SQL
+INSERT INTO Sink VALUES (7, 8);
+SQL

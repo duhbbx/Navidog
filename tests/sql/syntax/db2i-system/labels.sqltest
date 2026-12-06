@@ -1,0 +1,13 @@
+case db2i-system-label-object-with-library-qualifier valid <<SQL
+LABEL ON TABLE APP/ORDERS IS 'Orders';
+SQL
+case db2i-system-label-field-with-library-qualifier valid <<SQL
+LABEL ON COLUMN APP/ORDERS.ORDER_ID TEXT IS 'Order identifier';
+SQL
+case db2i-system-label-bulk-library-qualifier valid <<SQL
+LABEL ON APP/ORDERS (ORDER_ID IS 'Order', ORDER_TOTAL IS 'Total');
+SQL
+case db2i-system-label-physical-column-in-system-file valid <<SQL
+CREATE TABLE APP/ORDER_ACTIVITY_HISTORY FOR SYSTEM NAME ORDHIST (CUSTOMER_IDENTIFIER FOR COLUMN CUST_ID BIGINT);
+LABEL ON COLUMN APP/ORDHIST.CUST_ID TEXT IS 'Native customer ID';
+SQL

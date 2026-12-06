@@ -1,0 +1,57 @@
+catalog inventory <<SQL
+CREATE TABLE events (id BIGINT, label STRING);
+SQL
+case rowkey-and-bucket valid <<SQL
+CREATE TABLE fact (tenant BIGINT NOT NULL, id BIGINT NOT NULL, label STRING) CLUSTERED BY (tenant) INTO 7 BUCKETS STORED AS HOLODESK TBLPROPERTIES ('holodesk.rowkey'='tenant, id');
+SQL
+case range-ttl-property valid <<SQL
+CREATE TABLE events (id BIGINT, label STRING) STORED AS HOLODESK TBLPROPERTIES ('argodb.ttl'='604800');
+SQL
+case ttl-requires-seconds semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) STORED AS HOLODESK TBLPROPERTIES ('argodb.ttl'='7 days');
+SQL
+case duplicate-property semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) STORED AS HOLODESK TBLPROPERTIES ('argodb.ttl'='1','argodb.ttl'='2');
+SQL
+case external-csv-table valid <<SQL
+CREATE EXTERNAL TABLE IF NOT EXISTS ingest (id INT, label STRING) STORED AS CSVFILE LOCATION '/datasets/sample.csv' TBLPROPERTIES ('field.delim'='|');
+SQL
+case external-parquet valid <<SQL
+CREATE EXTERNAL TABLE ingest (id INT, label STRING) STORED AS PARQUET LOCATION '/datasets/sample.parquet';
+SQL
+case external-location-requires-literal syntax-error <<SQL
+CREATE EXTERNAL TABLE ingest (id INT) STORED AS PARQUET LOCATION some_path;
+SQL
+case orc-transactional-format valid <<SQL
+CREATE TABLE logs (id INT) PARTITIONED BY (day DATE) CLUSTERED BY (id) INTO 3 BUCKETS STORED AS ORC_TRANSACTION;
+SQL
+case orc-transaction-requires-buckets semantic-error InvalidQueryShape <<SQL
+CREATE TABLE logs (id INT) STORED AS ORC_TRANSACTION;
+SQL
+case partition-bucketed-query valid <<SQL
+CREATE TABLE logs (id INT) PARTITIONED BY (country STRING) CLUSTERED BY (id) STORED AS HOLODESK; SELECT country, COUNT(*) FROM logs GROUP BY country;
+SQL
+case empty-column-reference-in-rowkey semantic-error InvalidQueryShape <<SQL
+CREATE TABLE logs (id INT) CLUSTERED BY (id) STORED AS HOLODESK TBLPROPERTIES ('holodesk.rowkey'='id,');
+SQL
+case unknown-rowkey semantic-error UnknownColumn <<SQL
+CREATE TABLE logs (id INT) STORED AS HOLODESK TBLPROPERTIES ('holodesk.rowkey'='bad');
+SQL
+case unknown-sort-column semantic-error UnknownColumn <<SQL
+CREATE TABLE logs (id INT) CLUSTERED BY (id) SORTED BY (absent) INTO 3 BUCKETS STORED AS ORC_TRANSACTION;
+SQL
+case secondary-index-consumes-one-column valid catalog=inventory <<SQL
+ALTER TABLE events ADD SECONDARY INDEX(label);
+SQL
+case native-read-shape valid catalog=inventory <<SQL
+WITH recent AS (SELECT id,label FROM events) SELECT DISTINCT label FROM recent WHERE id > 2 ORDER BY label;
+SQL
+case no-duplicate-bucket-clause syntax-error <<SQL
+CREATE TABLE logs (id INT) CLUSTERED BY (id) CLUSTERED BY (id) STORED AS HOLODESK;
+SQL
+case no-duplicate-partition-clause syntax-error <<SQL
+CREATE TABLE logs (id INT) PARTITIONED BY (day DATE) PARTITIONED BY (county STRING) STORED AS HOLODESK;
+SQL
+case ctas-with-external-format valid catalog=inventory <<SQL
+CREATE TABLE new_events STORED AS HOLODESK AS SELECT id,label FROM events;
+SQL

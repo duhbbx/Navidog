@@ -1,0 +1,126 @@
+case couchbase-let-without-from valid <<SQL
+SELECT RAW x LET x=1;
+SQL
+case couchbase-let-initializers-see-previous-bindings valid <<SQL
+SELECT RAW x + y FROM [1,2] AS a LET x=a+1, y=x+10 WHERE y>2;
+SQL
+case couchbase-future-let-can-be-missing-document-field valid <<SQL
+SELECT RAW x FROM [1,2] AS a LET x=y+1, y=1;
+SQL
+case couchbase-future-let-without-source-is-unbound semantic-error AmbiguousColumn <<SQL
+SELECT RAW x LET x=y+1, y=1;
+SQL
+case couchbase-let-cannot-name-active-source semantic-error DuplicateAlias <<SQL
+SELECT RAW doc FROM [{"Name":"A"}] doc LET doc=1;
+SQL
+case couchbase-let-takes-precedence-over-document-field valid <<SQL
+SELECT RAW value_x FROM [{"value_x":1}] doc LET value_x=2;
+SQL
+case couchbase-let-duplicate-variable semantic-error DuplicateAlias <<SQL
+SELECT RAW x FROM [1,2] a LET x=1, x=2;
+SQL
+case couchbase-let-names-are-case-sensitive valid <<SQL
+SELECT RAW x FROM [1,2] a LET x=1, X=2;
+SQL
+case couchbase-let-second-clause-invalid syntax-error ExpectedToken <<SQL
+SELECT RAW x FROM [1,2] a LET x=3 LET y=x+1;
+SQL
+case couchbase-let-aggregate-at-same-level semantic-error InvalidQueryShape <<SQL
+SELECT RAW y FROM [1,2] a LET y=SUM(a);
+SQL
+case couchbase-subquery-reads-previous-binding valid <<SQL
+SELECT RAW y FROM [1] a LET l=1, y=(SELECT RAW l)[0];
+SQL
+case couchbase-let-document-path valid <<SQL
+SELECT RAW x.sku FROM [{"sku":1}] a LET x=a;
+SQL
+case couchbase-letting-aggregate valid <<SQL
+SELECT RAW c FROM [1,2] x GROUP BY x LETTING c=COUNT(*);
+SQL
+case couchbase-letting-without-group-clause valid <<SQL
+SELECT RAW y FROM [1,2] x LETTING y=2;
+SQL
+case couchbase-where-cannot-follow-letting syntax-error ExpectedToken <<SQL
+SELECT RAW y FROM [1,2] x GROUP BY x LETTING y=2 WHERE y>1;
+SQL
+case couchbase-group-key-alias valid <<SQL
+SELECT RAW n FROM [1,2,2] AS x GROUP BY x AS n;
+SQL
+case couchbase-group-as-rows valid <<SQL
+SELECT RAW g FROM [1,2,2] AS x GROUP BY x GROUP AS g;
+SQL
+case couchbase-group-key-alias-is-sequential valid <<SQL
+SELECT RAW a FROM [1,2] AS x GROUP BY x AS a, a+1 AS b;
+SQL
+case couchbase-group-key-cannot-reuse-source-alias semantic-error DuplicateAlias <<SQL
+SELECT RAW a FROM [1,2] x GROUP BY x+1 AS x;
+SQL
+case couchbase-letting-is-not-visible-in-where valid <<SQL
+SELECT RAW y FROM [1,2] x WHERE y > 1 LETTING y=2;
+SQL
+case couchbase-group-as-requires-by syntax-error ExpectedToken <<SQL
+SELECT RAW g FROM [1,2] x GROUP AS g;
+SQL
+case couchbase-group-rows-visible-in-letting valid <<SQL
+SELECT RAW g FROM [1,2] x GROUP BY x GROUP AS g LETTING k=ARRAY_LENGTH(g);
+SQL
+case couchbase-order-by-number-is-a-literal valid <<SQL
+SELECT RAW x FROM [1,2] x ORDER BY 100;
+SQL
+case couchbase-ungrouped-document-alias semantic-error InvalidQueryShape <<SQL
+SELECT RAW x FROM [1,2,2] AS x GROUP BY x + 1 AS a;
+SQL
+case couchbase-ungrouped-let-variable semantic-error InvalidQueryShape <<SQL
+SELECT RAW z FROM [1,2] x LET z=1 GROUP BY x;
+SQL
+case couchbase-letting-ungrouped-source semantic-error InvalidQueryShape <<SQL
+SELECT RAW y FROM [1,2] x LETTING y=x;
+SQL
+case couchbase-use-let-variable-as-key valid <<SQL
+SELECT RAW y+1 FROM [1,2] x LET y=x GROUP BY y;
+SQL
+case couchbase-grouped-document-can-read-property valid <<SQL
+SELECT RAW doc.field FROM [{"field":{"a":7}}] doc GROUP BY doc;
+SQL
+case couchbase-grouped-field-can-read-deeper-property valid <<SQL
+SELECT RAW doc.field.a FROM [{"field":{"a":7}}] doc GROUP BY doc.field;
+SQL
+case couchbase-where-relative-property-same-as-qualified-key valid <<SQL
+SELECT RAW (doc).a FROM [{"a":7}] doc GROUP BY a;
+SQL
+case couchbase-soft-column-diagnostic-after-grouping semantic-error InvalidQueryShape <<SQL
+SELECT SUM(doc.price), doc.Name FROM `probe`.`catalog`.products doc;
+SQL
+case couchbase-grouping-does-not-expose-ungrouped-let-variable-in-having semantic-error InvalidQueryShape <<SQL
+SELECT RAW x FROM [1,2] x LET y=1 GROUP BY x HAVING y=1;
+SQL
+case couchbase-nested-let-cannot-shadow-outer-variable semantic-error DuplicateAlias <<SQL
+SELECT RAW (SELECT RAW y LET y=2)[0] LET y=1;
+SQL
+case couchbase-nested-let-is-visible-in-projection valid <<SQL
+SELECT RAW (SELECT RAW y)[0] LET y=2;
+SQL
+case couchbase-nested-source-cannot-shadow-variable semantic-error DuplicateAlias <<SQL
+SELECT RAW (SELECT RAW x FROM [10] x)[0] LET x=2;
+SQL
+case couchbase-nested-initializer-cannot-see-later-declaration semantic-error AmbiguousColumn <<SQL
+SELECT RAW q LET q=(SELECT RAW r)[0], r=1;
+SQL
+case couchbase-having-needs-grouping-syntax syntax-error ExpectedToken <<SQL
+SELECT RAW COUNT(*) FROM [1,2] x HAVING x=2;
+SQL
+case couchbase-grouped-wildcard-requires-entire-row semantic-error InvalidQueryShape <<SQL
+SELECT * FROM [1,2] x GROUP BY x;
+SQL
+case couchbase-grouped-qualified-wildcard valid <<SQL
+SELECT x.* FROM [{"a":7}] x GROUP BY x;
+SQL
+case couchbase-grouped-qualified-wildcard-requires-entire-object semantic-error InvalidQueryShape <<SQL
+SELECT x.* FROM [{"a":7}] x GROUP BY x.a;
+SQL
+case couchbase-aggregates-unavailable-in-group-key semantic-error InvalidQueryShape <<SQL
+SELECT RAW val FROM [1,2] x GROUP BY SUM(x) AS val;
+SQL
+case couchbase-subquery-yields-json-array-of-multi-field-objects valid <<SQL
+SELECT RAW (SELECT x,y FROM [1,2] x LET y=x+1)[0];
+SQL

@@ -1,0 +1,151 @@
+case set-schema-preserves-tables-in-other-schemas script-valid <<SQL
+CREATE TABLE inventory (public_id INT);
+CREATE SCHEMA studio;
+SET SCHEMA studio;
+CREATE TABLE inventory (studio_id INT);
+SELECT studio_id FROM inventory;
+SELECT public_id FROM PUBLIC.inventory;
+SET SCHEMA PUBLIC;
+SELECT public_id FROM inventory;
+SQL
+case quoted-schema-name-in-set-schema script-valid <<SQL
+CREATE SCHEMA "Mixed Case";
+SET SCHEMA 'Mixed Case';
+CREATE TABLE inventory (id INT);
+SELECT id FROM "Mixed Case".inventory;
+SQL
+case declaration-namespace-follows-the-current-schema script-valid <<SQL
+CREATE SCHEMA first_schema;
+CREATE SCHEMA second_schema;
+SET SCHEMA first_schema;
+CREATE SEQUENCE s AS SMALLINT;
+SET SCHEMA second_schema;
+CREATE SEQUENCE s AS BIGINT;
+SELECT NEXT VALUE FOR s, first_schema.s.NEXTVAL;
+SQL
+case current-schema-keyword-and-function valid <<SQL
+SELECT CURRENT_SCHEMA, CURRENT_SCHEMA() FROM DUAL;
+SQL
+case qualified-name-not-accepted-in-set-schema syntax-error ExpectedToken <<SQL
+SET SCHEMA db.studio;
+SQL
+case set-schema-after-rollback-remains-active script-valid <<SQL
+CREATE SCHEMA studio;
+CREATE TABLE studio.inventory (id INT);
+BEGIN WORK;
+SET SCHEMA studio;
+ROLLBACK;
+SELECT id FROM inventory;
+SQL
+case table-ddl-survives-rollback script-valid <<SQL
+BEGIN TRANSACTION;
+CREATE TABLE ledger (id INT);
+ROLLBACK;
+SELECT id FROM ledger;
+SQL
+case sequence-ddl-survives-rollback script-valid <<SQL
+BEGIN;
+CREATE SEQUENCE ids AS SMALLINT;
+ROLLBACK;
+SELECT ids.NEXTVAL;
+SQL
+case alter-column-ddl-survives-rollback script-valid <<SQL
+CREATE TABLE ledger (id INT);
+BEGIN;
+ALTER TABLE ledger ADD COLUMN note VARCHAR(8);
+ROLLBACK;
+SELECT note FROM ledger;
+SQL
+case drop-table-ddl-survives-rollback script-error UnknownTable <<SQL
+CREATE TABLE ledger (id INT);
+BEGIN;
+DROP TABLE ledger;
+ROLLBACK;
+SELECT id FROM ledger;
+SQL
+case oracle-start-transaction-not-supported unsupported <<SQL
+START TRANSACTION;
+SQL
+case known-local-schema-does-not-allow-unknown-tables script-error UnknownTable <<SQL
+CREATE SCHEMA studio;
+SELECT id FROM studio.missing_table;
+SQL
+case dropping-nonempty-schema-requires-cascade script-error InvalidQueryShape <<SQL
+CREATE SCHEMA studio;
+CREATE TABLE studio.inventory (id INT);
+DROP SCHEMA studio;
+SQL
+case cascading-schema-drop-removes-table script-error UnknownTable <<SQL
+CREATE SCHEMA studio;
+CREATE TABLE studio.inventory (id INT);
+DROP SCHEMA studio CASCADE;
+SELECT id FROM studio.inventory;
+SQL
+case cascading-schema-drop-removes-sequence script-error InvalidQueryShape <<SQL
+CREATE SCHEMA studio;
+CREATE SEQUENCE studio.ids;
+DROP SCHEMA studio CASCADE;
+SELECT NEXT VALUE FOR studio.ids;
+SQL
+case dropped-schema-cannot-be-selected script-error InvalidQueryShape <<SQL
+CREATE SCHEMA studio;
+DROP SCHEMA studio;
+SET SCHEMA studio;
+SQL
+case recreate-schema-does-not-resurrect-objects script-error UnknownTable <<SQL
+CREATE SCHEMA studio;
+CREATE TABLE studio.inventory (id INT);
+DROP SCHEMA studio CASCADE;
+CREATE SCHEMA studio;
+SELECT id FROM studio.inventory;
+SQL
+case recreated-schema-allows-new-objects script-valid <<SQL
+CREATE SCHEMA studio;
+CREATE TABLE studio.inventory (id INT);
+DROP SCHEMA studio CASCADE;
+CREATE SCHEMA studio;
+SET SCHEMA studio;
+CREATE TABLE inventory (name VARCHAR2(20));
+SELECT name FROM inventory;
+SQL
+case duplicate-sequence-in-same-schema script-error InvalidQueryShape <<SQL
+CREATE SEQUENCE ids AS SMALLINT;
+CREATE SEQUENCE ids AS BIGINT;
+SQL
+case guarded-sequence-redeclaration-keeps-original-type script-valid <<SQL
+CREATE SEQUENCE ids AS SMALLINT;
+CREATE SEQUENCE IF NOT EXISTS ids AS BIGINT;
+SELECT ids.NEXTVAL;
+SQL
+case guarded-new-sequence-in-declared-schema-is-available script-valid <<SQL
+CREATE SCHEMA studio;
+CREATE SEQUENCE IF NOT EXISTS studio.ids AS SMALLINT;
+SELECT studio.ids.NEXTVAL;
+SQL
+case dropped-sequence-rejects-alter script-error InvalidQueryShape <<SQL
+CREATE SEQUENCE ids;
+DROP SEQUENCE ids;
+ALTER SEQUENCE ids RESTART WITH 10;
+SQL
+case dropped-sequence-allows-guarded-alter script-valid <<SQL
+CREATE SEQUENCE ids;
+DROP SEQUENCE ids;
+ALTER SEQUENCE IF EXISTS ids RESTART WITH 10;
+SQL
+case repeatedly-dropping-declared-sequence-reports-error script-error InvalidQueryShape <<SQL
+CREATE SEQUENCE ids;
+DROP SEQUENCE ids;
+DROP SEQUENCE ids;
+SQL
+case repeatedly-dropping-with-guard-is-allowed script-valid <<SQL
+CREATE SEQUENCE ids;
+DROP SEQUENCE ids;
+DROP SEQUENCE IF EXISTS ids;
+SQL
+case unqualified-table-uses-selected-schema-only script-error UnknownColumn <<SQL
+CREATE TABLE items (public_id INT);
+CREATE SCHEMA studio;
+SET SCHEMA studio;
+CREATE TABLE items (studio_id INT);
+SELECT public_id FROM items;
+SQL

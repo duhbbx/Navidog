@@ -1,0 +1,42 @@
+catalog streams <<SQL
+CREATE TABLE events (account_id INTEGER, amount NUMERIC(12,2));
+SQL
+case default-materialized-view valid catalog=streams <<SQL
+CREATE MATERIALIZED VIEW balances AS SELECT account_id, SUM(amount) AS total FROM events GROUP BY account_id;
+SQL
+case named-cluster-and-assertion valid catalog=streams <<SQL
+CREATE MATERIALIZED VIEW IF NOT EXISTS balances IN CLUSTER "On Demand"
+  WITH (ASSERT NOT NULL account_id) AS SELECT * FROM events;
+SQL
+case several-assertions valid catalog=streams <<SQL
+CREATE MATERIALIZED VIEW balances WITH (ASSERT NOT NULL account_id, ASSERT NOT NULL total)
+  AS SELECT account_id, SUM(amount) AS total FROM events GROUP BY account_id;
+SQL
+case assertion-follows-view-column-alias valid catalog=streams <<SQL
+CREATE MATERIALIZED VIEW balances (id, value) WITH (ASSERT NOT NULL id) AS SELECT * FROM events;
+SQL
+case unknown-asserted-column semantic-error UnknownColumn catalog=streams <<SQL
+CREATE MATERIALIZED VIEW balances WITH (ASSERT NOT NULL missing) AS SELECT * FROM events;
+SQL
+case assertion-after-explicit-output-fails-on-source-name semantic-error UnknownColumn catalog=streams <<SQL
+CREATE MATERIALIZED VIEW balances (id, value) WITH (ASSERT NOT NULL account_id) AS SELECT * FROM events;
+SQL
+case wrong-explicit-output-count semantic-error InvalidQueryShape catalog=streams <<SQL
+CREATE MATERIALIZED VIEW balances (id) WITH (ASSERT NOT NULL id) AS SELECT * FROM events;
+SQL
+case partitioned-output valid catalog=streams <<SQL
+CREATE MATERIALIZED VIEW balances IN CLUSTER compute WITH (PARTITION BY (account_id), ASSERT NOT NULL account_id)
+  AS SELECT account_id, amount FROM events;
+SQL
+case unknown-partition-column semantic-error UnknownColumn catalog=streams <<SQL
+CREATE MATERIALIZED VIEW balances WITH (PARTITION BY (absent)) AS SELECT account_id, amount FROM events;
+SQL
+case duplicate-partition-clause syntax-error InvalidQueryShape catalog=streams <<SQL
+CREATE MATERIALIZED VIEW balances WITH (PARTITION BY (account_id), PARTITION BY (amount)) AS SELECT * FROM events;
+SQL
+case qualified-cluster-is-invalid syntax-error catalog=streams <<SQL
+CREATE MATERIALIZED VIEW balances IN CLUSTER db.compute AS SELECT * FROM events;
+SQL
+case with-no-data-is-invalid syntax-error catalog=streams <<SQL
+CREATE MATERIALIZED VIEW balances AS SELECT * FROM events WITH NO DATA;
+SQL

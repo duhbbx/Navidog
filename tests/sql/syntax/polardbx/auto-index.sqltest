@@ -1,0 +1,97 @@
+catalog orders <<SQL
+CREATE TABLE app.orders (id INT PRIMARY KEY, seller INT, detail VARCHAR(60), created DATE)
+PARTITION BY HASH(seller);
+SQL
+case explicit-primary-key-partitioning valid <<SQL
+CREATE PARTITION TABLE app.orders (id INT PRIMARY KEY, seller INT);
+SQL
+case hash-key-can-differ-from-primary-key valid <<SQL
+CREATE TABLE app.orders (id INT PRIMARY KEY, seller INT) PARTITION BY HASH(seller) PARTITIONS 8;
+SQL
+case composite-key-can-differ-from-primary-key valid <<SQL
+CREATE TABLE app.orders (id INT PRIMARY KEY, seller INT, created DATE) PARTITION BY KEY(seller, created);
+SQL
+case hash-date-function valid <<SQL
+CREATE TABLE app.orders (id INT PRIMARY KEY, created DATE) PARTITION BY HASH(TO_DAYS(created));
+SQL
+case list-column-type-and-bounds valid <<SQL
+CREATE TABLE app.orders (id INT PRIMARY KEY, region VARCHAR(16))
+PARTITION BY LIST COLUMNS(region) (PARTITION p1 VALUES IN ('north'), PARTITION p2 VALUES IN ('south'));
+SQL
+case missing-auto-partition-column semantic-error UnknownColumn <<SQL
+CREATE TABLE app.orders (id INT PRIMARY KEY) PARTITION BY HASH(absent);
+SQL
+case invalid-hash-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.orders (id INT PRIMARY KEY, region VARCHAR(16)) PARTITION BY HASH(region);
+SQL
+case conflicting-auto-and-drds semantic-error InvalidQueryShape <<SQL
+CREATE TABLE app.orders (id INT PRIMARY KEY) DBPARTITION BY HASH(id) PARTITION BY KEY(id);
+SQL
+case inline-global-and-local-indexes valid <<SQL
+CREATE TABLE app.orders (
+  id INT PRIMARY KEY, seller INT, detail VARCHAR(60),
+  GLOBAL INDEX g_seller(seller) COVERING(detail) PARTITION BY HASH(seller) PARTITIONS 4,
+  LOCAL INDEX l_seller(seller)
+) PARTITION BY KEY(id);
+SQL
+case standalone-global-index valid catalog=orders <<SQL
+CREATE GLOBAL INDEX g_seller ON app.orders(seller) COVERING(detail) PARTITION BY HASH(seller) PARTITIONS 4;
+SQL
+case standalone-unique-global-index valid catalog=orders <<SQL
+CREATE UNIQUE GLOBAL INDEX g_seller USING BTREE ON app.orders(seller, created) PARTITION BY KEY(seller, created);
+SQL
+case clustered-index valid catalog=orders <<SQL
+CREATE UNIQUE CLUSTERED INDEX g_created ON app.orders(created) PARTITION BY HASH(TO_DAYS(created));
+SQL
+case alter-table-add-distributed-index valid catalog=orders <<SQL
+ALTER TABLE app.orders ADD UNIQUE GLOBAL INDEX g_seller(seller) COVERING(detail) PARTITION BY KEY(seller);
+SQL
+case alter-table-add-index-binds-final-column-list valid catalog=orders <<SQL
+ALTER TABLE app.orders ADD COLUMN region INT, ADD GLOBAL INDEX g_seller(seller, region) PARTITION BY KEY(region);
+SQL
+case drds-global-index-layout valid catalog=orders <<SQL
+CREATE GLOBAL INDEX g_seller ON app.orders(seller, id) COVERING(detail)
+DBPARTITION BY HASH(seller) TBPARTITION BY HASH(id) TBPARTITIONS 3;
+SQL
+case unknown-covering-column semantic-error UnknownColumn catalog=orders <<SQL
+CREATE GLOBAL INDEX g_seller ON app.orders(seller) COVERING(absent) PARTITION BY KEY(seller);
+SQL
+case unknown-inline-covering-column semantic-error UnknownColumn <<SQL
+CREATE TABLE app.orders (id INT PRIMARY KEY, seller INT, GLOBAL INDEX g_seller(seller) COVERING(absent));
+SQL
+case unknown-alter-covering-column semantic-error UnknownColumn catalog=orders <<SQL
+ALTER TABLE app.orders ADD GLOBAL INDEX g_seller(seller) COVERING(absent);
+SQL
+case auto-index-partition-column-must-be-key semantic-error InvalidQueryShape catalog=orders <<SQL
+CREATE GLOBAL INDEX g_seller ON app.orders(seller) COVERING(detail) PARTITION BY KEY(detail);
+SQL
+case drds-index-partition-column-must-be-key semantic-error InvalidQueryShape catalog=orders <<SQL
+CREATE GLOBAL INDEX g_seller ON app.orders(seller) COVERING(detail) DBPARTITION BY HASH(detail);
+SQL
+case local-index-cannot-have-covering syntax-error InvalidQueryShape catalog=orders <<SQL
+CREATE LOCAL INDEX g_seller ON app.orders(seller) COVERING(detail);
+SQL
+case covering-must-precede-index-partition syntax-error catalog=orders <<SQL
+CREATE GLOBAL INDEX g_seller ON app.orders(seller) PARTITION BY HASH(seller) PARTITIONS 4 COVERING(detail);
+SQL
+case database-auto-partitioning-mode valid <<SQL
+CREATE DATABASE IF NOT EXISTS app MODE=auto DEFAULT_SINGLE='off' DEFAULT CHARACTER SET utf8mb4;
+SQL
+case database-drds-mode-and-locality valid <<SQL
+CREATE SCHEMA app PARTITION_MODE='sharding' LOCALITY='dn=fixture';
+SQL
+case unknown-database-mode syntax-error <<SQL
+CREATE DATABASE app MODE='unsupported';
+SQL
+case duplicate-database-mode-alias syntax-error <<SQL
+CREATE DATABASE app MODE=auto PARTITION_MODE='partitioning';
+SQL
+case default-single-only-in-auto-mode semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE app MODE=drds DEFAULT_SINGLE='on';
+SQL
+case partitioned-table-locality valid <<SQL
+CREATE TABLE app.orders (id INT PRIMARY KEY, seller INT) PARTITION BY HASH(seller) LOCALITY='dn=fixture';
+SQL
+case index-method-after-partition valid catalog=orders <<SQL
+CREATE GLOBAL INDEX g_seller ON app.orders(seller) COVERING(detail) PARTITION BY KEY(seller) USING HASH;
+SQL

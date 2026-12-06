@@ -1,0 +1,173 @@
+catalog anywhere_temporary <<SQL
+CREATE TABLE addresses (id INTEGER, postcode INTEGER);
+CREATE TABLE parcels (id INTEGER, weight INTEGER, region INTEGER);
+SQL
+
+case sqlanywhere-global-temporary-default-valid valid <<SQL
+CREATE GLOBAL TEMPORARY TABLE stage (id INTEGER);
+SELECT id FROM stage;
+SQL
+case sqlanywhere-global-temporary-explicit-delete-valid valid <<SQL
+CREATE GLOBAL TEMPORARY TABLE sales.stage (id INTEGER) ON COMMIT DELETE ROWS;
+SELECT ID FROM SALES.STAGE;
+SQL
+case sqlanywhere-global-temporary-explicit-preserve-valid valid <<SQL
+CREATE GLOBAL TEMPORARY TABLE stage (id INTEGER) ON COMMIT PRESERVE ROWS;
+SELECT id FROM stage;
+SQL
+case sqlanywhere-global-temporary-nontransactional-valid valid <<SQL
+CREATE GLOBAL TEMPORARY TABLE stage (id INTEGER) NOT TRANSACTIONAL;
+INSERT INTO stage VALUES (1);
+SQL
+case sqlanywhere-global-temporary-share-preserve-valid valid <<SQL
+CREATE GLOBAL TEMPORARY TABLE stage (id INTEGER) ON COMMIT PRESERVE ROWS SHARE BY ALL;
+SQL
+case sqlanywhere-global-temporary-share-nontransactional-valid valid <<SQL
+CREATE GLOBAL TEMPORARY TABLE stage (id INTEGER) NOT TRANSACTIONAL SHARE BY ALL;
+SQL
+case sqlanywhere-global-temporary-share-requires-explicit-rows-policy syntax-error InvalidQueryShape <<SQL
+CREATE GLOBAL TEMPORARY TABLE stage (id INTEGER) SHARE BY ALL;
+SQL
+case sqlanywhere-global-temporary-share-rejects-delete-rows syntax-error InvalidQueryShape <<SQL
+CREATE GLOBAL TEMPORARY TABLE stage (id INTEGER) ON COMMIT DELETE ROWS SHARE BY ALL;
+SQL
+case sqlanywhere-global-temporary-options-exclusive syntax-error ExpectedToken <<SQL
+CREATE GLOBAL TEMPORARY TABLE stage (id INTEGER) ON COMMIT PRESERVE ROWS NOT TRANSACTIONAL;
+SQL
+case sqlanywhere-share-must-follow-commit-behavior syntax-error ExpectedToken <<SQL
+CREATE GLOBAL TEMPORARY TABLE stage (id INTEGER) SHARE BY ALL ON COMMIT PRESERVE ROWS;
+SQL
+case sqlanywhere-local-temporary-plain valid <<SQL
+CREATE LOCAL TEMPORARY TABLE stage (sid INTEGER) ON COMMIT PRESERVE ROWS;
+SELECT sid FROM stage;
+SQL
+case sqlanywhere-declare-local-temporary valid <<SQL
+DECLARE LOCAL TEMPORARY TABLE stage (sid INTEGER) NOT TRANSACTIONAL;
+SELECT sid FROM stage;
+SQL
+case sqlanywhere-local-temporary-unqualified-only syntax-error ExpectedToken <<SQL
+CREATE LOCAL TEMPORARY TABLE sales.stage (sid INTEGER);
+SQL
+case sqlanywhere-local-temporary-cannot-share syntax-error InvalidQueryShape <<SQL
+DECLARE LOCAL TEMPORARY TABLE stage (sid INTEGER) ON COMMIT PRESERVE ROWS SHARE BY ALL;
+SQL
+case sqlanywhere-local-temporary-no-replace syntax-error ExpectedToken <<SQL
+CREATE OR REPLACE LOCAL TEMPORARY TABLE stage (sid INTEGER);
+SQL
+case sqlanywhere-persistent-table-cannot-use-commit-rows syntax-error ExpectedToken <<SQL
+CREATE TABLE stage (sid INTEGER) ON COMMIT DELETE ROWS;
+SQL
+case sqlanywhere-plain-temporary-prefix-unsupported syntax-error ExpectedToken <<SQL
+CREATE TEMPORARY TABLE stage (sid INTEGER);
+SQL
+case sqlanywhere-global-temp-definition-replaces valid <<SQL
+CREATE GLOBAL TEMPORARY TABLE stage (old_value INT);
+CREATE OR REPLACE GLOBAL TEMPORARY TABLE stage (new_value INT) ON COMMIT PRESERVE ROWS;
+SELECT new_value FROM stage;
+SQL
+case sqlanywhere-global-temp-definition-obsoleted-column semantic-error UnknownColumn <<SQL
+CREATE GLOBAL TEMPORARY TABLE stage (old_value INT);
+CREATE OR REPLACE GLOBAL TEMPORARY TABLE stage (new_value INT) ON COMMIT PRESERVE ROWS;
+SELECT old_value FROM stage;
+SQL
+case sqlanywhere-temp-global-shape-used-for-ctas valid catalog=anywhere_temporary <<SQL
+CREATE GLOBAL TEMPORARY TABLE stage AS (SELECT id, postcode AS code FROM addresses) ON COMMIT PRESERVE ROWS;
+SELECT id, code FROM stage;
+SQL
+case sqlanywhere-ctas-with-no-data-valid valid catalog=anywhere_temporary <<SQL
+CREATE TABLE stage AS (SELECT id, postcode AS code FROM addresses) WITH NO DATA;
+SELECT id, code FROM stage;
+SQL
+case sqlanywhere-local-temp-clone-like-table valid catalog=anywhere_temporary <<SQL
+CREATE LOCAL TEMPORARY TABLE stage LIKE addresses ON COMMIT PRESERVE ROWS;
+SELECT id, postcode FROM stage;
+SQL
+case sqlanywhere-local-temp-unknown-clone-source semantic-error UnknownTable catalog=anywhere_temporary <<SQL
+CREATE LOCAL TEMPORARY TABLE stage LIKE unknown_addresses ON COMMIT PRESERVE ROWS;
+SQL
+case sqlanywhere-temp-local-shadows-permanent valid <<SQL
+CREATE TABLE stage (permanent_id INT);
+DECLARE LOCAL TEMPORARY TABLE stage (local_id INT);
+SELECT local_id FROM stage;
+DROP TABLE stage;
+SELECT permanent_id FROM stage;
+SQL
+case sqlanywhere-temp-shadow-hides-permanent-columns semantic-error UnknownColumn <<SQL
+CREATE TABLE stage (permanent_id INT);
+CREATE LOCAL TEMPORARY TABLE stage (local_id INT);
+SELECT permanent_id FROM stage;
+SQL
+case sqlanywhere-create-permanent-while-local-exists semantic-error InvalidQueryShape <<SQL
+CREATE LOCAL TEMPORARY TABLE stage (local_id INT);
+CREATE TABLE stage (permanent_id INT);
+SQL
+case sqlanywhere-temp-local-duplicate-invalid semantic-error InvalidQueryShape <<SQL
+DECLARE LOCAL TEMPORARY TABLE stage (local_id INT);
+CREATE LOCAL TEMPORARY TABLE stage (other_id INT);
+SQL
+case sqlanywhere-local-if-not-exists-is-noop valid <<SQL
+CREATE LOCAL TEMPORARY TABLE stage (local_id INT);
+CREATE LOCAL TEMPORARY TABLE IF NOT EXISTS stage (other_id INT);
+SELECT local_id FROM stage;
+SQL
+case sqlanywhere-hash-temp-drop-finishes-scope semantic-error UnknownTable <<SQL
+CREATE TABLE #stage (id INT);
+DROP TABLE #stage;
+SELECT id FROM #stage;
+SQL
+case sqlanywhere-alter-temp-retains-shadow valid <<SQL
+CREATE TABLE stage (base_id INT);
+CREATE LOCAL TEMPORARY TABLE stage (local_id INT);
+ALTER TABLE stage ADD COLUMN local_note VARCHAR(30);
+SELECT local_note FROM stage;
+DROP TABLE stage;
+SELECT base_id FROM stage;
+SQL
+case sqlanywhere-local-temp-foreign-key-unavailable semantic-error InvalidQueryShape catalog=anywhere_temporary <<SQL
+DECLARE LOCAL TEMPORARY TABLE stage (id INT REFERENCES addresses(id));
+SQL
+case sqlanywhere-local-temp-named-foreign-key-unavailable semantic-error InvalidQueryShape catalog=anywhere_temporary <<SQL
+CREATE LOCAL TEMPORARY TABLE stage (id INT, CONSTRAINT fk FOREIGN KEY (id) REFERENCES addresses(id));
+SQL
+
+case sqlanywhere-autoincrement-local-and-global valid <<SQL
+CREATE TABLE doses (row_id INT DEFAULT AUTOINCREMENT, remote_id BIGINT DEFAULT GLOBAL AUTOINCREMENT(1000000));
+SELECT row_id, remote_id FROM doses;
+SQL
+case sqlanywhere-autoincrement-default-positive-size valid <<SQL
+CREATE TABLE doses (id INTEGER DEFAULT GLOBAL AUTOINCREMENT PRIMARY KEY);
+SQL
+case sqlanywhere-autoincrement-exact-numeric-valid valid <<SQL
+CREATE TABLE doses (id DECIMAL(12,0) DEFAULT AUTOINCREMENT);
+SQL
+case sqlanywhere-auto-numbering-needs-exact-numeric-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE doses (id VARCHAR(12) DEFAULT AUTOINCREMENT);
+SQL
+case sqlanywhere-global-autoincrement-partition-positive semantic-error InvalidQueryShape <<SQL
+CREATE TABLE doses (id INTEGER DEFAULT GLOBAL AUTOINCREMENT(0));
+SQL
+case sqlanywhere-global-autoincrement-negative-partition syntax-error ExpectedToken <<SQL
+CREATE TABLE doses (id INTEGER DEFAULT GLOBAL AUTOINCREMENT(-1));
+SQL
+case sqlanywhere-identity-uses-native-numbering valid <<SQL
+CREATE TABLE doses (id INT IDENTITY PRIMARY KEY);
+SQL
+case sqlanywhere-auto-numbering-duplicate-default semantic-error InvalidQueryShape <<SQL
+CREATE TABLE doses (id INT IDENTITY DEFAULT 7);
+SQL
+case sqlanywhere-computed-column-binds-own-column valid <<SQL
+CREATE TABLE doses (id INT IDENTITY, magnitude INTEGER COMPUTE (id*2));
+SELECT magnitude FROM doses;
+SQL
+case sqlanywhere-computed-column-unknown-column semantic-error UnknownColumn <<SQL
+CREATE TABLE doses (id INT, magnitude INTEGER COMPUTE (missing*2));
+SQL
+case sqlanywhere-where-can-name-a-projection valid catalog=anywhere_temporary <<SQL
+SELECT weight * 2 AS heavy FROM parcels WHERE heavy > 10;
+SQL
+case sqlanywhere-group-by-can-name-a-projection valid catalog=anywhere_temporary <<SQL
+SELECT region + 1 AS area, SUM(weight) AS total FROM parcels GROUP BY area ORDER BY total;
+SQL
+case sqlanywhere-grouping-can-report-ungrouped-column semantic-error InvalidQueryShape catalog=anywhere_temporary <<SQL
+SELECT region, id, SUM(weight) FROM parcels GROUP BY region;
+SQL

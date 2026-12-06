@@ -1,0 +1,170 @@
+catalog tree <<SQL
+CREATE TABLE org.employees (
+  employee_id integer NOT NULL, manager_id integer,
+  department_id integer NOT NULL, active boolean NOT NULL, label varchar2(80), level integer
+);
+CREATE TABLE org.departments (department_id integer NOT NULL, label varchar2(80));
+SQL
+case edb-hierarchy-basic valid version=13.12 catalog=tree <<SQL
+SELECT employee_id, manager_id, level
+FROM org.employees
+START WITH manager_id IS NULL
+CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case legacy-hierarchy-right-prior valid version=13.12 catalog=tree <<SQL
+SELECT employee_id, level FROM org.employees
+CONNECT BY manager_id = PRIOR employee_id;
+SQL
+case legacy-hierarchy-compound-is-versioned semantic-error UnsupportedVersion version=13.12 catalog=tree <<SQL
+SELECT employee_id FROM org.employees
+CONNECT BY PRIOR employee_id = manager_id AND active;
+SQL
+case legacy-hierarchy-no-prior-is-versioned semantic-error UnsupportedVersion version=14.0 catalog=tree <<SQL
+SELECT employee_id FROM org.employees CONNECT BY active;
+SQL
+case legacy-hierarchy-inequality-is-versioned semantic-error UnsupportedVersion version=14.0 catalog=tree <<SQL
+SELECT employee_id FROM org.employees CONNECT BY PRIOR employee_id > manager_id;
+SQL
+case legacy-hierarchy-target-prior-is-versioned semantic-error UnsupportedVersion version=14.0 catalog=tree <<SQL
+SELECT PRIOR employee_id FROM org.employees CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case release-14-with-unknown-minor-keeps-modern-candidate valid version=14 catalog=tree <<SQL
+SELECT employee_id FROM org.employees CONNECT BY PRIOR employee_id = manager_id AND active;
+SQL
+case modern-and-with-two-prior-expressions valid version=14.1 catalog=tree <<SQL
+SELECT employee_id, level FROM org.employees e
+START WITH manager_id IS NULL
+CONNECT BY PRIOR e.employee_id = e.manager_id AND PRIOR e.department_id = e.department_id;
+SQL
+case modern-or-condition valid version=14.1 catalog=tree <<SQL
+SELECT employee_id FROM org.employees
+CONNECT BY PRIOR employee_id = manager_id OR PRIOR employee_id = department_id;
+SQL
+case modern-compound-no-prior valid version=14.1 catalog=tree <<SQL
+SELECT employee_id FROM org.employees START WITH employee_id = 1 CONNECT BY active AND level < 3;
+SQL
+case modern-prior-in-target-list valid version=18.1 catalog=tree <<SQL
+SELECT e.employee_id, PRIOR e.employee_id AS parent_employee
+FROM org.employees e START WITH e.manager_id IS NULL
+CONNECT BY PRIOR e.employee_id = e.manager_id;
+SQL
+case connect-by-root-simple-latest valid catalog=tree <<SQL
+SELECT CONNECT_BY_ROOT label AS top_label, employee_id FROM org.employees
+START WITH manager_id IS NULL
+CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case connect-by-root-expression-latest valid catalog=tree <<SQL
+SELECT CONNECT_BY_ROOT ('team ' || label) AS top_label, employee_id FROM org.employees
+CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case connect-by-root-in-start-with semantic-error InvalidQueryShape catalog=tree <<SQL
+SELECT employee_id FROM org.employees START WITH CONNECT_BY_ROOT label = 'Team'
+CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case connect-by-root-in-connect-by semantic-error InvalidQueryShape catalog=tree <<SQL
+SELECT employee_id FROM org.employees CONNECT BY CONNECT_BY_ROOT employee_id = manager_id;
+SQL
+case connect-by-root-requires-hierarchy semantic-error InvalidQueryShape catalog=tree <<SQL
+SELECT CONNECT_BY_ROOT label FROM org.employees;
+SQL
+case edb-start-with-requires-connect-by semantic-error InvalidQueryShape catalog=tree <<SQL
+SELECT employee_id FROM org.employees START WITH manager_id IS NULL;
+SQL
+case edb-duplicate-start-with syntax-error ExpectedToken catalog=tree <<SQL
+SELECT employee_id FROM org.employees START WITH active START WITH manager_id IS NULL
+CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case edb-duplicate-connect-by syntax-error ExpectedToken catalog=tree <<SQL
+SELECT employee_id FROM org.employees CONNECT BY active CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case edb-where-before-start-and-connect valid catalog=tree <<SQL
+SELECT employee_id FROM org.employees WHERE active
+START WITH manager_id IS NULL CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case edb-where-after-connect-is-misplaced syntax-error ExpectedToken catalog=tree <<SQL
+SELECT employee_id FROM org.employees CONNECT BY PRIOR employee_id = manager_id WHERE active;
+SQL
+case edb-unknown-start-column semantic-error UnknownColumn catalog=tree <<SQL
+SELECT employee_id FROM org.employees START WITH missing IS NULL
+CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case edb-unknown-parent-column semantic-error UnknownColumn catalog=tree <<SQL
+SELECT employee_id FROM org.employees CONNECT BY PRIOR not_a_column = manager_id;
+SQL
+case edb-unknown-child-column semantic-error UnknownColumn catalog=tree <<SQL
+SELECT employee_id FROM org.employees CONNECT BY PRIOR employee_id = bad_child_column;
+SQL
+case edb-hierarchy-ambiguous-joined-column semantic-error AmbiguousColumn catalog=tree <<SQL
+SELECT e.employee_id FROM org.employees e JOIN org.departments d ON e.department_id = d.department_id
+CONNECT BY PRIOR department_id = manager_id;
+SQL
+case edb-hierarchy-join-with-qualified-columns valid catalog=tree <<SQL
+SELECT e.employee_id, d.label FROM org.employees e JOIN org.departments d ON e.department_id = d.department_id
+START WITH e.manager_id IS NULL CONNECT BY PRIOR e.employee_id = e.manager_id;
+SQL
+case edb-non-boolean-link-predicate semantic-error InvalidQueryShape catalog=tree <<SQL
+SELECT employee_id FROM org.employees CONNECT BY 3;
+SQL
+case edb-non-boolean-start-predicate semantic-error InvalidQueryShape catalog=tree <<SQL
+SELECT employee_id FROM org.employees START WITH 3 CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case edb-ordinary-level-column-keeps-catalog-binding valid catalog=tree <<SQL
+SELECT level FROM org.employees;
+SQL
+case edb-qualified-level-column-keeps-catalog-binding valid catalog=tree <<SQL
+SELECT e.level, LEVEL AS depth FROM org.employees e CONNECT BY PRIOR e.employee_id = e.manager_id;
+SQL
+case edb-order-siblings-accepts-multiple-keys valid catalog=tree <<SQL
+SELECT employee_id, label, level FROM org.employees
+START WITH manager_id IS NULL CONNECT BY PRIOR employee_id = manager_id
+ORDER SIBLINGS BY label ASC, employee_id DESC;
+SQL
+case edb-order-siblings-requires-connect-by semantic-error InvalidQueryShape catalog=tree <<SQL
+SELECT employee_id FROM org.employees ORDER SIBLINGS BY employee_id;
+SQL
+case edb-order-siblings-rejects-missing-key semantic-error UnknownColumn catalog=tree <<SQL
+SELECT employee_id FROM org.employees CONNECT BY PRIOR employee_id = manager_id
+ORDER SIBLINGS BY non_existent;
+SQL
+case edb-order-siblings-with-root-value valid catalog=tree <<SQL
+SELECT employee_id, label FROM org.employees CONNECT BY PRIOR employee_id = manager_id
+ORDER SIBLINGS BY CONNECT_BY_ROOT label;
+SQL
+case edb-order-siblings-before-grouping valid catalog=tree <<SQL
+SELECT department_id, count(*) FROM org.employees CONNECT BY PRIOR employee_id = manager_id
+ORDER SIBLINGS BY department_id GROUP BY department_id;
+SQL
+case edb-nocycle valid version=18.1 catalog=tree <<SQL
+SELECT employee_id FROM org.employees CONNECT BY NOCYCLE PRIOR employee_id = manager_id;
+SQL
+case edb-nocycle-cannot-repeat syntax-error ExpectedToken catalog=tree <<SQL
+SELECT employee_id FROM org.employees CONNECT BY NOCYCLE NOCYCLE PRIOR employee_id = manager_id;
+SQL
+case edb-sys-connect-by-path valid catalog=tree <<SQL
+SELECT SYS_CONNECT_BY_PATH(label, '/' ) AS labels FROM org.employees
+START WITH manager_id IS NULL CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case edb-sys-connect-by-path-not-outside-hierarchy semantic-error InvalidQueryShape catalog=tree <<SQL
+SELECT SYS_CONNECT_BY_PATH(label, '/' ) FROM org.employees;
+SQL
+case edb-sys-connect-by-path-needs-delimiter semantic-error RoutineArgumentCount catalog=tree <<SQL
+SELECT SYS_CONNECT_BY_PATH(label) FROM org.employees CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case edb-nested-hierarchy-keeps-its-own-level valid catalog=tree <<SQL
+SELECT employee_id, depth FROM (
+  SELECT employee_id, LEVEL AS depth FROM org.employees CONNECT BY PRIOR employee_id = manager_id
+) tree_read WHERE depth >= 2;
+SQL
+case edb-prior-does-not-bind-in-nonhierarchical-outer-query semantic-error InvalidQueryShape catalog=tree <<SQL
+SELECT PRIOR employee_id FROM (
+  SELECT employee_id FROM org.employees CONNECT BY PRIOR employee_id = manager_id
+) tree_read;
+SQL
+case edb-hierarchy-can-read-cte valid catalog=tree <<SQL
+WITH employees AS (SELECT employee_id, manager_id FROM org.employees)
+SELECT employee_id, level FROM employees START WITH manager_id IS NULL
+CONNECT BY PRIOR employee_id = manager_id;
+SQL
+case edb-hierarchy-requires-source semantic-error InvalidQueryShape <<SQL
+SELECT 1 CONNECT BY level < 3;
+SQL

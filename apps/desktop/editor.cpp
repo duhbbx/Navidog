@@ -41,6 +41,23 @@ navidog::sql::Dialect displayDialect(navidog::sql::compiler::Dialect dialect) {
   case sc::Dialect::SQLite: return View::SQLite;
   case sc::Dialect::SparkSql: return View::SparkSql;
   case sc::Dialect::GoogleSql: return View::GoogleSql;
+  case sc::Dialect::Snowflake: return View::Snowflake;
+  case sc::Dialect::Impala: return View::Impala;
+  case sc::Dialect::Dremio: return View::Dremio;
+  case sc::Dialect::Databend: return View::Databend;
+  case sc::Dialect::Kylin: return View::Kylin;
+  case sc::Dialect::SapHana: return View::SapHana;
+  case sc::Dialect::Phoenix: return View::Phoenix;
+  case sc::Dialect::Informix: return View::Informix;
+  case sc::Dialect::Vertica: return View::Vertica;
+  case sc::Dialect::Teradata: return View::Teradata;
+  case sc::Dialect::Exasol: return View::Exasol;
+  case sc::Dialect::QuestDb: return View::QuestDb;
+  case sc::Dialect::InfluxDb3: return View::InfluxDb3;
+  case sc::Dialect::CnosDb: return View::CnosDb;
+  case sc::Dialect::Tdengine: return View::Tdengine;
+  case sc::Dialect::IoTDbTable: return View::IoTDbTable;
+  case sc::Dialect::IoTDbTree: return View::IoTDbTree;
   case sc::Dialect::H2:
   case sc::Dialect::PostgreSQL: return View::PostgreSQL;
   }
@@ -904,19 +921,25 @@ void SqlEditor::setHighlightDialect(navidog::sql::compiler::Dialect dialect) {
 }
 void SqlEditor::setDatabaseContext(const navidog::ConnectionProfile &profile,
                                    const QString &database, const QString &schema) {
-  setDiagnosticContext(profile.driver, navidog::metadataDatabase(profile, database), schema, false,
-      navidog::compilerServerVersions(profile.driver, profile.version, profile.detectedVersion,
-                                      profile.serverVersion));
+  auto versions = navidog::compilerServerVersions(profile.driver, profile.version, profile.detectedVersion,
+                                                  profile.serverVersion);
+  versions.iotdbTable = profile.iotdbTable;
+  if (profile.driver == navidog::DatabaseKind::Kyuubi)
+    versions.queryEngine = navidog::kyuubiQueryProfile(profile.jdbcConnectionUrl);
+  setDiagnosticContext(profile.driver, navidog::metadataDatabase(profile, database), schema, false, versions);
 }
 
 void SqlEditor::setDiagnosticContext(navidog::DatabaseKind kind,
                                      const QString &database,
                                      const QString &schema,
                                      bool calciteExtensions, navidog::sql::compiler::ServerVersionOptions versions) {
-  const auto contextChanged = diagnosticKind_ != kind || diagnosticDatabase_ != database;
+  const auto contextChanged = diagnosticKind_ != kind || diagnosticDatabase_ != database ||
+                              serverVersions_.iotdbTable != versions.iotdbTable ||
+                              serverVersions_.queryEngine != versions.queryEngine;
   diagnosticKind_ = kind;
-  extension_ = navidog::compilerExtensionFor(kind);
-  setHighlightDialect(displayDialect(kind));
+  const auto profile = navidog::compilerProfileFor(kind, versions);
+  extension_ = profile ? profile->extension : navidog::sql::compiler::SqlExtension::None;
+  setHighlightDialect(profile ? profile->dialect : displayDialect(kind));
   highlighter_->setCommandMode(navidog::isCommandDatabase(kind) ? kind : navidog::DatabaseKind::Unknown);
   if (contextChanged) compilerMetadata_.reset();
   diagnosticDatabase_ = database;

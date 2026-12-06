@@ -1,0 +1,234 @@
+case couchbase-raw-projection valid <<SQL
+SELECT RAW 42;
+SQL
+case couchbase-value-projection valid <<SQL
+SELECT VALUE 42;
+SQL
+case couchbase-element-projection valid <<SQL
+SELECT ELEMENT 42;
+SQL
+case couchbase-distinct-raw-projection valid <<SQL
+SELECT DISTINCT RAW 42 AS answer;
+SQL
+case couchbase-all-value valid <<SQL
+SELECT ALL VALUE "text" AS result;
+SQL
+case couchbase-raw-exactly-one-projection syntax-error ExpectedToken <<SQL
+SELECT RAW 1, 2;
+SQL
+case couchbase-raw-rejects-star syntax-error ExpectedToken <<SQL
+SELECT RAW *;
+SQL
+case couchbase-raw-rejects-qualified-star syntax-error ExpectedToken <<SQL
+SELECT RAW docs.* FROM docs;
+SQL
+case couchbase-normal-projection-has-metadata-column-aliases valid <<SQL
+SELECT 1 AS id, 2 AS qty, "NAME" AS `display name`;
+SQL
+case couchbase-raw-reserved-alias-needs-escape syntax-error ExpectedToken <<SQL
+SELECT RAW 12 AS raw;
+SQL
+case couchbase-double-quote-is-string valid <<SQL
+SELECT "literal" AS label;
+SQL
+case couchbase-single-quotes-double-to-apostrophe valid <<SQL
+SELECT RAW 'that''s right';
+SQL
+case couchbase-adjacent-double-quoted-strings-do-not-concatenate syntax-error ExpectedToken <<SQL
+SELECT RAW "a""b";
+SQL
+case couchbase-adjacent-single-quoted-strings-do-not-concatenate syntax-error ExpectedToken <<SQL
+SELECT RAW 'a' 'b';
+SQL
+case couchbase-escaped-unicode-valid valid <<SQL
+SELECT RAW '\u4e2d\uD83D\uDE80';
+SQL
+case couchbase-unpaired-surrogate-replaced valid <<SQL
+SELECT RAW '\uD83D';
+SQL
+case couchbase-string-nul-escape valid <<SQL
+SELECT RAW '\u0000';
+SQL
+case couchbase-forward-slash-escape valid <<SQL
+SELECT RAW 'http:\/\/example.invalid';
+SQL
+case couchbase-not-c-style-hexadecimal-escape syntax-error LexicalError <<SQL
+SELECT RAW '\x41';
+SQL
+case couchbase-not-c-style-uppercase-unicode-escape syntax-error LexicalError <<SQL
+SELECT RAW '\U0001f680';
+SQL
+case couchbase-invalid-unicode-digits syntax-error LexicalError <<SQL
+SELECT RAW '\u4exd';
+SQL
+case couchbase-invalid-string-escape syntax-error LexicalError <<SQL
+SELECT RAW '\q';
+SQL
+case couchbase-escaped-identifier-doubled-backtick valid <<SQL
+SELECT "x" AS `name``label`;
+SQL
+case couchbase-escaped-empty-identifier-alias valid <<SQL
+SELECT 42 AS ``;
+SQL
+case couchbase-nonascii-identifier-quoting-required syntax-error LexicalError <<SQL
+SELECT 42 AS 数量;
+SQL
+case couchbase-unicode-quoted-identifier-valid valid <<SQL
+SELECT 42 AS `数量`;
+SQL
+case couchbase-identifiers-do-not-include-parameter-prefix unsupported <<SQL
+SELECT 42 AS a$b;
+SQL
+case couchbase-decimal-scientific-notation valid <<SQL
+SELECT RAW -2.75e+3;
+SQL
+case couchbase-leading-zero-rejected syntax-error LexicalError <<SQL
+SELECT RAW 01;
+SQL
+case couchbase-rejects-leading-point-decimal unsupported <<SQL
+SELECT RAW .5;
+SQL
+case couchbase-rejects-fraction-without-digits syntax-error ExpectedToken <<SQL
+SELECT RAW 1.;
+SQL
+case couchbase-rejects-c-style-hexadecimal-number syntax-error LexicalError <<SQL
+SELECT RAW 0x2a;
+SQL
+case couchbase-rejects-unary-plus syntax-error ExpectedToken <<SQL
+SELECT RAW +2;
+SQL
+case couchbase-missing-distinct-from-null valid <<SQL
+SELECT MISSING AS absent, NULL AS explicit_null, MISSING IS NOT NULL AS is_missing;
+SQL
+case couchbase-absence-and-presence-tests valid <<SQL
+SELECT MISSING IS MISSING AS a, NULL IS UNKNOWN AS b, 1 IS VALUED AS c, 1 IS NOT KNOWN AS d;
+SQL
+case couchbase-boolean-is-not-presence-test syntax-error ExpectedToken <<SQL
+SELECT RAW TRUE IS TRUE;
+SQL
+case couchbase-is-distinct-from-valid valid <<SQL
+SELECT RAW 1 IS DISTINCT FROM 2;
+SQL
+case couchbase-json-heterogeneous-array valid <<SQL
+SELECT RAW [1, "two", [3], false, null, missing];
+SQL
+case couchbase-array-empty-valid valid <<SQL
+SELECT RAW [];
+SQL
+case couchbase-object-literal-valid valid <<SQL
+SELECT RAW {"NAME":1, "Name":2, "empty": {"list":[]}, "state": MISSING};
+SQL
+case couchbase-object-empty-valid valid <<SQL
+SELECT RAW {};
+SQL
+case couchbase-runtime-object-key-expression valid <<SQL
+SELECT RAW {UPPER("key"):1, 2:"nonstring"};
+SQL
+case couchbase-object-duplicate-keys-keep-source-order valid <<SQL
+SELECT RAW {"name":1,"name":2};
+SQL
+case couchbase-array-trailing-comma-rejected syntax-error ExpectedToken <<SQL
+SELECT RAW [1,2,];
+SQL
+case couchbase-object-trailing-comma-rejected syntax-error ExpectedToken <<SQL
+SELECT RAW {"name":1,};
+SQL
+case couchbase-object-colon-required syntax-error ExpectedToken <<SQL
+SELECT RAW {"name" 1};
+SQL
+case couchbase-quoted-json-field valid <<SQL
+SELECT RAW {"Name":1,"name":2}.`Name`;
+SQL
+case couchbase-absent-json-field-and-missing valid <<SQL
+SELECT RAW {"Name":1}.name IS MISSING;
+SQL
+case couchbase-double-quoted-json-field-rejected syntax-error ExpectedToken <<SQL
+SELECT RAW {"Name":1}."Name";
+SQL
+case couchbase-array-index-then-json-field valid <<SQL
+SELECT RAW [{"sku": "A"}][-1].sku;
+SQL
+case couchbase-array-slice-start-and-end valid <<SQL
+SELECT RAW [1,2,3][1:2];
+SQL
+case couchbase-array-slice-omitted-bounds valid <<SQL
+SELECT [1,2][:1] AS first_items, [1,2][1:] AS last_items, [1,2][:] AS all_items;
+SQL
+case couchbase-array-empty-subscript-returns-array valid <<SQL
+SELECT RAW [1,2][];
+SQL
+case couchbase-in-array-valid valid <<SQL
+SELECT RAW 1 IN [1, 2] AND 3 NOT IN [1, 2];
+SQL
+case couchbase-within-nested-array-valid valid <<SQL
+SELECT RAW "sku" WITHIN {"parts":[{"name":"sku"}]};
+SQL
+case couchbase-membership-rejects-relational-in-list syntax-error ExpectedToken <<SQL
+SELECT RAW 1 IN (1, 2);
+SQL
+case couchbase-nonarray-membership-is-runtime-null valid <<SQL
+SELECT RAW 1 IN 2;
+SQL
+case couchbase-limit-then-offset valid <<SQL
+SELECT RAW 99 LIMIT 10 OFFSET 0;
+SQL
+case couchbase-offset-then-limit valid <<SQL
+SELECT RAW 99 OFFSET 0 LIMIT 10;
+SQL
+case couchbase-duplicate-pagination-rejected syntax-error ExpectedToken <<SQL
+SELECT RAW 99 LIMIT 1 OFFSET 0 LIMIT 2;
+SQL
+case couchbase-ord-and-named-parameters valid <<SQL
+SELECT $1 AS x, $input AS y, ? AS z;
+SQL
+case couchbase-string-concatenation-valid valid <<SQL
+SELECT RAW "one" || "two";
+SQL
+case couchbase-remainder-and-equality-valid valid <<SQL
+SELECT RAW 7 % 3 == 1;
+SQL
+case couchbase-nonassociative-equality syntax-error ExpectedToken <<SQL
+SELECT RAW 1 = 1 = TRUE;
+SQL
+case couchbase-parenthesized-comparison-valid valid <<SQL
+SELECT RAW (1 = 1) = TRUE;
+SQL
+case couchbase-in-binds-after-is-valued valid <<SQL
+SELECT RAW 1 IN [1,2] IS VALUED;
+SQL
+case couchbase-power-operator-valid valid <<SQL
+SELECT RAW 2 ^ 3;
+SQL
+case couchbase-ilike-is-reserved-but-not-a-query-operator unsupported <<SQL
+SELECT RAW 1 ILIKE "1";
+SQL
+case couchbase-no-positional-parameter-zero syntax-error LexicalError <<SQL
+SELECT RAW $0;
+SQL
+case couchbase-limit-negative-valid valid <<SQL
+SELECT RAW 1 LIMIT -1 OFFSET -1;
+SQL
+case couchbase-integral-decimal-limit-valid valid <<SQL
+SELECT RAW 1 LIMIT 1.0 OFFSET 0e0;
+SQL
+case couchbase-fractional-limit-rejected semantic-error InvalidQueryShape <<SQL
+SELECT RAW 1 LIMIT 1.5;
+SQL
+case couchbase-fractional-offset-rejected semantic-error InvalidQueryShape <<SQL
+SELECT RAW 1 OFFSET -0.5;
+SQL
+case couchbase-string-limit-rejected semantic-error InvalidQueryShape <<SQL
+SELECT RAW 1 LIMIT "3";
+SQL
+case couchbase-missing-limit-rejected semantic-error InvalidQueryShape <<SQL
+SELECT RAW 1 LIMIT MISSING;
+SQL
+case couchbase-null-limit-rejected semantic-error InvalidQueryShape <<SQL
+SELECT RAW 1 LIMIT NULL;
+SQL
+case couchbase-bool-limit-rejected semantic-error InvalidQueryShape <<SQL
+SELECT RAW 1 LIMIT TRUE;
+SQL
+case couchbase-variable-limit-remains-runtime-dependent valid <<SQL
+SELECT RAW 1 LIMIT $count;
+SQL

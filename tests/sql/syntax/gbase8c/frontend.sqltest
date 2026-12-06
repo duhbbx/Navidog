@@ -1,0 +1,63 @@
+catalog inventory <<SQL
+CREATE TABLE events (id INT, city VARCHAR(30));
+SQL
+case hash-keys-group valid <<SQL
+CREATE TABLE metrics (site INT, device INT, value DOUBLE PRECISION) DISTRIBUTE BY HASH (site, device) TO GROUP default_group;
+SQL
+case implicit-hash valid <<SQL
+CREATE TABLE metrics (id BIGINT) DISTRIBUTE BY (id);
+SQL
+case replication-explicit-nodes valid <<SQL
+CREATE TABLE cities (id INT, name VARCHAR(80)) DISTRIBUTE BY REPLICATION TO NODE (dn1, dn2);
+SQL
+case group-without-explicit-policy valid <<SQL
+CREATE TABLE cities (id INT) TO GROUP default_group;
+SQL
+case modulo-bigint valid <<SQL
+CREATE TABLE events (id BIGINT) DISTRIBUTE BY MODULO (id);
+SQL
+case unknown-distribution-column semantic-error UnknownColumn <<SQL
+CREATE TABLE events (id BIGINT) DISTRIBUTE BY HASH(no_col);
+SQL
+case repeat-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id BIGINT) DISTRIBUTE BY HASH(id,id);
+SQL
+case modulo-rejects-text semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id TEXT) DISTRIBUTE BY MODULO(id);
+SQL
+case repeat-target-node semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) DISTRIBUTE BY REPLICATION TO NODE(dn1,dn1);
+SQL
+case duplicate-distribution syntax-error <<SQL
+CREATE TABLE events (id INT) DISTRIBUTE BY HASH(id) DISTRIBUTE BY REPLICATION;
+SQL
+case duplicate-distribution-target syntax-error <<SQL
+CREATE TABLE events (id INT) TO GROUP a TO NODE (dn1);
+SQL
+case alter-policy valid catalog=inventory <<SQL
+ALTER TABLE events DISTRIBUTE BY HASH (id);
+SQL
+case alter-unknown-key semantic-error UnknownColumn catalog=inventory <<SQL
+ALTER TABLE events DISTRIBUTE BY HASH(missing);
+SQL
+case table-copy-with-distribution valid catalog=inventory <<SQL
+CREATE TABLE copy DISTRIBUTE BY HASH(id) TO GROUP default_group AS SELECT id, city FROM events;
+SQL
+case column-storage-with-compression valid <<SQL
+CREATE TABLE events (id INT) WITH (orientation=column) COMPRESS DISTRIBUTE BY HASH(id);
+SQL
+case row-storage-fillfactor valid <<SQL
+CREATE TABLE events (id INT) WITH (orientation=row, fillfactor=90) NOCOMPRESS;
+SQL
+case invalid-fillfactor semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) WITH (orientation=row, fillfactor=101);
+SQL
+case fillfactor-requires-row-storage semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) WITH (orientation=column, fillfactor=80);
+SQL
+case compress-requires-column-storage semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) WITH (orientation=row) COMPRESS;
+SQL
+case native-row-binding valid catalog=inventory <<SQL
+WITH stock AS (SELECT id, city FROM events) SELECT city, COUNT(*) FROM stock GROUP BY city;
+SQL

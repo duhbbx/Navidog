@@ -42,7 +42,8 @@ std::string_view rowLockWaitUnitName(RowLockWaitUnit unit) {
 }
 bool allowsDerivedColumnAliases(Dialect dialect) {
   if (dialect == Dialect::H2 || dialect == Dialect::Db2 || dialect == Dialect::Firebird || dialect == Dialect::Trino) return true;
-  return dialect == Dialect::PostgreSQL || dialect == Dialect::MySQL || dialect == Dialect::SQLServer;
+  return dialect == Dialect::PostgreSQL || dialect == Dialect::MySQL || dialect == Dialect::SQLServer ||
+         dialect == Dialect::Kylin || dialect == Dialect::Drill || dialect == Dialect::Druid || dialect == Dialect::Pinot || dialect == Dialect::Cubrid;
 }
 SourceBuffer::SourceBuffer(std::string text, std::string name)
     : text_(std::move(text)), name_(std::move(name)), lines_{0} {
@@ -116,11 +117,13 @@ std::string asciiUpper(std::string_view s) {
   return result;
 }
 std::string canonicalIdentifier(Dialect d, std::string value, bool quoted) {
-  if (quoted)
+  if (quoted && d != Dialect::Impala && d != Dialect::IoTDbTable && d != Dialect::VoltDb)
     return value;
-  if (d == Dialect::Oracle || d == Dialect::H2 || d == Dialect::Db2 || d == Dialect::Firebird)
+  if (d == Dialect::Oracle || d == Dialect::H2 || d == Dialect::Db2 || d == Dialect::Firebird || d == Dialect::Snowflake ||
+      d == Dialect::Kylin || d == Dialect::SapHana || d == Dialect::Phoenix || d == Dialect::Exasol || d == Dialect::KsqlDb || d == Dialect::Netezza || d == Dialect::VoltDb ||
+      isIgniteSql(d) || isEmbeddedJavaSql(d))
     return asciiUpper(value);
-  if (d == Dialect::PostgreSQL)
+  if (d == Dialect::PostgreSQL || d == Dialect::Informix || d == Dialect::Cassandra || d == Dialect::MonetDb || isLakehouseSql(d) || isDataFusionSql(d) || d == Dialect::IoTDbTable)
     for (char &c : value)
       if (c >= 'A' && c <= 'Z')
         c += 'a' - 'A';
@@ -176,6 +179,10 @@ const char *objectKindName(ObjectKind k) {
     return "MACRO";
   case ObjectKind::Type:
     return "TYPE";
+  case ObjectKind::Timeseries:
+    return "TIMESERIES";
+  case ObjectKind::IgniteZone:
+    return "ZONE";
   }
   return "UNKNOWN";
 }
@@ -240,6 +247,10 @@ const char *statementKindName(StatementKind k) {
     return "SET SCHEMA";
   case StatementKind::DamengIdentityInsert:
     return "SET IDENTITY_INSERT";
+  case StatementKind::AthenaUnload:
+    return "UNLOAD";
+  case StatementKind::AthenaRepairTable:
+    return "MSCK REPAIR TABLE";
   case StatementKind::TrinoSession:
     return "TRINO SESSION";
   case StatementKind::Db2SetIsolation:
@@ -282,12 +293,26 @@ const char *statementKindName(StatementKind k) {
     return "REFRESH MATERIALIZED VIEW";
   case StatementKind::MySqlSignal:
     return "SIGNAL";
+  case StatementKind::UseSchema:
+    return "USE SCHEMA";
   case StatementKind::MySqlDo:
     return "DO";
   case StatementKind::MySqlSetVariables:
   case StatementKind::SqlServerSet:
   case StatementKind::SqlServerAssignScalar:
     return "SET";
+  case StatementKind::PinotSetOption:
+    return "pinot-set-option";
+  case StatementKind::SqlAnywhereSetOption:
+    return "SET OPTION";
+  case StatementKind::NetezzaMaintenance:
+    return "NETEZZA MAINTENANCE";
+  case StatementKind::SqlAnywhereVariable:
+    return "VARIABLE";
+  case StatementKind::DrillCommand:
+    return "DRILL_COMMAND";
+  case StatementKind::YdbDeclare:
+    return "DECLARE";
   case StatementKind::SqlServerDeclareScalar:
     return "DECLARE";
   case StatementKind::PostgresRole:
@@ -516,6 +541,9 @@ static std::unique_ptr<Compilation> compileSource(Dialect d, std::string sql,
   auto out = std::make_unique<Compilation>(d, std::move(sql), options,
                                            std::move(file));
   names.dialect = d;
+  setFabricWarehouseNamePolicy(names, options, catalog);
+  if (options.extension == SqlExtension::EdbAdvancedServer && !names.edbCompatibility)
+    names.edbCompatibility.emplace();
   out->names = names;
   try {
     checkStop(*out);

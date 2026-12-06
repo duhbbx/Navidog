@@ -1,0 +1,66 @@
+catalog sensors <<SQL
+CREATE TABLE compiler_probe.sensors (site TAG, location ATTRIBUTE, temperature FLOAT FIELD) WITH (TTL=3600000);
+SQL
+catalog custom <<SQL
+CREATE TABLE compiler_probe.custom_time (event_at TIMESTAMP TIME, site STRING TAG, status INT32);
+SQL
+case implicit-time-and-tags valid catalog=sensors <<SQL
+SELECT time, Site, temperature FROM compiler_probe.sensors WHERE site = 'east';
+SQL
+case table-columns-fold-even-quoted valid catalog=sensors <<SQL
+SELECT "SITE", "LOCATION" FROM compiler_probe."SENSORS";
+SQL
+case unrecognized-tag semantic-error UnknownColumn catalog=sensors <<SQL
+SELECT missing FROM compiler_probe.sensors;
+SQL
+case implicit-time-in-insert valid catalog=sensors <<SQL
+INSERT INTO compiler_probe.sensors(time, site, temperature) VALUES (NOW(), 'east', 23.5);
+SQL
+case explicit-time valid catalog=custom <<SQL
+SELECT event_at, site, status FROM compiler_probe.custom_time;
+SQL
+case implicit-time-not-added-to-explicit-time semantic-error UnknownColumn catalog=custom <<SQL
+SELECT time FROM compiler_probe.custom_time;
+SQL
+case role-shorthand-and-comments valid <<SQL
+CREATE TABLE compiler_probe.sensors (device TAG, model ATTRIBUTE COMMENT 'Device model', reading DOUBLE FIELD) COMMENT 'Samples';
+SQL
+case no-declared-columns valid <<SQL
+CREATE TABLE compiler_probe.sensors ();
+SQL
+case ttl-default valid <<SQL
+CREATE TABLE compiler_probe.sensors (site TAG, value FLOAT) WITH (TTL=DEFAULT);
+SQL
+case ttl-zero valid <<SQL
+CREATE TABLE compiler_probe.sensors (site TAG, value FLOAT) WITH (TTL=0);
+SQL
+case ttl-negative syntax-error <<SQL
+CREATE TABLE compiler_probe.sensors (site TAG, value FLOAT) WITH (TTL=-1);
+SQL
+case ttl-outside-int64 syntax-error InvalidQueryShape <<SQL
+CREATE TABLE compiler_probe.sensors (site TAG, value FLOAT) WITH (TTL=9223372036854775808);
+SQL
+case ttl-does-not-use-inf syntax-error <<SQL
+CREATE TABLE compiler_probe.sensors (site TAG, value FLOAT) WITH (TTL=INF);
+SQL
+case tag-must-be-string semantic-error InvalidQueryShape <<SQL
+CREATE TABLE compiler_probe.sensors (site INT32 TAG, value FLOAT);
+SQL
+case attribute-must-be-string semantic-error InvalidQueryShape <<SQL
+CREATE TABLE compiler_probe.sensors (site TAG, model INT32 ATTRIBUTE);
+SQL
+case explicit-time-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE compiler_probe.sensors (measured_at INT64 TIME, site TAG, value FLOAT);
+SQL
+case one-time-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE compiler_probe.sensors (t1 TIME, t2 TIME, site TAG, value FLOAT);
+SQL
+case time-is-reserved-for-implicit-time semantic-error InvalidQueryShape <<SQL
+CREATE TABLE compiler_probe.sensors (time INT32 FIELD, site TAG);
+SQL
+case custom-time-requires-208 semantic-error UnsupportedVersion version=2.0.7 <<SQL
+CREATE TABLE compiler_probe.sensors (t TIME, site TAG, value FLOAT);
+SQL
+case custom-time-released valid version=2.0.8 <<SQL
+CREATE TABLE compiler_probe.sensors (t TIME, site TAG, value FLOAT);
+SQL

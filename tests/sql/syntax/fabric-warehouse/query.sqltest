@@ -1,0 +1,201 @@
+catalog warehouse <<SQL
+CREATE TABLE dbo.Events (Id INT NOT NULL, AccountId INT NOT NULL, Region VARCHAR(16), Score INT, rnk INT, HIDDEN_METRIC INT);
+CREATE TABLE dbo.Accounts (AccountId INT NOT NULL, DisplayName VARCHAR(40));
+CREATE TABLE dbo.Archive (Id INT NOT NULL, Score INT);
+SQL
+case warehouse-from-first-with-projection valid catalog=warehouse <<SQL
+FROM dbo.Events AS e SELECT e.Id, e.Score WHERE e.Score > 10 ORDER BY e.Id;
+SQL
+case warehouse-from-first-default-projection valid catalog=warehouse <<SQL
+FROM dbo.Events WHERE AccountId = 1;
+SQL
+case warehouse-from-first-with-join valid catalog=warehouse <<SQL
+FROM dbo.Events AS e JOIN dbo.Accounts AS a ON a.AccountId = e.AccountId
+SELECT e.Id, a.DisplayName WHERE e.Score > 10;
+SQL
+case warehouse-from-first-invalid-second-from syntax-error ExpectedToken <<SQL
+FROM dbo.Events SELECT Id FROM dbo.Accounts;
+SQL
+case warehouse-from-first-select-must-be-before-where unsupported <<SQL
+SELECT q.Id FROM (FROM dbo.Events WHERE AccountId = 1 SELECT Id) AS q;
+SQL
+case warehouse-from-first-scoped-column semantic-error UnknownColumn catalog=warehouse <<SQL
+FROM dbo.Events AS e SELECT e.missing;
+SQL
+case warehouse-from-first-exists-and-correlation valid catalog=warehouse <<SQL
+FROM dbo.Events e SELECT Id
+WHERE EXISTS (FROM dbo.Accounts a WHERE a.AccountId = e.AccountId);
+SQL
+case warehouse-from-first-in-subquery valid catalog=warehouse <<SQL
+SELECT d.Score FROM (FROM dbo.Events SELECT Score) AS d;
+SQL
+case warehouse-from-first-in-union valid catalog=warehouse <<SQL
+FROM dbo.Events SELECT Id UNION ALL SELECT AccountId FROM dbo.Accounts;
+SQL
+case warehouse-from-first-common-table-expression valid catalog=warehouse <<SQL
+WITH ranked AS (FROM dbo.Events SELECT Id, Score) FROM ranked SELECT Id;
+SQL
+case warehouse-from-first-insert-source valid catalog=warehouse <<SQL
+INSERT INTO dbo.Archive (Id, Score) FROM dbo.Events SELECT Id, Score WHERE Score > 10;
+SQL
+case warehouse-from-first-ctas-source valid catalog=warehouse <<SQL
+CREATE TABLE dbo.Daily WITH (CLUSTER BY (Id)) AS FROM dbo.Events SELECT Id, Score;
+SQL
+case warehouse-qualify-inline-window valid catalog=warehouse <<SQL
+SELECT Id, Score FROM dbo.Events
+QUALIFY ROW_NUMBER() OVER (PARTITION BY AccountId ORDER BY Score DESC) = 1;
+SQL
+case warehouse-qualify-window-alias valid catalog=warehouse <<SQL
+SELECT Id, Score, ROW_NUMBER() OVER (PARTITION BY AccountId ORDER BY Score DESC) AS ranking
+FROM dbo.Events QUALIFY ranking <= 3 ORDER BY Id;
+SQL
+case warehouse-qualify-from-first valid catalog=warehouse <<SQL
+FROM dbo.Events SELECT Id, AVG(Score) OVER (PARTITION BY AccountId) AS moving_score
+QUALIFY Score > moving_score ORDER BY Id;
+SQL
+case warehouse-qualify-in-subquery valid catalog=warehouse <<SQL
+SELECT a.Id FROM (
+  SELECT Id, ROW_NUMBER() OVER (ORDER BY Score) AS ranking
+  FROM dbo.Events QUALIFY ranking < 3
+) AS a;
+SQL
+case warehouse-qualify-in-ctas valid catalog=warehouse <<SQL
+CREATE TABLE dbo.Daily AS SELECT Id, Score FROM dbo.Events
+QUALIFY ROW_NUMBER() OVER (PARTITION BY AccountId ORDER BY Score DESC) = 1;
+SQL
+case warehouse-qualify-requires-window-reference semantic-error InvalidQueryShape catalog=warehouse <<SQL
+SELECT Id, ROW_NUMBER() OVER (ORDER BY Score) AS ranking
+FROM dbo.Events QUALIFY Score > 10;
+SQL
+case warehouse-qualify-ordinary-alias-is-insufficient semantic-error InvalidQueryShape catalog=warehouse <<SQL
+SELECT Score AS score_alias FROM dbo.Events QUALIFY score_alias > 10;
+SQL
+case warehouse-qualify-window-alias-must-exist semantic-error UnknownColumn catalog=warehouse <<SQL
+SELECT Id, ROW_NUMBER() OVER (ORDER BY Score) AS ranking
+FROM dbo.Events QUALIFY missing_rank < 3;
+SQL
+case warehouse-qualify-ambiguous-with-input semantic-error AmbiguousColumn catalog=warehouse <<SQL
+SELECT Id, ROW_NUMBER() OVER (ORDER BY Score) AS rnk
+FROM dbo.Events QUALIFY rnk < 3;
+SQL
+case warehouse-qualify-ambiguous-projection semantic-error AmbiguousColumn catalog=warehouse <<SQL
+SELECT ROW_NUMBER() OVER (ORDER BY Score) AS ranking,
+       ROW_NUMBER() OVER (ORDER BY Id) AS ranking
+FROM dbo.Events QUALIFY ranking < 3;
+SQL
+case warehouse-qualify-no-ordinary-aggregate semantic-error InvalidQueryShape catalog=warehouse <<SQL
+SELECT AccountId, ROW_NUMBER() OVER (ORDER BY AccountId) AS ranking
+FROM dbo.Events GROUP BY AccountId QUALIFY ranking <= 3 AND SUM(Score) > 10;
+SQL
+case warehouse-windowed-aggregate-in-qualify valid catalog=warehouse <<SQL
+SELECT Id FROM dbo.Events QUALIFY SUM(Score) OVER (PARTITION BY AccountId) > 100;
+SQL
+case warehouse-qualify-invalid-clause-order unsupported catalog=warehouse <<SQL
+SELECT Id FROM dbo.Events ORDER BY Id QUALIFY ROW_NUMBER() OVER (ORDER BY Id) = 1;
+SQL
+case warehouse-window-qualify-named valid catalog=warehouse <<SQL
+SELECT Id, ROW_NUMBER() OVER recent AS ranking FROM dbo.Events
+WINDOW recent AS (PARTITION BY AccountId ORDER BY Score DESC) QUALIFY ranking = 1;
+SQL
+case warehouse-window-case-sensitive syntax-error InvalidQueryShape catalog=warehouse <<SQL
+SELECT Id, ROW_NUMBER() OVER recent AS ranking FROM dbo.Events
+WINDOW Recent AS (ORDER BY Id) QUALIFY ranking = 1;
+SQL
+case warehouse-group-by-all-projections valid catalog=warehouse <<SQL
+SELECT Region, AccountId, SUM(Score) AS TotalScore FROM dbo.Events GROUP BY ALL;
+SQL
+case warehouse-group-by-all-expressions valid catalog=warehouse <<SQL
+FROM dbo.Events SELECT Score + 1 AS Shifted, COUNT(*) AS Total GROUP BY ALL ORDER BY ALL;
+SQL
+case warehouse-group-by-all-projects-separate-input valid catalog=warehouse <<SQL
+SELECT AccountId, AccountId + SUM(Score) AS TotalScore
+FROM dbo.Events GROUP BY ALL;
+SQL
+case warehouse-group-by-all-invalid-unselected-input semantic-error InvalidQueryShape catalog=warehouse <<SQL
+SELECT AccountId, SUM(Score) AS TotalScore
+FROM dbo.Events GROUP BY ALL HAVING HIDDEN_METRIC > 1;
+SQL
+case warehouse-group-by-all-no-explicit-list syntax-error ExpectedToken catalog=warehouse <<SQL
+SELECT AccountId, COUNT(*) FROM dbo.Events GROUP BY ALL, AccountId;
+SQL
+case warehouse-order-by-all-wildcard valid catalog=warehouse <<SQL
+SELECT * FROM dbo.Events ORDER BY ALL DESC;
+SQL
+case warehouse-order-by-all-explicit-asc valid catalog=warehouse <<SQL
+SELECT Id, Score FROM dbo.Events ORDER BY ALL ASC OFFSET 5 ROWS FETCH NEXT 2 ROWS ONLY;
+SQL
+case warehouse-order-by-all-top-with-ties valid catalog=warehouse <<SQL
+SELECT TOP (5) WITH TIES Id, Score FROM dbo.Events ORDER BY ALL DESC;
+SQL
+case warehouse-order-by-all-compound valid catalog=warehouse <<SQL
+SELECT Id, Score FROM dbo.Events UNION ALL SELECT Id, Score FROM dbo.Archive ORDER BY ALL;
+SQL
+case warehouse-order-by-all-explicit-keys syntax-error ExpectedToken catalog=warehouse <<SQL
+SELECT Id, Score FROM dbo.Events ORDER BY ALL DESC, Id;
+SQL
+case warehouse-order-by-all-not-window-order unsupported catalog=warehouse <<SQL
+SELECT ROW_NUMBER() OVER (ORDER BY ALL) AS rn FROM dbo.Events;
+SQL
+case warehouse-order-by-quoted-all-is-an-identifier valid <<SQL
+SELECT 1 AS [ALL] ORDER BY [ALL];
+SQL
+case warehouse-sequential-cte valid catalog=warehouse <<SQL
+WITH first_cte AS (SELECT Id FROM dbo.Events),
+  second_cte AS (SELECT Id FROM first_cte)
+SELECT Id FROM second_cte;
+SQL
+case warehouse-nested-cte valid catalog=warehouse <<SQL
+WITH OuterEvents AS (
+  WITH InnerEvents AS (SELECT Id FROM dbo.Events)
+  SELECT Id FROM InnerEvents
+)
+SELECT Id FROM OuterEvents;
+SQL
+case warehouse-nested-cte-scoped-name-shadowing valid catalog=warehouse <<SQL
+WITH chosen AS (SELECT Id FROM dbo.Events),
+  wrapped AS (
+    WITH chosen AS (SELECT Score FROM dbo.Events)
+    SELECT Score FROM chosen
+  )
+SELECT chosen.Id, wrapped.Score FROM chosen CROSS JOIN wrapped;
+SQL
+case warehouse-nested-cte-not-visible-outside semantic-error UnknownTable catalog=warehouse <<SQL
+WITH outer_cte AS (
+  WITH inner_cte AS (SELECT Id FROM dbo.Events)
+  SELECT Id FROM inner_cte
+)
+SELECT Id FROM inner_cte;
+SQL
+case warehouse-nested-cte-duplicate semantic-error DuplicateAlias <<SQL
+WITH outer_cte AS (
+  WITH inner_cte AS (SELECT 1 AS v), inner_cte AS (SELECT 2 AS v)
+  SELECT v FROM inner_cte
+)
+SELECT v FROM outer_cte;
+SQL
+case warehouse-nested-with-outside-cte unsupported <<SQL
+SELECT * FROM (WITH data_cte AS (SELECT 1 AS v) SELECT v FROM data_cte) AS x;
+SQL
+case warehouse-nested-cte-in-write unsupported catalog=warehouse <<SQL
+WITH outer_cte AS (
+  WITH inner_cte AS (SELECT Id, Score FROM dbo.Events)
+  SELECT Id, Score FROM inner_cte
+) INSERT INTO dbo.Archive (Id, Score) SELECT Id, Score FROM outer_cte;
+SQL
+case warehouse-nested-cte-in-view unsupported <<SQL
+CREATE VIEW dbo.v AS WITH outer_cte AS (
+  WITH inner_cte AS (SELECT 1 AS v) SELECT v FROM inner_cte
+) SELECT v FROM outer_cte;
+SQL
+case warehouse-recursive-cte-rejected semantic-error UnsupportedSyntax <<SQL
+WITH seq AS (SELECT 0 AS n UNION ALL SELECT n + 1 FROM seq WHERE n < 10) SELECT n FROM seq;
+SQL
+case warehouse-top-level-json valid catalog=warehouse <<SQL
+SELECT Id, Score FROM dbo.Events ORDER BY ALL FOR JSON PATH;
+SQL
+case warehouse-nested-json-rejected semantic-error InvalidQueryShape catalog=warehouse <<SQL
+SELECT (SELECT Id FROM dbo.Events FOR JSON PATH) AS data;
+SQL
+case warehouse-xml-rejected unsupported catalog=warehouse <<SQL
+SELECT Id FROM dbo.Events FOR XML PATH('event');
+SQL

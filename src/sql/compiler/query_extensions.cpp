@@ -304,7 +304,7 @@ QueryId Parser::nestedQuery() {
 bool Parser::namedWindowsAllowed() const {
   return context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::H2 ||
          context_.dialect == Dialect::SQLite || context_.dialect == Dialect::Firebird ||
-         context_.options.extension == SqlExtension::BigQuery ||
+         context_.dialect == Dialect::Kylin || context_.options.extension == SqlExtension::BigQuery ||
          (context_.dialect == Dialect::Trino && context_.options.extension != SqlExtension::PrestoSql) ||
          dmlGrammar().mysql ||
          featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerNamedWindows) == FeatureStatus::Available;
@@ -322,7 +322,8 @@ std::string Parser::windowName(const NamePart &part) const {
   auto value = canonicalIdentifier(
       context_.dialect, context_.ast.identifier(part.identifier), part.quoted);
   const bool sqlServerIgnoreCase = context_.dialect == Dialect::SQLServer &&
-      !context_.options.sqlServerCaseSensitiveIdentifiers.value_or(false);
+      !context_.options.sqlServerCaseSensitiveIdentifiers.value_or(
+          context_.names.fabricWarehouseCaseSensitive.value_or(false));
   if (dmlGrammar().mysql || context_.dialect == Dialect::SQLite || sqlServerIgnoreCase ||
       context_.options.extension == SqlExtension::BigQuery)
     for (auto &c : value)
@@ -918,7 +919,9 @@ bool Parser::queryAhead(std::size_t ahead) const {
   while (at("(", ahead) && ahead < context_.options.limits.nesting)
     ++ahead;
   return at("SELECT", ahead) || at("WITH", ahead) ||
-         (context_.options.extension == SqlExtension::DuckDb && at("FROM", ahead)) || tableQueryAhead(ahead) ||
+         ((context_.options.extension == SqlExtension::DuckDb ||
+           context_.options.extension == SqlExtension::FabricWarehouse) && at("FROM", ahead)) ||
+         tableQueryAhead(ahead) ||
          valuesQueryAhead(ahead);
 }
 bool Parser::mysqlParenthesizedScalarQueryAhead() {
@@ -957,11 +960,13 @@ bool Parser::tableQueryAhead(std::size_t ahead) const {
 bool Parser::valuesQueryAhead(std::size_t ahead) const {
   return (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::SQLite ||
           context_.dialect == Dialect::MySQL || context_.dialect == Dialect::H2 ||
-          context_.dialect == Dialect::Db2 || context_.dialect == Dialect::Trino) && at("VALUES", ahead);
+          context_.dialect == Dialect::Db2 || context_.dialect == Dialect::Trino ||
+          context_.dialect == Dialect::Kylin || context_.dialect == Dialect::Drill || context_.dialect == Dialect::Druid) && at("VALUES", ahead);
 }
 int Parser::setPrecedence() const {
   if (at("INTERSECT"))
-    return intersectBindsTighter(context_.dialect) ? 20 : 10;
+    return context_.options.extension != SqlExtension::MariaDbOracle &&
+        intersectBindsTighter(context_.dialect) ? 20 : 10;
   if (at("UNION") || at("EXCEPT") || at("MINUS"))
     return 10;
   return 0;
@@ -982,8 +987,17 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, st
       indicate("INTO belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
     if (dialect == Dialect::Firebird && op != "UNION")
       indicate("Firebird set queries support UNION only", DiagnosticCode::ExpectedToken);
-    if (op == "MINUS" && dialect != Dialect::Oracle && dialect != Dialect::H2 && dialect != Dialect::OceanBase)
-      indicate("MINUS set operator requires Oracle, H2 or OceanBase", DiagnosticCode::UnsupportedSyntax);
+    if (op == "MINUS") {
+      if (profile.extension == SqlExtension::H2Strict)
+        indicate("H2 STRICT mode uses EXCEPT in place of MINUS", DiagnosticCode::UnsupportedSyntax);
+      if (profile.extension == SqlExtension::MariaDbOracle) {
+        if (!context_.options.mariaDbAtLeast(10, 6))
+          indicate("MINUS in MariaDB Oracle mode requires MariaDB 10.6 or later", DiagnosticCode::UnsupportedVersion);
+      } else if (dialect != Dialect::Oracle && dialect != Dialect::H2 && dialect != Dialect::OceanBase &&
+                 profile.extension != SqlExtension::EdbAdvancedServer) {
+        indicate("MINUS set operator is not enabled in this SQL dialect", DiagnosticCode::UnsupportedSyntax);
+      }
+    }
     if (op == "EXCEPT" && dialect == Dialect::Oracle && profile.extension != SqlExtension::Dameng &&
         oracleModern != FeatureStatus::Available)
       indicate("Oracle EXCEPT requires native Oracle 21c or later; use MINUS for distinct results",
@@ -994,9 +1008,10 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, st
         featureStatus(dialect, context_.options, SqlFeature::MySqlIntersectExcept) == FeatureStatus::RequiresNewerVersion)
       indicate("INTERSECT and EXCEPT require MySQL 8.0.31 or later", DiagnosticCode::UnsupportedVersion);
     const bool oracleQuantifier = dialect == Dialect::Oracle && profile.extension != SqlExtension::Dameng;
-    const auto allowAll = supportsSetAll(profile, kind) &&
+    const bool edbMinus = profile.extension == SqlExtension::EdbAdvancedServer && op == "MINUS";
+    const auto allowAll = !edbMinus && supportsSetAll(profile, kind) &&
         (!oracleQuantifier || kind == SetKind::Union || oracleModern == FeatureStatus::Available);
-    const auto allowDistinct = supportsExplicitSetDistinct(profile, kind) &&
+    const auto allowDistinct = !edbMinus && supportsExplicitSetDistinct(profile, kind) &&
         (!oracleQuantifier || oracleModern == FeatureStatus::Available);
     const auto offer = [&](bool quantifier) {
       if (!completionNameAhead()) return;
@@ -1015,6 +1030,7 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, st
     offer(true);
     const bool all = eat("ALL");
     if (all && !allowAll) {
+      if (edbMinus) indicate("EDB MINUS does not accept ALL", DiagnosticCode::ExpectedToken);
       if (dialect == Dialect::H2) fail("H2 only permits ALL with UNION");
       indicate("ALL is unavailable for this set operator on the selected server",
                oracleModern == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
@@ -1058,6 +1074,10 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, st
     parent.range = {left.range.begin, right.range.end};
     parent.mysqlSelectInto = std::move(right.mysqlSelectInto);
     parent.mysqlFileOutput = std::move(right.mysqlFileOutput);
+    if (left.ddl && left.ddl->sapAseSelectInto) {
+      parent.ddl = std::move(left.ddl);
+      left.ddl.reset();
+    }
     SetOperation set;
     set.kind = kind;
     set.all = all;

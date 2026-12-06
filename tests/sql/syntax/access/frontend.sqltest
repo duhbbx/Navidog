@@ -1,0 +1,68 @@
+catalog office <<SQL
+CREATE TABLE [Order history] ([ID] INTEGER PRIMARY KEY, [Description] TEXT(100), [Posted At] DATETIME, [Amount] CURRENCY, [Settled] YESNO);
+SQL
+case access-data-types valid <<SQL
+CREATE TABLE [Order history] ([ID] COUNTER PRIMARY KEY, [Description] TEXT(100), [Posted At] DATETIME,
+  [Amount] CURRENCY, [Settled] YESNO, [Notes] MEMO);
+SQL
+case currency-precision-is-fixed semantic-error InvalidQueryShape <<SQL
+CREATE TABLE [Order history] (Amount CURRENCY(9,2));
+SQL
+case top-rows valid catalog=office <<SQL
+SELECT TOP 1 [ID], [Amount] FROM [Order history] ORDER BY [Amount] DESC;
+SQL
+case top-percent valid catalog=office <<SQL
+SELECT TOP 25 PERCENT [ID] FROM [Order history] ORDER BY [ID];
+SQL
+case top-without-order valid catalog=office <<SQL
+SELECT TOP 1 [Amount] FROM [Order history];
+SQL
+case top-requires-integer syntax-error catalog=office <<SQL
+SELECT TOP 1.5 [Amount] FROM [Order history];
+SQL
+case top-may-not-be-negative syntax-error catalog=office <<SQL
+SELECT TOP -2 [Amount] FROM [Order history];
+SQL
+case distinctrow valid catalog=office <<SQL
+SELECT DISTINCTROW [Amount] FROM [Order history] ORDER BY [Amount];
+SQL
+case distinctrow-combines-with-no-other-predicate syntax-error catalog=office <<SQL
+SELECT DISTINCTROW DISTINCT [Amount] FROM [Order history];
+SQL
+case access-pattern-and-double-quoted-string valid catalog=office <<SQL
+SELECT [Description] FROM [Order history] WHERE [Description] LIKE "A*";
+SQL
+case month-first-literal valid catalog=office <<SQL
+SELECT [Description] FROM [Order history] WHERE [Posted At] >= #12/03/2026 11:20:01#;
+SQL
+case iso-date-literal valid catalog=office <<SQL
+SELECT [Description] FROM [Order history] WHERE [Posted At] >= #2026-12-03#;
+SQL
+case access-time-literal valid <<SQL
+SELECT #13:24:19# AS [Hour of day];
+SQL
+case invalid-date-february syntax-error InvalidQueryShape catalog=office <<SQL
+SELECT [Description] FROM [Order history] WHERE [Posted At] >= #2025-02-29#;
+SQL
+case leap-year-date valid <<SQL
+SELECT #2024-02-29# AS LeapDate;
+SQL
+case no-empty-date syntax-error InvalidQueryShape <<SQL
+SELECT ## AS InvalidDate;
+SQL
+case ansi-parameter valid catalog=office <<SQL
+SELECT [Description] FROM [ORDER HISTORY] WHERE [id] = ?;
+SQL
+case quoted-unknown-column semantic-error UnknownColumn catalog=office <<SQL
+SELECT [Wrong header] FROM [Order history];
+SQL
+case access-concatenation valid catalog=office <<SQL
+SELECT [Description] & " settled" AS [Line status] FROM [Order history];
+SQL
+case access-delete-star valid catalog=office <<SQL
+DELETE * FROM [Order history] WHERE [ID] = 1;
+SQL
+case access-insert-literal valid catalog=office <<SQL
+INSERT INTO [Order history] ([ID], [Description], [Posted At], [Amount], [Settled])
+VALUES (1, "Test", #12/03/2026#, 11.25, TRUE);
+SQL

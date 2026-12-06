@@ -1,0 +1,37 @@
+# Spanner array paths and membership match the GoogleSQL row-source semantics.
+catalog lists <<SQL
+CREATE TABLE Lists (id INT64 PRIMARY KEY, entries ARRAY<INT64>);
+SQL
+case spanner-implicit-array-path valid catalog=lists <<SQL
+SELECT n, k FROM Lists list, list.entries n WITH OFFSET k;
+SQL
+case spanner-implicit-array-alias valid <<SQL
+SELECT items FROM (SELECT [1,2] AS items) src, src.items;
+SQL
+case spanner-implicit-array-field-must-exist semantic-error UnknownColumn catalog=lists <<SQL
+SELECT n FROM Lists list, list.unknown_column n;
+SQL
+case spanner-implicit-array-only semantic-error InvalidQueryShape catalog=lists <<SQL
+SELECT num FROM Lists list CROSS JOIN list.id num;
+SQL
+case spanner-implicit-correlated-right-join-rejected semantic-error InvalidQueryShape catalog=lists <<SQL
+SELECT n FROM Lists list RIGHT JOIN list.entries n ON TRUE;
+SQL
+case spanner-in-unnest valid catalog=lists <<SQL
+SELECT id FROM Lists WHERE id IN UNNEST(entries);
+SQL
+case spanner-not-in-unnest-typed-empty valid <<SQL
+SELECT NULL NOT IN UNNEST(ARRAY<INT64>[]);
+SQL
+case spanner-empty-array-receives-context valid <<SQL
+SELECT 'x' IN UNNEST([]);
+SQL
+case spanner-in-unnest-typed-empty-array-requires-type semantic-error InvalidQueryShape <<SQL
+SELECT 'x' IN UNNEST(ARRAY<INT64>[]);
+SQL
+case spanner-in-unnest-invalid-date semantic-error InvalidQueryShape <<SQL
+SELECT 'bad' IN UNNEST(ARRAY<DATE>['2026-12-05']);
+SQL
+case spanner-in-unnest-no-narrowing semantic-error InvalidQueryShape <<SQL
+SELECT 1.0 IN UNNEST([1]);
+SQL

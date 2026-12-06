@@ -1,0 +1,170 @@
+catalog accounts <<SQL
+CREATE TABLE dbo.accounts (id INT NOT NULL, balance DECIMAL(12,2), region VARCHAR(30)) LOCK DATAROWS;
+SQL
+case sap-ase-double-quote-is-a-string-by-default valid <<SQL
+SELECT "a ""quoted"" text" AS description;
+SQL
+case sap-ase-bracketed-identifiers valid <<SQL
+CREATE TABLE [order detail] ([tax]]code] INT);
+SELECT [tax]]code] FROM [order detail];
+SQL
+case sap-ase-quoted-identifier-toggle valid <<SQL
+SET QUOTED_IDENTIFIER ON;
+CREATE TABLE "order detail" ("tax code" INT) LOCK ALLPAGES;
+SELECT "tax code" FROM "order detail";
+SET QUOTED_IDENTIFIER OFF;
+SELECT "ordinary string" AS description;
+SQL
+case sap-ase-double-quote-table-name-when-off syntax-error ExpectedToken <<SQL
+SELECT id FROM "accounts";
+SQL
+case sap-ase-hash-temp-visible-across-go script-valid <<SQL
+CREATE TABLE #snapshot (item_id INT) LOCK DATAROWS;
+GO
+INSERT INTO #snapshot VALUES (2);
+SELECT item_id FROM #snapshot;
+SQL
+case sap-ase-top-select valid catalog=accounts <<SQL
+SELECT DISTINCT TOP 5 region FROM dbo.accounts ORDER BY region;
+SQL
+case sap-ase-top-max valid catalog=accounts <<SQL
+SELECT TOP 4294967295 id FROM dbo.accounts;
+SQL
+case sap-ase-top-zero valid catalog=accounts <<SQL
+SELECT TOP 0 id FROM dbo.accounts;
+SQL
+case sap-ase-top-overflow syntax-error ExpectedToken <<SQL
+SELECT TOP 4294967296 id FROM dbo.accounts;
+SQL
+case sap-ase-top-percent-rejected syntax-error ExpectedToken <<SQL
+SELECT TOP 3 PERCENT id FROM dbo.accounts;
+SQL
+case sap-ase-top-with-ties-rejected syntax-error ExpectedToken <<SQL
+SELECT TOP 5 WITH TIES id FROM dbo.accounts ORDER BY id;
+SQL
+case sap-ase-top-parenthesized-rejected syntax-error ExpectedToken <<SQL
+SELECT TOP (5) id FROM dbo.accounts;
+SQL
+case sap-ase-top-parameter-rejected syntax-error ExpectedToken <<SQL
+SELECT TOP @n id FROM dbo.accounts;
+SQL
+case sap-ase-top-negative-rejected syntax-error ExpectedToken <<SQL
+SELECT TOP -2 id FROM dbo.accounts;
+SQL
+case sap-ase-top-decimal-rejected syntax-error ExpectedToken <<SQL
+SELECT TOP 3.5 id FROM dbo.accounts;
+SQL
+case sap-ase-top-without-space-before-signed-projection valid <<SQL
+SELECT TOP 4 -1 AS n;
+SQL
+case sap-ase-update-top valid catalog=accounts <<SQL
+UPDATE TOP 2 dbo.accounts SET balance=balance+1 WHERE region='EU';
+SQL
+case sap-ase-delete-top valid catalog=accounts <<SQL
+DELETE TOP 2 FROM dbo.accounts WHERE balance=0;
+SQL
+case sap-ase-delete-top-optional-from valid catalog=accounts <<SQL
+DELETE TOP 2 dbo.accounts WHERE balance=0;
+SQL
+case sap-ase-insert-top-rejected syntax-error ExpectedToken <<SQL
+INSERT TOP 2 INTO dbo.accounts (id) VALUES (1);
+SQL
+case sap-ase-update-output-is-unavailable syntax-error ExpectedToken <<SQL
+UPDATE dbo.accounts SET balance=0 OUTPUT inserted.balance WHERE id=1;
+SQL
+case sap-ase-union-top-per-block valid <<SQL
+SELECT TOP 1 2 AS n UNION ALL SELECT TOP 2 3;
+SQL
+case sap-ase-paginate-limit valid version=16.0.3 catalog=accounts <<SQL
+SELECT id FROM dbo.accounts ORDER BY id ROWS LIMIT 5;
+SQL
+case sap-ase-paginate-limit-offset valid version=16.0.2.5 catalog=accounts <<SQL
+SELECT id FROM dbo.accounts ORDER BY id ROWS LIMIT 5 OFFSET 6;
+SQL
+case sap-ase-paginate-offset-limit valid version=16.0.4 catalog=accounts <<SQL
+SELECT id AS account_id FROM dbo.accounts ORDER BY account_id ROWS OFFSET 6 LIMIT 5;
+SQL
+case sap-ase-paginate-offset-without-limit valid version=16.1 catalog=accounts <<SQL
+SELECT id FROM dbo.accounts ORDER BY id ROWS OFFSET 6;
+SQL
+case sap-ase-paginate-patch-level-gate syntax-error UnsupportedVersion version=16.0.2.4 <<SQL
+SELECT id FROM dbo.accounts ROWS LIMIT 5;
+SQL
+case sap-ase-paginate-legacy-version-gate syntax-error UnsupportedVersion version=15.7 <<SQL
+SELECT id FROM dbo.accounts ROWS OFFSET 5;
+SQL
+case sap-ase-paginate-limit-variable valid catalog=accounts <<SQL
+DECLARE @cap INT = 2;
+SELECT id FROM dbo.accounts ORDER BY id ROWS LIMIT @cap OFFSET 1;
+SQL
+case sap-ase-paginate-negative-rejected syntax-error ExpectedToken <<SQL
+SELECT id FROM dbo.accounts ROWS OFFSET -1;
+SQL
+case sap-ase-paginate-together-with-top-rejected syntax-error ExpectedToken <<SQL
+SELECT TOP 5 id FROM dbo.accounts ROWS LIMIT 1;
+SQL
+case sap-ase-isolation-read-uncommitted valid catalog=accounts <<SQL
+SELECT id FROM dbo.accounts AT ISOLATION READ UNCOMMITTED;
+SQL
+case sap-ase-isolation-read-committed valid catalog=accounts <<SQL
+SELECT id FROM dbo.accounts a ORDER BY a.id AT ISOLATION READ COMMITTED;
+SQL
+case sap-ase-isolation-repeatable-read valid catalog=accounts <<SQL
+SELECT id FROM dbo.accounts AT ISOLATION REPEATABLE READ;
+SQL
+case sap-ase-isolation-serializable valid catalog=accounts <<SQL
+SELECT id FROM dbo.accounts AT ISOLATION SERIALIZABLE;
+SQL
+case sap-ase-isolation-numeric valid catalog=accounts <<SQL
+SELECT id FROM dbo.accounts ORDER BY id AT ISOLATION 2;
+SQL
+case sap-ase-isolation-invalid-level syntax-error ExpectedToken <<SQL
+SELECT id FROM dbo.accounts AT ISOLATION 4;
+SQL
+case sap-ase-isolation-invalid-name syntax-error ExpectedToken <<SQL
+SELECT id FROM dbo.accounts AT ISOLATION SNAPSHOT;
+SQL
+case sap-ase-isolation-in-subquery semantic-error InvalidQueryShape catalog=accounts <<SQL
+SELECT id FROM (SELECT id FROM dbo.accounts AT ISOLATION 0) AS a;
+SQL
+case sap-ase-isolation-into-insert semantic-error InvalidQueryShape catalog=accounts <<SQL
+INSERT INTO dbo.accounts(id) SELECT id FROM dbo.accounts AT ISOLATION 0;
+SQL
+case sap-ase-isolation-in-browse-query semantic-error InvalidQueryShape catalog=accounts <<SQL
+SELECT id FROM dbo.accounts AT ISOLATION 1 FOR BROWSE;
+SQL
+case sap-ase-plain-for-browse valid catalog=accounts <<SQL
+SELECT id FROM dbo.accounts FOR BROWSE;
+SQL
+case sap-ase-reject-sqlserver-json-output syntax-error ExpectedToken <<SQL
+SELECT id FROM dbo.accounts FOR JSON PATH;
+SQL
+case sap-ase-unknown-table semantic-error UnknownTable catalog=accounts <<SQL
+SELECT TOP 3 id FROM dbo.unlisted AT ISOLATION 3;
+SQL
+case sap-ase-unknown-column semantic-error UnknownColumn catalog=accounts <<SQL
+SELECT TOP 3 something_missing FROM dbo.accounts AT ISOLATION 3;
+SQL
+case sap-ase-create-locking-layouts valid <<SQL
+CREATE TABLE work_log (id INT) LOCK ALLPAGES;
+CREATE TABLE work_queue (id INT) LOCK DATAPAGES;
+CREATE TABLE work_users (id INT) LOCK DATAROWS;
+SQL
+case sap-ase-alter-locking-layout valid catalog=accounts <<SQL
+ALTER TABLE dbo.accounts LOCK DATAPAGES;
+SELECT id FROM dbo.accounts;
+SQL
+case sap-ase-alter-locking-table-not-found semantic-error UnknownTable catalog=accounts <<SQL
+ALTER TABLE dbo.nonexistent LOCK ALLPAGES;
+SQL
+case sap-ase-alter-locking-must-target-table script-error InvalidQueryShape catalog=accounts <<SQL
+CREATE VIEW dbo.current_accounts AS SELECT id FROM dbo.accounts;
+GO
+ALTER TABLE dbo.current_accounts LOCK DATAROWS;
+SQL
+case sap-ase-invalid-locking-layout syntax-error ExpectedToken <<SQL
+CREATE TABLE work_log (id INT) LOCK EXCLUSIVE;
+SQL
+case sap-ase-duplicate-locking-layout syntax-error ExpectedToken <<SQL
+CREATE TABLE work_log (id INT) LOCK ALLPAGES LOCK DATAROWS;
+SQL

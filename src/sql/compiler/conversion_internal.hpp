@@ -145,6 +145,7 @@ inline bool isPostgresTriggerRow(const RoutineAst &ast, const ProceduralSymbol &
 }
 inline bool sqlRoutineSymbolVisible(const RoutineAst &ast, const ProceduralSymbol &symbol) {
   return !symbol.sqlServerTableVariable && (ast.postgresBody == PostgresRoutineBody::PlPgSql ||
+         ast.extension == SqlExtension::MariaDbOracle ||
          symbol.kind != SymbolKind::Parameter || symbol.mode != ParameterMode::Out);
 }
 template<class Visit> void forEachPostgresParameter(const RoutineAst &ast, Visit visit) {

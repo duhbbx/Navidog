@@ -1,0 +1,124 @@
+# GoogleSQL projected value tables retain their single row value in scalar and ARRAY subqueries.
+catalog base <<SQL
+CREATE TABLE EventCatalog (id INT64, label STRING);
+SQL
+case as-struct-array-query-multiple-fields valid <<SQL
+SELECT ARRAY(SELECT AS STRUCT 42 AS id, 'text' AS label) AS recs;
+SQL
+case as-struct-array-query-wildcard valid <<SQL
+SELECT ARRAY(SELECT AS STRUCT * FROM (SELECT 3 AS id, 's' AS note)) AS recs;
+SQL
+case as-struct-array-query-qualified-wildcard valid <<SQL
+SELECT ARRAY(SELECT AS STRUCT a.*, a.id + 1 AS increased FROM (SELECT 1 AS id) a) AS recs;
+SQL
+case as-struct-array-query-unnest-fields-with-offset valid <<SQL
+SELECT ARRAY(SELECT AS STRUCT r.*, ix FROM UNNEST([STRUCT(1 AS a,'x' AS b)]) r WITH OFFSET ix) AS recs;
+SQL
+case as-struct-array-query-coalesced-join-fields valid <<SQL
+SELECT ARRAY(SELECT AS STRUCT * FROM (SELECT 1 k, 'a' a) l JOIN (SELECT 1 k, 'b' b) r USING(k)) AS recs;
+SQL
+case as-struct-distinct-uses-select-quantifier-first valid <<SQL
+SELECT ARRAY(SELECT DISTINCT AS STRUCT n AS id FROM UNNEST([1,1]) n) AS recs;
+SQL
+case as-struct-distinct-requires-from semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY(SELECT DISTINCT AS STRUCT 1 AS id) AS recs;
+SQL
+case plain-distinct-requires-from semantic-error InvalidQueryShape <<SQL
+SELECT DISTINCT 1 AS id;
+SQL
+case as-struct-all-rows valid <<SQL
+SELECT ARRAY(SELECT ALL AS STRUCT n AS id FROM UNNEST([1,1]) n) AS recs;
+SQL
+case as-struct-quantifier-after-as-invalid syntax-error ExpectedToken <<SQL
+SELECT AS STRUCT DISTINCT 1 AS id;
+SQL
+case as-struct-case-insensitive valid <<SQL
+SELECT ARRAY(SELECT aS StRuCt 3 AS a, 4 AS b) AS recs;
+SQL
+case as-struct-allows-unnamed-and-duplicate-fields valid <<SQL
+SELECT ARRAY(SELECT AS STRUCT 1, 2 AS name, 3 AS name) AS recs;
+SQL
+case as-struct-multi-type-row valid <<SQL
+SELECT ARRAY(SELECT AS STRUCT 42 AS id, 5.1 AS ratio, b'\x41' AS octets, [1,2] AS nums, NULL AS none) AS recs;
+SQL
+case as-struct-catalog-wildcard valid catalog=base <<SQL
+SELECT ARRAY(SELECT AS STRUCT * FROM EventCatalog) AS recs;
+SQL
+case as-struct-derived-structured-fields valid <<SQL
+SELECT s.id, label FROM (SELECT AS STRUCT 2 AS id, 'x' AS label) s;
+SQL
+case as-struct-derived-unknown-field semantic-error UnknownColumn <<SQL
+SELECT s.missing FROM (SELECT AS STRUCT 2 AS id, 'x' AS label) s;
+SQL
+case as-struct-derived-scalar-alias-is-whole-value valid <<SQL
+SELECT src FROM (SELECT AS STRUCT 2 AS src) src;
+SQL
+case as-struct-scalar-subquery-returns-record valid <<SQL
+SELECT (SELECT AS STRUCT 1 AS a, 2 AS b) AS record_value;
+SQL
+case as-struct-in-nested-parentheses valid <<SQL
+SELECT ARRAY((SELECT AS STRUCT 42 AS id, 'text' AS txt)) AS recs;
+SQL
+case as-value-plain-one-column valid <<SQL
+SELECT AS VALUE 5 AS stripped_alias;
+SQL
+case as-value-array-one-column valid <<SQL
+SELECT ARRAY(SELECT AS VALUE 1 AS a) AS nums;
+SQL
+case as-value-wildcard-one-column valid <<SQL
+SELECT ARRAY(SELECT AS VALUE * FROM (SELECT 1 AS a)) AS nums;
+SQL
+case as-value-multiple-columns-invalid semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY(SELECT AS VALUE 1 AS a, 2 AS b) AS nums;
+SQL
+case as-value-wildcard-of-more-than-one-column-invalid semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY(SELECT AS VALUE * FROM (SELECT 1 AS a, 2 AS b)) AS nums;
+SQL
+case as-value-scalar-derived-relation-alias valid <<SQL
+SELECT src FROM (SELECT AS VALUE 1 AS a) src;
+SQL
+case as-value-scalar-derived-wildcard-invalid semantic-error InvalidQueryShape <<SQL
+SELECT src.* FROM (SELECT AS VALUE 1 AS a) src;
+SQL
+case as-value-scalar-original-column-alias-discarded semantic-error UnknownColumn <<SQL
+SELECT a FROM (SELECT AS VALUE 1 AS a) src;
+SQL
+case as-value-struct-fields-are-visible valid <<SQL
+SELECT src.a, b FROM (SELECT AS VALUE STRUCT(1 AS a, 2 AS b) AS record_value) src;
+SQL
+case as-value-struct-projection-alias-discarded semantic-error UnknownColumn <<SQL
+SELECT record_value.a FROM (SELECT AS VALUE STRUCT(1 AS a, 2 AS b) AS record_value) src;
+SQL
+case as-value-struct-unqualified-wildcard valid <<SQL
+SELECT * FROM (SELECT AS VALUE STRUCT(1 AS a, 2 AS b)) src;
+SQL
+case as-value-array-returning-array-would-nest semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY(SELECT AS VALUE [1,2]) AS nested;
+SQL
+case set-combines-two-struct-value-tables valid <<SQL
+SELECT ARRAY(SELECT AS STRUCT 1 AS id UNION ALL SELECT AS STRUCT 2 AS second_id) AS recs;
+SQL
+case set-combines-two-scalar-value-tables valid <<SQL
+SELECT ARRAY(SELECT AS VALUE 1 UNION ALL SELECT AS VALUE 2.25) AS nums;
+SQL
+case set-mixed-value-and-ordinary-tables semantic-error InvalidQueryShape <<SQL
+SELECT AS STRUCT 1 AS id UNION ALL SELECT 1 AS id;
+SQL
+case set-incompatible-value-table-types semantic-error InvalidQueryShape <<SQL
+SELECT AS VALUE 1 UNION ALL SELECT AS VALUE 'text';
+SQL
+case set-incompatible-struct-field-types semantic-error InvalidQueryShape <<SQL
+SELECT AS STRUCT 1 AS id UNION ALL SELECT AS STRUCT 'text' AS id;
+SQL
+case set-incompatible-struct-field-counts semantic-error InvalidQueryShape <<SQL
+SELECT AS STRUCT 1 AS id UNION ALL SELECT AS STRUCT 2 AS id, 3 AS n;
+SQL
+case ctas-direct-value-table-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE target_data AS SELECT AS VALUE 1;
+SQL
+case ctas-direct-struct-value-table-rejected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE target_data AS SELECT AS STRUCT 1 AS id, 2 AS n;
+SQL
+case ctas-wrapped-value-table-valid valid <<SQL
+CREATE TABLE target_data AS SELECT * FROM (SELECT AS VALUE STRUCT(1 AS id, 2 AS n));
+SQL

@@ -840,7 +840,7 @@ class Completer {
         const auto at = d.range.begin;
         if (d.message == "unterminated quoted token" && at < cursor &&
             d.range.end == source.size() &&
-            (source[at] == '\'' || (source[at] == '"' && !options.language.mysqlAnsiQuotes))) {
+            (source[at] == '\'' || (source[at] == '"' && !options.language.mysqlAnsiIdentifiers()))) {
           auto closed = source;
           closed += source[at];
           result = Completer(dialect, std::move(closed), cursor, catalog, names,
@@ -1006,7 +1006,7 @@ class Completer {
         continue;
       const auto ch = source[at];
       if (recoverLiteral && d.message == "unterminated quoted token" && d.range.end == code.size() &&
-          (ch == '\'' || (ch == '"' && !options.language.mysqlAnsiQuotes)) && tiDbAdvisorSource(significant, at)) {
+          (ch == '\'' || (ch == '"' && !options.language.mysqlAnsiIdentifiers())) && tiDbAdvisorSource(significant, at)) {
         auto closed = source;
         closed.insert(base + code.size(), 1, ch);
         result = Completer(dialect, std::move(closed), cursor, catalog, names, options, true, false).run();
@@ -1024,8 +1024,8 @@ class Completer {
       }
       const bool identifierQuote =
           (ch == '`' && (mysql(dialect) || dialect == Dialect::SQLite)) ||
-          (ch == '"' && (dialect == Dialect::SQLServer ? options.language.sqlServerQuotedIdentifier
-                                                      : !mysql(dialect) || options.language.mysqlAnsiQuotes)) ||
+          (ch == '"' && (dialect == Dialect::SQLServer ? options.language.tsqlQuotedIdentifier()
+                                                      : !mysql(dialect) || options.language.mysqlAnsiIdentifiers())) ||
           (ch == '[' &&
            (dialect == Dialect::SQLServer || dialect == Dialect::SQLite));
       if (identifierQuote) {
@@ -1225,7 +1225,7 @@ class Completer {
   }
   bool namedWindowCompletion() const {
     return dialect == Dialect::PostgreSQL || dialect == Dialect::SQLite || dialect == Dialect::H2 ||
-           dialect == Dialect::Firebird || (dialect == Dialect::Trino && options.language.extension != SqlExtension::PrestoSql) ||
+           dialect == Dialect::Firebird || dialect == Dialect::Kylin || (dialect == Dialect::Trino && options.language.extension != SqlExtension::PrestoSql) ||
            mysql(dialect) || sqlServerNamedWindowCompletion();
   }
   bool namedWindowDefinition(std::size_t opening) {

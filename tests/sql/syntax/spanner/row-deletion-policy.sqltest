@@ -1,0 +1,133 @@
+# Spanner GoogleSQL expiration policies share the same IR as Spanner PostgreSQL TTL.
+catalog expiration <<SQL
+CREATE TABLE EventLog (id INT64 NOT NULL PRIMARY KEY, expires TIMESTAMP, touched TIMESTAMP, caption STRING(20)),
+  ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 30 DAY));
+CREATE TABLE LogWithoutPolicy (id INT64 NOT NULL PRIMARY KEY, expires TIMESTAMP);
+SQL
+case row-deletion-create valid <<SQL
+CREATE TABLE TempEvents (id INT64 PRIMARY KEY, expires TIMESTAMP),
+  ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 7 DAY));
+SQL
+case row-deletion-and-interleave valid catalog=expiration <<SQL
+CREATE TABLE EventDetail (id INT64 NOT NULL, detail_id INT64, expires TIMESTAMP)
+PRIMARY KEY (id, detail_id), INTERLEAVE IN PARENT EventLog ON DELETE CASCADE,
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 0x10 DAY));
+SQL
+case row-deletion-accepts-zero valid <<SQL
+CREATE TABLE InstantEvents (id INT64 PRIMARY KEY, expires TIMESTAMP),
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 0 DAY));
+SQL
+case row-deletion-accepts-emulator-signed-integer valid <<SQL
+CREATE TABLE PastEvents (id INT64 PRIMARY KEY, expires TIMESTAMP),
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL -1 DAY));
+SQL
+case row-deletion-keeps-int64-not-narrowed valid <<SQL
+CREATE TABLE LongEvents (id INT64 PRIMARY KEY, expires TIMESTAMP),
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 2147483648 DAY));
+SQL
+case row-deletion-rejects-quoted-days syntax-error ExpectedToken <<SQL
+CREATE TABLE TempEvents (id INT64 PRIMARY KEY, expires TIMESTAMP),
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL '7' DAY));
+SQL
+case row-deletion-rejects-plural-unit syntax-error ExpectedToken <<SQL
+CREATE TABLE TempEvents (id INT64 PRIMARY KEY, expires TIMESTAMP),
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 7 DAYS));
+SQL
+case row-deletion-rejects-month-units syntax-error ExpectedToken <<SQL
+CREATE TABLE TempEvents (id INT64 PRIMARY KEY, expires TIMESTAMP),
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 7 MONTH));
+SQL
+case row-deletion-rejects-decimal-days syntax-error ExpectedToken <<SQL
+CREATE TABLE TempEvents (id INT64 PRIMARY KEY, expires TIMESTAMP),
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 7.0 DAY));
+SQL
+case row-deletion-rejects-positive-sign syntax-error ExpectedToken <<SQL
+CREATE TABLE TempEvents (id INT64 PRIMARY KEY, expires TIMESTAMP),
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL +7 DAY));
+SQL
+case row-deletion-rejects-detached-negative-sign syntax-error ExpectedToken <<SQL
+CREATE TABLE TempEvents (id INT64 PRIMARY KEY, expires TIMESTAMP),
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL - 7 DAY));
+SQL
+case row-deletion-checks-range semantic-error InvalidQueryShape <<SQL
+CREATE TABLE TempEvents (id INT64 PRIMARY KEY, expires TIMESTAMP),
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 9223372036854775808 DAY));
+SQL
+case row-deletion-checks-column-spelling semantic-error UnknownColumn <<SQL
+CREATE TABLE TempEvents (id INT64 PRIMARY KEY, Expires TIMESTAMP),
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 2 DAY));
+SQL
+case row-deletion-checks-column-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE TempEvents (id INT64 PRIMARY KEY, expires DATE),
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 7 DAY));
+SQL
+case row-deletion-requires-scalar semantic-error InvalidQueryShape <<SQL
+CREATE TABLE TempEvents (id INT64 PRIMARY KEY, expires ARRAY<TIMESTAMP>),
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 7 DAY));
+SQL
+case row-deletion-requires-comma syntax-error ExpectedToken <<SQL
+CREATE TABLE TempEvents (id INT64 PRIMARY KEY, expires TIMESTAMP)
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 7 DAY));
+SQL
+case row-deletion-precedes-no-interleave syntax-error ExpectedToken <<SQL
+CREATE TABLE EventDetail (id INT64 PRIMARY KEY, expires TIMESTAMP),
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 7 DAY)), INTERLEAVE IN PARENT EventLog;
+SQL
+case row-deletion-single-policy-clause syntax-error ExpectedToken <<SQL
+CREATE TABLE TempEvents (id INT64 PRIMARY KEY, expires TIMESTAMP),
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 7 DAY)),
+ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 9 DAY));
+SQL
+case row-deletion-add valid catalog=expiration <<SQL
+ALTER TABLE LogWithoutPolicy ADD ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 8 DAY));
+SQL
+case row-deletion-replace valid catalog=expiration <<SQL
+ALTER TABLE EventLog REPLACE ROW DELETION POLICY (OLDER_THAN(touched, INTERVAL 60 DAY));
+SQL
+case row-deletion-drop valid catalog=expiration <<SQL
+ALTER TABLE EventLog DROP ROW DELETION POLICY;
+SQL
+case row-deletion-cannot-add-twice semantic-error InvalidQueryShape catalog=expiration <<SQL
+ALTER TABLE EventLog ADD ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 7 DAY));
+SQL
+case row-deletion-cannot-replace-absent semantic-error InvalidQueryShape catalog=expiration <<SQL
+ALTER TABLE LogWithoutPolicy REPLACE ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 7 DAY));
+SQL
+case row-deletion-cannot-drop-absent semantic-error InvalidQueryShape catalog=expiration <<SQL
+ALTER TABLE LogWithoutPolicy DROP ROW DELETION POLICY;
+SQL
+case row-deletion-incomplete-catalog-remains-provisional valid <<SQL
+ALTER TABLE MaybeExists DROP ROW DELETION POLICY;
+SQL
+case row-deletion-alter-missing-column semantic-error UnknownColumn catalog=expiration <<SQL
+ALTER TABLE EventLog REPLACE ROW DELETION POLICY (OLDER_THAN(absent, INTERVAL 1 DAY));
+SQL
+case row-deletion-alter-invalid-column-type semantic-error InvalidQueryShape catalog=expiration <<SQL
+ALTER TABLE EventLog REPLACE ROW DELETION POLICY (OLDER_THAN(caption, INTERVAL 1 DAY));
+SQL
+case row-deletion-cannot-drop-active-column semantic-error InvalidQueryShape catalog=expiration <<SQL
+ALTER TABLE EventLog DROP COLUMN expires;
+SQL
+case row-deletion-active-column-must-stay-timestamp semantic-error InvalidQueryShape catalog=expiration <<SQL
+ALTER TABLE EventLog ALTER COLUMN expires DATE;
+SQL
+case row-deletion-active-column-allows-nullability-change valid catalog=expiration <<SQL
+ALTER TABLE EventLog ALTER COLUMN expires TIMESTAMP NOT NULL;
+SQL
+case row-deletion-change-ordinality syntax-error ExpectedToken <<SQL
+ALTER TABLE EventLog DROP ROW DELETION POLICY, DROP COLUMN expires;
+SQL
+case row-deletion-script-lifecycle script-valid <<SQL
+CREATE TABLE EventLog (id INT64 PRIMARY KEY, expires TIMESTAMP, touched TIMESTAMP);
+ALTER TABLE EventLog ADD ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 3 DAY));
+ALTER TABLE EventLog REPLACE ROW DELETION POLICY (OLDER_THAN(touched, INTERVAL 0xA DAY));
+ALTER TABLE EventLog DROP COLUMN expires;
+ALTER TABLE EventLog DROP ROW DELETION POLICY;
+ALTER TABLE EventLog DROP COLUMN touched;
+SQL
+case row-deletion-script-guard-applies-to-current-column script-error InvalidQueryShape <<SQL
+CREATE TABLE EventLog (id INT64 PRIMARY KEY, expires TIMESTAMP, touched TIMESTAMP);
+ALTER TABLE EventLog ADD ROW DELETION POLICY (OLDER_THAN(expires, INTERVAL 3 DAY));
+ALTER TABLE EventLog REPLACE ROW DELETION POLICY (OLDER_THAN(touched, INTERVAL 0xA DAY));
+ALTER TABLE EventLog DROP COLUMN touched;
+SQL

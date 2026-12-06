@@ -13,12 +13,15 @@ LexResult lex(std::string_view s, Dialect dialect) {
     std::size_t i = 0;
     auto emit = [&](TokenKind k, std::size_t start) { out.tokens.push_back({k, start, i}); };
     const bool google = dialect == Dialect::GoogleSql;
-    const bool warehouse = google || dialect == Dialect::SparkSql;
+    const bool snowflake = dialect == Dialect::Snowflake;
+    const bool databend = dialect == Dialect::Databend;
+    const bool impala = dialect == Dialect::Impala;
+    const bool warehouse = google || dialect == Dialect::SparkSql || impala;
     while (i < s.size()) {
         if (std::isspace(static_cast<unsigned char>(s[i]))) { ++i; continue; }
         const auto start = i;
         if (warehouse) {
-            if (const auto quoted = detail::warehouseQuotedToken(s, i, google)) {
+            if (const auto quoted = detail::warehouseQuotedToken(s, i, google, !impala)) {
                 i = quoted->end;
                 if (!quoted->closed) out.diagnostics.push_back({start, "引号未闭合"});
                 emit(quoted->identifier ? TokenKind::Identifier : TokenKind::String, start);
@@ -40,7 +43,8 @@ LexResult lex(std::string_view s, Dialect dialect) {
             }
             if (depth) out.diagnostics.push_back({start, "注释缺少结束符 */"});
             emit(TokenKind::Comment, start);
-        } else if ((dialect == Dialect::PostgreSQL || dialect == Dialect::Trino || dialect == Dialect::Databend) && s[i] == '$') {
+        } else if (s[i] == '$' && (dialect == Dialect::PostgreSQL || dialect == Dialect::Trino ||
+                   ((snowflake || databend) && s.substr(i, 2) == "$$"))) {
             auto end = i + 1;
             while (end < s.size() && (wordStart(s[end]) || (end > i + 1 && std::isdigit(static_cast<unsigned char>(s[end]))))) ++end;
             if (end < s.size() && s[end] == '$') {
@@ -52,8 +56,9 @@ LexResult lex(std::string_view s, Dialect dialect) {
             } else { ++i; emit(TokenKind::Symbol, start); }
         } else if ((dialect == Dialect::PostgreSQL && (s.substr(i, 3) == "U&\"" || s.substr(i, 3) == "u&\"")) ||
                    s[i] == '\'' || s[i] == '"' ||
-                   ((dialect == Dialect::SQLite || dialect == Dialect::MySQL || dialect == Dialect::Databend) && s[i] == '`') ||
-                   ((dialect == Dialect::SQLite || dialect == Dialect::SQLServer) && s[i] == '[')) {
+                   ((dialect == Dialect::SQLite || dialect == Dialect::MySQL || databend || dialect == Dialect::IoTDbTree) && s[i] == '`') ||
+                   ((dialect == Dialect::SQLite || dialect == Dialect::SQLServer || dialect == Dialect::Access) && s[i] == '[') ||
+                   (dialect == Dialect::Access && s[i] == '#')) {
             if (s[i] == 'U' || s[i] == 'u') i += 2;
             const char opening = s[i++], closing = opening == '[' ? ']' : opening;
             bool closed = false;
@@ -61,14 +66,17 @@ LexResult lex(std::string_view s, Dialect dialect) {
                 (s[start - 1] == 'e' || s[start - 1] == 'E') &&
                 (start == 1 || !wordPart(s[start - 2]));
             while (i < s.size()) {
-                if (s[i] == '\\' && (dialect == Dialect::MySQL || (dialect == Dialect::Databend && opening == '\'') || pgEscape) && i + 1 < s.size()) { i += 2; continue; }
+                if (s[i] == '\\' && (dialect == Dialect::MySQL || pgEscape || ((snowflake || databend) && opening == '\'')) &&
+                    i + 1 < s.size()) { i += 2; continue; }
                 if (s[i++] == closing) {
-                    if ((opening != '[' || dialect == Dialect::SQLServer) && i < s.size() && s[i] == closing) { ++i; continue; }
+                    if (opening != '#' && (opening != '[' || dialect == Dialect::SQLServer || dialect == Dialect::Access) && i < s.size() && s[i] == closing) { ++i; continue; }
                     closed = true; break;
                 }
             }
             if (!closed) out.diagnostics.push_back({start, "引号未闭合"});
-            emit(opening == '\'' || (opening == '"' && dialect == Dialect::MySQL) ? TokenKind::String : TokenKind::Identifier, start);
+            const bool string = opening == '\'' || opening == '#' ||
+                (opening == '"' && (dialect == Dialect::MySQL || dialect == Dialect::Access));
+            emit(string ? TokenKind::String : TokenKind::Identifier, start);
         } else if ((dialect == Dialect::Oracle || dialect == Dialect::Firebird) &&
                    (s[i] == 'q' || s[i] == 'Q') && i + 2 < s.size() && s[i+1] == '\'') {
             const char opening = s[i+2];

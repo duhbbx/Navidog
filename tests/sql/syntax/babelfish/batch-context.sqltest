@@ -1,0 +1,171 @@
+catalog warehouse <<SQL
+CREATE TABLE dbo.accounts (id INT NOT NULL, balance DECIMAL(12,2));
+SQL
+case babelfish-rowversion-is-disabled-by-default semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.events (id INT NOT NULL, revision ROWVERSION);
+SQL
+case babelfish-timestamp-is-disabled-by-default semantic-error InvalidQueryShape <<SQL
+SELECT CAST(NULL AS TIMESTAMP);
+SQL
+case babelfish-rowversion-configured-script script-valid catalog=warehouse <<SQL
+EXEC sp_babelfish_configure 'escape_hatch_rowversion', 'ignore';
+GO
+CREATE TABLE dbo.events (id INT NOT NULL, revision ROWVERSION);
+INSERT INTO dbo.events (id) VALUES (1), (2);
+SELECT revision FROM dbo.events;
+GO
+SQL
+case babelfish-rowversion-configured-by-qualified-name script-valid <<SQL
+EXEC sys.sp_babelfish_configure 'babelfishpg_tsql.escape_hatch_rowversion', 'IGNORE';
+GO
+CREATE TABLE dbo.events (id INT, revision SYS.ROWVERSION);
+SELECT CAST(1 AS [TIMESTAMP]) AS stamp, revision FROM dbo.events;
+GO
+SQL
+case babelfish-rowversion-configured-by-named-arguments script-valid <<SQL
+EXEC sp_babelfish_configure @option_value='ignore', @option_name=N'escape_hatch_rowversion';
+GO
+DECLARE @r ROWVERSION;
+SELECT @r;
+GO
+SQL
+case babelfish-rowversion-configured-by-wildcard script-valid <<SQL
+EXEC sp_babelfish_configure '%', 'IGNORE';
+GO
+SELECT CAST(1 AS ROWVERSION);
+GO
+SQL
+case babelfish-rowversion-configured-for-server script-valid <<SQL
+EXEC sp_babelfish_configure 'escape_hatch_rowversion', 'ignore', 'server';
+GO
+SELECT CAST(1 AS TIMESTAMP);
+GO
+SQL
+case babelfish-rowversion-setting-applies-to-next-batch script-error InvalidQueryShape <<SQL
+EXEC sp_babelfish_configure 'escape_hatch_rowversion', 'ignore';
+SELECT CAST(1 AS ROWVERSION);
+GO
+SQL
+case babelfish-rowversion-config-reset-default script-error InvalidQueryShape <<SQL
+EXEC sp_babelfish_configure 'escape_hatch_rowversion', 'ignore';
+GO
+SELECT CAST(1 AS ROWVERSION);
+EXEC sp_babelfish_configure 'escape_hatch_rowversion', 'default';
+GO
+SELECT CAST(1 AS TIMESTAMP);
+GO
+SQL
+case babelfish-rowversion-invalid-literal-mode semantic-error InvalidQueryShape <<SQL
+EXEC sp_babelfish_configure 'escape_hatch_rowversion', 'enable';
+SQL
+case babelfish-rowversion-invalid-literal-scope semantic-error InvalidQueryShape <<SQL
+EXEC sp_babelfish_configure 'escape_hatch_rowversion', 'ignore', 'session';
+SQL
+case babelfish-type-parameters-invalid script-error InvalidQueryShape <<SQL
+EXEC sp_babelfish_configure 'escape_hatch_rowversion', 'ignore';
+GO
+CREATE TABLE dbo.events (created_at TIMESTAMP(3));
+GO
+SQL
+case babelfish-cannot-add-rowversion-default script-error InvalidQueryShape <<SQL
+EXEC sp_babelfish_configure 'escape_hatch_rowversion', 'ignore';
+GO
+CREATE TABLE dbo.events (revision ROWVERSION DEFAULT 0x00);
+GO
+SQL
+case babelfish-one-rowversion-per-table script-error InvalidQueryShape <<SQL
+EXEC sp_babelfish_configure 'escape_hatch_rowversion', 'ignore';
+GO
+CREATE TABLE dbo.events (first_revision ROWVERSION, second_revision TIMESTAMP);
+GO
+SQL
+case babelfish-datetime2-remains-separate-type valid <<SQL
+CREATE TABLE dbo.events (created_at DATETIME2(3));
+SQL
+case babelfish-user-type-rowversion-in-user-schema valid <<SQL
+CREATE TABLE dbo.events (revision app.rowversion);
+SQL
+case babelfish-insert-explicit-rowversion-rejected script-error InvalidQueryShape <<SQL
+EXEC sp_babelfish_configure 'escape_hatch_rowversion', 'ignore';
+GO
+CREATE TABLE dbo.events (id INT, revision ROWVERSION);
+INSERT INTO dbo.events (id, revision) VALUES (1, 0x00);
+GO
+SQL
+case babelfish-insert-default-into-rowversion-rejected script-error InvalidQueryShape <<SQL
+EXEC sp_babelfish_configure 'escape_hatch_rowversion', 'ignore';
+GO
+CREATE TABLE dbo.events (id INT, revision ROWVERSION);
+INSERT INTO dbo.events (id, revision) VALUES (1, DEFAULT);
+GO
+SQL
+case babelfish-update-explicit-rowversion-rejected script-error InvalidQueryShape <<SQL
+EXEC sp_babelfish_configure 'escape_hatch_rowversion', 'ignore';
+GO
+CREATE TABLE dbo.events (id INT, revision ROWVERSION);
+UPDATE dbo.events SET revision=0x00 WHERE id=1;
+GO
+SQL
+case babelfish-update-ordinary-column-valid script-valid <<SQL
+EXEC sp_babelfish_configure 'escape_hatch_rowversion', 'ignore';
+GO
+CREATE TABLE dbo.events (id INT, revision ROWVERSION);
+UPDATE dbo.events SET id=2 WHERE id=1;
+GO
+SQL
+case babelfish-quoted-identifier-off-deferred-until-go script-valid catalog=warehouse <<SQL
+SET QUOTED_IDENTIFIER OFF;
+SELECT "id" FROM dbo.accounts;
+GO
+SELECT "string data" AS caption;
+GO
+SQL
+case babelfish-quoted-identifier-off-does-not-affect-same-batch-source script-valid catalog=warehouse <<SQL
+SET QUOTED_IDENTIFIER OFF;
+SELECT id FROM "dbo"."accounts";
+GO
+SQL
+case babelfish-quoted-identifier-off-at-next-batch script-error ExpectedToken catalog=warehouse <<SQL
+SET QUOTED_IDENTIFIER OFF;
+GO
+SELECT id FROM "dbo"."accounts";
+GO
+SQL
+case babelfish-estimated-plan-no-catalog-mutation script-error UnknownTable catalog=warehouse <<SQL
+SET BABELFISH_SHOWPLAN_ALL ON;
+GO
+CREATE TABLE dbo.planned_only (id INT);
+GO
+SET BABELFISH_SHOWPLAN_ALL OFF;
+GO
+SELECT id FROM dbo.planned_only;
+GO
+SQL
+case babelfish-estimated-plan-does-not-drop-existing-table script-valid catalog=warehouse <<SQL
+SET BABELFISH_SHOWPLAN_ALL ON;
+DROP TABLE dbo.accounts;
+SET BABELFISH_SHOWPLAN_ALL OFF;
+GO
+SELECT id FROM dbo.accounts;
+GO
+SQL
+case babelfish-estimated-plan-cannot-change-quoted-identifier script-valid catalog=warehouse <<SQL
+SET BABELFISH_SHOWPLAN_ALL ON;
+SET QUOTED_IDENTIFIER OFF;
+GO
+SET BABELFISH_SHOWPLAN_ALL OFF;
+SELECT id FROM "dbo"."accounts";
+GO
+SQL
+case babelfish-actual-plan-updates-script-catalog script-valid catalog=warehouse <<SQL
+SET BABELFISH_STATISTICS PROFILE ON;
+CREATE TABLE dbo.actual (id INT, note VARCHAR(20));
+SET BABELFISH_STATISTICS PROFILE OFF;
+GO
+SELECT id, note FROM dbo.actual;
+GO
+SQL
+case babelfish-direct-batch-keeps-opening-quote-mode valid catalog=warehouse <<SQL
+SET QUOTED_IDENTIFIER OFF;
+SELECT "id" FROM "dbo"."accounts";
+SQL

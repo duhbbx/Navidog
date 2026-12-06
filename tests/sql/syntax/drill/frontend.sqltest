@@ -1,0 +1,161 @@
+case file-relation-and-limit valid <<SQL
+SELECT e.full_name FROM cp.`employee.json` AS e LIMIT 1;
+SQL
+case exact-path-and-escaped-identifier valid <<SQL
+SELECT 1 AS `key``part` FROM dfs.`/tmp/MixedCase.csv`;
+SQL
+case filepath-dots-are-part-of-name valid <<SQL
+SELECT * FROM dfs.tmp.`dir/2026.12.csv`;
+SQL
+case full-sql-comment-syntax valid <<SQL
+SELECT 1 // comment
+  AS x -- comment
+  ;
+SQL
+case double-quote-off-by-default syntax-error LexicalError <<SQL
+SELECT "column" FROM cp.`employee.json`;
+SQL
+case query-without-from valid <<SQL
+SELECT 1 AS n;
+SQL
+case ctas-without-declared-types valid <<SQL
+CREATE TABLE dfs.tmp.outcome AS SELECT 1 AS id;
+SQL
+case with-query-body valid <<SQL
+CREATE TABLE dfs.tmp.outcome AS
+WITH staged AS (SELECT 1 AS event_year) SELECT event_year FROM staged;
+SQL
+case ctas-with-partition-and-aliases valid <<SQL
+CREATE TABLE dfs.tmp.`by-Year` (YEAR_ID, account) PARTITION BY (year_id)
+AS SELECT 1 AS event_year, 'A' AS partner;
+SQL
+case plugin-file-path-and-schema-less-index valid <<SQL
+CREATE TABLE dfs.tmp.by_year (event_year, ngram) PARTITION BY (event_year)
+AS SELECT columns[1] AS first_col, columns[0] AS second_col FROM dfs.`sample.tsv`;
+SQL
+case partition-current-output-alias valid <<SQL
+CREATE TABLE dfs.tmp.outcome PARTITION BY (year_id)
+AS SELECT 1 AS Year_ID;
+SQL
+case repeated-partition-key-valid valid <<SQL
+CREATE TABLE dfs.tmp.outcome PARTITION BY (year_id, YEAR_ID)
+AS SELECT 1 AS YEAR_ID;
+SQL
+case temporary-ctas valid <<SQL
+CREATE TEMPORARY TABLE dfs.tmp.outcome (key_col) PARTITION BY (key_col) AS SELECT 1 AS k;
+SQL
+case if-not-exists-ctas valid <<SQL
+CREATE TABLE IF NOT EXISTS dfs.tmp.outcome AS SELECT 1 AS id;
+SQL
+case declared-type-in-ctas-column-alias-list syntax-error ExpectedToken <<SQL
+CREATE TABLE dfs.tmp.outcome (id BIGINT) AS SELECT 1 AS id;
+SQL
+case alias-width-mismatch semantic-error InvalidQueryShape <<SQL
+CREATE TABLE dfs.tmp.outcome (a,b) AS SELECT 1 AS id;
+SQL
+case case-insensitive-duplicate-alias semantic-error DuplicateAlias <<SQL
+CREATE TABLE dfs.tmp.outcome (a,A) AS SELECT 1 AS x, 2 AS y;
+SQL
+case duplicate-source-alias semantic-error DuplicateAlias <<SQL
+CREATE TABLE dfs.tmp.outcome AS SELECT 1 AS x, 2 AS x;
+SQL
+case rename-duplicate-source-aliases valid <<SQL
+CREATE TABLE dfs.tmp.outcome (a,b) AS SELECT 1 AS x, 2 AS x;
+SQL
+case unknown-partition-column semantic-error UnknownColumn <<SQL
+CREATE TABLE dfs.tmp.outcome PARTITION BY (typo) AS SELECT 1 AS id;
+SQL
+case partition-column-must-be-final-alias semantic-error UnknownColumn <<SQL
+CREATE TABLE dfs.tmp.outcome (sink) PARTITION BY (source) AS SELECT 1 AS source;
+SQL
+case partition-of-schema-less-star valid <<SQL
+CREATE TABLE dfs.tmp.outcome PARTITION BY (year_id) AS SELECT * FROM dfs.tmp.`loose.json`;
+SQL
+case empty-ctas-alias-list syntax-error ExpectedToken <<SQL
+CREATE TABLE dfs.tmp.outcome () AS SELECT 1 AS id;
+SQL
+case empty-partition-key-list syntax-error ExpectedToken <<SQL
+CREATE TABLE dfs.tmp.outcome PARTITION BY () AS SELECT 1 AS id;
+SQL
+case no-ordinary-create-table syntax-error ExpectedToken <<SQL
+CREATE TABLE dfs.tmp.outcome;
+SQL
+case use-and-query-same-workspace valid <<SQL
+USE DFS.TMP;
+CREATE TABLE one (Sink) AS SELECT 1 AS original;
+SELECT Sink FROM one;
+SQL
+case use-binds-script-namespace semantic-error UnknownColumn <<SQL
+CREATE TABLE dfs.tmp.one (Sink) AS SELECT 1 AS original;
+USE DFS.TMP;
+SELECT original FROM one;
+SQL
+case use-plugin-default-workspace valid <<SQL
+USE cp;
+SQL
+case use-too-many-components syntax-error ExpectedToken <<SQL
+USE dfs.tmp.partition;
+SQL
+case show-files-from-workspace valid <<SQL
+SHOW FILES FROM dfs.tmp;
+SQL
+case show-files-use-default-workspace valid <<SQL
+USE dfs.tmp;
+SHOW FILES;
+SQL
+case show-files-filter syntax-error ExpectedToken <<SQL
+SHOW FILES FROM dfs.tmp LIKE '%' ;
+SQL
+case show-files-where syntax-error ExpectedToken <<SQL
+SHOW FILES IN dfs.tmp WHERE name = 'events.parquet';
+SQL
+case show-tables-with-filter valid <<SQL
+SHOW TABLES IN dfs.tmp WHERE TABLE_NAME LIKE 'events%';
+SQL
+case show-schemas-pattern valid <<SQL
+SHOW SCHEMAS LIKE 'dfs%';
+SQL
+case show-databases-where valid <<SQL
+SHOW DATABASES WHERE SCHEMA_NAME='dfs.tmp';
+SQL
+case show-schemas-no-plugin-clause syntax-error ExpectedToken <<SQL
+SHOW SCHEMAS FROM dfs;
+SQL
+case numeric-and-named-field-access valid <<SQL
+SELECT nested.foo[0].field, nested.foo['key'][1] FROM dfs.tmp.`data.json` AS nested;
+SQL
+case contains-dot-field-name valid <<SQL
+SELECT doc['period.name'][0] FROM dfs.tmp.`data.json`;
+SQL
+case subscript-number-must-be-integer semantic-error InvalidQueryShape <<SQL
+SELECT doc[1e0] FROM dfs.tmp.`data.json`;
+SQL
+case subscript-negative-is-invalid semantic-error InvalidQueryShape <<SQL
+SELECT doc[-1] FROM dfs.tmp.`data.json`;
+SQL
+case no-expressions-in-item-syntax syntax-error ExpectedToken <<SQL
+SELECT doc[1+2] FROM dfs.tmp.`data.json`;
+SQL
+case known-unsupported-truncate syntax-error ExpectedToken <<SQL
+TRUNCATE TABLE dfs.tmp.events;
+SQL
+case show-unknown-column semantic-error UnknownColumn <<SQL
+SHOW SCHEMAS WHERE missing_col = 'dfs.tmp';
+SQL
+case show-tables-case-insensitive-filter-valid valid <<SQL
+SHOW TABLES FROM dfs.tmp WHERE table_name LIKE 'older%';
+SQL
+case use-db-script-sanity script-valid <<SQL
+USE dfs.tmp;
+CREATE TABLE transcribed (id) AS SELECT 1 AS x;
+SELECT id FROM transcribed;
+SQL
+case drill-values-derived-aliases valid <<SQL
+SELECT a, b FROM (VALUES (1,2)) AS t(a,b);
+SQL
+case show-tables-filter-on-catalog-column valid <<SQL
+SHOW TABLES IN dfs.tmp WHERE TABLE_TYPE = 'TABLE';
+SQL
+case native-values-column-names valid <<SQL
+SELECT EXPR$0, EXPR$1 FROM (VALUES (1,2),(3,4)) AS rows_alias;
+SQL

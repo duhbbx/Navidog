@@ -1,0 +1,111 @@
+case typed-partition-replica-and-quorum valid <<SQL
+CREATE ZONE IF NOT EXISTS event_zone (PARTITIONS 16, REPLICAS 3, QUORUM SIZE 2) STORAGE PROFILES ['default'];
+SQL
+case storage-profile-list-retains-commas-in-a-literal valid <<SQL
+CREATE ZONE app.event_zone STORAGE PROFILES ['default', 'profile, blue'];
+SQL
+case qualified-name-and-quoted-case valid <<SQL
+CREATE ZONE catalog.app."EventZone" STORAGE PROFILES ['default'];
+SQL
+case inline-node-filter-and-scale-delays valid <<SQL
+CREATE ZONE event_zone (NODES FILTER '$..*', AUTO SCALE UP OFF, AUTO SCALE DOWN 7, CONSISTENCY MODE 'STRONG_CONSISTENCY') STORAGE PROFILES ['default'];
+SQL
+case high-availability-zone valid <<SQL
+CREATE ZONE event_zone (CONSISTENCY MODE 'HIGH_AVAILABILITY') STORAGE PROFILES ['default'];
+SQL
+case all-nodes-replication valid <<SQL
+CREATE ZONE event_zone (REPLICAS ALL, QUORUM SIZE 2) STORAGE PROFILES ['default'];
+SQL
+case legacy-assignments valid <<SQL
+CREATE ZONE event_zone WITH PARTITIONS=+16, REPLICAS=1, DATA_NODES_AUTO_ADJUST_SCALE_UP=7, STORAGE_PROFILES='default, archive';
+SQL
+case legacy-all-replicas valid <<SQL
+CREATE ZONE event_zone WITH STORAGE_PROFILES='default', REPLICAS=ALL;
+SQL
+case legacy-empty-profiles semantic-error InvalidQueryShape <<SQL
+CREATE ZONE event_zone WITH STORAGE_PROFILES='';
+SQL
+case legacy-missing-profiles semantic-error InvalidQueryShape <<SQL
+CREATE ZONE event_zone WITH REPLICAS=1;
+SQL
+case modern-no-profile-clause syntax-error <<SQL
+CREATE ZONE event_zone (REPLICAS 1);
+SQL
+case modern-no-profiles syntax-error <<SQL
+CREATE ZONE event_zone STORAGE PROFILES [];
+SQL
+case modern-bare-profile syntax-error <<SQL
+CREATE ZONE event_zone STORAGE PROFILES [default];
+SQL
+case modern-empty-profile syntax-error <<SQL
+CREATE ZONE event_zone STORAGE PROFILES [''];
+SQL
+case modern-invalid-equals-syntax syntax-error <<SQL
+CREATE ZONE event_zone (REPLICAS=1) STORAGE PROFILES ['default'];
+SQL
+case negative-modern-scale syntax-error <<SQL
+CREATE ZONE event_zone (AUTO SCALE UP -1) STORAGE PROFILES ['default'];
+SQL
+case legacy-negative-partitions semantic-error InvalidQueryShape <<SQL
+CREATE ZONE event_zone WITH PARTITIONS=-1, STORAGE_PROFILES='default';
+SQL
+case too-many-partitions semantic-error InvalidQueryShape <<SQL
+CREATE ZONE event_zone (PARTITIONS 65001) STORAGE PROFILES ['default'];
+SQL
+case zero-replicas semantic-error InvalidQueryShape <<SQL
+CREATE ZONE event_zone (REPLICAS 0) STORAGE PROFILES ['default'];
+SQL
+case duplicate-parameter semantic-error InvalidQueryShape <<SQL
+CREATE ZONE event_zone (PARTITIONS 16, PARTITIONS 24) STORAGE PROFILES ['default'];
+SQL
+case case-sensitive-consistency-value semantic-error InvalidQueryShape <<SQL
+CREATE ZONE event_zone (CONSISTENCY MODE 'high_availability') STORAGE PROFILES ['default'];
+SQL
+case incompatible-quorum semantic-error InvalidQueryShape <<SQL
+CREATE ZONE event_zone (QUORUM SIZE 3, REPLICAS 3) STORAGE PROFILES ['default'];
+SQL
+case default-replica-count-limits-quorum semantic-error InvalidQueryShape <<SQL
+CREATE ZONE event_zone (QUORUM SIZE 2) STORAGE PROFILES ['default'];
+SQL
+case all-replicas-limits-quorum semantic-error InvalidQueryShape <<SQL
+CREATE ZONE event_zone (REPLICAS ALL, QUORUM SIZE 2147483647) STORAGE PROFILES ['default'];
+SQL
+case scale-delay-overflow semantic-error InvalidQueryShape <<SQL
+CREATE ZONE event_zone (AUTO SCALE UP 2147483648) STORAGE PROFILES ['default'];
+SQL
+case alter-single-parameter valid <<SQL
+ALTER ZONE IF EXISTS event_zone SET REPLICAS 2;
+SQL
+case alter-typed-parameter-list valid <<SQL
+ALTER ZONE event_zone SET (REPLICAS 3, QUORUM SIZE 2, AUTO SCALE DOWN OFF);
+SQL
+case alter-legacy-parameter-list valid <<SQL
+ALTER ZONE event_zone SET REPLICAS=2, DATA_NODES_AUTO_ADJUST_SCALE_UP=1;
+SQL
+case alter-modern-list-requires-parentheses syntax-error <<SQL
+ALTER ZONE event_zone SET REPLICAS 2, QUORUM SIZE 2;
+SQL
+case alter-immutable-partitions semantic-error InvalidQueryShape <<SQL
+ALTER ZONE event_zone SET PARTITIONS 40;
+SQL
+case alter-immutable-consistency semantic-error InvalidQueryShape <<SQL
+ALTER ZONE event_zone SET CONSISTENCY MODE 'HIGH_AVAILABILITY';
+SQL
+case alter-immutable-storage-profiles semantic-error InvalidQueryShape <<SQL
+ALTER ZONE event_zone SET STORAGE_PROFILES='default';
+SQL
+case alter-unknown-current-replicas valid <<SQL
+ALTER ZONE event_zone SET QUORUM SIZE 2;
+SQL
+case rename-zone-preserves-identifier valid <<SQL
+ALTER ZONE IF EXISTS app.event_zone RENAME TO "RenamedZone";
+SQL
+case rename-zone-target-unqualified syntax-error <<SQL
+ALTER ZONE event_zone RENAME TO app.renamed;
+SQL
+case set-default-zone valid <<SQL
+ALTER ZONE IF EXISTS event_zone SET DEFAULT;
+SQL
+case drop-zone-with-guard valid <<SQL
+DROP ZONE IF EXISTS "EventZone";
+SQL

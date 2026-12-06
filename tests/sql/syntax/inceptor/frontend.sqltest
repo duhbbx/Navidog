@@ -1,0 +1,70 @@
+catalog inventory <<SQL
+CREATE TABLE events (id BIGINT, label STRING);
+SQL
+case holodesk-bucket-count valid <<SQL
+CREATE TABLE clicks (id BIGINT, event STRING) CLUSTERED BY (id) INTO 4 BUCKETS STORED AS HOLODESK;
+SQL
+case holodesk-default-buckets valid <<SQL
+CREATE TABLE clicks (id BIGINT, event STRING) CLUSTERED BY (id) STORED AS HOLODESK;
+SQL
+case row-store-with-rowkey valid <<SQL
+CREATE TABLE users (id STRING, score INT) CLUSTERED BY (id) STORED AS holodesk TBLPROPERTIES ('holodesk.storage.format'='row', 'holodesk.rowkey'='id');
+SQL
+case compound-rowkey valid <<SQL
+CREATE TABLE users (id INT, revision INT, score INT) CLUSTERED BY (id) STORED AS holodesk TBLPROPERTIES ('holodesk.rowkey'='id, revision');
+SQL
+case rowkey-must-use-existing-column semantic-error UnknownColumn <<SQL
+CREATE TABLE users (id BIGINT) CLUSTERED BY (id) STORED AS HOLODESK TBLPROPERTIES ('holodesk.rowkey'='missing');
+SQL
+case row-store-key-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE users (id VARCHAR(20)) CLUSTERED BY (id) STORED AS HOLODESK TBLPROPERTIES ('holodesk.storage.format'='row', 'holodesk.rowkey'='id');
+SQL
+case row-store-key-bucket-prefix semantic-error InvalidQueryShape <<SQL
+CREATE TABLE users (id BIGINT, revision BIGINT) CLUSTERED BY (id) STORED AS HOLODESK TBLPROPERTIES ('holodesk.storage.format'='row', 'holodesk.rowkey'='revision,id');
+SQL
+case duplicate-rowkey-field semantic-error InvalidQueryShape <<SQL
+CREATE TABLE users (id BIGINT) STORED AS HOLODESK TBLPROPERTIES ('holodesk.rowkey'='id, ID');
+SQL
+case missing-bucket-key semantic-error UnknownColumn <<SQL
+CREATE TABLE users (id BIGINT) CLUSTERED BY (missing) INTO 4 BUCKETS STORED AS HOLODESK;
+SQL
+case duplicate-bucket-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE users (id BIGINT) CLUSTERED BY (id,ID) INTO 4 BUCKETS STORED AS HOLODESK;
+SQL
+case zero-bucket-count semantic-error InvalidQueryShape <<SQL
+CREATE TABLE users (id BIGINT) CLUSTERED BY (id) INTO 0 BUCKETS STORED AS HOLODESK;
+SQL
+case sort-key-type-shape valid <<SQL
+CREATE TABLE users (id BIGINT, name STRING) CLUSTERED BY (id) SORTED BY (name DESC, id ASC) INTO 4 BUCKETS STORED AS ORC_TRANSACTION;
+SQL
+case transactional-orc-needs-bucketing semantic-error InvalidQueryShape <<SQL
+CREATE TABLE users (id INT) STORED AS ORC_TRANSACTION;
+SQL
+case partition-column-script-binding valid <<SQL
+CREATE TABLE clicks (id BIGINT, event STRING COMMENT 'event') COMMENT 'sample data' PARTITIONED BY (day DATE) CLUSTERED BY (id) INTO 4 BUCKETS STORED AS ORC_TRANSACTION;
+SELECT id, day FROM clicks WHERE day IS NOT NULL;
+SQL
+case duplicate-partition-name semantic-error DuplicateAlias <<SQL
+CREATE TABLE users (id INT) PARTITIONED BY (ID INT) CLUSTERED BY (id) INTO 4 BUCKETS STORED AS ORC_TRANSACTION;
+SQL
+case ctas-format valid catalog=inventory <<SQL
+CREATE TABLE sample STORED AS HOLODESK AS SELECT id, label FROM events;
+SQL
+case secondary-index-creation valid catalog=inventory <<SQL
+ALTER TABLE events ADD SECONDARY INDEX(label);
+SQL
+case secondary-index-removal valid catalog=inventory <<SQL
+ALTER TABLE events DROP SECONDARY INDEX(label);
+SQL
+case secondary-index-column-binding semantic-error UnknownColumn catalog=inventory <<SQL
+ALTER TABLE events ADD SECONDARY INDEX(not_in_catalog);
+SQL
+case secondary-index-single-field syntax-error catalog=inventory <<SQL
+ALTER TABLE events ADD SECONDARY INDEX(id, label);
+SQL
+case rowkey-does-not-belong-to-orc semantic-error InvalidQueryShape <<SQL
+CREATE TABLE clicks (id BIGINT) STORED AS ORC TBLPROPERTIES ('holodesk.rowkey'='id');
+SQL
+case table-format-duplicate syntax-error <<SQL
+CREATE TABLE clicks (id BIGINT) STORED AS HOLODESK STORED AS ORC;
+SQL

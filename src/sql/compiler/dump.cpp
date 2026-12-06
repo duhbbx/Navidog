@@ -1,3 +1,4 @@
+#include "vitess_inspection.hpp"
 #include "cockroach_explain.hpp"
 #include "bounded_output.hpp"
 #include "conversion_internal.hpp"
@@ -445,6 +446,22 @@ const char *kind(ExprKind k) {
     return "postgresJsonPredicate";
   case ExprKind::TruthTest:
     return "truthTest";
+  case ExprKind::VitessOffset:
+    return "vitessOffset";
+  case ExprKind::VitessSequenceValue:
+    return "vitessSequenceValue";
+  case ExprKind::Db2iRelativeRecordNumber:
+    return "db2iRelativeRecordNumber";
+  case ExprKind::CouchbaseMissing:
+    return "couchbaseMissing";
+  case ExprKind::CouchbaseObject:
+    return "couchbaseObject";
+  case ExprKind::CouchbaseField:
+    return "couchbaseField";
+  case ExprKind::CouchbaseSlice:
+    return "couchbaseSlice";
+  case ExprKind::CouchbasePresenceTest:
+    return "couchbasePresenceTest";
   case ExprKind::Case:
     return "case";
   case ExprKind::Subquery:
@@ -474,6 +491,23 @@ const char *kind(ExprKind k) {
     return "quantified";
   }
   return "unknown";
+}
+void range(std::ostream &out, SourceRange r);
+void nativeUpsertJson(std::ostream &out, const std::optional<NativeUpsert> &upsert) {
+  if (!upsert) return;
+  const char *mode = "";
+  switch (upsert->mode) {
+  case NativeUpsertMode::Hana: mode = "hana"; break;
+  case NativeUpsertMode::HanaPrimaryKey: mode = "hana-primary-key"; break;
+  case NativeUpsertMode::HanaPredicate: mode = "hana-predicate"; break;
+  case NativeUpsertMode::Phoenix: mode = "phoenix"; break;
+  case NativeUpsertMode::YdbUpsert: mode = "ydb-upsert"; break;
+  case NativeUpsertMode::YdbReplace: mode = "ydb-replace"; break;
+  }
+  out << ",\"nativeUpsert\":{\"mode\":" << json(mode) << ",\"range\":";
+  range(out, upsert->origin);
+  if (upsert->partition) out << ",\"partition\":" << *upsert->partition;
+  out << '}';
 }
 void range(std::ostream &out, SourceRange r) {
   out << '[' << r.begin << ',' << r.end << ']';
@@ -658,8 +692,151 @@ void limitByJson(std::ostream &out, const std::optional<GroupedRowLimit> &limit)
     if (i) out << ',';
     out << limit->keys[i];
   }
-  out << "]}";
+  out << ']';
+  if (!limit->order.empty()) {
+    out << ",\"range\":";
+    range(out, limit->origin);
+    out << ",\"order\":[";
+    for (std::size_t i = 0; i < limit->order.size(); ++i) {
+      if (i) out << ',';
+      const auto &item = limit->order[i];
+      out << "{\"expression\":" << item.expression
+          << ",\"descending\":" << (item.descending ? "true" : "false")
+          << ",\"nulls\":" << json(item.nulls) << '}';
+    }
+    out << ']';
+  }
+  out << '}';
 }
+template <class Name, class WritePath>
+void iotDbTreeJson(std::ostream &out, const std::optional<IoTDbTreeRead> &read, bool alignedWrite,
+                   const std::shared_ptr<const BasicIoTDbTreeCommand<Name>> &command, WritePath writePath) {
+  if (read) {
+    constexpr const char *alignment[]{"DEFAULT", "TIME", "DEVICE"};
+    out << ",\"iotDbRead\":{\"last\":" << (read->last ? "true" : "false")
+        << ",\"alignment\":" << json(alignment[static_cast<std::size_t>(read->alignment)]);
+    if (read->seriesLimit) out << ",\"seriesLimit\":" << *read->seriesLimit;
+    if (read->seriesOffset) out << ",\"seriesOffset\":" << *read->seriesOffset;
+    out << '}';
+  }
+  if (alignedWrite) out << ",\"iotDbAlignedWrite\":true";
+  if (command) {
+    constexpr const char *kinds[]{"SHOW DATABASES", "SHOW DEVICES", "SHOW TIMESERIES",
+                                  "DELETE DATABASES", "DELETE TIMESERIES", "DELETE DATA"};
+    out << ",\"iotDbCommand\":{\"kind\":" << json(kinds[static_cast<std::size_t>(command->kind)])
+        << ",\"withDatabase\":" << (command->withDatabase ? "true" : "false") << ",\"paths\":[";
+    bool first = true;
+    for (const auto &path : command->paths) {
+      if (!first) out << ',';
+      first = false;
+      out << "{\"parts\":";
+      writePath(path.parts);
+      out << ",\"wildcards\":";
+      numbers(out, path.wildcards);
+      out << '}';
+    }
+    out << "]}";
+  }
+}
+template <class Name, class WriteName>
+void manticoreOptionsJson(std::ostream &out,
+    const std::shared_ptr<const std::vector<BasicManticoreQueryOption<Name>>> &options, WriteName writeName) {
+  if (!options) return;
+  out << ",\"manticoreOptions\":[";
+  bool first = true;
+  for (const auto &option : *options) {
+    if (!first) out << ',';
+    first = false;
+    out << "{\"name\":";
+    writeName(option.name);
+    out << ",\"value\":" << option.value << ",\"weights\":[";
+    bool firstWeight = true;
+    for (const auto &[label, weight] : option.weights) {
+      if (!firstWeight) out << ',';
+      firstWeight = false;
+      out << "{\"name\":";
+      writeName(label);
+      out << ",\"weight\":" << weight << '}';
+    }
+    out << "],\"range\":";
+    range(out, option.origin);
+    out << '}';
+  }
+  out << ']';
+}
+void tdengineWindowJson(std::ostream &out, const std::optional<TdengineWindow> &window) {
+  if (!window) return;
+  out << ",\"tdengineWindow\":{\"range\":";
+  range(out, window->origin);
+  const auto duration = [&](std::string_view label, const std::optional<TdengineDuration> &value) {
+    if (!value) return;
+    out << ',' << json(label) << ":{\"amount\":" << value->amount
+        << ",\"unit\":" << json(std::string_view(&value->unit, 1)) << ",\"range\":";
+    range(out, value->origin);
+    out << '}';
+  };
+  duration("interval", window->interval);
+  duration("offset", window->offset);
+  duration("sliding", window->sliding);
+  out << ",\"fillMode\":" << json(window->fillMode);
+  const auto expressions = [&](std::string_view label, const std::vector<ExprId> &values) {
+    out << ',' << json(label) << ":[";
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      if (i) out << ',';
+      out << values[i];
+    }
+    out << ']';
+  };
+  expressions("keys", window->keys);
+  expressions("fillValues", window->fillValues);
+  out << '}';
+}
+void questDbQueryJson(std::ostream &out, const std::optional<QuestDbLatest> &latest,
+                      const std::optional<QuestDbSample> &sample) {
+  if (latest) {
+    out << ",\"questDbLatest\":{\"timestamp\":" << latest->timestamp << ",\"keys\":[";
+    for (std::size_t i = 0; i < latest->keys.size(); ++i) {
+      if (i) out << ',';
+      out << latest->keys[i];
+    }
+    out << "],\"range\":";
+    range(out, latest->origin);
+    out << '}';
+  }
+  if (sample) {
+    out << ",\"questDbSample\":{\"amount\":" << sample->amount
+        << ",\"unit\":" << json(std::string_view(&sample->unit, 1)) << ",\"range\":";
+    range(out, sample->origin);
+    if (sample->alignment)
+      out << ",\"alignment\":" << json(*sample->alignment == QuestDbSampleAlignment::Calendar
+                                          ? "calendar" : "first-observation");
+    out << ",\"fill\":[";
+    for (std::size_t i = 0; i < sample->fill.size(); ++i) {
+      if (i) out << ',';
+      const auto &entry = sample->fill[i];
+      const char *kind = "";
+      switch (entry.kind) {
+      case QuestDbFillKind::None: kind = "none"; break;
+      case QuestDbFillKind::Null: kind = "null"; break;
+      case QuestDbFillKind::Previous: kind = "previous"; break;
+      case QuestDbFillKind::Linear: kind = "linear"; break;
+      case QuestDbFillKind::Value: kind = "value"; break;
+      }
+      out << "{\"kind\":" << json(kind) << ",\"value\":" << entry.value << ",\"range\":";
+      range(out, entry.origin);
+      out << '}';
+    }
+    out << "]}";
+  }
+}
+void sapAseIsolationJson(std::ostream &out, const std::optional<SapAseIsolation> &read) {
+  if (!read) return;
+  out << ",\"sapAseIsolation\":{\"level\":" << static_cast<unsigned>(read->level)
+      << ",\"numeric\":" << (read->numeric ? "true" : "false") << ",\"range\":";
+  range(out, read->origin);
+  out << '}';
+}
+
 void db2ReadJson(std::ostream &out, const std::optional<Db2ReadOptions> &read) {
   if (!read) return;
   out << ",\"db2Read\":{\"range\":";
@@ -737,6 +914,7 @@ void rowLocksJson(std::ostream &out, const std::vector<BasicRowLock<Name>> &lock
     out << "{\"strength\":" << json(rowLockStrengthName(lock.strength))
         << ",\"wait\":" << json(rowLockWaitName(lock.wait))
         << ",\"legacyShare\":" << (lock.legacyShare ? "true" : "false");
+    if (lock.checkAtCommit) out << ",\"checkAtCommit\":true";
     if (lock.waitSeconds) out << ",\"waitSeconds\":" << json(*lock.waitSeconds);
     if (lock.explicitWait)
       out << ",\"waitInterval\":" << json(lock.explicitWait->interval)
@@ -839,6 +1017,36 @@ void trinoUnnestJson(std::ostream &out, const TrinoUnnest &unnest) {
   out << "]}";
 }
 
+template<class Name, class WriteName>
+void googleSqlUnnestJson(std::ostream &out, const BasicGoogleSqlUnnest<Name> &unnest, WriteName writeName) {
+  out << ",\"googleSqlUnnest\":{\"expression\":" << unnest.expression
+      << ",\"implicit\":" << (unnest.implicit ? "true" : "false")
+      << ",\"withOffset\":" << (unnest.withOffset ? "true" : "false") << ",\"range\":";
+  range(out, unnest.origin);
+  if (unnest.offsetAlias) {
+    out << ",\"offsetAlias\":";
+    writeName(*unnest.offsetAlias);
+  }
+  out << '}';
+}
+
+template<class Qualified, class WriteName>
+void sparkGeneratorJson(std::ostream &out, const BasicSparkGenerator<Qualified> &view, WriteName writeName) {
+  out << ",\"sparkGenerator\":{\"function\":";
+  writeName(view.function);
+  out << ",\"kind\":" << static_cast<int>(view.kind)
+      << ",\"site\":\"" << (view.site == SparkGeneratorSite::LateralView ? "lateral-view" : "table-reference") << '"'
+      << ",\"outer\":" << (view.outer ? "true" : "false")
+      << ",\"outerFunction\":" << (view.outerFunction ? "true" : "false") << ",\"range\":";
+  range(out, view.origin);
+  out << ",\"arguments\":[";
+  for (std::size_t i = 0; i < view.arguments.size(); ++i) {
+    if (i) out << ',';
+    out << view.arguments[i];
+  }
+  out << "]}";
+}
+
 void firebirdProcedureSourceJson(std::ostream &out, const FirebirdProcedureSource &procedure) {
   out << ",\"firebirdProcedure\":{\"origin\":";
   range(out, procedure.origin);
@@ -865,12 +1073,22 @@ void doltRevisionJson(std::ostream &out, const std::optional<DoltTableRevision> 
   out << ",\"doltRevision\":{\"expression\":" << revision->expression
       << ",\"range\":[" << revision->origin.begin << ',' << revision->origin.end << ']';
   if (revision->ignoredOnCte) out << ",\"ignoredOnCte\":true";
+  if (revision->explicitSystemTime) out << ",\"explicitSystemTime\":true";
   out << '}';
 }
 void tiDbSnapshotJson(std::ostream &out, const std::optional<TiDbSnapshot> &snapshot) {
   if (!snapshot) return;
   out << ",\"tiDbSnapshot\":{\"timestamp\":" << snapshot->timestamp
       << ",\"range\":[" << snapshot->origin.begin << ',' << snapshot->origin.end << "]}";
+}
+void netezzaTimeTravelJson(std::ostream &out, const std::optional<NetezzaTimeTravel> &temporal) {
+  if (!temporal) return;
+  constexpr const char *modes[]{"as-of", "before", "between", "from-to"};
+  out << ",\"netezzaTimeTravel\":{\"mode\":" << json(modes[static_cast<std::size_t>(temporal->mode)])
+      << ",\"lower\":" << temporal->lower << ",\"upper\":" << temporal->upper
+      << ",\"retentionStart\":" << (temporal->retentionStart ? "true" : "false") << ",\"range\":";
+  range(out, temporal->origin);
+  out << '}';
 }
 void oracleFlashbackJson(std::ostream &out, const std::optional<OracleFlashback> &flashback) {
   if (!flashback) return;
@@ -1766,9 +1984,228 @@ void sqlServerPermissionJson(std::ostream &out, const std::shared_ptr<const Spec
   if (command->revokeTo) out << ",\"revokeTo\":true";
   out << '}';
 }
-template<class Spec, class WriteName>
+template<class Name, class WriteName>
+void couchbaseSourceJson(std::ostream &out, const std::optional<BasicCouchbaseSource<Name>> &source,
+                         WriteName writeName) {
+  if (!source) return;
+  constexpr const char *kinds[]{"keyspace", "expression", "unnest"};
+  out << ",\"couchbaseSource\":{\"kind\":" << json(kinds[static_cast<std::size_t>(source->kind)]);
+  if (source->nameSpace) {
+    out << ",\"namespace\":";
+    writeName(*source->nameSpace);
+  }
+  if (source->expression) out << ",\"expression\":" << source->expression;
+  if (source->keys) out << ",\"useKeys\":" << source->keys;
+  if (source->primaryKeysKeyword) out << ",\"primaryKeysKeyword\":true";
+  if (source->indexes) {
+    out << ",\"useIndexes\":[";
+    bool first = true;
+    for (const auto &hint : *source->indexes) {
+      if (!first) out << ',';
+      first = false;
+      out << "{\"engine\":" << json(hint.engine == CouchbaseIndexEngine::Fts ? "fts" : "gsi");
+      if (hint.engine != CouchbaseIndexEngine::ImplicitGsi) out << ",\"explicitUsing\":true";
+      if (hint.name) {
+        out << ",\"name\":";
+        writeName(*hint.name);
+      }
+      out << ",\"range\":";
+      range(out, hint.origin);
+      out << '}';
+    }
+    out << ']';
+  }
+  if (source->flatten) out << ",\"flatten\":true";
+  out << ",\"range\":";
+  range(out, source->origin);
+  out << '}';
+}
+
+template<class Name, class WriteName>
+void couchbaseBindingsJson(std::ostream &out, const std::vector<BasicCouchbaseBinding<Name>> &bindings,
+                           WriteName writeName) {
+  if (bindings.empty()) return;
+  constexpr const char *kinds[]{"let", "groupKey", "groupRows", "letting", "iterationItem", "iterationPosition"};
+  out << ",\"couchbaseBindings\":[";
+  bool first = true;
+  for (const auto &binding : bindings) {
+    if (!first) out << ',';
+    first = false;
+    out << "{\"kind\":" << json(kinds[static_cast<std::size_t>(binding.kind)]) << ",\"name\":";
+    writeName(binding.name);
+    if (binding.value) out << ",\"value\":" << binding.value;
+    out << ",\"range\":";
+    range(out, binding.origin);
+    out << '}';
+  }
+  out << ']';
+}
+
+void couchbaseUpdateJson(std::ostream &out, const std::vector<CouchbaseUpdateTerm> &terms) {
+  if (terms.empty()) return;
+  constexpr const char *kinds[]{"set", "unset", "setExpiration"};
+  out << ",\"couchbaseUpdates\":[";
+  bool first = true;
+  for (const auto &term : terms) {
+    if (!first) out << ',';
+    first = false;
+    out << "{\"kind\":" << json(kinds[static_cast<std::size_t>(term.kind)]) << ",\"target\":" << term.target;
+    if (term.value) out << ",\"value\":" << term.value;
+    if (term.when) out << ",\"when\":" << term.when;
+    if (!term.iterators.empty()) {
+      out << ",\"iterators\":[";
+      bool firstIterator = true;
+      for (const auto &iterator : term.iterators) {
+        if (!firstIterator) out << ',';
+        firstIterator = false;
+        out << "{\"item\":" << iterator.item << ",\"input\":" << iterator.input;
+        if (iterator.position) out << ",\"position\":" << *iterator.position;
+        if (iterator.within) out << ",\"within\":true";
+        if (iterator.startsGroup) out << ",\"startsGroup\":true";
+        out << ",\"range\":";
+        range(out, iterator.origin);
+        out << '}';
+      }
+      out << ']';
+    }
+    out << ",\"range\":";
+    range(out, term.origin);
+    out << '}';
+  }
+  out << ']';
+}
+
+void vitessTargetJson(std::ostream &out, const VitessRoutingTarget &target, const char *field = "vitessTarget") {
+  constexpr const char *kinds[]{"default", "shard", "keyspaceId", "keyRange"};
+  constexpr const char *tablets[]{"default", "unknown", "primary", "replica", "rdonly", "spare",
+                                   "experimental", "backup", "restore", "drained"};
+  out << ',' << json(field) << ":{\"written\":" << json(target.written)
+      << ",\"keyspace\":" << json(target.keyspace)
+      << ",\"destination\":" << json(kinds[static_cast<std::size_t>(target.destination)])
+      << ",\"tablet\":" << json(tablets[static_cast<std::size_t>(target.tablet)]);
+  if (target.destination == VitessDestination::Shard) out << ",\"shard\":" << json(target.shard);
+  if (target.destination == VitessDestination::KeyspaceId) out << ",\"keyspaceId\":" << json(target.keyspaceId);
+  if (target.destination == VitessDestination::KeyRange)
+    out << ",\"start\":" << json(target.low) << ",\"end\":" << json(target.high);
+  if (target.tabletCell)
+    out << ",\"tabletCell\":" << json(*target.tabletCell) << ",\"tabletUid\":" << target.tabletUid;
+  out << ",\"range\":";
+  range(out, target.origin);
+  out << '}';
+}
+
+template<class Command, class WriteNames>
+void vitessShowJson(std::ostream &out, const Command &show, WriteNames names) {
+  out << ",\"vitessShow\":{\"command\":" << json(vitessShowName(show.kind));
+  if (!show.table.empty()) {
+    out << ",\"table\":";
+    names(show.table);
+  }
+  if (show.route) vitessTargetJson(out, *show.route, "route");
+  if (show.migrationId) out << ",\"migrationId\":" << json(*show.migrationId);
+  if (show.pattern) out << ",\"pattern\":" << show.pattern;
+  if (show.filter) out << ",\"filter\":" << show.filter;
+  if (show.filterIgnored) out << ",\"filterIgnored\":true";
+  out << ",\"range\":";
+  range(out, show.origin);
+  out << '}';
+}
+
+void vitessSequenceJson(std::ostream &out, const VitessSequenceRead &read) {
+  constexpr const char *caching[]{"default", "cache", "no-cache"};
+  out << ",\"vitessSequence\":{\"count\":" << read.count
+      << ",\"cache\":" << json(caching[static_cast<std::size_t>(read.cache)])
+      << ",\"implicitCount\":" << (read.implicitCount ? "true" : "false")
+      << ",\"forSpelling\":" << (read.forSpelling ? "true" : "false") << ",\"range\":";
+  range(out, read.origin);
+  out << '}';
+}
+
+void vitessExplainJson(std::ostream &out, const VitessExplain &explain, QueryId source) {
+  out << ",\"vitessExplain\":{\"mode\":" << json(vitessExplainName(explain.mode))
+      << ",\"source\":" << source << ",\"executes\":" << (explain.executes() ? "true" : "false")
+      << ",\"allowDml\":" << (explain.allowDml ? "true" : "false");
+  if (explain.executeDmlDirective) {
+    out << ",\"executeDmlDirective\":";
+    range(out, *explain.executeDmlDirective);
+  }
+  out << ",\"range\":";
+  range(out, explain.origin);
+  out << '}';
+}
+
+template<class Command, class WriteName, class WriteNames>
+void vitessVSchemaJson(std::ostream &out, const Command &command, WriteName name, WriteNames names) {
+  constexpr const char *actions[]{"create-vindex", "drop-vindex", "add-table", "drop-table",
+                                  "add-sequence", "drop-sequence", "attach-vindex", "detach-vindex",
+                                  "add-auto-increment", "drop-auto-increment"};
+  constexpr const char *kinds[]{"identifier", "string", "integer"};
+  out << ",\"vitessVSchema\":{\"action\":" << json(actions[static_cast<std::size_t>(command.action)])
+      << ",\"object\":";
+  names(command.object);
+  if (command.indexName) {
+    out << ",\"vindex\":";
+    name(*command.indexName);
+  }
+  if (command.indexType) {
+    out << ",\"type\":";
+    name(*command.indexType);
+  }
+  if (!command.sequence.empty()) {
+    out << ",\"sequence\":";
+    names(command.sequence);
+  }
+  out << ",\"columns\":[";
+  for (std::size_t i = 0; i < command.columns.size(); ++i) {
+    if (i) out << ',';
+    const auto &[column, origin] = command.columns[i];
+    out << "{\"name\":";
+    name(column);
+    out << ",\"range\":";
+    range(out, origin);
+    out << '}';
+  }
+  out << "],\"parameters\":[";
+  for (std::size_t i = 0; i < command.parameters.size(); ++i) {
+    if (i) out << ',';
+    const auto &parameter = command.parameters[i];
+    out << "{\"name\":";
+    name(parameter.name);
+    out << ",\"kind\":" << json(kinds[static_cast<std::size_t>(parameter.kind)]) << ",\"value\":";
+    if (parameter.kind == VitessVindexValueKind::Identifier) names(parameter.identifier);
+    else out << json(parameter.literal);
+    out << ",\"range\":";
+    range(out, parameter.origin);
+    out << '}';
+  }
+  out << "],\"range\":";
+  range(out, command.origin);
+  out << '}';
+}
+
+void couchbaseInsertJson(std::ostream &out, const CouchbaseInsert &insert) {
+  out << ",\"couchbaseInsert\":{\"upsert\":" << (insert.upsert ? "true" : "false");
+  if (insert.primaryKeyword) out << ",\"primaryKeyword\":true";
+  if (insert.valuesRolesWritten) out << ",\"valuesRolesWritten\":true";
+  if (insert.valuesOptionsWritten) out << ",\"valuesOptionsWritten\":true";
+  if (insert.key) out << ",\"key\":" << insert.key;
+  if (insert.value) out << ",\"value\":" << insert.value;
+  if (insert.options) out << ",\"options\":" << insert.options;
+  out << ",\"range\":";
+  range(out, insert.origin);
+  out << '}';
+}
+
+void couchbaseProjectionJson(std::ostream &out, std::optional<CouchbaseProjectionMode> projection,
+                             const char *field = "couchbaseProjection") {
+  if (!projection) return;
+  constexpr const char *modes[]{"raw", "value", "element"};
+  out << ',' << json(field) << ':' << json(modes[static_cast<std::size_t>(*projection)]);
+}
+
+template<class Spec, class WriteName, class WriteQualified>
 void transactionJson(std::ostream &out, const std::optional<Spec> &transaction,
-                     WriteName writeName) {
+                     WriteName writeName, WriteQualified writeQualified) {
   out << ",\"transaction\":";
   if (!transaction) {
     out << "null";
@@ -1788,6 +2225,16 @@ void transactionJson(std::ostream &out, const std::optional<Spec> &transaction,
   out << ",\"name\":";
   if (control.name) writeName(*control.name);
   else out << "null";
+  if (control.snapshotAtBegin) out << ",\"snapshotAtBegin\":true";
+  if (control.constraintsDeferred) {
+    out << ",\"constraintMode\":" << json(*control.constraintsDeferred ? "deferred" : "immediate")
+        << ",\"constraints\":[";
+    for (std::size_t i = 0; i < control.constraintNames.size(); ++i) {
+      if (i) out << ',';
+      writeQualified(control.constraintNames[i]);
+    }
+    out << ']';
+  }
   if (control.action == TransactionAction::OracleSet) {
     out << ",\"oracleRollbackSegment\":";
     if (control.oracleRollbackSegment) writeName(*control.oracleRollbackSegment);
@@ -2031,6 +2478,12 @@ void postgresRuntimeSettingJson(std::ostream &out, const PgRuntimeSetting *setti
     option("force", system->force);
     out << '}';
   }
+  if (setting->ivoryCompatibility) {
+    out << ",\"ivorySqlMode\":";
+    if (const auto mode = setting->ivoryCompatibility->value)
+      out << json(*mode == IvorySqlMode::Oracle ? "oracle" : "pg");
+    else out << "null";
+  }
   if (setting->polarPartitionValidation) {
     out << ",\"polarSkipPartitionValidation\":";
     if (const auto skip = setting->polarPartitionValidation->skip) out << (*skip ? "true" : "false");
@@ -2208,6 +2661,10 @@ void oracleSynonymJson(std::ostream &out, const std::shared_ptr<const BasicOracl
     out << ",\"databaseLink\":";
     writeNames(synonym->databaseLink);
   }
+  if (!synonym->newOwner.empty()) {
+    out << ",\"newOwner\":";
+    writeNames(synonym->newOwner);
+  }
   out << ",\"sharing\":" << int(synonym->sharing);
   if (synonym->editionable) out << ",\"editionable\":" << (*synonym->editionable ? "true" : "false");
   out << ",\"public\":" << (synonym->publicSynonym ? "true" : "false")
@@ -2241,6 +2698,17 @@ void oracleDatabaseLinkJson(std::ostream &out, const std::shared_ptr<const Link>
   identity("connection", link->connection);
   identity("authentication", link->authentication);
   if (link->service) out << ",\"service\":\"[redacted]\"";
+  if (link->edbConnector)
+    out << ",\"edbConnector\":" << json(*link->edbConnector == EdbDatabaseLinkConnector::Oci ? "oci" : "postgres_fdw");
+  if (link->edbOwner) {
+    out << ",\"edbOwner\":{\"kind\":" << int(link->edbOwner->kind) << ",\"range\":";
+    range(out, link->edbOwner->origin);
+    if (link->edbOwner->name) {
+      out << ",\"name\":";
+      writeName(*link->edbOwner->name);
+    }
+    out << '}';
+  }
   out << '}';
 }
 void oracleDatabaseLinkReferenceJson(std::ostream &out, const std::optional<OracleDatabaseLinkReference> &link) {
@@ -2611,6 +3079,172 @@ void db2PathJson(std::ostream &out, const std::shared_ptr<const Db2PathSetting> 
   out << ']';
 }
 
+template<class Command, class WriteNames, class WriteName>
+void db2iLabelJson(std::ostream &out, const Command &label, WriteNames names, WriteName name) {
+  constexpr const char *styles[]{"object-text", "column-text", "column-heading"};
+  out << ",\"db2iLabel\":{\"table\":";
+  names(label.table);
+  out << ",\"range\":";
+  range(out, label.origin);
+  out << ",\"entries\":[";
+  for (std::size_t index = 0; index < label.entries.size(); ++index) {
+    if (index) out << ',';
+    const auto &entry = label.entries[index];
+    out << "{\"style\":" << json(styles[static_cast<std::size_t>(entry.style)])
+        << ",\"text\":" << json(entry.text);
+    if (entry.column) {
+      out << ",\"column\":";
+      name(*entry.column);
+      out << ",\"columnRange\":";
+      range(out, entry.columnOrigin);
+    }
+    if (entry.resolvedColumn) {
+      out << ",\"resolvedColumn\":";
+      name(*entry.resolvedColumn);
+    }
+    out << ",\"textRange\":";
+    range(out, entry.textOrigin);
+    out << '}';
+  }
+  out << "]}";
+}
+
+void db2zStorageJson(std::ostream &out, const std::shared_ptr<const Db2zStorageCommand> &command) {
+  if (!command) return;
+  constexpr std::string_view encodings[]{"ascii", "ebcdic", "unicode"};
+  const auto identifier = [&](const Db2zIdentifier &value) {
+    out << "{\"name\":" << json(value.name) << ",\"range\":";
+    range(out, value.origin);
+    out << '}';
+  };
+  const auto optional = [&](std::string_view key, const std::optional<Db2zIdentifier> &value) {
+    if (!value) return;
+    out << ',' << json(key) << ':';
+    identifier(*value);
+  };
+  const auto volumes = [&](std::string_view key, const std::vector<Db2zIdentifier> &values) {
+    if (values.empty()) return;
+    out << ',' << json(key) << ":[";
+    for (std::size_t i = 0; i < values.size(); ++i) {
+      if (i) out << ',';
+      identifier(values[i]);
+    }
+    out << ']';
+  };
+  const auto marker = [&](std::string_view key, const std::optional<SourceRange> &origin) {
+    if (!origin) return;
+    out << ',' << json(key) << ':';
+    range(out, *origin);
+  };
+  const auto encoding = [&](const std::optional<Db2zEncodingClause> &scheme, const std::optional<Db2zCodePage> &ccsid) {
+    if (scheme) {
+      out << ",\"encoding\":{\"scheme\":" << json(encodings[static_cast<unsigned>(scheme->scheme)]) << ",\"range\":";
+      range(out, scheme->origin);
+      out << '}';
+    }
+    if (ccsid) {
+      out << ",\"ccsid\":{\"number\":" << ccsid->number << ",\"range\":";
+      range(out, ccsid->origin);
+      out << '}';
+    }
+  };
+  const auto write = [&](std::string_view key, const auto &entry, auto value) {
+    if (!entry) return;
+    out << ',' << json(key) << ":{\"value\":";
+    value(entry->value);
+    out << ",\"range\":";
+    range(out, entry->origin);
+    out << '}';
+  };
+  const auto number = [&](auto value) { out << value; };
+  const auto flag = [&](bool value) { out << (value ? "true" : "false"); };
+  const auto enumeration = [&](auto value) { out << static_cast<unsigned>(value); };
+  const auto tuning = [&](const Db2zSpaceTuning &options) {
+    out << ",\"tuning\":{\"allocation\":";
+    if (options.allocation) {
+      out << "{\"owner\":" << json(options.allocation->owner == Db2zStorageOwner::Db2 ? "stogroup" : "vcat")
+          << ",\"target\":";
+      identifier(options.allocation->target);
+      out << '}';
+    } else {
+      out << "null";
+    }
+    write("primaryKilobytes", options.primaryKilobytes, number);
+    write("secondaryKilobytes", options.secondaryKilobytes, number);
+    write("dataSetGigabytes", options.dataSetGigabytes, number);
+    write("freePage", options.freePage, number);
+    write("freePercent", options.freePercent, number);
+    write("updateFreePercent", options.updateFreePercent, number);
+    write("erase", options.erase, flag);
+    write("trackMod", options.trackMod, flag);
+    write("compression", options.compression, enumeration);
+    write("groupCache", options.groupCache, enumeration);
+    out << '}';
+  };
+  out << ",\"db2zStorage\":{\"name\":";
+  identifier(command->name);
+  out << ",\"range\":";
+  range(out, command->origin);
+  if (const auto *options = std::get_if<Db2zDatabaseOptions>(&command->options)) {
+    out << ",\"object\":\"database\"";
+    optional("storageGroup", options->storageGroup);
+    optional("bufferPool", options->bufferPool);
+    optional("indexBufferPool", options->indexBufferPool);
+    optional("member", options->member);
+    marker("workFile", options->workFile);
+    encoding(options->encoding, options->ccsid);
+  } else if (const auto *group = std::get_if<Db2zStorageGroupOptions>(&command->options)) {
+    out << ",\"object\":\"stogroup\"";
+    optional("catalog", group->catalog);
+    optional("dataClass", group->dataClass);
+    optional("managementClass", group->managementClass);
+    optional("storageClass", group->storageClass);
+    optional("keyLabel", group->keyLabel);
+    volumes("volumes", group->volumes);
+    volumes("addVolumes", group->addVolumes);
+    volumes("removeVolumes", group->removeVolumes);
+  } else {
+    const auto &space = std::get<Db2zTableSpaceOptions>(command->options);
+    out << ",\"object\":\"tablespace\"";
+    optional("database", space.database);
+    optional("bufferPool", space.bufferPool);
+    encoding(space.encoding, space.ccsid);
+    if (space.layout)
+      out << ",\"layout\":" << json(*space.layout == Db2zSpaceLayout::Growth ? "growth" : "range");
+    write("pageNumbering", space.pageNumbering, enumeration);
+    write("initialPartitions", space.initialPartitions, number);
+    write("maxPartitions", space.maxPartitions, number);
+    write("segmentPages", space.segmentPages, number);
+    write("maxRows", space.maxRows, number);
+    write("insertAlgorithm", space.insertAlgorithm, number);
+    write("lockMax", space.lockMax, [&](const auto &maximum) {
+      if (maximum) out << *maximum;
+      else out << "\"system\"";
+    });
+    write("lockSize", space.lockSize, enumeration);
+    write("close", space.close, flag);
+    write("define", space.define, flag);
+    write("logged", space.logged, flag);
+    write("lockPart", space.lockPart, flag);
+    write("workUse", space.workUse, enumeration);
+    marker("memberCluster", space.memberCluster);
+    marker("dropPendingChanges", space.dropPendingChanges);
+    tuning(space.tuning);
+    if (!space.partitions.empty()) {
+      out << ",\"partitions\":[";
+      for (std::size_t i = 0; i < space.partitions.size(); ++i) {
+        if (i) out << ',';
+        const auto &partition = space.partitions[i];
+        out << "{\"number\":" << partition.number.value << ",\"range\":";
+        range(out, partition.number.origin);
+        tuning(partition.tuning);
+        out << '}';
+      }
+      out << ']';
+    }
+  }
+  out << '}';
+}
 void db2SchemaJson(std::ostream &out, const std::shared_ptr<const Db2SchemaSetting> &setting) {
   if (!setting) return;
   out << ",\"db2Schema\":{\"kind\":" << int(setting->kind) << ",\"value\":" << json(setting->value)
@@ -2650,6 +3284,25 @@ void damengIdentityInsertJson(std::ostream &out, const std::optional<BasicDameng
   out << "}";
 }
 
+
+template<class Name, class WriteName>
+void athenaUnloadJson(std::ostream &out, const BasicAthenaUnload<Name> &unload, WriteName writeName) {
+  out << ",\"athenaUnload\":{\"destination\":" << json(unload.destination) << ",\"destinationRange\":";
+  range(out, unload.destinationOrigin);
+  out << ",\"range\":";
+  range(out, unload.origin);
+  out << ",\"properties\":[";
+  for (std::size_t i = 0; i < unload.properties.size(); ++i) {
+    if (i) out << ',';
+    const auto &property = unload.properties[i];
+    out << "{\"name\":";
+    writeName(property.name);
+    out << ",\"value\":" << property.value << ",\"range\":";
+    range(out, property.origin);
+    out << '}';
+  }
+  out << "]}";
+}
 template<class QName, class WriteName>
 void trinoSessionJson(std::ostream &out, const std::optional<BasicTrinoSession<QName>> &spec, WriteName writeName) {
   if (!spec) return;
@@ -2697,6 +3350,9 @@ void inspectionJson(std::ostream &out, const std::optional<Spec> &inspection,
   if (value.column) writeName(*value.column); else out << "null";
   if (value.escape) out << ",\"escape\":" << value.escape;
   if (value.jobCount) out << ",\"jobCount\":" << *value.jobCount;
+  if (value.pinotTableType)
+    out << ",\"pinotTableType\":" << json(*value.pinotTableType == PinotTableType::Offline ? "OFFLINE" : "REALTIME");
+  doltRevisionJson(out, value.doltRevision);
   if (const auto &diagnostics = value.diagnosticOptions) {
     out << ",\"diagnosticOptions\":{\"countOnly\":" << (diagnostics->countOnly ? "true" : "false");
     if (diagnostics->count) out << ",\"count\":" << *diagnostics->count;
@@ -2746,6 +3402,12 @@ void order(std::ostream &out, const std::vector<OrderItem> &items) {
   }
   out << ']';
 }
+void googleSqlValueTableBegin(std::ostream &out, const GoogleSqlValueTableSyntax &syntax) {
+  out << ",\"googleSqlValueTable\":{\"mode\":"
+      << json(syntax.mode == GoogleSqlSelectAs::Struct ? "struct" : "value") << ",\"range\":";
+  range(out, syntax.origin);
+}
+
 void sparkPartitioning(std::ostream &out, const std::shared_ptr<const SparkPartitioning> &partition) {
   if (!partition) return;
   out << ",\"sparkPartitioning\":{\"cluster\":" << (partition->cluster ? "true" : "false")
@@ -2932,6 +3594,14 @@ void sqlServerExecuteJson(std::ostream &out, const Compilation &c,
       << ",\"moduleVariable\":" << execute->moduleVariable
       << ",\"recompile\":" << (execute->recompile ? "true" : "false")
       << ",\"resultSets\":" << static_cast<int>(execute->resultSets);
+  if (const auto &setting = execute->babelfishRowversion) {
+    const auto mode = setting->mode == BabelfishRowversionMode::Strict ? "strict"
+                    : setting->mode == BabelfishRowversionMode::Ignore ? "ignore" : "unknown";
+    out << ",\"babelfishRowversion\":{\"mode\":" << json(mode)
+        << ",\"server\":" << (setting->serverScope ? "true" : "false") << ",\"range\":";
+    range(out, setting->origin);
+    out << '}';
+  }
   if (const auto &sets = execute->resultDefinitions) {
     out << ",\"resultDefinitions\":[";
     for (std::size_t i = 0; i < sets->size(); ++i) {
@@ -3031,7 +3701,161 @@ void sqlServerExecuteJson(std::ostream &out, const Compilation &c,
   }
   out << '}';
 }
+void synapseCompatibilityJson(std::ostream &out, const std::optional<SynapseCompatibility> &setting) {
+  if (!setting) return;
+  out << ",\"synapseCompatibility\":{\"level\":" << setting->level << ",\"range\":";
+  range(out, setting->origin);
+  out << '}';
+}
+
+template <class Qualified, class Print>
+void drillCommandJson(std::ostream &out, const std::optional<BasicDrillCommand<Qualified>> &command, Print writeNames) {
+  if (!command) return;
+  constexpr const char *kinds[]{"use", "show-files", "show-tables", "show-schemas"};
+  out << ",\"drillCommand\":{\"kind\":" << json(kinds[static_cast<std::size_t>(command->kind)])
+      << ",\"workspace\":";
+  writeNames(command->workspace);
+  if (command->pattern) out << ",\"pattern\":" << json(*command->pattern);
+  out << ",\"range\":";
+  range(out, command->origin);
+  out << '}';
+}
+template <class Qualified>
+void ydbDeclarationJson(std::ostream &out, const Compilation &c,
+                        const std::optional<BasicYdbDeclaration<Qualified>> &declaration) {
+  if (!declaration) return;
+  out << ",\"ydbDeclaration\":{\"name\":" << json(declaration->name) << ",\"type\":";
+  dumpTypeSpec(out, c, declaration->type);
+  out << ",\"optional\":" << (declaration->optional ? "true" : "false");
+  out << ",\"nameRange\":";
+  range(out, declaration->nameOrigin);
+  out << '}';
+}
+template <class Command, class WriteTable, class WriteColumns>
+void netezzaMaintenanceJson(std::ostream &out, const Command &command,
+                            WriteTable table, WriteColumns columns) {
+  if (!command) return;
+  out << ",\"netezzaMaintenance\":{\"table\":";
+  table(command->table);
+  out << ",\"columns\":";
+  columns(command->columns);
+  if (command->groom) {
+    constexpr const char *modes[]{"default", "records-ready", "records-all", "pages-all", "pages-start", "versions"};
+    out << ",\"groom\":" << json(modes[static_cast<std::size_t>(*command->groom)]);
+  }
+  if (command->reclaim) {
+    constexpr const char *modes[]{"none", "default", "named"};
+    out << ",\"reclaim\":" << json(modes[static_cast<std::size_t>(*command->reclaim)]);
+    if (*command->reclaim == NetezzaReclaimMode::Named) out << ",\"backupSet\":" << json(command->backupSet);
+  }
+  out << ",\"range\":";
+  range(out, command->origin);
+  out << '}';
+}
+void ksqlDurationJson(std::ostream &out, const char *field, const KsqlDuration &value) {
+  constexpr const char *units[]{"millisecond", "second", "minute", "hour", "day"};
+  out << ',' << json(field) << ":{\"value\":" << value.value << ",\"unit\":"
+      << json(units[static_cast<std::size_t>(value.unit)]) << ",\"range\":";
+  range(out, value.origin);
+  out << '}';
+}
+void ksqlJoinJson(std::ostream &out, const std::shared_ptr<const KsqlJoinWindow> &window) {
+  if (!window) return;
+  out << ",\"ksqlWithin\":{\"asymmetric\":" << (window->asymmetric ? "true" : "false");
+  ksqlDurationJson(out, "before", window->before);
+  ksqlDurationJson(out, "after", window->after);
+  if (window->grace) ksqlDurationJson(out, "grace", *window->grace);
+  out << ",\"range\":";
+  range(out, window->origin);
+  out << '}';
+}
+void ksqlQueryJson(std::ostream &out, const std::optional<KsqlQuery> &query) {
+  if (!query) return;
+  constexpr const char *modes[]{"pull", "changes", "final"};
+  out << ",\"ksqlQuery\":{\"emit\":" << json(modes[static_cast<std::size_t>(query->emission)]);
+  if (query->emission != KsqlEmitMode::Pull) {
+    out << ",\"emitRange\":";
+    range(out, query->emitOrigin);
+  }
+  if (query->partition) {
+    out << ",\"partition\":{\"keys\":[";
+    bool comma = false;
+    for (const auto key : query->partition->keys) {
+      if (comma) out << ',';
+      comma = true;
+      out << key;
+    }
+    out << "],\"range\":";
+    range(out, query->partition->origin);
+    out << '}';
+  }
+  if (query->window) {
+    const auto &window = *query->window;
+    constexpr const char *kinds[]{"tumbling", "hopping", "session"};
+    out << ",\"window\":{\"kind\":" << json(kinds[static_cast<std::size_t>(window.kind)]);
+    if (window.name) out << ",\"name\":" << json(*window.name);
+    ksqlDurationJson(out, "size", window.size);
+    if (window.advance) ksqlDurationJson(out, "advance", *window.advance);
+    if (window.retention) ksqlDurationJson(out, "retention", *window.retention);
+    if (window.grace) ksqlDurationJson(out, "grace", *window.grace);
+    out << ",\"range\":";
+    range(out, window.origin);
+    out << '}';
+  }
+  out << '}';
+}
+template <class StatementType, class WriteQualified, class WriteColumn>
+void sqlAnywhereJson(std::ostream &out, const Compilation &c, const StatementType &statement,
+                     WriteQualified writeQualified, WriteColumn writeColumn) {
+  if (statement.sqlAnywhereStartAt) out << ",\"sqlAnywhereStartAt\":" << statement.sqlAnywhereStartAt;
+  if (statement.sqlAnywhereSetting) {
+    const auto &setting = *statement.sqlAnywhereSetting;
+    constexpr const char *kinds[]{"quoted-identifier", "reserved-keywords", "non-keywords"};
+    out << ",\"sqlAnywhereSetting\":{\"kind\":" << json(kinds[static_cast<std::size_t>(setting.kind)])
+        << ",\"temporary\":" << (setting.temporary ? "true" : "false")
+        << ",\"public\":" << (setting.publicScope ? "true" : "false");
+    if (setting.value) out << ",\"value\":" << json(*setting.value);
+    out << ",\"range\":";
+    range(out, setting.origin);
+    out << '}';
+  }
+  if (statement.sqlAnywhereVariable) {
+    const auto &variable = *statement.sqlAnywhereVariable;
+    constexpr const char *actions[]{"create", "drop", "assign"};
+    out << ",\"sqlAnywhereVariable\":{\"action\":" << json(actions[static_cast<std::size_t>(variable.action)])
+        << ",\"name\":";
+    writeQualified(variable.name);
+    if (variable.type) {
+      out << ",\"type\":";
+      dumpTypeSpec(out, c, *variable.type);
+    }
+    out << ",\"database\":" << (variable.database ? "true" : "false")
+        << ",\"replace\":" << (variable.replace ? "true" : "false")
+        << ",\"existenceGuard\":" << (variable.existenceGuard ? "true" : "false")
+        << ",\"range\":";
+    range(out, variable.origin);
+    out << '}';
+  }
+  if (statement.sqlAnywhereCursor) {
+    const auto &cursor = *statement.sqlAnywhereCursor;
+    constexpr const char *modes[]{"read-only", "update", "lock", "values", "timestamp", "columns"};
+    out << ",\"sqlAnywhereCursor\":{\"mode\":" << json(modes[static_cast<std::size_t>(cursor.mode)])
+        << ",\"columns\":[";
+    bool comma = false;
+    for (const auto &column : cursor.columns) {
+      if (comma) out << ',';
+      comma = true;
+      writeColumn(column);
+    }
+    out << "],\"range\":";
+    range(out, cursor.origin);
+    out << '}';
+  }
+}
 void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
+  if (s.couchbaseInsert) couchbaseInsertJson(out, *s.couchbaseInsert);
+  couchbaseUpdateJson(out, s.couchbaseUpdates);
+  couchbaseProjectionJson(out, s.couchbaseReturning, "couchbaseReturning");
   if (s.firebirdUpsert) {
     out << ",\"firebirdUpsert\":{\"matching\":";
     names(out, c, s.firebirdUpsert->matching);
@@ -3059,6 +3883,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
     out << "{\"name\":";
     names(out, c, s.target->name);
     oracleDatabaseLinkReferenceJson(out, s.target->oracleDatabaseLink);
+    couchbaseSourceJson(out, s.target->couchbaseSource, [&](const auto &name) { namePartJson(out, c, name); });
     out << ",\"alias\":";
     alias(out, c, s.target->alias);
     out << ",\"inheritance\":" << int(s.target->inheritance);
@@ -3077,6 +3902,10 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
   out << ",\"insertSource\":" << int(s.insertSource)
       << ",\"replaceExisting\":" << (s.replaceExisting ? "true" : "false")
       << ",\"source\":" << s.source;
+  nativeUpsertJson(out, s.nativeUpsert);
+  synapseCompatibilityJson(out, s.synapseCompatibility);
+  drillCommandJson(out, s.drillCommand, [&](const auto &parts) { names(out, c, parts); });
+  ydbDeclarationJson(out, c, s.ydbDeclaration);
   if (s.cockroachUpsert) {
     out << ",\"cockroachUpsert\":";
     range(out, *s.cockroachUpsert);
@@ -3159,11 +3988,15 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
         << ",\"comma\":" << (r.comma?"true":"false")
         << ",\"fixedOrder\":" << (r.fixedOrder ? "true" : "false") << ",\"using\":";
     names(out, c, r.usingColumns);
+    ksqlJoinJson(out, r.ksqlJoinWindow);
     out << '}';
   }
   out << ']';
 }
 void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) {
+  if (m.couchbaseInsert) couchbaseInsertJson(out, *m.couchbaseInsert);
+  couchbaseUpdateJson(out, m.couchbaseUpdates);
+  couchbaseProjectionJson(out, m.couchbaseReturning, "couchbaseReturning");
   if (m.firebirdUpsert) {
     out << ",\"firebirdUpsert\":{\"matching\":";
     strings(out, m.firebirdUpsert->matching);
@@ -3196,6 +4029,7 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
   if (m.target) {
     out << "{\"name\":";
     strings(out, m.target->name);
+    couchbaseSourceJson(out, m.target->couchbaseSource, [&](const auto &name) { out << json(name); });
     out << ",\"alias\":" << json(m.target->alias)
         << ",\"inheritance\":" << int(m.target->inheritance);
     indexHintsJson(out, m.target->indexHints, [&](const auto &entries) { strings(out, entries); });
@@ -3227,6 +4061,10 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
   out << ",\"insertSource\":" << int(m.insertSource)
       << ",\"replaceExisting\":" << (m.replaceExisting ? "true" : "false")
       << ",\"source\":" << m.source;
+  nativeUpsertJson(out, m.nativeUpsert);
+  synapseCompatibilityJson(out, m.synapseCompatibility);
+  drillCommandJson(out, m.drillCommand, [&](const auto &parts) { strings(out, parts); });
+  ydbDeclarationJson(out, c, m.ydbDeclaration);
   if (m.cockroachUpsert) {
     out << ",\"cockroachUpsert\":";
     range(out, *m.cockroachUpsert);
@@ -3308,6 +4146,7 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
         << ",\"comma\":" << (r.comma?"true":"false")
         << ",\"fixedOrder\":" << (r.fixedOrder ? "true" : "false") << ",\"using\":";
     strings(out, r.usingColumns);
+    ksqlJoinJson(out, r.ksqlJoinWindow);
     out << '}';
   }
   out << ']';
@@ -3527,6 +4366,92 @@ void explainJson(std::ostream &out, const std::shared_ptr<const PostgresExplain>
   }
   out << "]}";
 }
+void pinotOptionsJson(std::ostream &out, std::string_view name,
+                      const std::shared_ptr<const PinotQueryOptions> &options) {
+  if (!options) return;
+  out << ',' << json(name) << ":[";
+  bool comma = false;
+  for (const auto &option : *options) {
+    if (comma) out << ',';
+    comma = true;
+    const auto *kind = option.kind == PinotOptionValue::Boolean ? "boolean" :
+        option.kind == PinotOptionValue::Number ? "number" :
+        option.kind == PinotOptionValue::Legacy ? "legacy" : "string";
+    out << "{\"name\":" << json(option.name) << ",\"value\":" << json(option.value)
+        << ",\"kind\":" << json(kind) << ",\"range\":";
+    range(out, option.origin);
+    out << ",\"valueRange\":";
+    range(out, option.valueOrigin);
+    out << '}';
+  }
+  out << ']';
+}
+template<class Spec, class WriteName>
+void cubridIndexHintsJson(std::ostream &out, const std::optional<Spec> &hints, WriteName writeName) {
+  if (!hints) return;
+  constexpr const char *modes[]{"named", "none", "all-except"};
+  constexpr const char *dispositions[]{"use", "force", "ignore", "no-table-index"};
+  out << ",\"cubridIndexHints\":{\"mode\":" << json(modes[static_cast<std::size_t>(hints->mode)])
+      << ",\"range\":";
+  range(out, hints->origin);
+  out << ",\"indexes\":[";
+  bool comma = false;
+  for (const auto &index : hints->indexes) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"name\":";
+    writeName(index.name);
+    out << ",\"disposition\":" << json(dispositions[static_cast<std::size_t>(index.disposition)]);
+    if (index.keyLimit.count) out << ",\"keyLimit\":" << index.keyLimit.count;
+    if (index.keyLimit.offset) out << ",\"keyOffset\":" << index.keyLimit.offset;
+    out << ",\"range\":";
+    range(out, index.origin);
+    out << '}';
+  }
+  out << "]}";
+}
+void druidIngestionJson(std::ostream &out, const std::optional<DruidIngestion> &ingestion) {
+  if (!ingestion) return;
+  const auto &load = *ingestion;
+  constexpr const char *modes[]{"append", "all", "filter"};
+  constexpr const char *styles[]{"identifier", "literal", "floor", "time-floor"};
+  out << ",\"druidIngestion\":{\"overwrite\":"
+      << json(modes[static_cast<std::size_t>(load.overwrite)])
+      << ",\"overwriteWhere\":" << load.overwriteWhere
+      << ",\"granularity\":" << json(load.granularity)
+      << ",\"granularitySyntax\":" << json(styles[static_cast<std::size_t>(load.granularitySyntax)])
+      << ",\"range\":";
+  range(out, load.origin);
+  out << ",\"partitionRange\":";
+  range(out, load.partitionOrigin);
+  if (load.overwrite != DruidOverwriteMode::Append) {
+    out << ",\"overwriteRange\":";
+    range(out, load.overwriteOrigin);
+  }
+  if (!load.clusteredBy.empty()) {
+    out << ",\"clusterRange\":";
+    range(out, load.clusterOrigin);
+  }
+  if (load.overwriteIntervals) {
+    out << ",\"overwriteIntervals\":[";
+    bool comma = false;
+    for (const auto &interval : *load.overwriteIntervals) {
+      if (comma) out << ',';
+      comma = true;
+      out << "{\"startMillis\":" << interval.startMillis << ",\"endMillis\":" << interval.endMillis << '}';
+    }
+    out << ']';
+  }
+  out << ",\"clusteredBy\":[";
+  bool comma = false;
+  for (const auto &key : load.clusteredBy) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"expr\":" << key.expression << ",\"descending\":" << (key.descending ? "true" : "false")
+        << ",\"explicitAscending\":" << (key.explicitAscending ? "true" : "false") << '}';
+  }
+  out << "]}";
+}
 template<class Spec, class WriteName, class WriteColumn>
 void multiInsertJson(std::ostream &out, const std::shared_ptr<const Spec> &insert, QueryId source,
                      WriteName writeName, WriteColumn writeColumns) {
@@ -3600,6 +4525,19 @@ void tiDbRecoveryJson(std::ostream &out, const std::optional<Spec> &recovery,
   range(out, recovery->origin);
   out << '}';
 }
+template<class Query> void cqlOptionsJson(std::ostream &out, const Query &query) {
+  if (query.cqlRead) {
+    const auto &read = *query.cqlRead;
+    out << ",\"cqlRead\":{\"perPartitionLimit\":" << read.perPartitionLimit
+        << ",\"allowFiltering\":" << (read.allowFiltering ? "true" : "false")
+        << ",\"bypassCache\":" << (read.bypassCache ? "true" : "false") << '}';
+  }
+  if (query.cqlWrite) {
+    const auto &write = *query.cqlWrite;
+    out << ",\"cqlWrite\":{\"ttl\":" << write.ttl << ",\"timestamp\":" << write.timestamp
+        << ",\"ifNotExists\":" << (write.ifNotExists ? "true" : "false") << '}';
+  }
+}
 void syntaxQuery(std::ostream &out, const Compilation &c,
                  const SelectStatement &s) {
   out << "{\"kind\":" << json(statementKindName(s.kind)) << ",\"range\":";
@@ -3608,6 +4546,15 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   tiDbRecoveryJson(out, s.tiDbRecovery, [&](const auto &n) { names(out, c, n); },
                   [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
   currentOfJson(out, s.currentOf, [&](const auto &n) { names(out, c, {n}); });
+  pinotOptionsJson(out, "pinotOptions", s.pinotOptions);
+  netezzaMaintenanceJson(out, s.netezzaMaintenance, [&](const auto &n) { names(out, c, n); },
+                         [&](const auto &n) { names(out, c, n); });
+  ksqlQueryJson(out, s.ksqlQuery);
+  sqlAnywhereJson(out, c, s, [&](const auto &name) { names(out, c, name); },
+                  [&](const auto &column) { names(out, c, {column}); });
+  cubridIndexHintsJson(out, s.cubridIndexHints, [&](const auto &name) { names(out, c, name); });
+  if (s.cubridOrderFilter) out << ",\"cubridOrderFilter\":" << s.cubridOrderFilter;
+  druidIngestionJson(out, s.druidIngestion);
   multiInsertJson(out, s.oracleMultiInsert, s.source,
       [&](const auto &n) { names(out, c, n); }, [&](const auto &columns) { names(out, c, columns); });
   h2ExplainJson(out, s.h2Explain, s.source);
@@ -3632,12 +4579,34 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   sqlServerScalarsJson(out, c, s, [](const auto &item) -> const auto & { return item.variable; });
   inspectionJson(out, s.inspection, [&](const auto &n) { names(out, c, {n}); },
                   [&](const auto &target) { names(out, c, target); });
-  transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); });
+  couchbaseProjectionJson(out, s.couchbaseProjection);
+  couchbaseBindingsJson(out, s.couchbaseBindings, [&](const auto &name) { namePartJson(out, c, name); });
+  transactionJson(out, s.transaction, [&](const auto &n) { names(out, c, {n}); },
+      [&](const auto &name) { names(out, c, name); });
   oracleSessionJson(out, s.oracleSession);
   db2SchemaJson(out, s.db2Schema);
+  db2zStorageJson(out, s.db2zStorage);
+  if (s.mariaDbDual) {
+    out << ",\"mariaDbDual\":";
+    range(out, *s.mariaDbDual);
+  }
+  if (s.db2iLabel)
+    db2iLabelJson(out, *s.db2iLabel, [&](const auto &q) { names(out, c, q); },
+                 [&](const auto &name) { namePartJson(out, c, name); });
   trinoSessionJson(out, s.trinoSession, [&](const auto &q) { names(out, c, q); });
+  if (s.athenaUnload)
+    athenaUnloadJson(out, *s.athenaUnload, [&](const NamePart &name) { out << json(c.ast.identifier(name.identifier)); });
   damengIdentityInsertJson(out, s.damengIdentityInsert, [&](const auto &q) { names(out, c, q); });
   postgresSearchPathJson(out, s.postgresSearchPath.get());
+  if (s.useSchema) out << ",\"useSchema\":" << json(c.ast.identifier(s.useSchema->identifier));
+  if (s.vitessTarget) vitessTargetJson(out, *s.vitessTarget);
+  if (s.vitessVSchema)
+    vitessVSchemaJson(out, *s.vitessVSchema, [&](const auto &name) { namePartJson(out, c, name); },
+                    [&](const auto &q) { names(out, c, q); });
+  if (s.vitessShow) vitessShowJson(out, *s.vitessShow, [&](const auto &q) { names(out, c, q); });
+  if (s.vitessExplain) vitessExplainJson(out, *s.vitessExplain, s.source);
+  if (s.vitessSequence) vitessSequenceJson(out, *s.vitessSequence);
+  if (s.vitessRows) out << ",\"vitessRows\":" << s.vitessRows;
   postgresRuntimeSettingJson(out, s.postgresRuntimeSetting.get());
   postgresRoleJson(out, s.postgresRole, [&](const auto &part) { namePartJson(out, c, part); });
   postgresEventTriggerJson(out, s.postgresEventTrigger,
@@ -3778,6 +4747,12 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     comma = true;
     out << "{\"name\":";
     names(out, c, t.name);
+    couchbaseSourceJson(out, t.couchbaseSource, [&](const auto &name) { namePartJson(out, c, name); });
+    if (t.xuguSubpartition) out << ",\"xuguSubpartition\":true";
+    if (!t.iotDbWildcards.empty()) {
+      out << ",\"iotDbWildcards\":";
+      numbers(out, t.iotDbWildcards);
+    }
     oracleDatabaseLinkReferenceJson(out, t.oracleDatabaseLink);
     out << ",\"alias\":";
     alias(out, c, t.alias);
@@ -3810,8 +4785,13 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     sqliteJsonWalkJson(out, t.sqliteJsonWalk);
     if (t.oracleRowSource) oracleRowSourceJson(out, *t.oracleRowSource);
     if (t.trinoUnnest) trinoUnnestJson(out, *t.trinoUnnest);
+    if (t.googleSqlUnnest)
+      googleSqlUnnestJson(out, *t.googleSqlUnnest, [&](const auto &part) { names(out, c, {part}); });
+    if (t.sparkGenerator)
+      sparkGeneratorJson(out, *t.sparkGenerator, [&](const auto &name) { names(out, c, name); });
     if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
     oracleFlashbackJson(out, t.oracleFlashback);
+    netezzaTimeTravelJson(out, t.netezzaTimeTravel);
     tiDbSnapshotJson(out, t.tiDbSnapshot);
     doltRevisionJson(out, t.doltRevision);
     postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { names(out, c, {n}); });
@@ -3824,12 +4804,26 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   out << "],\"prewhere\":" << s.prewhere << ",\"where\":" << s.where
       << ",\"qualify\":" << s.qualify;
   if (s.systemTime) out << ",\"systemTime\":" << s.systemTime;
+  if (s.fabricWarehouseFromFirst) out << ",\"fromFirst\":true";
+  if (s.fabricWarehouseOrderAll)
+    out << ",\"orderByAll\":\"" << (s.fabricWarehouseOrderAll->descending == true ? "DESC" : "ASC") << '"';
   if (s.groupByAll) out << ",\"groupByAll\":true";
   if (s.groupQuantifier)
     out << ",\"groupQuantifier\":" << json(s.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct");
   limitByJson(out, s.limitBy);
+  cqlOptionsJson(out, s);
+  if (s.accessDistinctRow) out << ",\"accessDistinctRow\":true";
+  if (s.irisDistinctBy) { out << ",\"irisDistinctBy\":"; range(out, *s.irisDistinctBy); }
+  if (s.irisNoLock) { out << ",\"irisNoLock\":"; range(out, *s.irisNoLock); }
+  questDbQueryJson(out, s.questDbLatest, s.questDbSample);
+  tdengineWindowJson(out, s.tdengineWindow);
+  manticoreOptionsJson(out, s.manticoreOptions,
+                        [&](const auto &name) { out << json(c.ast.identifier(name.identifier)); });
+  iotDbTreeJson(out, s.iotDbRead, s.iotDbAlignedWrite, s.iotDbCommand,
+                [&](const auto &path) { names(out, c, path); });
   rowLocksJson(out, s.rowLocks, [&](const auto &target) { names(out, c, target); });
   db2ReadJson(out, s.db2Read);
+  sapAseIsolationJson(out, s.sapAseIsolation);
   db2IsolationJson(out, "db2SetIsolation", s.db2SetIsolation);
   db2LockTimeoutJson(out, s.db2SetLockTimeout);
   firebirdSessionJson(out, s.firebirdSession);
@@ -3842,6 +4836,10 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   out << ",\"having\":" << s.having << ",\"orderBy\":";
   order(out, s.orderBy);
   sparkPartitioning(out, s.sparkPartitioning);
+  if (s.googleSqlValueTable) {
+    googleSqlValueTableBegin(out, *s.googleSqlValueTable);
+    out << '}';
+  }
   interpolationJson(out, s.clickHouseInterpolation);
   out << ",\"limit\":{\"syntax\":" << int(s.limit.syntax)
       << ",\"count\":" << s.limit.count << ",\"offset\":" << s.limit.offset
@@ -3899,7 +4897,7 @@ std::string dumpAST(const Compilation &c) {
     if (e.openGaussIncomingValue) out << ",\"openGaussIncomingValue\":true";
     out << ",\"operands\":";
     numbers(out, e.operands);
-    if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
+    if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : e.kind == ExprKind::ArrayConstructor ? ",\"arrayType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
     windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowValuePositionJson(out,e.windowValuePosition);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
     oracleIteratorJson(out, c, e);
     oracleListAggJson(out, e.oracleListAgg);
@@ -3965,6 +4963,17 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     tiDbRecoveryJson(out, m.tiDbRecovery, [&](const auto &n) { strings(out, n); },
                     [&](const auto &n) { out << json(n); });
     currentOfJson(out, m.currentOf, [&](const auto &n) { out << json(n); });
+    pinotOptionsJson(out, "pinotOptions", m.pinotOptions);
+    pinotOptionsJson(out, "pinotEffectiveOptions", m.pinotEffectiveOptions);
+    if (m.pinotMultiStage) out << ",\"pinotMultiStage\":" << (*m.pinotMultiStage ? "true" : "false");
+    netezzaMaintenanceJson(out, m.netezzaMaintenance, [&](const auto &n) { strings(out, n); },
+                           [&](const auto &n) { strings(out, n); });
+    ksqlQueryJson(out, m.ksqlQuery);
+    sqlAnywhereJson(out, c, m, [&](const auto &name) { strings(out, name); },
+                    [&](const auto &column) { out << json(column); });
+    cubridIndexHintsJson(out, m.cubridIndexHints, [&](const auto &name) { strings(out, name); });
+    if (m.cubridOrderFilter) out << ",\"cubridOrderFilter\":" << m.cubridOrderFilter;
+    druidIngestionJson(out, m.druidIngestion);
     multiInsertJson(out, m.oracleMultiInsert, m.source,
         [&](const auto &n) { strings(out, n); }, [&](const auto &columns) { strings(out, columns); });
     h2ExplainJson(out, m.h2Explain, m.source);
@@ -3991,12 +5000,35 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     sqlServerScalarsJson(out, c, m, [](const auto &item) -> const auto & { return item.binding.variable; });
     inspectionJson(out, m.inspection, [&](const auto &n) { out << json(n); },
                     [&](const auto &target) { strings(out, target); });
-    transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); });
+    couchbaseProjectionJson(out, m.couchbaseProjection);
+    couchbaseBindingsJson(out, m.couchbaseBindings, [&](const auto &name) { out << json(name); });
+    transactionJson(out, m.transaction, [&](const auto &n) { out << json(n); },
+        [&](const auto &name) { strings(out, name); });
     oracleSessionJson(out, m.oracleSession);
     db2SchemaJson(out, m.db2Schema);
+    db2zStorageJson(out, m.db2zStorage);
+    if (m.mariaDbDual) {
+      out << ",\"mariaDbDual\":";
+      range(out, *m.mariaDbDual);
+    }
+    if (m.db2iLabel)
+      db2iLabelJson(out, *m.db2iLabel, [&](const auto &q) { strings(out, q); },
+                   [&](const auto &name) { out << json(name); });
     trinoSessionJson(out, m.trinoSession, [&](const auto &q) { strings(out, q); });
+    if (m.athenaUnload)
+      athenaUnloadJson(out, *m.athenaUnload, [&](const std::string &name) { out << json(name); });
     damengIdentityInsertJson(out, m.damengIdentityInsert, [&](const auto &q) { strings(out, q); });
     postgresSearchPathJson(out, m.postgresSearchPath.get());
+    if (m.useSchema) out << ",\"useSchema\":" << json(*m.useSchema);
+    if (m.vitessTarget) vitessTargetJson(out, *m.vitessTarget);
+    if (m.vitessVSchema)
+      vitessVSchemaJson(out, *m.vitessVSchema, [&](const auto &name) { out << json(name); },
+                      [&](const auto &q) { strings(out, q); });
+    if (m.context.vitessTarget) vitessTargetJson(out, *m.context.vitessTarget, "vitessSessionTarget");
+    if (m.vitessShow) vitessShowJson(out, *m.vitessShow, [&](const auto &q) { strings(out, q); });
+    if (m.vitessExplain) vitessExplainJson(out, *m.vitessExplain, m.source);
+    if (m.vitessSequence) vitessSequenceJson(out, *m.vitessSequence);
+    if (m.vitessRows) out << ",\"vitessRows\":" << m.vitessRows;
     postgresRuntimeSettingJson(out, m.postgresRuntimeSetting.get());
     postgresRoleJson(out, m.postgresRole, [&](const auto &name) { out << json(name); });
     postgresEventTriggerJson(out, m.postgresEventTrigger, [&](const auto &n) { out << json(n); },
@@ -4071,8 +5103,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
                 : m.context.environment ==
                         SemanticEnvironment::ProceduralCondition
                     ? "proceduralCondition"
-                    : "proceduralScalar")
-        << "},\"catalogChecked\":" << (m.catalogChecked ? "true" : "false")
+                    : "proceduralScalar");
+    if (m.context.db2iLibraryLookup) out << ",\"db2iLibraryLookup\":true";
+    out << "},\"catalogChecked\":" << (m.catalogChecked ? "true" : "false")
         << ",\"distinct\":" << (m.distinct ? "true" : "false")
         << ",\"fixedJoinOrder\":" << (m.fixedJoinOrder ? "true" : "false")
         << ",\"expressions\":[";
@@ -4118,9 +5151,18 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         out << ",\"outputColumn\":" << *e.outputColumn;
       if (e.expandedOutputField)
         out << ",\"expandedOutputField\":" << e.expandedOutputField;
+      if (e.couchbaseName) {
+        const auto &binding = *e.couchbaseName;
+        if (binding.kind == CouchbaseNameBinding::Kind::Document)
+          out << ",\"couchbaseFieldBinding\":{\"table\":";
+        else
+          out << ",\"couchbaseVariableBinding\":{\"declaration\":";
+        out << binding.index << ",\"scope\":" << binding.scope
+            << ",\"firstField\":" << binding.firstField << '}';
+      }
       out << ",\"operands\":";
       numbers(out, e.operands);
-      if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
+      if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : e.kind == ExprKind::ArrayConstructor ? ",\"arrayType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
       windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowValuePositionJson(out,e.windowValuePosition);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
       oracleIteratorJson(out, c, e);
     oracleListAggJson(out, e.oracleListAgg);
@@ -4262,6 +5304,12 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       pc = true;
       out << "{\"name\":";
       strings(out, t.name);
+      couchbaseSourceJson(out, t.couchbaseSource, [&](const auto &name) { out << json(name); });
+      if (t.xuguSubpartition) out << ",\"xuguSubpartition\":true";
+      if (!t.iotDbWildcards.empty()) {
+        out << ",\"iotDbWildcards\":";
+        numbers(out, t.iotDbWildcards);
+      }
       out << ",\"columnAliases\":";
       strings(out, t.columnAliases);
       out << ",\"alias\":" << json(t.alias) << ",\"join\":" << int(t.join)
@@ -4297,8 +5345,13 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       sqliteJsonWalkJson(out, t.sqliteJsonWalk);
       if (t.oracleRowSource) oracleRowSourceJson(out, t.oracleRowSource->syntax);
       if (t.trinoUnnest) trinoUnnestJson(out, t.trinoUnnest->syntax);
+      if (t.googleSqlUnnest)
+        googleSqlUnnestJson(out, t.googleSqlUnnest->syntax, [&](const auto &name) { out << json(name); });
+      if (t.sparkGenerator)
+        sparkGeneratorJson(out, t.sparkGenerator->syntax, [&](const auto &name) { strings(out, name); });
       if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
       oracleFlashbackJson(out, t.oracleFlashback);
+      netezzaTimeTravelJson(out, t.netezzaTimeTravel);
       tiDbSnapshotJson(out, t.tiDbSnapshot);
       doltRevisionJson(out, t.doltRevision);
       postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { out << json(n); });
@@ -4329,17 +5382,33 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     out << "]},\"prewhere\":" << m.prewhere << ",\"where\":" << m.where
         << ",\"qualify\":" << m.qualify;
     if (m.systemTime) out << ",\"systemTime\":" << m.systemTime;
+    if (m.fabricWarehouseFromFirst) out << ",\"fromFirst\":true";
+    if (m.fabricWarehouseOrderAll)
+      out << ",\"orderByAll\":\"" << (m.fabricWarehouseOrderAll->descending == true ? "DESC" : "ASC") << '"';
     if (m.groupByAll) out << ",\"groupByAll\":true";
     if (m.oracleGroupingKeysResolved) out << ",\"oracleGroupingKeysResolved\":true";
     if (m.context.oracleGroupByPositionEnabled) out << ",\"oracleGroupByPositionEnabled\":true";
+    if (c.options.extension == SqlExtension::IvorySql)
+      out << ",\"effectiveIvorySqlMode\":" <<
+          json(m.context.ivorySqlMode == IvorySqlMode::Oracle ? "oracle" : "pg");
     if (m.context.polarSkipPartitionValidation)
       out << ",\"effectivePolarSkipPartitionValidation\":" << (*m.context.polarSkipPartitionValidation ? "true" : "false");
     if (m.groupQuantifier)
       out << ",\"groupQuantifier\":" << json(m.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct")
           << ",\"groupingSetMultiplicityResolved\":" << (m.groupingSetMultiplicityResolved ? "true" : "false");
     limitByJson(out, m.limitBy);
+    cqlOptionsJson(out, m);
+    if (m.accessDistinctRow) out << ",\"accessDistinctRow\":true";
+    if (m.irisDistinctBy) { out << ",\"irisDistinctBy\":"; range(out, *m.irisDistinctBy); }
+    if (m.irisNoLock) { out << ",\"irisNoLock\":"; range(out, *m.irisNoLock); }
+    questDbQueryJson(out, m.questDbLatest, m.questDbSample);
+    tdengineWindowJson(out, m.tdengineWindow);
+    manticoreOptionsJson(out, m.manticoreOptions, [&](const auto &name) { out << json(name); });
+    iotDbTreeJson(out, m.iotDbRead, m.iotDbAlignedWrite, m.iotDbCommand,
+                  [&](const auto &path) { strings(out, path); });
     rowLocksJson(out, m.rowLocks, [&](const auto &target) { strings(out, target); });
     db2ReadJson(out, m.db2Read);
+    sapAseIsolationJson(out, m.sapAseIsolation);
     db2IsolationJson(out, "db2SetIsolation", m.db2SetIsolation);
     db2LockTimeoutJson(out, m.db2SetLockTimeout);
     firebirdSessionJson(out, m.firebirdSession);
@@ -4382,6 +5451,24 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     out << ",\"having\":" << m.having << ",\"orderBy\":";
     order(out, m.orderBy);
     sparkPartitioning(out, m.sparkPartitioning);
+    if (m.googleSqlValueTable) {
+      const auto &value = *m.googleSqlValueTable;
+      googleSqlValueTableBegin(out, value.syntax);
+      out << ",\"arityKnown\":" << (value.arityKnown ? "true" : "false")
+          << ",\"rowType\":" << value.rowType << ",\"fields\":[";
+      for (std::size_t i = 0; i < value.fields.size(); ++i) {
+        if (i) out << ',';
+        const auto &field = value.fields[i];
+        out << "{\"name\":" << json(field.name) << ",\"expression\":" << field.expression << ",\"bindings\":[";
+        for (std::size_t j = 0; j < field.bindings.size(); ++j) {
+          if (j) out << ',';
+          const auto &column = field.bindings[j];
+          out << "{\"table\":" << column.table << ",\"column\":" << column.column << ",\"scope\":" << column.scope << '}';
+        }
+        out << "]}";
+      }
+      out << "]}";
+    }
     interpolationJson(out, m.clickHouseInterpolation);
     out << ",\"namedWindows\":[";
     bool namedComma = false;

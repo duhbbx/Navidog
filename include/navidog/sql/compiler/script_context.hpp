@@ -22,6 +22,7 @@ public:
   // Unmodeled namespace or transaction changes remove assumptions.
   void invalidate();
   std::vector<std::string> preparedNames(std::size_t limit) const;
+  const SqlType *ydbParameterType(std::string_view) const;
   std::vector<std::string> cursorNames(std::size_t limit) const;
   struct MySqlHandlerBinding {
     std::string alias;
@@ -36,6 +37,16 @@ public:
   std::vector<std::string> postgresNotificationChannels(std::size_t limit) const;
   std::vector<std::string> sqlServerCursorNames(bool globalOnly, std::size_t limit) const;
   void sqlServerBatchBoundary();
+  void endPinotRequest();
+  std::optional<bool> cubridSerialPresence(const NameResolutionContext &,
+                                          const std::vector<std::string> &) const;
+  struct H2SequenceBinding {
+    std::shared_ptr<const SqlType> type;
+    bool dropped = false;
+  };
+  H2SequenceBinding findH2Sequence(const NameResolutionContext &, const std::vector<std::string> &) const;
+  bool sqlAnywhereVariableWasDropped(const NameResolutionContext &,
+                                     const std::vector<std::string> &) const;
   void applyLanguageOptions(LanguageOptions &) const;
   NameResolutionContext namesAtStatement(NameResolutionContext) const;
   bool current() const override;
@@ -51,6 +62,7 @@ public:
     OracleSynonymResolution synonym = OracleSynonymResolution::None;
   };
   OracleRelation resolveOracleRelation(const NameResolutionContext &, const std::vector<std::string> &) const;
+  OracleRelation resolveEdbRelation(const NameResolutionContext &, const std::vector<std::string> &) const;
   std::optional<CatalogObjectDefinition> findOracleSynonym(const NameResolutionContext &,
       const std::vector<std::string> &) const override;
   std::optional<CatalogObjectDefinition> findPostgresType(const NameResolutionContext &,
@@ -82,8 +94,11 @@ public:
                                                   const RoutineNameFilter &) const override;
 
 private:
+  std::optional<Diagnostic> observeStatement(const ModelProgram &, QueryId);
   std::pair<std::optional<TableDefinition>, bool>
   postgresPathRelation(const NameResolutionContext &, const std::string &) const;
+  std::pair<std::optional<TableDefinition>, bool>
+  db2iLibraryRelation(const NameResolutionContext &, const std::string &) const;
   std::vector<std::string> listRelationObjects(const NameResolutionContext &, const std::vector<std::string> &,
       std::size_t limit, CatalogObjectKind) const;
   struct Impl;

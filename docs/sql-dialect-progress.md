@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-05 方言开发分支的 `tests/sql/syntax` 下 **6,690 条用例全部通过**，本轮新增 46 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 方言开发分支的 `tests/sql/syntax` 下 **11,825 条用例全部通过**，本批新增 51 条，包含合法语句、预期诊断及带目录的语义用例。下表数字只统计这套用例，C++ 专项测试与真库验收另外记录。支持范围以具体语法、版本和模式为准。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -15,8 +15,72 @@
 | 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 扩展迭代器、多层集合与记录读写、静态和动态 FORALL、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、状态读取及 23ai 行版本返回，关联数组可从集合、静态和动态 SQL、显式游标与 REF CURSOR 构造。PostgreSQL PL/pgSQL 过程及会话级名称绑定，MySQL `DO`、存储函数结果集限制、`SELECT … INTO`、用户变量表达式赋值、复合触发器和复合查询锁定，MariaDB 复合触发器、多事件触发和更新列过滤，SQL Server `EXEC … WITH RESULT SETS`、`sp_executesql`、表类型目录、表值参数、内联索引、内存优化表类型和动态分支、循环与异常处理的结果描述已接入。 | 后续补 MySQL 外层排序与嵌套 WITH 的版本化绑定、Oracle 复杂锚定类型，以及 T-SQL 运行时调用和影响结果描述的会话状态。 |
 | 4 | Firebird、Trino 与 PrestoSQL 的方言前端 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数、二进制数组及由这些字面量组成的 `ROW` 数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、嵌套复合字段及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 17.12.1.0 已实测分区挂载、会话开关、`ALTER SYSTEM` 的集群与重载选项。其他产品继续使用现有兼容前端。 | 补 PolarDB 15 的实库回归和多节点配置传播验证。其他产品按各自版本和兼容模式验证语法差异。 |
-| 6 | GoogleSQL 与 Spark SQL 家族 | BigQuery、Spanner GoogleSQL、Hive、Spark SQL 和 Databricks SQL 已接入本地 Lexer、Parser、目录绑定及 IR。 | GoogleSQL 补 `UNNEST WITH OFFSET`、字节字面量、扩展转义、带类型的数组字面量和 Spanner 表级主键 DDL。Spark 家族补命名窗口、`LATERAL VIEW`、分区写入、数据源 DDL 及目录验收。 |
-| 7 | 下一批新前端 | Spanner PostgreSQL、Redshift、Snowflake 列入下一批。 | 先核对两种 PostgreSQL 衍生方言的差异，再为 Snowflake 核对引号、半结构化类型和查询子句。每个入口先回归基础查询、类型、绑定和 IR。 |
+| 6 | GoogleSQL 与 Spark SQL 家族 | BigQuery、Spanner GoogleSQL、Hive、Spark SQL 和 Databricks SQL 已接入本地 Lexer、Parser、目录绑定及 IR。GoogleSQL 字面量、显式数组、结构体元素类型及有符号 INT64 边界已对照两个模拟器。 | GoogleSQL 已覆盖显式和同一 FROM 作用域内的隐式 `UNNEST WITH OFFSET` 以及 `IN UNNEST`。值表投影已覆盖 `AS STRUCT` 与 `AS VALUE`，继续补多层结构体字段路径及集合修饰。Spanner 已覆盖表级主键、交错表和行删除策略，继续补列选项、索引和依赖的目录校验。Spark、Hive、Databricks 已覆盖 `LATERAL VIEW` 的 `EXPLODE`、`POSEXPLODE` 与 `INLINE`。已接入 `STACK`、`JSON_TUPLE` 和 Hive 的 `PARSE_URL_TUPLE`，Spark 与 Databricks 已覆盖 FROM 表值函数、显式 LATERAL 与版本边界。继续补命名窗口、分区写入和数据源 DDL。 |
+| 7 | Spanner PostgreSQL、Redshift、Snowflake | 三个本地前端已接入。Spanner PostgreSQL 支持交错表、交错索引、TTL、主键和 UPSERT 检查。Redshift 支持表分布和排序键以及窗口过滤。Snowflake 支持标识符大小写、半结构化路径和窗口过滤。 | Spanner PostgreSQL 补提交时间戳、从服务器目录读取 TTL、生成列依赖及系统函数。Redshift 补列级编码和布局、SUPER 路径及大小写会话设置。Snowflake 补 `FLATTEN`、`VARIANT` 内置函数目录、Time Travel、Stage 和脚本语言。 |
+| 8 | Impala、Dremio、Databend | 三个本地前端已接入。Impala 支持分区列、排序键、存储子句和 CTAS 分区顺序。Dremio 支持 Iceberg 分区变换及本地排序。Databend 支持两种聚簇策略、限定标识符、美元引号及 `QUALIFY`。 | Impala 补 Kudu、外部表和复杂行源。Dremio 补 Nessie 版本引用、`UNNEST` 及嵌套类型。Databend 补按版本与目录类型识别分区能力、半结构化取值及 Stage。 |
+| 9 | Kylin、SAP HANA、Phoenix | 三个前端已接入。Kylin 支持只读查询、分组和窗口。SAP HANA 支持行列存储表、装载粒度及 UPSERT。Phoenix 支持原子 UPSERT、预分区和无符号整型。 | Kylin 待验证 Kylin 服务端及 Kylin 特有函数。HANA 待验证 SQLScript、临时表和实际目录。Phoenix 待验证 HBase 集群的列族和原子写入。 |
+| 10 | Informix、Vertica、Teradata、Exasol | 已接入本地前端。Informix 支持前置分页与无日志临时表。Vertica 支持分区限行和表分段。Teradata 支持 QUALIFY、TOP 和主分布索引。Exasol 支持表分布和分区键。 | 补 Informix SPL 和分布式限定名、Vertica 投影对象、Teradata SAMPLE 与 CTAS、Exasol PREFERRING。四种数据库的服务端验收待做。 |
+| 11 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 已接入前端并对照执行。QuestDB 支持指定时间列与采样。InfluxDB 支持 SQL 查询、选择器与补点。CnosDB 支持隐式时间列、标签及字段编码。 | 补 QuestDB 的时间序列 JOIN、动态时间列和显式采样边界，InfluxDB 补点条件推导，以及 CnosDB 的数据库选项和 ALTER。 |
+| 12 | TDengine、IoTDB 表模型 | 已接入前端并对照执行。覆盖 TDengine 超级表和间隔窗口、IoTDB 列角色、隐式时间和 TTL。 | 补 TDengine 会话和状态窗口、IoTDB 表模型设备管理。树模型见第 20 项。 |
+| 13 | Cloudberry、RisingWave、Materialize | 已接入 PostgreSQL 家族的独立前端。覆盖表分布策略、水位线与视图发出条件、物化视图集群与输出约束。 | 补 Cloudberry 传统分区、RisingWave 窗口表函数与连接器 DDL、Materialize 历史保留和 SUBSCRIBE。 |
+| 14 | Apache Ignite 2／3 | 两个独立前端。按产品版本校验缓存选项、主键、亲和或共置键及分页；Ignite 3 分布区支持创建、修改、重命名、设默认与删除。两代的二级索引均已对照 2.17.0 和 3.1.0。 | 补复杂写入语句、Ignite 3 后续版本的 TREE 索引，以及分布区目录依赖和默认状态。 |
+| 15 | Access、InterSystems IRIS／Caché | Access 支持方括号、日期、货币、DISTINCTROW 与 TOP。IRIS 和 Caché 共享 DISTINCT BY、TOP、前缀和包含匹配，IRIS 另外支持现代分页。 | 补 Access TRANSFORM、PARAMETERS 和 ACE 服务端验收，IRIS 箭头连接、隐含行标识和完整类映射，Caché 旧版本服务端验收。 |
+| 16 | HSQLDB、Apache Derby | 两个独立前端已接入并对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。 | 补 HSQLDB 文件源、时态表和 SQL/PSM，Derby 会话临时表、游标和锁定读。 |
+| 17 | 崖山 YashanDB、KWDB | 崖山 Oracle 兼容语法支持 HEAP/TAC/LSC、排序和维护选项，已在 23.4 实测。KWDB 支持时序库、标签、主标签及生命周期和哈希设置。 | KWDB 服务端验收待做。补崖山 MySQL 模式和分区表布局，KWDB 补列压缩选项和时序函数。 |
+| 18 | TDSQL MySQL、OpenTenBase、PolarDB-X | 已接入 TDSQL SHARDKEY、OpenTenBase SHARD 和存储组、PolarDB-X AUTO 与 DRDS 两类分布语法、库模式和全局索引。 | 补 TDSQL 一级 Range/List、OpenTenBase 版本化分区、PolarDB-X 新版分区算法与实际库模式识别。三者服务端验收待做。 |
+| 19 | GBase 8a、GBase 8s | 独立前端保留 8a 分布键与复制表，以及 8s 日志、表类型、锁和分片谓词。8s 已对照 8.8 实库。 | 对照 8a 实库，补 8s ALTER FRAGMENT、区间分片和 SPL 过程。 |
+| 20 | IoTDB 树模型 | 树路径、通配符、测点建模、对齐写入和读取、时间字面量、删除与目录检查。精确设备路径上的测点及别名可在脚本内绑定类型。已对照 2.0.11。 | 补分组窗口、持续查询、设备模板、通配路径目录展开和时间表达式。 |
+| 21 | XuguDB、GBase 8c | XuguDB 覆盖两级列表、范围、哈希分区和自动时间分区、分区读、相邻值元组写入。GBase 8c 覆盖 Hash、Modulo、复制策略、节点归属及存储参数。 | 两者的分布式实库验收待做。继续补 XuguDB 分区维护和 GBase 8c 的 LIST/RANGE 分布。 |
+| 22 | GoldenDB、Manticore Search | GoldenDB Hash/Range 分片、分片组和全局索引。Manticore 全文 MATCH、排序权重、查询参数、字段属性及 SHOW META。Manticore 已对照 32.1.3。 | GoldenDB 集群验证、复杂分片维护待做。Manticore 后续补向量、分布式表和更多查询控制项。 |
+| 23 | Inceptor、ArgoDB | 增加 Holodesk、事务 ORC、分桶、Rowkey、二级索引及 ArgoDB TTL，保留外表位置和分区列类型。 | 补范围分区、Serde、增量提示和集群实库验收。 |
+| 24 | Doltgres、IvorySQL | Doltgres 历史表来源、历史 DESCRIBE 和版本控制函数。IvorySQL 会话兼容模式、类型和 DUAL，跟踪事务及脚本作用域。已对照 Doltgres 1.4.0、IvorySQL 5.6。 | 补 Doltgres 后续版本的 SHOW 历史形式与更多版本函数，补 IvorySQL 连接初始模式识别、Oracle 模式的 PL/iSQL 和后续版本语法。 |
+| 25 | SUNDB、OSCAR | SUNDB 克隆、Hash、Range、List 及 REBALANCE，保留集群组与分片边界并校验键。OSCAR 支持文档中的创建表空间、数据文件自动扩展、版本函数及索引与目标表同名检查。 | 两者实库验收待做。SUNDB 补分片拆分及合并、跨语句唯一索引验证；OSCAR 补表空间维护和完整模式命名冲突。 |
+| 26 | Vastbase G100、HighGo PG / MySQL | Vastbase 保留行列存储、列压缩和局部聚簇键，绑定兼容类型。HighGo 按独立 PG 和 MySQL 配置解析，MySQL 模式的 USE 更新脚本 schema，并检查建表和索引的 9.0.5 版本门槛。 | 补 Vastbase 表空间和兼容模式；补 HighGo Oracle 模式、桌面 MySQL 模式选择、实际连接模式识别与实库验收。 |
+| 27 | Apache Flink SQL | 独立词法及大小写敏感绑定，流表的计算列、元数据列、分区、非强制主键、水位线和连接器选项。 | 补窗口表值函数、时态连接、LIKE 和完整类型系统。 |
+| 28 | Cassandra CQL、ScyllaDB | 支持 CQL 字面量、带引号的大小写规则、复合分区键、静态列、集合类型、分区限行和插入 TTL。ScyllaDB 保留 `BYPASS CACHE` 及限行边界差异。键空间 DDL 保留副本策略和 Tablets，`USE`、删除与重建影响脚本内表绑定。集合索引、Cassandra 5 SAI、ScyllaDB 本地索引已接入并对照实库。 | 补集合字面量、UPDATE / DELETE 选项、向量索引和基于目录的分区键条件校验。 |
+| 29 | Apache Kyuubi | JDBC URL 明确配置引擎时，编辑器与本地执行分析选择对应的 Spark、Hive、Trino、Flink 或 JDBC 数据库前端。 | 补从实际会话确认引擎、识别服务端默认引擎及集群测试。 |
+| 30 | SingleStore | 独立前端使用 MySQL 词法和原生协议，保留行存、列存、引用表、分片键和排序键。检查键引用、唯一性约束和时序列类型。 | 补流水线 DDL、向量、旧列存索引语法及实际服务端验收。 |
+| 31 | 阿里云 Hologres | PostgreSQL 原生协议和独立方言。支持内联表属性、存储方向、布局键、编码与数据生命周期。已接目录绑定、核心约束与版本检查。 | 补旧版 CALL 的布局语义、动态表、外表和云上验收。 |
+| 32 | MonetDB | 独立词法、Parser 和 IR。支持原始与转义字符串、十六进制 BLOB、合并表、复制表和分区成员操作。 | 补 Unicode 字面量 UESCAPE、远程表、索引、分区成员生命周期和桌面官方驱动。 |
+| 33 | YDB / YQL | 独立词法、大小写敏感标识符、ANSI 字符串模式、带类型的参数作用域、行列存储和哈希分区、TTL 与目录绑定。 | 对照 YDB 26.2 验证数值类型后缀、分区主键、TTL 和 UPSERT。下一步补具名表达式、复合参数类型、二级索引及桌面驱动。 |
+| 34 | CrateDB | 独立本地前端复用兼容词法，支持嵌套对象类型、分片路由与分区、全文索引、常用建表参数和 SET／RESET。已对照 CrateDB 6.5.1 验证。 | 补查询对象字面量及下标类型、单分区操作、刷新语句、更多设置和桌面连接。 |
+| 35 | Apache Drill | 独立 Lexer 与 Parser，支持文件路径、可配置标识符引号、分区 CTAS、工作区、数组和对象下标及元数据查询。对照 Apache Drill 1.22.0 验证。 | 补会话引号切换、文件表函数、LATERAL、外部文件 schema 和 JDBC 桌面接入。 |
+| 36 | Azure Synapse 专用 SQL 池 | T-SQL 词法和独立建表前端，保留分布方式、存储索引、CTAS、范围边界和非强制键。支持数据库级分布开关、CTAS 查询提示和脚本内表重命名。 | 补 COPY INTO 和实际专用 SQL 池验收。 |
+| 37 | Firebolt、Firebolt Core | 共享词法与建表前端，Core 提供独立配置。支持主索引、分区、列级压缩、CTAS 部分列改名、外键类型和咨询性唯一约束。Core 已实测。 | 补生成列依赖与写入限制、STRUCT、统计列，托管版和桌面 HTTP 验收。 |
+| 38 | Greenplum、Apache Cloudberry | 增加 Greenplum 独立入口，共享分布、追加优化存储、列压缩和 CTAS 规则。绑定分布键并核对唯一约束覆盖，IR 标记不强制执行的外键。 | 补传统分区、更多表级选项和两个集群的直接验收。 |
+| 39 | Apache Druid | 独立词法和本地前端。保留摄取语句、时间分区、聚簇项、覆盖条件和对齐的半开时间区间，支持 VALUES 来源并按摄取列名更新脚本目录。已对照 Druid 39.0.0 官方解析器。 | 补 SET 查询上下文、EXTERN 和服务端任务验收。 |
+| 40 | Apache Pinot | 独立 MYSQL_ANSI 词法和查询前端。支持 SET、OPTION、EXPLAIN、名称绑定及明确单阶段模式下的查询限制。1.6 列表式建表、表属性、列角色、元数据查询及物理表类型已接入，并对照官方 SQL 编译器。 | 补物化视图、分组集版本门槛、文件摄取、多阶段原生执行和桌面连接。 |
+| 41 | CUBRID | 独立词法与查询前端，覆盖三种标识符引号、表达式分页、WITH ROLLUP、FOR UPDATE、ORDER BY FOR、USING INDEX、写语句行数限制、SERIAL 数值界限与归属变更。已对照 11.4.7 官方服务端。 | 补集合类型、GROUP BY 方向、层次查询和 PL/CSQL。 |
+| 42 | SAP SQL Anywhere 17 | 独立词法和查询前端。三种引用方式、两种行注释、嵌套注释、转义、动态引号模式、可启用的 LIMIT、FIRST/TOP、带类型的变量与游标并发意图、临时表作用域及提交策略、列自动编号和计算列。 | 补原生表选项及 Watcom SQL；等可用环境后进行服务端校验。 |
+| 43 | ksqlDB | 独立词法与流式查询前端。覆盖流表定义、Kafka 主题属性、列角色与复合主键，三种聚合窗口、非对称连接窗口、重分区、ALTER 增列和可写列检查。已对照 0.29.0 官方 ANTLR 语法及 ksqlDB 0.29.0、Confluent Platform 7.4.1 服务端。 | 补元数据命令、复合键连接及生产集群主题配置验证。 |
+| 44 | AlloyDB / AlloyDB Omni | PostgreSQL 家族独立配置。接入 VECTOR 维数与字面量、距离操作符及参数类型推断、ScaNN 索引键和版本选项。 | 运行厂商实例验收 ScaNN、目录和扩展版本，补 embedding 与列存管理。 |
+
+| 45 | IBM Netezza Performance Server | 独立前端，覆盖默认大写标识符、分布键、组织键、CTAS 输出别名、备份和保留时间选项、统计和 GROOM 命令、四种基表时态引用及历史列。 | 补查询尾部时态子句、Schema 和数据库层级保留策略、外部表、NZPLSQL 与服务端验收。 |
+
+| 46 | VoltDB / Volt Active Data | 独立前端，覆盖表和流、分区键、分区内唯一约束、TTL、导出和迁移、旧版类型边界。已对照 10.1.1 官方目录编译器。 | 补程序声明、主题对象、索引选项与集群执行。 |
+| 47 | Oracle TimesTen Classic／Scaleout | 两种本地配置共用 Oracle 家族词法，以独立解析器覆盖 FIRST 和 ROWS 分页、原生类型、表与全局临时表、哈希索引、Classic 老化策略和 Scaleout 三种分布方案。 | 补缓存组、压缩、独立索引 DDL、跨表共置检查和实库验收。 |
+
+| 48 | Amazon Athena 引擎 SQL | 新增独立本地配置，查询共享 Trino 前端。CTAS 区分 Hive、Iceberg 和显式 S3 Tables 目录，覆盖分区和分桶、S3 位置、压缩属性、版本及结果列绑定。`UNLOAD` 保留查询、目的路径和导出属性。外部表与 Iceberg 建表已覆盖 Hive 类型、分区、文件格式与 SerDe。分区维护支持批量添加、删除与 MSCK 修复，按目录区分 Hive 和 Iceberg。 | 补分区重命名、SHOW PARTITIONS、数据库 DDL 和 AWS 原生会话验收。专属属性按 AWS 文档回归，查询语法在 Trino 484 对照执行。 |
+
+| 49 | SAP Adaptive Server Enterprise（Sybase ASE） | 新增独立 T-SQL 方言配置。覆盖默认字符串双引号、会话引号开关、无符号 TOP、版本化 ROWS 分页、查询隔离级别和表锁布局。SELECT INTO 支持普通表、临时表、集合查询和脚本目录绑定，已接入原生无符号、微秒时间、Unicode 类型。 | 补 CIS 的 SELECT INTO EXISTING TABLE、查询级锁定读、会话 ROWCOUNT、表存储和过程语法，待 ASE 服务端验收。 |
+
+| 50 | Yellowbrick Data Warehouse | 独立 PostgreSQL 家族前端，接入标识符、字节长度与原生类型、CREATE TABLE/CTAS、表分布排序、咨询性键约束、脚本目录及 RANGE/HASH 分区。 | 补 ALTER TABLE、动态时间边界和原生节点验收。 |
+
+| 51 | Babelfish for PostgreSQL（TDS） | 独立 T-SQL 前端，覆盖查询、GO 批次、目录绑定、版本化分页、TOP PERCENT、专属计划设置、GO 边界上的引号和 ROWVERSION 上下文及只读列校验。 | 补产品特有 DDL、过程元数据及更多会话设置。 |
+
+| 52 | SAP IQ（Sybase IQ） | 独立 SQL Anywhere 家族配置。处理标识符、行限制、精确数值和字节类型、临时表、dbspace、RLV、IQ UNIQUE 和原生索引。 | 补分区布局、LOAD TABLE 及服务端验收。 |
+
+| 53 | Amazon Aurora DSQL | 独立 PostgreSQL 家族配置，支持 CREATE INDEX ASYNC、索引键类型和函数校验、异步任务 ID、提交阶段行锁冲突标记、列存储模式、NUMERIC 存储精度、序列、建表标识列、外键、异步约束校验和事务边界。 | 补标识列修改、视图与过程覆盖，待服务端验收。 |
+
+| 54 | Couchbase SQL++ Query Service | 独立 Lexer 和 Parser，支持 JSON 字符与结构、MISSING、字段访问、数组切片、集合谓词、RAW/VALUE/ELEMENT 与分页。集合命名空间、USE KEYS、动态字段绑定、表达式数据源及 UNNEST 已接入。LET、分组键别名、GROUP AS 与 LETTING 有独立绑定和 IR，INSERT 和 UPSERT 接入文档键、写入选项、源查询和 RETURNING。UPDATE、DELETE 接入文档路径、FOR 迭代、USE PRIMARY KEYS 及返回值。SCOPE／COLLECTION 接入建库级对象声明、存在性保护和脚本目录。GSI 接入主索引、表达式索引、延迟构建、删除和 USE INDEX。330 条用例通过 Couchbase Server 7.6.2 对照。 | 补集合推导、MERGE、向量索引与函数管理。 |
+| 55 | Vitess VTGate | 独立 MySQL 系前端，接入 USE 的键空间、分片、键空间 ID、键范围和 Tablet 路由，脚本中保留选中的路由与事务状态。IR 区分标量绑定、IN 列表绑定、批量 VALUES 与列偏移。VSchema 支持 Vindex 定义与挂载、表与序列注册及自增映射，分离物理元数据与拓扑。SHOW 接入拓扑、迁移及过滤字段，VEXPLAIN 接入五种模式和执行指令。SELECT NEXT 保留序列、分配数量和参数类型，并校验作用域及脚本中已知的序列状态。196 条用例覆盖 24.0.6 原生组件对照。 | 补表限定路由与在线迁移管理。 |
+| 56 | Db2 for i | 独立 db2i 与 db2i-system 配置，支持 SQL 和系统库名限定、FOR SYSTEM NAME、FOR COLUMN、RCDFMT 与 VOLATILE。脚本目录将 SQL 名和物理名绑定到同一对象，跟踪删除与替换。RRN 绑定行源并保留 DECIMAL(15,0)。SET SCHEMA DEFAULT 恢复 SQL 默认模式或系统库列表。LABEL 绑定对象、字段文本和批量列标题。151 条用例依据 IBM i 文档通过本地回归。 | 补成员别名、其他对象标签与 IBM i 实机验收。 |
+| 57 | Db2 for z/OS | 独立 db2-zos 前端，识别 z/OS 标识符与 CREATE／ALTER／DROP DATABASE、STOGROUP。AST 和 IR 保留缓冲池、存储类、磁盘卷、加密密钥标签及 CCSID，按脚本中已知的存储对象诊断。表空间支持现代 UTS 的增长和范围分区、页号、分区存储、物理依赖和工作文件用途。支持显式数据库／表空间位置、删除保护、编码、日志与 DATA CAPTURE 校验。285 条文档对照用例。 | 补 CREATE INDEX 的物理布局、非 UTS、未限定位置的目录解析及实机验收。 |
+| 58 | MariaDB Oracle 模式 | 独立 mariadb-oracle 配置，覆盖查询、声明类型和 SQL/PL 函数、过程及匿名块。建立参数、局部变量、游标参数、循环记录和异常处理作用域，IR 保留游标实参与行类型、SELECT INTO 和异常条件。 | 继续验证包、触发器和用户定义异常。接入连接模式和脚本 SQL_MODE 切换。 |
+| 59 | Microsoft Fabric Warehouse | 独立 fabric-warehouse 配置，已覆盖持久化类型、CTAS、聚簇、两种临时表、标识列、非强制键、ALTER COLUMN 扩宽、FROM-first、QUALIFY、GROUP／ORDER BY ALL、命名窗口和嵌套 CTE。 | 补 COPY、SELECT INTO、查询时间旅行、平台函数及云端验收。 |
+| 60 | EDB Postgres Advanced Server | 独立 edb-postgres-advanced 配置，覆盖 Oracle 兼容类型、DUAL、SYSDATE、NVL、NVL2、DECODE、MINUS、带 # 的标识符、指数、RETURN 签名、同义词、数据库链接和版本化层级查询。脚本分析记录三项 Redwood 设置及其事务作用域。 | 补类型与过程的同义词绑定、SPL、ROWID 及实库验收。 |
+| 61 | MySQL NDB Cluster | 独立 mysql-ndb 配置。分析显式 NDB 表的表／列注释选项、分区键、索引、缺省值、自动增长和外键操作。 | 继续补表空间和磁盘存储、原生集群元数据及多表重命名。 |
+| 62 | H2 2.x Oracle / STRICT | 独立 h2-oracle 和 h2-strict 编译配置。覆盖 H2 原生字面量、Oracle 兼容类型和空字符串语义、序列、当前 schema、DDL 隐式提交、MERGE 分支、ALTER COLUMN 与生成列 VALUES 写入验证。 | 补基于连接的模式选择、会话级 SET MODE、其他兼容模式和运行时数据约束验证。 |
 
 ## 待接入的 SQL 前端
 
@@ -25,12 +89,57 @@
 | 状态 | 产品或模式 | 下一步 |
 | --- | --- | --- |
 | 已接入基础 | BigQuery、Spanner GoogleSQL、Spark SQL、Databricks SQL、Hive | 待覆盖项见上表第 6 项，验收范围见各产品的用例统计和本轮记录。 |
-| 待接入 | Spanner PostgreSQL、Snowflake、Redshift、Impala、Dremio、Databend、Kylin | 先核对 SQL 家族及版本，验证共有查询与各产品特有子句。 |
-| 待识别后端模式 | Kyuubi | 从会话配置识别 SQL 引擎，再选择对应编译前端。 |
-| 待接入 | SAP HANA、Informix、Teradata、Vertica、Exasol、Access、Ignite 2／3、Phoenix、InterSystems IRIS／Caché | 按产品实现词法、基础查询和数据类型。 |
-| 待接入 | TDSQL、GoldenDB、GBase 8a／8s、HighGo、Vastbase、YashanDB、Cloudberry、KWDB、OSCAR、SUNDB、XuguDB、Inceptor、ArgoDB | 核对兼容模式，再验证原生 DDL、写入和目录绑定。 |
-| 待接入 | TDengine、IoTDB、CnosDB、QuestDB、InfluxDB 3 SQL、RisingWave、Materialize | 优先验证时序和流式查询的语义与 IR。 |
-| 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、Doltgres、OpenTenBase、GBase 8c、IvorySQL、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
+| 已接入基础 | Spanner PostgreSQL、Redshift、Snowflake | 待覆盖项见上表第 7 项，验收范围见各产品的统计和本轮记录。 |
+| 已接入基础 | Impala、Dremio、Databend | 待覆盖项见上表第 8 项，验收范围见各产品的统计和本轮记录。 |
+| 已接入基础 | Kylin、SAP HANA、Phoenix | 待覆盖项见上表第 9 项，验收范围见各产品的统计和本轮记录。 |
+| 已接入基础 | Apache Flink SQL | 覆盖范围见第 27 项和用例统计。 |
+| 已接入基础 | Cassandra CQL、ScyllaDB | 覆盖范围见第 28 项和用例统计。 |
+| 已接入基础 | SingleStore、阿里云 Hologres | 可使用 MySQL 或 PostgreSQL 原生驱动。差异见第 30、31 项。 |
+| 已接入本地编译 | MonetDB、YDB / YQL、CrateDB、Apache Drill、Azure Synapse 专用 SQL 池、Firebolt、Firebolt Core | 语法范围见第 32 至 37 项，桌面连接待接入。 |
+| 已接入显式后端 | Kyuubi | JDBC URL 明确配置的引擎映射见第 29 项。 |
+| 已接入基础 | Informix、Vertica、Teradata、Exasol | 待覆盖项见第 10 项和各产品的用例统计。 |
+| 已接入基础 | Apache Ignite 2／3 | 待覆盖项见第 14 项和各产品的用例统计。 |
+| 已接入基础 | Access、InterSystems IRIS／Caché | 待覆盖项见第 15 项和各产品的用例统计。 |
+| 已接入基础 | HSQLDB、Apache Derby | 待覆盖项见第 16 项和各产品的用例统计。 |
+| 已接入基础 | 崖山 YashanDB Oracle 兼容、KWDB | 待覆盖项见第 17 项和各产品的用例统计。 |
+| 已接入基础 | TDSQL MySQL、OpenTenBase、PolarDB-X | 待覆盖项见第 18 项和各产品的用例统计。 |
+| 已接入基础 | GBase 8a、GBase 8s | 待覆盖项见第 19 项和各产品用例统计。 |
+| 已接入基础 | XuguDB、GBase 8c | 待覆盖项见第 21 项和各产品用例统计。 |
+| 已接入基础 | GoldenDB、Manticore Search | 待覆盖项见第 22 项和各产品用例统计。 |
+| 已接入基础 | Inceptor、ArgoDB | 待覆盖项见第 23 项和各产品的用例统计。 |
+| 已接入基础 | Doltgres、IvorySQL | 待覆盖项见第 24 项和各产品的用例统计。 |
+| 已接入基础 | SUNDB、OSCAR | 待覆盖项见第 25 项和各产品的用例统计。 |
+| 已接入基础 | Vastbase G100、HighGo PG / MySQL | 待覆盖项见第 26 项和各产品的用例统计。 |
+| 已接入基础 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 待覆盖项见第 11 项和各产品的用例统计。 |
+| 已接入基础 | TDengine、IoTDB 表模型 | 待覆盖项见第 12 项和各产品的用例统计。 |
+| 已接入基础 | IoTDB 树模型 | 待覆盖项见第 20 项，同时保留表模型连接配置。 |
+| 已接入本地编译 | Apache Druid | 覆盖范围见第 39 项。桌面连接和任务执行待接入。 |
+| 已接入本地编译 | Apache Pinot | 覆盖范围见第 40 项。桌面连接待接入。 |
+| 已接入本地编译 | CUBRID | 覆盖范围见第 41 项。桌面连接待接入。 |
+| 已接入本地编译 | SAP SQL Anywhere 17 | 覆盖范围见第 42 项。桌面连接待接入。 |
+| 已接入本地编译 | ksqlDB | 覆盖范围见第 43 项。桌面连接待接入。 |
+| 已接入本地编译 | AlloyDB / AlloyDB Omni | 覆盖范围见第 44 项。桌面连接待接入。 |
+| 已接入本地编译 | IBM Netezza Performance Server | 覆盖范围见第 45 项。桌面连接待接入。 |
+| 已接入本地编译 | VoltDB / Volt Active Data | 覆盖范围见第 46 项。桌面连接待接入。 |
+| 已接入本地编译 | Oracle TimesTen Classic／Scaleout | 覆盖范围见第 47 项。桌面连接待接入。 |
+| 已接入本地编译 | Amazon Athena 引擎 SQL | 覆盖范围见第 48 项。AWS 服务端与桌面连接待接入。 |
+| 已接入本地编译 | SAP ASE（Sybase ASE） | 覆盖范围见第 49 项。ASE 服务端与桌面连接待接入。 |
+| 已接入本地编译 | Yellowbrick Data Warehouse | 覆盖范围见第 50 项。原生节点与桌面连接待接入。 |
+| 已接入本地编译 | Babelfish for PostgreSQL（TDS） | 覆盖范围见第 51 项。已在 Babelfish 4.4、5.4 和 6.1 的 TDS 端验证，桌面连接待接入。 |
+| 已接入本地编译 | SAP IQ（Sybase IQ） | 覆盖范围见第 52 项。服务端与桌面连接待接入。 |
+| 已接入本地编译 | Aurora DSQL | 覆盖范围见第 53 项。服务端与桌面连接待接入。 |
+| 已接入本地编译 | Couchbase SQL++ Query Service | 覆盖范围见第 54 项。桌面连接待接入。 |
+| 已接入本地编译 | Vitess VTGate | 覆盖范围见第 55 项。桌面连接待接入。 |
+| 已接入本地编译 | Db2 for i | 独立于 Db2 LUW 的两种命名配置。桌面连接及 IBM i 实机验证待补。 |
+| 已接入本地编译 | Db2 for z/OS | 支持第 57 项列出的存储 DDL。桌面连接与 z/OS 实机验收待补。 |
+| 已接入本地编译 | MariaDB Oracle 模式 | 支持第 58 项范围。可显式选择分析配置，连接模式自动绑定待补。 |
+| 已接入本地编译 | Microsoft Fabric Warehouse | 支持第 59 项范围。通过官网语法和本地 SQL 夹具验收。云端执行、工作区和驱动仍待验收。 |
+| 已接入本地编译 | EDB Postgres Advanced Server | 支持第 60 项范围。使用 EDB 参考与本地回归验收，待商业实例验证。 |
+| 已接入本地编译 | MySQL NDB Cluster | 第 61 项的 100 条用例通过 NDB 8.4.11 原生对照，覆盖脚本内引擎切换、独立索引、表改名和分区选择。 |
+| 已接入本地编译 | H2 2.x Oracle / STRICT | 第 62 项的 Regular、Oracle、STRICT 新增用例均已在 H2 2.5.252 对照。桌面连接的模式映射仍待接入。 |
+| 已接入本地编译 | Greenplum、Cloudberry | 待覆盖项见第 38 项和各产品的用例统计。 |
+| 已接入基础 | RisingWave、Materialize | 待覆盖项见第 13 项和各产品的用例统计。 |
+| 已有兼容前端 | KingbaseES、GaussDB、UXDB、GreatSQL、H2、PolarDB-X、MogDB | 补各版本的兼容模式和产品特有语法。GreatSQL Oracle 模式以及 H2 Legacy 连接预设单列验收。 |
 
 ## 当前覆盖
 
@@ -38,7 +147,7 @@
 
 | 方言或模式 | `.sqltest` 用例 | 已有代表性覆盖 |
 | --- | ---: | --- |
-| MySQL | 962 | DML、窗口函数、复合查询锁定读、双层排序与分页、括号和集合运算中的 `WITH` 作用域、JSON、分区、复合触发器与 OLD/NEW 字段、事件、过程处理器、`DO`、函数结果集约束、`SELECT … INTO` 和用户变量表达式赋值 |
+| MySQL | 963 | DML、窗口函数、复合查询锁定读、双层排序与分页、括号和集合运算中的 `WITH` 作用域、JSON、分区、复合触发器与 OLD/NEW 字段、事件、过程处理器、`DO`、函数结果集约束、`SELECT … INTO` 和用户变量表达式赋值 |
 | Dolt | 10 | MySQL 查询基线、表级 `AS OF` 的分支与时间表达式、同一查询的不同快照、CTE 引用和历史表写入诊断 |
 | GreatSQL | 3 | MySQL 模式的带引号标识符、窗口查询、UPSERT 和目录绑定 |
 | PolarDB MySQL | 4 | MySQL 基线、参数、库表目录绑定，5.7 和 8.0 的锁定语法边界 |
@@ -58,14 +167,101 @@
 | Firebird | 269 | 分页、`UPDATE OR INSERT`、PSQL、游标、触发器、异常、动态 SQL、数组、数值和时区类型、跨版本时间字面量、二进制和分段字符串、字符集引导符、`AT`、`EXTRACT`、时区与 `DECFLOAT` 会话上下文 |
 | 达梦 DM8 | 116 | `IDENTITY`、`AUTO_INCREMENT`、分页、`EXPLAIN`、DMSQL 计算函数、过程结果集、行级和语句级 DML 触发器 |
 | Trino | 149 | Catalog/Schema、`UNNEST`、有符号整数与数组类型、二进制字面量、DDL、物化视图、预编译与会话语句 |
-| Spark SQL | 13 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT` |
-| Hive | 6 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断 |
-| Databricks SQL | 5 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序 |
-| BigQuery | 17 | 带引号的表路径和目录绑定、字符串与原始字符串、参数模式、数组与结构体、命名窗口和 `QUALIFY`、基础 `UPDATE … FROM` |
-| Spanner GoogleSQL | 5 | 命名参数、数组、`INT64`／`TIMESTAMP`、派生表列绑定及 `QUALIFY` 方言边界 |
+| Amazon Athena | 179 | Trino 查询、`UNNEST`、Hive／Iceberg／S3 Tables CTAS、WITH NO DATA、分区和分桶、压缩版本检查、脚本目录、`UNLOAD`、预处理参数、外部表和 Iceberg 的 Hive 建表语法、分区维护与目录绑定 |
+| SAP ASE | 92 | T-SQL 基线、默认双引号、GO、TOP、ROWS LIMIT/OFFSET、AT ISOLATION、表锁、SELECT INTO、集合查询输出、原生类型和脚本目录诊断 |
+| Yellowbrick | 125 | 标识符、查询绑定、字节长度和 DECIMAL、分布、排序、聚簇、临时表选项、CTAS 列清单、咨询性键约束及 RANGE/HASH 分区 |
+| Babelfish | 74 | T-SQL 词法与目录绑定、GO、TOP 百分比、版本化 OFFSET/FETCH、FOR 输出限制、执行计划、ROWVERSION 配置和写入语义 |
+| SAP IQ | 83 | 标识符、行限制、无符号整数、原生时间与大字段类型、精确数值、字节长度、dbspace、RLV、IQ UNIQUE、HG/CMP/WD 等索引及列绑定 |
+| Aurora DSQL | 194 | 标识符、字符串、CTE、查询绑定、异步索引、索引表达式和类型、提交阶段行锁、列存储模式和类型、序列与标识列 CACHE、外键绑定、约束维护和事务边界 |
+| Couchbase SQL++ | 330 | JSON 字符、标识符、参数、MISSING、对象、数组、字段与切片、集合谓词、单值投影、分页、集合路径、UNNEST、LET、GROUP AS、LETTING、文档 INSERT／UPSERT／UPDATE／DELETE 、更新迭代、SCOPE／COLLECTION DDL 和 GSI |
+| Vitess VTGate | 196 | USE 路由、绑定变量、列偏移、批量 VALUES、VSchema、Vindex、序列注册与分配、自增映射、拓扑 SHOW 与 VEXPLAIN |
+| Spark SQL | 164 | 分区键与分区内排序、空值安全比较、`DIV`、反引号、原始字符串、命名参数、`ARRAY`／`MAP`／`STRUCT`、基础 `INSERT … SELECT`、`LATERAL VIEW` 的展开列与关联绑定、`STACK` 和 `JSON_TUPLE`、FROM 表值函数、显式关联与命名实参、带后缀的数值及十六进制字节 |
+| Hive | 51 | `DISTRIBUTE BY` 和 `SORT BY`、复合类型、派生表、插入查询、缺失排序列诊断、Hive 生成列命名与 `LATERAL VIEW` 别名约束，以及 Hive 数字后缀和符号边界、`STACK`、`JSON_TUPLE` 与 `PARSE_URL_TUPLE` |
+| Databricks SQL | 38 | `QUALIFY` 的投影别名与窗口要求、命名与位置参数、分区排序、`LATERAL VIEW`、FROM 表值函数与 Databricks Runtime 版本检查、带后缀的数值及十六进制字节 |
+| BigQuery | 251 | 带引号的表路径和目录绑定、字符串与 BYTES、参数模式、显式数组与结构体类型、`UNNEST WITH OFFSET`、值表投影、命名窗口和 `QUALIFY`、基础 `UPDATE … FROM` |
+| Firebolt | 41 | 标识符及参数、Fact／Dimension、主索引、分区表达式、存储选项、CTAS 前缀别名、CLONE、主索引维护 |
+| Firebolt Core | 43 | 运行环境特性、主索引、表与列压缩、CTAS 输出列、外键与咨询性唯一约束的目录绑定 |
+| Azure Synapse 专用 SQL 池 | 58 | Hash、Round Robin、Replicate、行存与列存索引、分区常量、CTAS 列绑定和 MAXDOP、非强制主键与唯一键、临时表、数据库兼容级别和 RENAME OBJECT |
+| Apache Drill | 49 | 文件路径、反引号、工作区、查询构造、分区 CTAS、输出别名、零基下标、元数据行过滤及诊断 |
+| Apache Druid | 72 | ANSI 引号与大小写、参数、SELECT 和 VALUES 摄取、时间分区、聚簇列、覆盖谓词、UTC 半开区间及查询目录 |
+| Apache Pinot | 102 | ANSI 引号与大小写、分页、CTE、EXPLAIN、SET 和 OPTION 作用域、查询引擎语义、列角色、表属性、两种物理表、SHOW 和 DROP |
+| CUBRID | 116 | 标识符和参数、表达式分页、WITH ROLLUP、FOR UPDATE、ORDER BY FOR、USING INDEX 和 KEYLIMIT、SERIAL 定义、取值和归属变更 |
+| SAP SQL Anywhere 17 | 114 | ANSI、方括号和反引号，字符串及变量，FIRST/TOP 和 LIMIT，UPDATE/DELETE 分页，游标并发意图、脚本内变量生命周期、临时表目录遮蔽、自动编号及计算列 |
+| ksqlDB | 108 | 流表和消息头、Kafka 主题属性、复合主键、聚合及连接窗口、EMIT、重分区、目录更新和可写列 |
+| AlloyDB / AlloyDB Omni | 53 | PostgreSQL 名称与参数、VECTOR 类型和字面量、三种距离操作符、ScaNN 键和选项的类型与版本校验 |
+| IBM Netezza Performance Server | 93 | 默认名称规则、布局、CTAS、维护和事务检查、四种时态引用、参数绑定与历史列 |
+| VoltDB / Volt Active Data | 57 | 无引号名称和参数、表和流、分区键、ASSUMEUNIQUE、TTL、导出和迁移、目录绑定与版本边界 |
+| Oracle TimesTen Classic／Scaleout | 63 | 位置和命名参数、FIRST 和 ROWS、TT 原生类型、CTAS、全局临时表、哈希索引、老化和分布策略 |
+| CrateDB | 60 | 参数与标识符、数组及对象的显式类型、分片与路由列、分区列、全文索引、表设置与源位置 |
+| YDB / YQL | 80 | 字符串模式、数值字面量后缀与边界、命名参数、声明作用域和类型、行列存储、哈希分区、TTL ISO 时长、UPSERT、REPLACE INTO 及目录校验 |
+| MonetDB | 49 | 原始字符串、转义、BLOB、列名大小写、合并表的范围及列表分区、CTAS、分区成员类型与顺序检查 |
+| Hologres | 41 | PostgreSQL 名称和参数、建表属性与版本、分布键和主键约束、存储模式、属性列和原始值、ALTER 目录校验 |
+| SingleStore | 34 | 行存和引用表、分片和排序键、列组、时序列与自动统计选项、列绑定和唯一键覆盖 |
+| Spanner GoogleSQL | 149 | 命名参数、字节文字、数组和结构体、`UNNEST WITH OFFSET`、值表投影、表级主键及排序、交错表、行删除策略、列类型与长度、派生表列绑定及 `QUALIFY` 方言边界 |
+| Spanner PostgreSQL | 68 | PostgreSQL 参数与名称解析、UPSERT、交错表与交错索引、索引过滤谓词、TTL 时长求值及脚本内策略生命周期 |
+| Redshift | 16 | `QUALIFY` 别名、`TOP` 与分页、默认引号大小写行为、`DISTSTYLE`／`DISTKEY`／`SORTKEY`、`BACKUP` 和 `ENCODE AUTO` |
+| Snowflake | 19 | 大小写及引号、美元引号字符串、半结构化路径与类型、数值和时间戳类型检查、`TOP`／`FETCH`、窗口与名称绑定 |
+| Impala | 13 | 反引号和名称大小写、字符串列别名、复合列类型、`LIMIT … OFFSET`、分区列、文件格式、存储路径、排序键和 CTAS 分区列顺序 |
+| Dremio | 16 | 按路径绑定表、`QUALIFY` 窗口过滤、Iceberg 分区变换和参数类型、`LOCALSORT BY`、CTAS 布局字段 |
+| Databend | 19 | 引号和大小写、美元引号字符串、`UINT64`／`VARIANT`、分页和 `QUALIFY`、`LINEAR`／`HILBERT` 聚簇键与 CTAS 字段绑定 |
+| Kylin | 15 | 查询与 VALUES、CTE、分组集、命名窗口、动态参数、LIMIT / OFFSET / FETCH、标识符折叠与名称绑定 |
+| SAP HANA | 18 | 系统 DUMMY 表、SELECT TOP／LIMIT、行列存储表、LOADABLE、SECONDDATE、UPSERT／REPLACE、分区目标与主键验证 |
+| Phoenix | 21 | SELECT 分页、UNSIGNED_LONG、SALT_BUCKETS、IMMUTABLE_ROWS、SPLIT ON、UPSERT VALUES／SELECT、原子更新与版本门槛 |
+| Informix | 12 | 前置 SKIP/FIRST/LIMIT、尾部 LIMIT、绑定参数、SERIAL8、引用限定名、临时表 WITH NO LOG |
+| Vertica | 14 | 大小写不敏感的名称查找、类型转换、LIMIT OVER 的分组与排序、表排序和分段／复制 |
+| Teradata | 11 | 大小写不敏感的名称查找、QUALIFY、TOP WITH TIES、SET／MULTISET 与主索引名称及字段校验 |
+| Exasol | 9 | 模式与字段名称绑定、分页、分布键、分区键及分区类型验证 |
+| QuestDB | 18 | TIMESTAMP／TIMESTAMP_NS、PARTITION BY、LATEST ON、SAMPLE BY、FILL、时间列绑定和负数行数／边界式 LIMIT |
+| InfluxDB 3 Core SQL | 14 | API 具名参数、DataFusion 转换和分桶、补点缺少时间边界、选择器结构及字段绑定 |
+| CnosDB | 14 | 隐式 time、TAGS、字段类型和压缩编码、CTE 以外的普通目录绑定、INSERT 值及分桶查询 |
+| TDengine | 19 | 超级表、子表与标签校验、时间窗口及偏移、步长、补点与窗口列类型 |
+| IoTDB 表模型 | 20 | 显式和隐式时间列、列角色、注释、TTL、目录绑定和版本约束 |
+| IoTDB 树模型 | 50 | 测点和别名、对齐读写、路径通配、时序数据类型、时间条件、删除及脚本内绑定 |
+| Greenplum | 44 | PostgreSQL 词法、Hash/随机/复制分布、唯一键覆盖、不强制外键、AO 行列存、列压缩、CTAS 前缀别名、ALTER 分布绑定 |
+| Cloudberry | 19 | 分布和操作符类、CTAS、ALTER、AO 列压缩、唯一键覆盖 |
+| RisingWave | 14 | APPEND ONLY、水位线、TTL、时间类型与物化视图 EMIT 策略 |
+| Materialize | 12 | 物化视图 IN CLUSTER、ASSERT NOT NULL、PARTITION BY 与查询输出校验 |
+| Apache Ignite 2 | 38 | JDBC 问号参数、分页、EXPLAIN、缓存与亲和键、二级索引、INLINE_SIZE 及 PARALLEL |
+| Apache Ignite 3 | 75 | JDBC 问号参数、分页、EXPLAIN、共置键、排序与散列索引、分布区 DDL、存储配置、复制与 quorum 检查 |
+| Microsoft Access | 21 | 方括号名称、日期与时间字面量、货币精度、TOP PERCENT、DISTINCTROW 和 DELETE * |
+| InterSystems IRIS | 22 | DISTINCT BY 输入列绑定、TOP、LIMIT/FETCH、%NOLOCK、%STARTSWITH 和包含谓词 |
+| InterSystems Caché | 7 | DISTINCT BY、TOP、%NOLOCK、前缀和包含谓词，保留独立连接与编译身份 |
+| HSQLDB | 24 | MEMORY/CACHED/TEXT、IDENTITY、SELECT LIMIT/TOP、ANSI 分页、EXPLAIN 以及带数据和空表 CTAS |
+| Apache Derby | 23 | ANSI 分页、WITH NO DATA、列名重映射、IDENTITY、生成列和 FOR BIT DATA |
+| 崖山 YashanDB | 17 | Oracle 兼容查询、HEAP/TAC/LSC、LSC 排序、MCOL 和维护操作 |
+| KWDB | 24 | 时序库、分区间隔、标签、主标签、表保留期、哈希设置及跨语句字段绑定 |
+| TDSQL MySQL | 13 | SHARDKEY、广播表、分片字段类型及主键和唯一键覆盖检查 |
+| OpenTenBase | 12 | SHARD、REPLICATION、TO GROUP、分片字段绑定和 RETURNING |
+| PolarDB-X | 45 | AUTO 与 DRDS 库模式和分布策略、全局及聚簇索引、覆盖列、索引独立分区，以及基于目录的字段绑定 |
+| GBase 8a | 11 | 分布键、复制表、字段绑定、分布键类型 |
+| GBase 8s | 25 | 日志、NLS、表空间、锁、RAW 约束、分片谓词和 REMAINDER |
+| XuguDB | 27 | 两级分区、分区值与界限、自动扩展、分区读和相邻值元组写入 |
+| GBase 8c | 20 | 创建和修改分布、CTAS 分布键绑定、节点组和存储参数 |
+| GoldenDB | 17 | Hash/Range 分片、分片组、边界及独立和表内全局索引 |
+| Manticore Search | 26 | 全文表达式、参数权重、存储字段、隐式文档 ID、元数据查询 |
+| Inceptor | 22 | Holodesk 行存、Rowkey、分桶、分区列、事务 ORC 和二级索引 |
+| ArgoDB | 18 | Holodesk、外表、TTL、分桶、分区列、字段绑定和二级索引 |
+| Doltgres | 24 | 历史读、CTE 优先、DESCRIBE、SHOW 当前对象、内置版本控制函数 |
+| IvorySQL | 19 | 会话兼容模式、事务回滚、DUAL、时间伪列和 Oracle 兼容类型 |
+| SUNDB | 31 | 四种表放置方式、分片值及组、REBALANCE、列与主键约束 |
+| OSCAR | 16 | 表空间、文件大小及自动扩展、版本函数、查询列和索引名称 |
+| Cassandra CQL | 112 | 标识符、字面量、复合键、限行、写入选项、键空间、集合索引和版本化 SAI 规则 |
+| ScyllaDB | 45 | BYPASS CACHE、限行、写入、Tablets、键空间和本地索引的完整分区键绑定 |
+| Apache Flink SQL | 36 | 反引号、精确大小写、流表、水位线、计算列、虚拟元数据列和写入限制 |
+| Vastbase G100 | 26 | 行／列存储、列压缩、局部聚簇键、存储参数和兼容类型 |
+| HighGo PG | 6 | PostgreSQL 查询、RETURNING、冲突更新、会话设置和方言边界 |
+| HighGo MySQL | 18 | USE schema、标识符、建表与索引版本、写入及目录绑定 |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
-| H2 | 84 | 查询、行函数、类型化表、`MERGE` |
+| H2 Regular | 103 | 查询、行函数、类型化表、二进制和 Unicode 字面量、空 IN、序列和 `SET SCHEMA` |
+| H2 Oracle 模式 | 138 | 字面量、兼容类型、时间函数、序列、schema 与事务上下文、MERGE 的更新／删除条件、列变更及类型化行函数 |
+| H2 STRICT 模式 | 29 | 禁用兼容式分页、MINUS、空 IN 和旧自增语法，保留 FETCH、标准序列、事务上下文和列类型变更 |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
+| Db2 for i | 151 | 系统命名字符、库路径、物理名称、记录格式、VOLATILE、脚本绑定和替换、RRN、SET SCHEMA DEFAULT、库列表、对象和列标签 |
+| Db2 for z/OS | 285 | 数据库、缓冲池、CCSID、存储组、卷集合、加密标签、UTS 分区、页号、工作文件、表位置、删除保护、表选项与物理脚本依赖 |
+| MariaDB Oracle 模式 | 148 | 引号、DUAL、MINUS、类型重映射、脚本目录、函数、过程、局部作用域、循环、游标及异常处理 |
+| Microsoft Fabric Warehouse | 137 | 表与类型、CTAS、聚簇、列扩宽、FROM-first、QUALIFY、窗口、GROUP／ORDER BY ALL 及嵌套 CTE |
+| EDB Postgres Advanced Server | 176 | 兼容类型及函数、DUAL、MINUS、Redwood 事务作用域、词法差异、RETURN、同义词、数据库链接和层级查询版本 |
+| MySQL NDB Cluster | 100 | 显式存储引擎、注释、分区、索引、自动增长、外键、加列和默认值、改名、CREATE LIKE 及分区 DML |
 | DuckDB | 98 | 列选择器、Lambda、宏、`FROM` 优先与通配符修饰 |
 | ClickHouse | 43 | 查询修饰、采样、通配符排除、`WITH FILL` |
 | CockroachDB | 22 | 历史读、索引列、时区与 `EXPLAIN` 指纹 |
@@ -93,6 +289,30 @@ ctest --test-dir build/compiler --output-on-failure
 已有 [ANTLR 差异审计](../scripts/audit-sql-antlr.py) 及 [PostgreSQL](../scripts/sql-grammar/postgresql-native/README.md)、[SQL Server](../scripts/sql-grammar/sqlserver-native/README.md)、[TiDB](../scripts/sql-grammar/tidb-native/README.md) 原生验证流程，可用于定位候选缺口。每条差异仍按目标产品与版本确认。
 
 ## 最近完成
+
+- 2026-12-05 · 新增 TDSQL MySQL、OpenTenBase、PolarDB-X DRDS 的本地前端。IR 保留分片键与存储组，以及 DRDS 分库和分表算法各自的参数。TDSQL 按官方规则校验分片字段类型和主键、唯一键覆盖。新增 41 条回归。OpenTenBase 测试镜像启动需要有效许可，TDSQL 与 PolarDB-X DRDS 仍待集群对照。 [TDSQL 建表](https://cloud.tencent.com/document/product/557/8767) [OpenTenBase 分布表](https://docs.opentenbase.org/en/guide/03-basic-use/) [PolarDB-X DRDS 建表](https://doc.polardbx.com/dev-guide/topics/create-table.html)
+
+- 2026-12-05 · 新增崖山 YashanDB 与 KWDB。崖山的 IR 保留三种表存储类型、LSC 排序键、NULLS 顺序、SCOL 与维护选项。崖山 23.4.7.100 对照了表类型、排序字段、COMPACT、MCOL 和不允许的组合。KWDB 的 IR 保留时序数据库、分区间隔、时序标签、主标签、生命周期和哈希大小，主标签校验涉及非空、字段存在与类型。新增 41 条本地回归。KWDB 的验收依据产品文档，容器镜像下载未完成，服务端对照待做。 [YashanDB CREATE TABLE](https://doc.yashandb.com/yashandb/23.4/zh/All-Manuals/Development-Guide/SQL-Reference-Manual/SQL-Statements/CREATE-TABLE.html) [KWDB 时序表](https://doc.kaiwudb.com/template_version/pc/doc/v3.2.1/sql-reference/ddl/ts-db/ts-table.html)
+
+- 2026-12-05 · 新增 HSQLDB 和 Apache Derby。HSQLDB 的表存储模式、前置 LIMIT、分页和 CTAS 数据标志写入 IR。Derby 强制 CTAS 使用 WITH NO DATA，绑定输出列名与宽度，保留 FOR BIT DATA、自动编号的起始值、步长和循环，跨语句保留直接投影的列类型。HSQLDB 2.7.4 和 Derby 10.17.1.0 使用临时嵌入库对照执行了分页、建表、类型和预期失败。新增 47 条本地用例。 [HyperSQL 数据访问](https://hsqldb.org/doc/2.0/guide/dataaccess-chapt.html) [Derby CREATE TABLE](https://db.apache.org/derby/docs/10.17/ref/rrefsqlj24513.html)
+
+- 2026-12-05 · 新增 Access、InterSystems IRIS 与 Caché 的本地 SQL 前端。Access IR 保留 TOP 的百分比、排序时的并列语义和 DISTINCTROW，日期保持原文、货币保持四位小数。UCanAccess 5.2.0 已对照日期、金额、TOP、LIKE 和 DISTINCTROW。ACE 文档所述 TOP PERCENT 与并列语义仍待 Windows 验收，UCanAccess 对这两处行为有差异。IRIS 2026.3.0.212 对照验证了 DISTINCT BY 输入绑定、%NOLOCK、前缀与包含匹配、TOP 及分页。Caché 2018.1 参考产品文档覆盖共享语法，待独立实例验收。新增 50 条本地用例。 [Access 选择谓词](https://learn.microsoft.com/en-us/office/vba/access/concepts/structured-query-language/all-distinct-distinctrow-top-predicates-microsoft-access-sql) [IRIS SELECT](https://docs.intersystems.com/irislatest/csp/docbook/Doc.View.cls?KEY=RSQL_select) [Caché DISTINCT](https://docs.intersystems.com/latest/csp/docbook/DocBook.UI.Page.cls?KEY=RSQL_distinct)
+
+- 2026-12-05 · 新增 Ignite 2 与 Ignite 3 的独立前端。Ignite 2 的缓存选项保留大小写和源码范围，亲和键绑定到主键。Ignite 3 的 IR 保留共置字段、分布区和存储配置，以及主键索引类型和列方向。对照执行了 Ignite 2.17.0 和 Ignite 3.1.0 的分页、建表、主键、选项、EXPLAIN 和代表性错误。新增 47 条本地回归。 [Ignite 2 DDL](https://ignite.apache.org/docs/ignite2/latest/sql-reference/ddl) [Ignite 3 DDL](https://ignite.apache.org/docs/ignite3/latest/sql-reference/ddl)
+
+- 2026-12-05 · 新增 Cloudberry、RisingWave 和 Materialize 的本地编译入口。IR 保留 Cloudberry 的分布策略和操作符类、RisingWave 的水位线表达式与发出策略，以及 Materialize 的物化视图集群、非空断言及分区列。新增 41 条本地用例。三者服务端验收单独记录。 [Cloudberry 建表](https://cloudberry.apache.org/docs/sql-stmts/create-table/) [RisingWave 水位线](https://docs.risingwave.com/sql/commands/sql-create-table) [Materialize 物化视图](https://materialize.com/docs/sql/create-materialized-view/)
+
+- 2026-12-05 · 新增 TDengine 和 IoTDB 表模型。TDengine 的超级表标签、子表标签值、窗口分组、间隔、偏移、步长和补点都有独立 IR 字段。IoTDB 表模型保留列角色、隐式时间列和 TTL，编辑器按保存的连接模式选择前端。TDengine 3.3.6.13 和 IoTDB 2.0.11 对照执行了表结构、查询和代表性错误。新增 39 条用例。 [TDengine 数据建模](https://docs.tdengine.com/quick-start/data-modeling/) [IoTDB 表管理](https://iotdb.apache.org/UserGuide/latest-Table/Basic-Concept/Table-Management_apache.html)
+
+- 2026-12-05 · 新增 QuestDB、InfluxDB 3 Core SQL 和 CnosDB。本地 IR 保存 QuestDB 的 LATEST ON 和 SAMPLE BY 子句、InfluxDB 选择器的时间及值字段，以及 CnosDB 的隐式时间列、标签和字段压缩编码。QuestDB 9.1.0、InfluxDB 3 Core 3.12.3 和 CnosDB 2.4.3（c760943）已用隔离实例对照成功与错误用例。新增 46 条回归。InfluxDB 的验收覆盖 SQL 查询接口，应用连接的执行能力仍按现有驱动支持范围。 [QuestDB SAMPLE BY](https://questdb.com/docs/query/sql/sample-by/) · [InfluxDB 选择器](https://docs.influxdata.com/influxdb3/core/reference/sql/functions/selector/) · [CnosDB DDL](https://docs.cnosdb.com/en/docs/2.4.x/reference/sql/ddl/)
+
+- 2026-12-05 · 新增 Informix、Vertica、Teradata、Exasol 本地前端。统一模型保留了 Informix 分页的计数和偏移、Vertica 分区限行的分组及排序、Teradata 主索引和主键的区别，以及 Exasol 的分布和分区键。新增 46 条本地回归。四种产品仍需服务端验收。 [Informix 分页](https://www.ibm.com/docs/en/informix-servers/14.10.0?topic=clause-restricting-return-values-skip-limit-first-options) · [Vertica LIMIT](https://docs.vertica.com/24.2.x/en/sql-reference/statements/select/limit-clause/) · [Teradata 主索引](https://docs.teradata.com/r/Lake-Working-with-SQL/SQL-Commands/SQL-Data-Definition-Language/Table-Statements/CREATE-TABLE-and-CREATE-TABLE-AS/CREATE-TABLE-Index-Definition-Clause/PRIMARY-KEY-and-UNIQUE-Constraints-or-Primary-Indexes?contentId=Z5ZehAA2s8PqvopByD1wMA) · [Exasol CREATE TABLE](https://docs.exasol.com/db/latest/sql/create_table.htm)
+
+- 2026-12-05 · 新增 Kylin、SAP HANA、Phoenix 本地前端。Kylin 用外部目录绑定只读查询。SAP HANA 在 AST 和 IR 保留表存储、装载方式、UPSERT 的分区与匹配策略。Phoenix 保留分片选项、拆分点和原子写入动作，并检查更新目标和版本。Phoenix 5.2.1 原生解析器对照了 11 条合法语句与 2 条不支持的写入语句。Calcite 1.40.0 对照了 6 条 Kylin 使用的查询形式。三种数据库的完整服务端连接与执行验收待做。 [Kylin SQL](https://kylin.apache.org/docs/query/specification/sql_spec/) · [SAP HANA UPSERT](https://help.sap.com/docs/HANA_CLOUD_DATABASE_CN/e982e0f3783f4c099bb1d97cbe445673/ea8b6773be584203bcd99da76844c5ed.html) · [Phoenix SQL](https://phoenix.apache.org/docs/grammar/)
+
+- 2026-12-05 · Impala、Dremio、Databend 的独立编译入口已接入。统一 IR 保存物理布局及源码范围，列名和表达式根据表定义或 CTAS 的输出绑定。Databend 1.2.925-patch-15 对照了引号、常见字符串转义、`UINT64`、分页、无窗口的 `QUALIFY`、两种聚簇策略、聚簇 CTAS 及错误诊断。该版本的默认目录拒绝 `PARTITION BY`，目录能力仍需根据版本和连接上下文确定。Impala 和 Dremio 已完成本地回归，实库验收待做。 [Impala CREATE TABLE](https://impala.apache.org/docs/build/html/topics/impala_create_table.html) · [Dremio CREATE TABLE](https://docs.dremio.com/current/reference/sql/commands/create-table/) · [Databend CREATE TABLE](https://docs.databend.com/sql/sql-commands/ddl/table/ddl-create-table)
+
+- 2026-12-05 · Spanner PostgreSQL 和 Redshift 复用 PostgreSQL 的基础语法并分别实现产品扩展，Snowflake 使用独立方言。IR 记录 Spanner 的交错父表及删除策略、Redshift 的分布和排序键、Snowflake 的路径运算符和原始对象键大小写。新增 54 条语法及语义用例。Spanner 官方模拟器 1.5.59 对照了两种交错表、主键顺序和类型拒绝、级联删除、位置参数及 `ON CONFLICT … RETURNING`。三个产品的云服务验收待做。 [Spanner PostgreSQL DDL](https://docs.cloud.google.com/spanner/docs/reference/postgresql/data-definition-language) · [Redshift CREATE TABLE](https://docs.aws.amazon.com/redshift/latest/dg/r_CREATE_TABLE_NEW.html) · [Snowflake 半结构化数据查询](https://docs.snowflake.com/en/user-guide/querying-semistructured)
 
 - 2026-12-05 · 新增 Spark SQL、Hive、Databricks SQL、BigQuery 与 Spanner GoogleSQL 的本地编译入口。Spark 家族用独立 IR 保存分区表达式、分区内排序、`CLUSTER BY` 和源码位置。GoogleSQL 保留参数引用、数组元素类型和 BigQuery 限定表路径。Databricks 与 BigQuery 的 `QUALIFY` 按产品启用并校验窗口依赖。Spark 3.5.5 对照执行了分区排序、数值类型和空值安全比较。Hive 4.0.1 对照执行了基础查询，并通过原生 `EXPLAIN` 验证分区键和降序排序。BigQuery 模拟器对照了标量参数、字符串、数组类型和命名窗口。Databricks、Spanner 与 BigQuery 云服务的实库验收待做。 [Spark SQL 查询](https://spark.apache.org/docs/3.5.6/sql-ref-syntax-qry-select.html) · [Databricks SQL 查询](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-qry-query) · [BigQuery 词法](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/lexical) · [Spanner GoogleSQL 查询](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/query-syntax)
 
@@ -225,3 +445,213 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-04 · OceanBase Oracle 增加表组添加与移除成员、成组删除列、序列 `ORDER` / `NOORDER` 与 `RESTART`。增加 43 条版本化语法或语义用例，以及编辑器候选、IR 生成和重新解析回归。企业租户仍待实测。 [OceanBase ALTER TABLEGROUP](https://en.oceanbase.com/docs/common-oceanbase-database-10000000001975107) · [OceanBase ALTER SEQUENCE](https://www.oceanbase.com/docs/common-oceanbase-database-cn-1000000002017445)
 - 2026-12-04 · MySQL `ALTER TABLE … CHANGE/MODIFY COLUMN` 的长度和精度参数保持同行。回归覆盖已拆行的 `varchar(256)`、窄列宽下的 `decimal(18, 4)`、三个格式预设，以及 PostgreSQL、Oracle、SQL Server 的类型写法。
 - 2026-12-04 · Firebird 5 增加过程作用域、动态 SQL、数组及分页转换。达梦区分两类自增列。Trino、PrestoSQL 和 OceanBase MySQL 模式通过本轮服务端计划验收。详见 [0.56.92 数据库预览版更新说明](release-0.56.92-database-preview.md)。
+
+- 2026-12-05 · 新增 GBase 8a 和 8s 前端与 36 条回归。8a 分布字段及时间类型限制对照厂商文档。8s 已用 8.8 3633x21 对照表达式分片、轮转分片、带日志建库和非法键约束。 [GBase 8a 性能指南](https://www.gbase.cn/en/news/3570) [GBase 8s 建库选项](https://www.gbase.cn/en/news/3791)
+
+- 2026-12-05 · IoTDB 树模型使用独立解析入口。IR 区分路径通配符和同形引用标识符，并保留测点编码、压缩、标签、读写对齐和时间字面量。精确路径可使用脚本内创建的测点和别名，未知测点保持为服务端查询未匹配。新增 50 条回归，与 IoTDB 2.0.11 对照。 [IoTDB 树模型 SQL 手册](https://iotdb.apache.org/UserGuide/latest/SQL-Manual/SQL-Manual_apache)
+
+- 2026-12-05 · 新增 XuguDB 与 GBase 8c 方言前端及 47 条回归。XuguDB 保留两级分区策略和读分区标记，校验分区键、范围顺序和自动时间分区。GBase 8c 保留分布键、指定节点和存储配置。两者按官方手册验证本地语法，XuguDB 测试镜像的 JDBC 登录返回 E50027，GBase 8c 的集群执行仍待验证。 [XuguDB 分区表](https://help.xugudb.com/content/reference/object/table/partition) [GBase 8c SQL 参考](https://www.gbase.cn/docs/gbase-8c/04%20%E5%8F%82%E8%80%83%E6%89%8B%E5%86%8C/02%20SQL%E5%8F%82%E8%80%83/SQL%E8%AF%AD%E6%B3%95/)
+
+- 2026-12-05 · GoldenDB 与 Manticore 增加 43 条回归。GoldenDB 的 Hash/Range 分片及全局索引用法对照 V6 厂商报告中的 SQL 示例，新增分片组和全局索引作用域的 IR 字段。Manticore 32.1.3 对照执行字段属性、MATCH、评分选项及 SHOW META，脚本上下文保留隐式文档 ID。 [GoldenDB V6 白皮书](https://www.zte.com.cn/content/dam/zte-site/res-www-zte-com-cn/goldendb/251212-%E5%86%85%E5%AE%B9%E6%9B%B4%E6%96%B0%E7%B4%A0%E6%9D%90/%E4%B8%AD%E5%85%B4%E9%80%9A%E8%AE%AFGoldenDB%E6%95%B0%E6%8D%AE%E5%BA%93V6%E6%8A%80%E6%9C%AF%E7%99%BD%E7%9A%AE%E4%B9%A6.pdf#page=111) [Manticore 查询手册](https://manual.manticoresearch.com/querying)
+
+- 2026-12-05 · Inceptor 与 ArgoDB 新增 40 条回归，两种产品以独立配置注册并复用同族解析器。保留表格式、分桶与排序键、二级索引、外表路径及属性，并在脚本上下文中解析分区列的类型。实库执行待验证。 [Inceptor 行存表](https://www.transwarp.cn/doc/inceptor/9.5/developer-guide--advanced-features--row-store-table) [ArgoDB Rowkey](https://www.transwarp.cn/doc/argodb/6.0/developer-guide--advanced-features--rowkey-table) [ArgoDB 表格式](https://www.transwarp.cn/doc/argodb/6.1/appendix--table-stored-format)
+
+- 2026-12-05 · Doltgres 1.4.0 实库对照了提交前后的值、跨版本连接、历史 DESCRIBE，以及当前版本 SHOW TABLES 和 SHOW CREATE TABLE。厂商文档另列有历史 SHOW 形式，1.4.0 基线实测拒绝，单独记录为版本覆盖缺口。IvorySQL 5.6 实库对照会话模式切换及回滚、DUAL、SYSDATE/SYSTIMESTAMP 和跨模式的限定类型名。NUMBER 在该版本采用 PostgreSQL 的精度上限。 [Doltgres 历史查询](https://www.doltgres.com/docs/reference/version-control/querying-history/) [IvorySQL 5.6 发行说明](https://docs.ivorysql.org/en/ivorysql-doc/v5.6/1)
+
+- 2026-12-05 · 科蓝 SUNDB V5.0 按厂商手册覆盖克隆、哈希、范围和列表分片，校验分片键存在、主键及唯一约束包含分片键，以及重复命名和边界形状。神通 OSCAR 依据厂商入门指南覆盖 CREATE TABLESPACE 的数据文件、大小和自动扩展，按模式检查索引与其目标表的名称，识别 `version()`。两者共新增 47 条本地用例，实库对照待做。 [SUNDB V5.0 入门指南](https://www.sundb.com.cn/docs/01-SUNDB%E6%95%B0%E6%8D%AE%E5%BA%93%E7%AE%A1%E7%90%86%E7%B3%BB%E7%BB%9FV5.0-%E5%85%A5%E9%97%A8%E6%8C%87%E5%8D%97.pdf#page=107) [OSCAR 入门指南](https://mkp-res.hc-cdn.com/marketplace/public/app/attachment/20210810/72013327-3397-4781-abd3-7e6bf73b3a4a/2108100339196979.pdf#page=25)
+
+- 2026-12-05 · Vastbase G100 按厂商资料实现行／列存储、列压缩、局部聚簇键、NUMBER、VARCHAR2、NVARCHAR2、CLOB 和字节长度。瀚高桌面连接沿用 PG 模式配置，MySQL 模式可通过 `navidog-sql --dialect highgo-mysql` 选择，`USE` 只切换 schema 并保留当前数据库。两者新增 50 条本地用例。Vastbase 镜像许可过期，HighGo V9 服务暂无可用测试实例，因此均待实库验收。 [Vastbase G100 SQL 参考](https://mkp-res.hc-cdn.com/marketplace/public/app/attachment/80E/2E3/E57/000000000080E2E3E57.20241016090900.46461646773718889648065420517317.pdf#page=28) [HighGo V9 MySQL 兼容语法](https://www.highgo.com/document/v9/zh-cn/compatibility/compMySql3.html)
+
+- 2026-12-05 · Apache Flink SQL 独立前端增加 36 条用例。覆盖流表计算列、连接器元数据列、水位线、NOT ENFORCED 主键与分区布置，并按读写方向区分虚拟列。用原生 Flink 2.2.0 TableEnvironment 对照了 11 个场景，包括大小写敏感、毫秒水位线精度、非强制主键、计算列写入限制和重复连接器选项。 [Flink 2.2 流表语法](https://nightlies.apache.org/flink/flink-docs-release-2.2/docs/dev/table/sql/create/)
+
+- 2026-12-05 · Cassandra 4.1.9 和 ScyllaDB 6.2.3 实库对照了复合分区键、静态列、UUID、Blob、美元字符串、TTL、条件写入和查询限行。在这些版本中 Cassandra 拒绝非正限行值，ScyllaDB 接受 `LIMIT 0` 和负值以及 `PER PARTITION LIMIT 0`。`BYPASS CACHE` 在 ScyllaDB 可用。两种模式新增 40 条本地用例。 [Cassandra CQL 查询与写入](https://cassandra.apache.org/doc/stable/cassandra/developing/cql/dml.html)
+
+- 2026-12-05 · Kyuubi 增加显式会话引擎识别，覆盖 Spark SQL、Hive SQL、Flink SQL、Trino 和指定数据库类型的 JDBC 引擎。配置缺失或未知时，本地诊断报告引擎未知。Qt 回归验证配置隔离、查询分析选用 Flink 前端和统一 IR。实际集群的默认引擎及会话复用待验收。 [Kyuubi Hive JDBC URL](https://kyuubi.readthedocs.io/en/v1.8.3/client/jdbc/hive_jdbc.html)
+
+- 2026-12-05 · PolarDB-X 补建库 AUTO / DRDS、按主键自动分区、全局和聚簇索引，IR 分开保留主表分区与索引分区。检查覆盖字段及索引分区键，同时保留 MySQL 的唯一键分区规则。新增 29 条 PolarDB-X 用例及 1 条 MySQL 隔离用例。用 PolarDB-X 5.4.19 官方解析器对照语法，语义规则参考产品文档，待 CN 集群执行对照。 [AUTO 建表](https://doc.polardbx.com/en/dev-guide/topics/create-table2.html) [创建索引](https://doc.polardbx.com/en/dev-guide/topics/create-index2.html) [索引诊断](https://doc.polardbx.com/en/dev-guide/topics/error-code.html#pxc-5316-err_global_secondary_index_index_and_sharding_columns_not_match)
+
+- 2026-12-05 · Ignite 3 新增分布区 DDL，用类型化 IR 表示节点过滤、分区数、副本、quorum、自动伸缩与存储配置。保留 3.1.0 同时支持的赋值语法和新版参数列表，验证了分区数不可更新、复制与 quorum 约束、配置值大小写、重命名和默认分布区。新增 37 条本地回归，临时 Ignite 3.1.0 实例对照。实际存储配置和表依赖由集群目录校验。 [Ignite 3 分布区语法](https://ignite.apache.org/docs/ignite3/latest/sql-reference/distribution-zones)
+
+- 2026-12-05 · Ignite 2 与 3 二级索引新增 29 条回归。Ignite 2 保留匿名索引、INLINE_SIZE、PARALLEL，Ignite 3.1 保留 SORTED / HASH 和排序索引的空值次序。校验重名索引键和缺失字段。用临时 2.17.0 和 3.1.0 实例对照了 35 条语句。空间索引的语法可识别，其执行依赖 Ignite 2 的地理索引模块。 [Ignite 2 索引语法](https://ignite.apache.org/docs/ignite2/latest/sql-reference/ddl#create-index) [Ignite 3 索引语法](https://ignite.apache.org/docs/ignite3/latest/sql-reference/ddl#create-index)
+
+- 2026-12-05 · Spanner PostgreSQL 新增 TTL 创建、添加、修改和删除的类型化 IR。检查目标列类型、整日时长及脚本中已有策略。交错索引使用父表主键检查前缀宽度、类型、排序和空值约束，允许列名不同。新增 49 条回归。71 个建表 TTL 场景的接受与拒绝结果与官方 1.5.59 模拟器一致，另外对照执行了交错索引和 ALTER TTL。云端目录同步及 TTL 后台清理未验收。 [Spanner PostgreSQL DDL](https://docs.cloud.google.com/spanner/docs/reference/postgresql/data-definition-language) [TTL](https://docs.cloud.google.com/spanner/docs/ttl/working-with-ttl)
+
+- 2026-12-05 · SingleStore 增加 34 条本地用例，覆盖行存和引用表、表级分片键、排序方向、列组、时序列与自动统计选项。按官方语法检查主键和唯一键是否覆盖分片键。桌面使用 libmysqlclient，实际服务端待验收。 [SingleStore 9.0 CREATE TABLE](https://docs.singlestore.com/db/v9.0/reference/sql-reference/data-definition-language-ddl/create-table/)
+
+- 2026-12-05 · Hologres 增加 41 条本地用例。支持 V2.1 起的内联表属性，保留存储模式、分布键、聚簇键、事件时间列、位图、字典编码、TTL 和分层存储。校验双引号名称、主键包含关系、非法类型、修改位置和已有列。旧版 CALL 可按 PostgreSQL 过程调用解析，其表属性尚未专门绑定。运行限制受云服务和会话参数影响，实际实例待验收。 [Hologres CREATE TABLE](https://www.alibabacloud.com/help/en/hologres/developer-reference/create-tables) [ALTER TABLE](https://www.alibabacloud.com/help/en/hologres/developer-reference/alter-table)
+
+- 2026-12-05 · MonetDB 增加 49 条用例。原生 11.55.1 对照了合并表、复制表、分区成员、WITH NULL VALUES、区间边界及原始字符串和 BLOB。按实库行为允许分区成员的列名不同，检查已知布局的列类型和顺序，保留 CTAS 的输出列绑定。已接入本地编译器，桌面驱动、跨语句成员关系和重叠分区检查待补。 [MonetDB 合并表](https://www.monetdb.org/documentation-Dec2025/user-guide/sql-manual/data-definition/merge-tables/) [SQL 词法](https://www.monetdb.org/documentation-Sep2022/user-guide/sql-manual/lexical-structure/)
+
+- 2026-12-05 · YDB 增加 59 条本地用例，覆盖双引号、反引号、ANSI 词法、长字符串、内联字符串类型、基本类型参数声明及跨语句绑定。IR 保留行列存储、哈希键、TTL 多层策略、时长和单位。校验主键、分区列、TTL 列以及已有列。复合参数、SQL 写入差异、桌面驱动和实库对照待补。 [YQL 词法](https://ydb.tech/docs/en/yql/reference/syntax/lexer) [CREATE TABLE](https://ydb.tech/docs/en/yql/reference/syntax/create_table/?version=v26.2) [TTL](https://ydb.tech/docs/en/concepts/ttl)
+
+- 2026-12-05 · YDB 追加 21 条用例，对照 26.2.1.16 验证十六进制与有符号后缀、声明顺序、重复声明的类型绑定、行存分区键、扩展时间类型及 `UPSERT`、`REPLACE INTO`。重复声明沿用第一次的类型。目录预载与脚本声明顺序独立。 [YQL 词法](https://ydb.tech/docs/en/yql/reference/syntax/lexer) [TTL](https://ydb.tech/docs/en/yql/reference/syntax/create_table/?version=v26.2)
+
+- 2026-12-05 · CrateDB 新增 60 条用例，涵盖 `?` 与 `$n` 参数、带引号的标识符、数组与对象类型、分区及路由的列绑定、全文索引源字段、分片倍数和副本范围。通过 6.5.1 临时实例验证了原生接受及拒绝场景。IR 保留布局、对象路径、索引方式及表设置表达式和源码范围。 [CREATE TABLE](https://docs.cratedb.com/projects/crate-reference/en/6.5/sql/statements/create-table.html) [ALTER TABLE](https://docs.cratedb.com/projects/crate-reference/en/6.5/sql/statements/alter-table.html)
+
+- 2026-12-05 · Apache Drill 新增 49 条用例，对照 Apache Drill 1.22.0 的 HTTP 与 JDBC SQLLine。编译器保留文件路径大小写，按插件及工作区管理 `USE`，按 CTAS 输出名称绑定分区列，并为元数据过滤提供列范围。独立验证了三种引号模式，查询内切换仍待对接。1.22.0 实例的 `SHOW FILES` 接受工作区，拒绝 `LIKE` 和 `WHERE`。 [词法](https://drill.apache.org/docs/lexical-structure/) [CTAS](https://drill.apache.org/docs/create-table-as-ctas/) [SHOW FILES](https://drill.apache.org/docs/show-files/)
+
+- 2026-12-05 · Azure Synapse 专用 SQL 池新增 43 条用例，覆盖 T-SQL 标识符、分布和存储选项、CTAS 输出列和作用域、范围分区以及 `NOT ENFORCED` 键。目录保留键声明的语义，`NOT ENFORCED` 键不作唯一性保证。专用池实库验收待做。 [CREATE TABLE](https://learn.microsoft.com/en-us/sql/t-sql/statements/create-table-azure-sql-data-warehouse?view=azure-sqldw-latest) [CTAS](https://learn.microsoft.com/en-us/sql/t-sql/statements/create-table-as-select-azure-sql-data-warehouse?view=azure-sqldw-latest) [约束](https://learn.microsoft.com/en-us/azure/synapse-analytics/sql-data-warehouse/sql-data-warehouse-table-constraints)
+
+- 2026-12-05 · Firebolt 增加 40 条用例。主索引和分区列绑定到建表或 CTAS 的输出，检查粒度范围、压缩依赖及索引变更。CLONE 与稀疏主索引保存在 IR。原生实例待验证。 [词法](https://docs.firebolt.io/reference-sql/lexical-structure.md) [CREATE TABLE](https://docs.firebolt.io/reference-sql/commands/data-definition/create-fact-dimension-table.md) [主索引](https://docs.firebolt.io/performance-and-observability/storage-and-indexing/primary-index.md)
+
+- 2026-12-05 · Synapse 新增 15 条用例。数据库级分布开关跨 GO 生效，CTAS 保存 MAXDOP，表重命名更新脚本目录。Microsoft ScriptDom 170.191.0 核对了 20 条语法探针。专用池的执行级验收待做。 [兼容级别](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-database-scoped-configuration-transact-sql?view=azure-sqldw-latest) [RENAME OBJECT](https://learn.microsoft.com/en-us/sql/t-sql/statements/rename-transact-sql?view=azure-sqldw-latest) [ScriptDom](https://www.nuget.org/packages/Microsoft.SqlServer.TransactSql.ScriptDom/170.191.0)
+
+- 2026-12-05 · Greenplum 新增 44 条，Cloudberry 新增 4 条。IR 保存表存储、分布和列压缩，CTAS 允许只覆盖前缀列名并保留其余输出。规则核对了产品文档和 Cloudberry 的 CTAS 实现。两个分布式集群的执行级验收待做。 [Greenplum 建表](https://github.com/greenplum-db/gpdb-archive/blob/main/gpdb-doc/markdown/ref_guide/sql_commands/CREATE_TABLE.html.md) [Cloudberry 建表](https://cloudberry.apache.org/docs/sql-stmts/create-table/) [Cloudberry CTAS 实现](https://github.com/apache/cloudberry/blob/main/src/backend/commands/createas.c)
+
+- 2026-12-05 · 新增 Firebolt Core 的 43 条用例，并调整托管版用例。Core 开发镜像 `5.0.0-pre.0.20261204195308.339d4b6ef942` 上有 41 条用例通过执行结果对照。其余两条覆盖未加载目录的本地推导和参数词法。脚本目录把咨询性唯一键用于外键声明校验，同时保留其不强制执行的语义。托管版实库验收待做。 [Core](https://get-core.firebolt.io/) [建表](https://docs.firebolt.io/reference-sql/commands/data-definition/create-fact-dimension-table) [压缩](https://docs.firebolt.io/performance-and-observability/storage-and-indexing/table-and-column-compression)
+
+- 2026-12-05 · Cassandra 新增 42 条，ScyllaDB 新增 18 条。词法支持键空间属性映射，IR 保留副本策略、配置与 Tablets。脚本跟踪 `USE`，删除键空间会隐藏目录快照里的旧表，重建后可继续声明新表。对照 Cassandra 4.1.9 和 ScyllaDB 6.2.3 验证常用场景。ScyllaDB 2026.4 的默认副本配置按官方文档加本地回归。 [Cassandra CQL DDL](https://cassandra.apache.org/doc/4.1/cassandra/cql/ddl.html) [ScyllaDB CQL DDL](https://docs.scylladb.com/manual/stable/cql/ddl.html)
+
+- 2026-12-05 · Cassandra 新增 39 条，ScyllaDB 新增 18 条。集合索引保留 `KEYS`、`VALUES`、`ENTRIES`、`FULL`。ScyllaDB 本地二级索引匹配完整分区键和顺序。Cassandra SAI 检查版本和文本选项的目标类型。原生对照 Cassandra 4.1.9、5.0.9 和 ScyllaDB 6.2.3。 [Cassandra 二级索引](https://cassandra.apache.org/doc/latest/cassandra/developing/cql/indexes.html) [ScyllaDB 本地二级索引](https://docs.scylladb.com/manual/stable/features/local-secondary-indexes.html)
+
+- 2026-12-05 · Apache Druid 新增 46 条。支持数据源摄取、时间分区、按名称绑定的聚簇列、`REPLACE OVERWRITE` 和 `EXPLAIN PLAN FOR`，保留源码范围和脚本目录。对照 Druid 39.0.0 的 SQL 解析器及独立区间验证入口。全服务端任务、区间对齐和扩展行源待补。 [SQL 摄取语法](https://druid.apache.org/docs/latest/multi-stage-query/reference/) [Druid 39](https://druid.apache.org/downloads/)
+
+- 2026-12-05 · Apache Druid 再增 26 条，验证 VALUES 行源和 UTC 分区区间。毫秒精度的开闭条件归一化为半开区间，重叠或相邻区间先合并再核对时间桶边界。对照 Druid 39.0.0 的解析器和区间校验，包括中缀 NOT BETWEEN 按 BETWEEN 处理的行为。MSQ 任务运行和非 UTC 查询上下文待验收。 [DruidSqlParserUtils 39.0.0](https://github.com/apache/druid/blob/39.0.0/sql/src/main/java/org/apache/druid/sql/calcite/parser/DruidSqlParserUtils.java)
+
+- 2026-12-05 · 新增 Apache Pinot 前端和 45 条用例。SET 仅作用于编辑脚本中的下一条可执行语句，并优先于旧式 OPTION。编译检查会标出单阶段模式下的 JOIN、窗口、集合运算、CTE 和子查询。核对了 1.6.0 的官方解析器、单阶段编译及 Broker 验证源码。未提供服务器默认引擎信息时，静态校验不判定多阶段语法不合法。 [SQL 参考](https://docs.pinot.apache.org/build-with-pinot/querying-and-sql/sql-syntax/sql-reference) [Pinot 1.6.0](https://pinot.apache.org/download/)
+
+- 2026-12-05 · Apache Pinot 再增 57 条。1.6 的表管理语法支持离线和实时表、DIMENSION ARRAY、METRIC、DATETIME、主键声明以及表属性。脚本目录区分逻辑表和物理版本，带 TYPE 的删除只影响指定版本。对照 1.6.0 官方 DDL 编译器校验角色、默认值、时间格式和属性，物理表生命周期仍待运行集群直接验收。 [Pinot 1.6.0 发布说明](https://pinot.apache.org/download/)
+
+- 2026-12-05 · 新增 CUBRID 前端和 57 条用例。复用共享查询结构，保留 CUBRID 的 DISTINCTROW 与 UNIQUE 语义、LIMIT 两种偏移形式、WITH ROLLUP、FOR UPDATE、索引选择以及 SERIAL 的 38 位数值类型。首次实现对照了 11.4.7 正式源码。下一轮服务端实测随后修正了部分标识符和 SERIAL 边界。 [CUBRID 11.4.7 语法源码](https://github.com/CUBRID/cubrid/blob/v11.4.7/src/parser/csql_grammar.y) [SERIAL 手册](https://github.com/CUBRID/cubrid-manual/blob/develop/en/sql/schema/serial_stmt.rst)
+
+- 2026-12-05 · CUBRID 表达式分页、UPDATE 和 DELETE 行数限制、ORDER BY FOR 和索引提示新增 59 条用例。11.4.7 原生服务端对照覆盖语句级分页与 KEYLIMIT，区分可忽略的未知索引与非法提示组合。SERIAL 按 38 位十进制值做范围和缓存校验，支持默认计数、引号成员及跨所有者移动。CSQL 单机批处理无法为占位符传参，相关场景只通过本地测试。 [查询语法](https://github.com/CUBRID/cubrid-manual/blob/develop/en/sql/query/select.rst) [SERIAL 运行时实现](https://github.com/CUBRID/cubrid/blob/v11.4.7/src/query/execute_statement.c)
+
+- 2026-12-05 · SAP SQL Anywhere 17 新增独立前端与 69 条用例。按会话选项切换引号和 LIMIT 关键字的解释，保留分页原式并将 START AT 降级为零基偏移。连接变量和数据库变量进入独立的脚本作用域，游标并发模式保留在 IR 中。本批依据 17.0 SP01 官方参考验证本地用例，尚未接入服务端。 [分页规则](https://help.sap.com/docs/SAP_SQL_Anywhere/e38b2f6217f24bdb90a3ff8ae57b1dd5/81866acf6ce2101481bee48a07967c87.html) [变量定义](https://help.sap.com/docs/SAP_SQL_Anywhere/93079d4ba8e44920ae63ffb4def91f5b/816d2ee66ce2101495f2da956754df03.html)
+
+- 2026-12-05 · SQL Anywhere 新增 45 条临时表和列定义用例。区分共享的全局定义、连接级本地定义和井号临时表，保存提交时的行策略。脚本上下文在删除同名临时表后恢复持久表可见性，并解析 LIKE 来源与 COMPUTE 列表达式。
+
+- 2026-12-05 · ksqlDB 新增 57 条用例。识别 Kafka 消息键和值的列角色，把多个列上的 PRIMARY KEY 合为复合主键。流式查询保存窗口种类、大小、步长、保留期和迟到宽限期，支持已定义流表和元数据列的类型绑定。0.29.0 官方词法和语法用于对照，暂未将这一结果计为集群执行验收。 [官方语法](https://github.com/confluentinc/ksql/blob/v0.29.0/ksqldb-parser/src/main/antlr4/io/confluent/ksql/parser/SqlBase.g4) [流定义](https://docs.ksqldb.io/en/latest/developer-guide/ksqldb-reference/create-stream/)
+
+- 2026-12-05 · AlloyDB 新增 53 条用例。沿用 PostgreSQL 词法，按产品配置识别三种向量距离运算符。对文本向量验证数值和维数，向参数绑定传递向量类型。ScaNN 在 IR 中保存距离类型、键维数、树参数与调优模式。17.x 和较新版本按各自用例校验。覆盖范围以官方文档与本地回归为准，服务端验收待做。 [Omni 17.7](https://docs.cloud.google.com/alloydb/omni/containers/17.7.0/docs/ai/store-index-query-vectors) [ScaNN 选项](https://docs.cloud.google.com/alloydb/docs/reference/ai/scann-index-reference)
+
+- 2026-12-05 · IBM Netezza 新增 54 条用例。分布键按真实表列和 CTAS 输出列绑定，重命名后继续保护分布键。主键、唯一键和外键保留咨询性约束语义。GENERATE STATISTICS 和 GROOM 在 IR 中区分对象和操作参数，并检查事务限制。本批依据 IBM 文档进行本地验收。 [分布键](https://www.ibm.com/docs/en/netezza?topic=databases-distribution-keys) [CTAS](https://www.ibm.com/docs/en/netezza?topic=nscr-create-table-as) [GROOM](https://www.ibm.com/docs/en/netezza?topic=npsscr-groom-table-1)
+
+- 2026-12-05 · VoltDB 新增 57 条用例。以官方 10.1.1 VoltCompiler 对照表、流、键和 TTL，在 Linux x86-64 环境生成目录。保留 VARBINARY 与 VARCHAR 字节长度、固定 DECIMAL 存储类型、分区内唯一性以及咨询性 CHECK。10.1 允许整数 TTL 列，较新版本按 TIMESTAMP 规则检查。主题子句按新版资料验收，本批尚未运行 VoltDB 集群。 [10.x 建表说明](https://docs.voltdb.com/v10docs/UsingVoltDB/ddlref_createtable.php) [官方编译器包](https://central.sonatype.com/artifact/org.voltdb/voltdb)
+
+- 2026-12-05 · ksqlDB 又增加 46 条用例。连接窗口在 IR 中保留前后时长与宽限期，重分区键绑定输入列。新增流表的 ALTER 增列、流表连接限制、右表单列主键以及 INSERT VALUES 的消息头和元数据列检查。与 0.29.0 官方 ANTLR 语法及查询分析器源码对照。 [流与表连接](https://docs.ksqldb.io/en/latest/developer-guide/joins/join-streams-and-tables/) [查询分析器](https://github.com/confluentinc/ksql/blob/v0.29.0/ksqldb-engine/src/main/java/io/confluent/ksql/analyzer/Analyzer.java) [INSERT VALUES](https://docs.ksqldb.io/en/latest/developer-guide/ksqldb-reference/insert-values/)
+
+- 2026-12-05 · IBM Netezza 又增加 39 条用例。基表支持 FOR SYSTEM_TIME AS OF、BEFORE、BETWEEN 和 FROM TO，IR 保留边界类型、表达式与保留期起点，时间占位符推导为 TIMESTAMP。脚本中的保留期变化即时生效，历史列可显式读取并且不会进入通配投影。 [语法和时间戳](https://cloud.ibm.com/docs/netezza?topic=netezza-runningqueries_tt) [时态对象](https://cloud.ibm.com/docs/netezza?topic=netezza-enablingdisabling_tt)
+
+- 2026-12-05 · TimesTen Classic 和 Scaleout 新增 63 条本地用例。支持位置和命名参数，将分页参数推导为 32 位整数，保留 TT 原生类型、哈希页数、老化周期和分布方式。可检查主键与哈希索引、老化列的类型与非空约束、分布外键及 CTAS 输出宽度。依据 TimesTen 22.1 官方语法，服务端验收待做。 [查询](https://docs.oracle.com/en/database/other-databases/timesten/22.1/sql-reference/select.html) [建表](https://docs.oracle.com/en/database/other-databases/timesten/22.1/sql-reference/create-table.html) [数据类型](https://docs.oracle.com/en/database/other-databases/timesten/22.1/sql-reference/type-specifications.html)
+
+- 2026-12-05 · 在隔离的 Kafka 实例上运行 ksqlDB 0.29.0 和 Confluent Platform 7.4.1 服务端。核对流与表的建连、消息时间写入、两种连接窗口、重分区和 ALTER，新增 5 条回归，涵盖以外键连接两张表时禁止 FULL OUTER JOIN。对照结果允许零长度的流连接窗口，拒绝空重分区键列表及为无键的 PARTITION BY NULL 指定有键格式。 [版本对应关系](https://docs.confluent.io/platform/8.0/ksqldb/operate-and-deploy/installation/legacy-documentation.html) [重分区和连接](https://docs.ksqldb.io/en/latest/developer-guide/joins/partition-data/)
+
+- 2026-12-05 · GoogleSQL 增加 51 条词法和字面量用例。对照 Spanner 官方模拟器及 goccy BigQuery 模拟器，支持原始、多行及普通 BYTES、精确宽度的八进制和十六进制转义、Unicode 标量检查和带类型的日期时间文字分段。IR 使用十六进制保存字节值，保留完整源码范围。BigQuery 的普通字面量分段按云端文档实现，当前 goccy 模拟器对该项有限制。Spanner 允许日期等带类型文字分段，普通字符串和字节的相邻拼接按模拟器结果诊断。 [BigQuery 词法](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/lexical) [Spanner 词法](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/lexical)
+
+- 2026-12-05 · BigQuery 与 Spanner GoogleSQL 新增 64 条数组、结构体和类型语义用例。统一 IR 保留显式元素类型、结构体字段和构造式源码范围。支持空数组、单列子查询构造、具名或匿名字段，并检查多列子查询、直接嵌套数组及不兼容的字段类型。日期与时间的明显非法值在本地报告。数值字面量的精确舍入边界和时间戳时区解析待继续验证。与 Spanner 官方模拟器和 goccy BigQuery 模拟器对照。 [BigQuery 数据类型](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/data-types) [Spanner 类型转换](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/conversion_rules)
+
+- 2026-12-05 · Spanner GoogleSQL 新增 48 条建表与目录绑定用例。保留零列、单列和复合主键的结构、列顺序和 ASC／DESC。在目录提供相应信息时，检查交错表引用、主键前缀、顺序、类型、长度和可空性。可空主键保留原可空性。官方模拟器允许省略主键并生成隐藏标识列，本地分析暂将省略的键标识记录为未知。 [Spanner GoogleSQL DDL](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/data-definition-language)
+
+- 2026-12-05 · BigQuery 与 Spanner GoogleSQL 新增 30 条整数词法及边界用例。十六进制数字按 INT64 进入 IR，保留原始拼写；直接负号可构成最小值，普通减法、间隔括号和显式转换按各自语义校验。Spanner 的 STRING／BYTES 声明也支持十六进制长度。用两个模拟器验证了有效整数、溢出、非法后缀和截断字面量。 [BigQuery 词法](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/lexical#integer_literals) [Spanner 词法](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/lexical#integer_literals)
+
+- 2026-12-05 · Spanner GoogleSQL 新增 33 条行删除策略用例。共用 Spanner TTL IR，保留策略动作、列、整数天数和源码范围，覆盖 CREATE TABLE 与 ALTER TABLE 的 ADD／REPLACE／DROP，检查重复、缺失、目标列类型及同一脚本中的策略状态。官方模拟器接受负数和十六进制天数，本地保留有符号 INT64。模拟器对产生环绕的超界值也会接受，本地报告越界。跨表的删除传播约束仍需目录依赖数据。 [Spanner GoogleSQL DDL](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/data-definition-language)
+
+- 2026-12-05 · BigQuery 与 Spanner GoogleSQL 新增 48 条显式 UNNEST 用例。IR 保留数组表达式、元素别名、WITH OFFSET、关联作用域和源码范围。支持结构体字段、整行值、零起点偏移列、左连接补空与基于目录的参数类型检查。禁止 RIGHT／FULL JOIN 的左侧关联，包括藏在子查询中的关联。用两个模拟器对照了输入类型、行集形态、别名和关联边界。无法从语法和目录提前确定形状的数组暂保留待解析类型。 [BigQuery UNNEST](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#unnest_operator) [Spanner UNNEST](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/query-syntax#unnest_operator)
+
+- 2026-12-06 · BigQuery 与 Spanner GoogleSQL 新增 52 条隐式数组行源及 IN UNNEST 用例。隐式行源解析同一 FROM 作用域的已声明别名，保留数组路径、关联与偏移信息。IN UNNEST 按数组元素类型检查左操作数，覆盖空数组、带类型的 NULL、结构体比较和不允许的类型缩窄。两个模拟器对照了作用域、空值与类型规则，Qt 核心通过截至显式 UNNEST 检查点的构建与回归。跨子查询作用域的隐式数组路径及多层结构体字段路径仍待覆盖。 [BigQuery UNNEST](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#unnest_operator) [Spanner UNNEST](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/query-syntax#unnest_operator)
+
+- 2026-12-06 · BigQuery 与 Spanner GoogleSQL 新增 52 条值表投影用例。SELECT AS STRUCT 与 SELECT AS VALUE 在 AST 和 IR 中保留投影策略、字段绑定、行类型和源码范围。支持星号展开、整行别名、数组与标量子查询，检查单列约束及集合操作的类型兼容。两个模拟器对照了典型行结构和错误边界。另为 UNNEST 保留关系层的原始 JOIN ON 条件。 [BigQuery 值表](https://docs.cloud.google.com/bigquery/docs/reference/standard-sql/query-syntax#value_tables) [Spanner SELECT](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/query-syntax)
+
+- 2026-12-06 · Spark SQL、Hive 与 Databricks 新增 57 条 `LATERAL VIEW` 用例。IR 保留生成函数及实参、左侧作用域、默认列与重命名、OUTER 补空行为及源码位置。对照 Spark 3.5.5 和 Hive 4.0.1 验证数组、映射、结构体、别名和生成列类型。Databricks 依文档覆盖旧式调用，尚未连接 Databricks Runtime。 [Spark LATERAL VIEW](https://spark.apache.org/docs/3.5.6/sql-ref-syntax-qry-select-lateral-view.html) [Hive LATERAL VIEW](https://hive.apache.org/docs/latest/language/languagemanual-lateralview/) [Databricks LATERAL VIEW](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-qry-select-lateral-view)
+
+- 2026-12-06 · Spark、Hive、Databricks 新增 51 条字面量用例。保留邻接后缀与前导数字标识符的词法区别，解析定宽整数、浮点数、指数与 DECIMAL 精度，诊断整数和显式数值越界。Spark 和 Databricks 支持十六进制字节及负数最小值，Hive 将负号保留为一元运算。对照 Spark 3.5.5、Hive 4.0.1 及 Databricks 文档。 [Spark 字面量](https://spark.apache.org/docs/3.5.6/sql-ref-literals.html) [Hive 类型](https://hive.apache.org/docs/latest/language/languagemanual-types/) [Databricks DECIMAL](https://docs.databricks.com/aws/en/sql/language-manual/data-types/decimal-type)
+
+- 2026-12-06 · Spark 家族新增 58 条元组生成用例。对照 Spark 3.5.5 与 Hive 4.0.1 验证 `STACK` 的行数类型、输出宽度、同列类型和补空，以及 `JSON_TUPLE`、Hive `PARSE_URL_TUPLE` 的字符串输入与默认输出名。Spark 的列引用行数会报错，Hive 可以从部分派生表常量折叠，未证明时保留待定宽度。大行数只计算输出列宽。 [Spark 内置函数](https://spark.apache.org/docs/3.5.9/sql-ref-functions-builtin.html) [Hive UDTF](https://hive.apache.org/docs/latest/language/languagemanual-udf/) [Databricks STACK](https://docs.databricks.com/aws/en/sql/language-manual/functions/stack)
+
+- 2026-12-06 · Spark、Databricks 新增 63 条 FROM 表值函数用例。覆盖生成函数的列别名、显式 LATERAL 及 JOIN ON、命名实参、Spark 3.4／3.5 与 Databricks 12.2／13.3／16.1 的版本差异，以及 `RANGE` 的参数和 BIGINT 输出。对照 Spark 3.5.5 和 Databricks 文档。生成函数直接作为 SELECT 投影、LATERAL 派生查询和 Databricks 云端验收待做。 [Spark 3.4 发行说明](https://spark.apache.org/releases/spark-release-3-4-0.html) [Spark 3.5 发行说明](https://spark.apache.org/releases/spark-release-3-5-0.html) [Databricks 表值函数](https://docs.databricks.com/aws/en/sql/language-manual/functions/explode_outer)
+
+- 2026-12-06 · 新增 Amazon Athena 本地方言与 54 条用例。保留 CTAS 的数据选项与属性表达式，并将输出列绑定到后续语句。Hive 分区必须位于投影末尾，Iceberg 验证隐藏分区变换和存储位置。显式 S3 Tables 目录采用托管 Iceberg 规则。对照 Trino 484 执行共有的查询与 CTAS 语法，AWS 专属约束依官方文档验证。 [Athena CTAS](https://docs.aws.amazon.com/athena/latest/ug/create-table-as.html) [S3 Tables CTAS](https://docs.aws.amazon.com/athena/latest/ug/gdc-register-s3-table-bucket-cat.html) [ZSTD 压缩级别](https://docs.aws.amazon.com/athena/latest/ug/compression-support-zstd-levels.html)
+
+- 2026-12-06 · Athena 新增 35 条 `UNLOAD` 用例，覆盖嵌套查询与目录绑定、S3 目标、五类文件格式、ZSTD 等级和引擎版本检查、分区列尾部顺序，以及预处理中的查询参数。AST 和 IR 保存来源查询、目标字符串、属性与源码范围。AWS 云端执行待验收。 [Athena UNLOAD](https://docs.aws.amazon.com/athena/latest/ug/unload.html) [ZSTD 压缩等级](https://docs.aws.amazon.com/athena/latest/ug/compression-support-zstd-levels.html)
+
+- 2026-12-06 · Athena 新增 48 条直接建表用例。Lexer 区分 Hive DDL 与 Trino 查询里的引号和转义。外部表保留嵌套类型、分区列、分桶、SerDe、文件格式和 S3 位置。Iceberg 建表检查隐藏分区变换的列与参数，并处理显式 S3 Tables 目录。Hive 4.0.1 对照了共享外部表语法和目录类型，Iceberg 与 S3 专属规则按 AWS 文档验收。 [Athena 外部表](https://docs.aws.amazon.com/athena/latest/ug/create-table.html) [Athena Iceberg 建表](https://docs.aws.amazon.com/athena/latest/ug/querying-iceberg-creating-tables.html) [Athena 标识符规则](https://docs.aws.amazon.com/athena/latest/ug/reserved-words.html)
+
+- 2026-12-06 · Athena 增加 `ALTER TABLE ADD/DROP PARTITION` 和 `MSCK REPAIR TABLE`。AST 和 IR 保留批量分区、修饰符、键值、S3 位置和源码范围。在脚本目录里识别 Hive 与 Iceberg、绑定分区列名并检查可判定的整型值错误。以 Hive 4.0.1 对照键顺序、重复键、字符串转整数和部分键删除，以 AWS 文档约束删除语法。新增 42 条用例，共 10,005 条。 [添加分区](https://docs.aws.amazon.com/athena/latest/ug/alter-table-add-partition.html) · [删除分区](https://docs.aws.amazon.com/athena/latest/ug/alter-table-drop-partition.html) · [修复分区目录](https://docs.aws.amazon.com/athena/latest/ug/msck-repair-table.html)
+
+- 2026-12-06 · 新增 SAP ASE（`sap-ase` / `sybase-ase`）本地编译配置。保留 32 位无符号 TOP、ROWS 分页、查询隔离和表级锁方案，绑定命名列、缺失表和会话引号开关。分页按 16.0 SP02 PL05 判定，版本信息缺少补丁级别时保留语法候选。新增 51 条回归，共 10,056 条。 [命令参考](https://infocenter.sybase.com/help/topic/com.sybase.infocenter.dc36272.1600/doc/pdf/ase_ref_commands.pdf) · [分页语法](https://help.sap.com/docs/SAP_ASE/e0d4539d39c34f52ae9ef822c2060077/26d84b4ddae94fed89d4e7c88bc8d1e6.html) · [引号模式](https://help.sap.com/docs/SAP_ASE/b65d6a040c4a4709afd93068071b2a76/aa166a8ebc2b10148147ff2bc7ac9dce.html)
+
+- 2026-12-06 · SAP ASE 的 `SELECT INTO` 将建表目标和查询来源分别保留在 AST 与 IR。检查列名、重复目标、嵌套位置和目录中的列，支持锁粒度、段名及 DML 日志选项。补 UNSIGNED SMALLINT/INTEGER/BIGINT、BIGDATETIME/BIGTIME 与 Unicode 类型；锁方案变更保留已有主键，后续语句可绑定新表类型。新增 41 条用例，共 10,097 条。 [SELECT INTO](https://help.sap.com/docs/SAP_ASE/e0d4539d39c34f52ae9ef822c2060077/ab3ec670bc2b10149782c181dd2fc3e5.html) · [原生类型](https://help.sap.com/docs/SAP_ASE/b65d6a040c4a4709afd93068071b2a76/aa351f76bc2b1014ab5ac21dae4e7dcd.html)
+
+- 2026-12-06 · 新增 Yellowbrick 本地配置。按产品限制处理 ASCII 非引号标识符、128 字节截断、字节字符类型与 DECIMAL 精度。CTAS 随查询保留分布、排序和聚簇选项，并将绑定后的输出列写入脚本目录。主键、唯一键及外键在 IR 中标为咨询性约束。共享查询、字符串及 CTAS 列类型用 PostgreSQL 18 对照，专属 DDL 按 Yellowbrick 7.4.5 文档验证。新增 72 条用例，共 10,169 条。 [建表](https://docs.yellowbrick.com/7.4.5/ybd_sqlref/create_table.html) · [CTAS](https://docs.yellowbrick.com/7.4.5/ybd_sqlref/create_table_as.html) · [数据类型](https://docs.yellowbrick.com/7.4.5/ybd_sqlref/data_types_intro.html)
+
+- 2026-12-06 · Yellowbrick 接入 HASH/RANGE 分区，建表及 CTAS 保存分区键、边界、步长和空值选项。脚本目录绑定分区键，检查类型、空值、边界和已知容量，并计入 NULL 与 OUTSIDE RANGE 分区。时间戳及依赖日历的可变步长保留在 IR 中，完整容量留给服务器确认。新增 53 条用例，共 10,222 条。 [分区规则](https://docs.yellowbrick.com/7.4.5/ybd_sqlref/partitioning_options.html)
+
+- 2026-12-06 · Babelfish TDS 增加独立配置。`TOP PERCENT` 在 4.8、5.4 各自的发布线开始支持，百分比单位保留在 AST 和 IR 中。Babelfish 5.4 和 6.1 实测字面量超过 100 报错，动态表达式可以得到超过 100 的值。使用 Babelfish 4.4、5.4 与 6.1 验证了引号、分页、查询计划设置和限制。新增 46 条用例，共 10,268 条。 [上游版本说明](https://github.com/babelfish-for-postgresql/babelfish-for-postgresql/releases) · [执行计划语法](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/working-with-babelfish-usage-notes-features.using.explain.html)
+
+- 2026-12-06 · Babelfish 的引号与 ROWVERSION 设置按 GO 边界生效。`sp_babelfish_configure` 的位置或命名实参可更新脚本上下文，IR 保留配置范围与值区间。`TIMESTAMP`、`ROWVERSION` 和 `sys.rowversion` 降级为同一种 8 字节类型，检查列默认值、重复列及显式写入。估算计划模式不写入脚本目录。已用 Babelfish 4.4、5.4 和 6.1 验证相关行为。新增 28 条用例，共 10,296 条。 [兼容设置](https://babelfishpg.org/docs/usage/escape_hatches/) · [类型及限制](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/babelfish-compatibility.tsql.limited-implementation.html)
+
+- 2026-12-06 · SAP IQ 接入独立的 SQL Anywhere 家族配置，保留双引号和方括号词法、分页及 LIMIT 会话选项，绑定查询列和脚本目录。原生类型支持微秒时间、无符号整型、最长 32767 字节的有界字符及二进制类型、精度 126 的 DECIMAL。建表 IR 保留 dbspace、RLV 选项与 IQ UNIQUE 基数。基于 SAP IQ 16.2 参考验证 45 条新增用例，共 10,341 条。 [SAP IQ SQL 参考](https://help.sap.com/doc/a8a09d8584f210159116cca5d43a8400/16.2.0/en-US/SAP_IQ_SQL_Reference_en.pdf)
+
+- 2026-12-06 · SAP IQ 新增原生索引。默认为 HG，可解析 CMP、DATE、DTTM、HNG、TEXT、TIME、WD，并按产品版本识别旧版 LF。索引 IR 保留 dbspace、通知频率、分隔符和词长。目录绑定检查目标对象、重复键、CMP 类型匹配、临时表存储类型和 WD/HG 特有限制。新增 38 条用例，共 10,379 条。 [SAP IQ CREATE INDEX](https://help.sap.com/docs/r/a898e08b84f21015969fa437e89860c8/16.2.0/en-US/a617ca4484f21015b2cdfdebbf4a5eee.html)
+
+- 2026-12-06 · Aurora DSQL 接入独立配置，沿用 PostgreSQL 家族的标识符、字符串和表达式。异步索引 IR 保留源码位置及字符串 job_id 输出，检查索引键类型和表达式。FOR UPDATE、FOR KEY SHARE 记录提交时冲突。共享查询行为用 PostgreSQL 18 对照，专属语法依据 AWS SQL 参考。新增 52 条用例，共 10,431 条。 [CREATE INDEX ASYNC](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/create-index-syntax-support.html) · [并发控制](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-concurrency-control.html)
+
+- 2026-12-06 · Aurora DSQL 建表和加列 IR 保存 STORAGE 模式及位置。在列声明中校验运行时专用数组和 inet，区分定长与可压缩类型，对未指定精度的存储列应用 NUMERIC(18,6)。表达式转换和函数结果保留查询运行时类型。新增 20 条用例，共 10,451 条。 [类型参考](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-postgresql-compatibility-supported-data-types.html) · [列存储模式](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/create-table-syntax-support.html)
+
+- 2026-12-06 · Aurora DSQL 增加 CREATE/ALTER SEQUENCE 选项和建表标识列，IR 保留启始值、步长、边界、缓存、所属列和命名序列。语义检查 BIGINT 范围、CACHE、显式边界和已知目录中的所属列。新增 41 条用例，共 10,492 条。 [CREATE SEQUENCE](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/create-sequence-syntax-support.html) · [ALTER SEQUENCE](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/alter-sequence-syntax-support.html) · [标识列](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/sequences-identity-columns-overview.html)
+
+- 2026-12-06 · Aurora DSQL 增加约束 NOT VALID、异步 VALIDATE CONSTRAINT、约束重命名及外键时机。脚本目录绑定外键的本地列和已知目标列，提交校验任务时只记录待确认的状态。列 STORAGE 修改会验证已知定长类型。新增 48 条用例，共 10,540 条。 [ALTER TABLE](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/alter-table-syntax-support.html) · [外键定义](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/create-table-syntax-support.html#foreign-key-constraints)
+
+- 2026-12-06 · Aurora DSQL 的事务 IR 保留开始时固定快照与 SET CONSTRAINTS 时机。脚本上下文检查同一事务内的 DDL 数量、DDL 与写语句混用及只读写入，识别写入 CTE 和 EXPLAIN ANALYZE。SET CONSTRAINTS 对目录已知的目标检查可延迟外键，未取得的元数据保留给服务器确认。新增 33 条用例，共 10,573 条。 [事务语法](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-postgresql-compatibility-supported-sql-features.html#transaction-control-language-tcl) · [约束时机](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/set-constraints-syntax-support.html) · [DDL 事务](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-ddl.html)
+
+- 2026-12-06 · Couchbase SQL++ Query Service 接入独立前端，配置名为 couchbase，支持 n1ql 和 couchbase-sql++ 别名。字符串按原生作用域识别转义，JSON 构造、MISSING、数组切片与单值投影写入 AST/IR，分页检查可静态确定的非法值。新增 78 条用例，共 10,651 条。已通过 Couchbase Community 7.6.2 核对，参数用例绑定实际数据后执行。 [字面量](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/literals.html) · [投影](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/selectclause.html) · [运算符](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/operators.html)
+
+- 2026-12-06 · Couchbase SQL++ 支持默认与系统命名空间、USE KEYS、表达式源及关联 UNNEST/FLATTEN，IR 记录文档字段路径绑定和左侧输入。在单文档源下，目录采样缺失的字段仍按 MISSING 语义处理，多源未限定访问报告歧义。新增 38 条实库对照用例，共 10,689 条。 [UNNEST](https://docs.couchbase.com/server/current/n1ql/n1ql-language-reference/unnest.html) · [标识符作用域](https://docs.couchbase.com/server/current/n1ql/n1ql-language-reference/identifiers.html)
+
+- 2026-12-06 · Couchbase SQL++ 接入 LET、分组键别名、GROUP AS 和 LETTING。变量按查询阶段进入作用域，IR 保留定义、引用和源码区间。校验重复声明、分组前后变量可见性、分组后的文档路径以及聚合位置。子查询保留多字段 JSON 结果数组。新增 42 条实库对照用例，共 10,731 条。 [LET](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/let.html) · [GROUP BY](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/groupby.html)
+
+- 2026-12-06 · Couchbase SQL++ 支持 INSERT 和 UPSERT 的 VALUES 与 SELECT 两种写入。校验确定的非字符串键、空键、重复键和无效选项。IR 保留 KEY、VALUE、OPTIONS 的源查询绑定，以及 RETURNING 的对象或单值投影。新增 40 条实库对照用例，共 10,771 条。桌面核心 CTest 也已通过此前的查询作用域版本。 [INSERT](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/insert.html) · [UPSERT](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/upsert.html)
+
+- 2026-12-06 · Couchbase SQL++ 支持 UPDATE、DELETE、USE PRIMARY KEYS、文档路径 SET 与 UNSET、元数据 expiration、嵌套 IN／WITHIN 迭代、位置变量和 WHEN。IR 保留每条操作的目标、值、迭代范围和绑定，LIMIT/OFFSET 只读外层变量。新增 48 条实库对照用例，共 10,819 条。 [UPDATE](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/update.html) · [DELETE](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/delete.html)
+
+- 2026-12-06 · Couchbase SQL++ 支持 CREATE／DROP SCOPE 与 COLLECTION，保留存在性保护位置和 WITH 参数。脚本目录按 bucket 和 scope 绑定，删除后重建作用域会隔离旧集合；需要查询上下文的短名使用连接提供的 bucket 和 scope。校验 maxTTL 静态表达式和区间。新增 42 条实库对照用例，共 10,861 条。正 maxTTL 与 -1 的实际设置需要企业版。 [CREATE SCOPE](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/createscope.html) · [CREATE COLLECTION](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/createcollection.html)
+
+- 2026-12-06 · Couchbase SQL++ 支持 GSI 主索引和二级索引、WHERE、INCLUDE MISSING、WITH 选项、BUILD／DROP 与 USE INDEX。表达式绑定集合文档，并校验索引键和谓词的稳定性。脚本内索引按集合区分，集合重建后可重新使用同名索引。新增 42 条社区版 7.6.2 实库对照用例，共 10,903 条。企业版 HASH 分区做了本地 IR 验证。 [CREATE INDEX](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/createindex.html) · [BUILD INDEX](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/build-index.html) · [USE INDEX](https://docs.couchbase.com/server/7.6/n1ql/n1ql-language-reference/hints.html)
+
+- 2026-12-06 · Vitess 接入 vitess、vtgate 配置名和手写递归下降前端。USE 路由影响后续表绑定，事务内限制切换 Tablet，绑定形状在语句范围内检查。新增 40 条用例，共 10,943 条。路由与语法对照 Vitess 24.0.6 上游组件。 [语法](https://github.com/vitessio/vitess/blob/v0.24.6/go/vt/sqlparser/sql.y) · [MySQL 兼容性](https://vitess.io/docs/24.0/reference/compatibility/mysql-compatibility/)
+
+- 2026-12-06 · Vitess 接入 10 种 ALTER VSCHEMA 动作。AST 和 IR 保留 Vindex 参数类型、列顺序及跨键空间的序列引用。根据脚本已知状态检查重复定义、挂载依赖、主 Vindex 的唯一性和所有权，并依据完整的物理字段目录定位列名错误。新增 50 条用例，共 10,993 条。通过 24.0.6 的 ParseStrictDDL、ApplyVSchemaDDL 和 BuildVSchema 对照，使用内存拓扑。 [VSchema DDL](https://vitess.io/docs/24.0/user-guides/vschema-guide/vschema-ddl/) · [Vindex](https://vitess.io/docs/24.0/reference/features/vindexes/)
+
+- 2026-12-06 · Vitess 接入拓扑、VSchema、迁移和 GTID 查询。SHOW 的 IR 保留结果形状及过滤条件，按 24.0 的行为区分被忽略的 WHERE 与迁移字段绑定。VEXPLAIN 保留五种模式、源语句及执行指令位置。新增 62 条用例，共 11,055 条。语法使用原生解析器对照，17 项 VEXPLAIN 规划决策通过 VTExplain 模拟器对照。ALL 模式的实库计划输出仍待验证。 [SHOW 扩展](https://vitess.io/docs/24.0/reference/features/show/) · [VEXPLAIN](https://vitess.io/docs/24.0/user-guides/sql/vexplain/)
+
+- 2026-12-06 · Vitess 接入 SELECT NEXT VALUE 和 NEXT n VALUES，支持常量、标量参数、FOR／FROM 及缓存选项。根据原生行为检查有符号 64 位正增量、子查询位置和序列目标。脚本记录序列注册、删除和分片约束，IR 保留分配数量与结果类型。新增 44 条用例，共 11,099 条。语法通过原生解析器对照，主要语义通过 VTExplain 模拟器及内存拓扑验证。 [Vitess 序列](https://vitess.io/docs/24.0/user-guides/vschema-guide/sequences/)
+
+- 2026-12-06 · Db2 for i 新增 SQL 命名和系统命名配置。系统名字规则区分普通与定界标识符，脚本目录按库维护 SQL 名、系统名及物理字段别名。替换按已知系统名定位对象。新增 65 条用例，共 11,164 条。已按 IBM i 7.5 文档核对，实机执行待验证。 [CREATE TABLE](https://www.ibm.com/docs/en/i/7.5.0?topic=statements-create-table) · [系统标识符](https://www.ibm.com/docs/en/i/7.5.0?topic=identifiers-system) · [命名约定](https://www.ibm.com/docs/en/i/7.5.0?topic=elements-naming-conventions)
+
+- 2026-12-06 · Db2 for i 的 RRN 将参数绑定到可见行源，检查分组、去重、集合运算和行源来源，且返回可空 DECIMAL(15,0)。SET SCHEMA DEFAULT 恢复相应命名模式的默认行为。目录可接收有序库列表和当前库，遇到不完整的前序库时保留未确定状态。新增 44 条用例，共 11,208 条。 [RRN](https://www.ibm.com/docs/en/i/7.5.0?topic=functions-rrn) · [SET SCHEMA](https://www.ibm.com/docs/en/i/7.5.0?topic=statements-set-schema)
+
+- 2026-12-06 · Db2 for i 增加表和视图文本、字段文本、字段标题及批量 LABEL。AST 和 IR 区分三种文本类型，保留字段和字符串区间，目录已知时将物理字段名绑定到 SQL 列。对可确定的超长标签、重复标签、丢失字段及已删除表给出诊断。新增 42 条用例，共 11,250 条。 [LABEL](https://www.ibm.com/docs/en/i/7.4.0?topic=statements-label) · [批量列标题](https://www.ibm.com/docs/en/i/7.4.0?topic=table-using-label-statement)
+
+- 2026-12-06 · Db2 for z/OS 新增独立语法配置。按对象分开记录数据库和存储组命名，校验工作文件库、缓冲池、CCSID 转换对及卷集合，区分脚本已知与外部未知状态。新增 88 条用例，共 11,338 条。 [CREATE DATABASE](https://www.ibm.com/docs/en/db2-for-zos/13.0.0?topic=statements-create-database) · [ALTER DATABASE](https://www.ibm.com/docs/en/db2-for-zos/13.0.0?topic=statements-alter-database) · [CREATE STOGROUP](https://www.ibm.com/docs/en/db2-for-zos/13.0.0?topic=statements-create-stogroup) · [ALTER STOGROUP](https://www.ibm.com/docs/en/db2-for-zos/13.0.0?topic=statements-alter-stogroup)
+
+- 2026-12-06 · Db2 for z/OS 增加 CREATE／ALTER／DROP TABLESPACE。词法区分紧贴数字的 G 单位。AST 和 IR 保留增长和范围布局、页号、分区覆盖项、Db2／用户管理分配、空间配额与工作文件用途。脚本目录按物理数据库绑定表空间，检查页大小与分区容量、缺失存储组和仍在使用的存储组。覆盖现代 UTS，早期 APPLCOMPAT 的非 UTS 和实机验收待补。新增 131 条用例，共 11,469 条。 [CREATE TABLESPACE](https://www.ibm.com/docs/en/db2-for-zos/13.0.0?topic=statements-create-tablespace) · [ALTER TABLESPACE](https://www.ibm.com/docs/en/db2-for-zos/13.0.0?topic=statements-alter-tablespace)
+
+- 2026-12-06 · Db2 for z/OS 的表定义保留物理位置、CCSID、EDITPROC、VALIDPROC、AUDIT 与 DATA CAPTURE。脚本按物理库和表空间追踪已知表，识别单表 UTS 冲突及删除保护。删除物理库或表空间后，对显式绑定的已知表清除目录声明。未限定位置保留为待目录解析的目标。新增 66 条用例，共 11,535 条。 [CREATE TABLE](https://www.ibm.com/docs/en/db2-for-zos/13.0.0?topic=statements-create-table) · [ALTER TABLE](https://www.ibm.com/docs/en/db2-for-zos/13.0.0?topic=statements-alter-table) · [EDITPROC](https://www.ibm.com/docs/en/db2-for-zos/13.0.0?topic=routines-edit-procedures)
+
+- 2026-12-06 · MariaDB 新增 Oracle 模式查询配置。MINUS 自 10.6 启用，集合运算同优先级，竖线拼接与加减同级并忽略个别 NULL。NUMBER 的缺省形式为 DOUBLE，有精度则为 DECIMAL，声明 DATE 映射到 DATETIME，CAST AS DATE 保留日期。按照单独启用 ORACLE 的模式建模，额外 STRICT 模式及运行时模式切换待补。新增 84 条用例，其中 83 条在 MariaDB 11.8.10 对照通过，另有一条本地旧版本门槛。全库 11,619 条。 [Oracle 模式](https://github.com/mariadb-corporation/mariadb-docs/blob/main/release-notes/community-server/about/compatibility-and-differences/sql_modeoracle.md) · [NUMBER](https://mariadb.com/docs/server/reference/data-types/numeric-data-types/number) · [运算符](https://mariadb.com/docs/server/reference/sql-structure/operators/operator-precedence)
+
+- 2026-12-06 · MariaDB Oracle 模式加入 SQL/PL 函数、过程、匿名块、参数默认值、局部与表列锚定类型、分支、循环、游标和异常处理。按模式独立检查游标参数和记录字段、异常处理器重复及未声明条件。新增 69 条用例，其中 68 条与 MariaDB 11.8.10 的接受或拒绝结果一致，另一条验证 11.7 参数默认值门槛。C++ 用例验证了游标与结果列的 IR 绑定和错误位置。全库 11,688 条。 [MariaDB 例程相关变更](https://mariadb.com/docs/release-notes/community-server/changelogs/changelogs-mariadb-10-3-series/mariadb-1030-changelog) · [游标声明](https://mariadb.com/docs/server/reference/sql-statements/programmatic-compound-statements/programmatic-compound-statements-cursors/declare-cursor) · [声明异常条件](https://mariadb.com/docs/server/reference/sql-statements/programmatic-compound-statements/declare-condition)
+
+- 2026-12-06 · Microsoft Fabric Warehouse 接入首批 86 条用例。复用 T-SQL 词法和基础解析，独立约束持久化列类型、两种临时表、聚簇、BIGINT IDENTITY、CTAS 源结果和 ALTER COLUMN 扩宽。IR 记录物理布局和 NOT ENFORCED，脚本目录不把仅声明键当作行唯一性的保证。默认按大小写敏感的工作区排序规则绑定，保留显式大小写配置。根据 Microsoft 文档本地验证，尚无云环境执行结果。全库 11,774 条。 [数据类型](https://learn.microsoft.com/en-us/fabric/data-warehouse/data-types) · [键约束](https://learn.microsoft.com/en-us/fabric/data-warehouse/table-constraints) · [聚簇](https://learn.microsoft.com/en-us/fabric/data-warehouse/data-clustering) · [列修改](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql?view=fabric)
+
+- 2026-12-06 · Fabric Warehouse 查询支持 FROM-first 和缺省星号、命名窗口、QUALIFY 的窗口别名和输入列冲突、GROUP BY ALL、ORDER BY ALL 与 OFFSET／FETCH、嵌套 CTE 和 FOR JSON 的位置限制。AST 和 IR 保留 FROM-first 与排序方向的源码位置。新增 51 条用例，全库 11,825 条。 [FROM-first](https://learn.microsoft.com/en-us/sql/t-sql/queries/from-select-transact-sql?view=fabric) · [QUALIFY](https://learn.microsoft.com/en-us/sql/t-sql/queries/select-qualify-clause-transact-sql?view=fabric) · [嵌套 CTE](https://learn.microsoft.com/en-us/sql/t-sql/queries/nested-common-table-expression?view=fabric)
+
+- 2026-12-06 · 新增 EDB Postgres Advanced Server（`edb-postgres-advanced` / `epas`）本地前端。保留 Oracle 兼容类型的源码及 PostgreSQL 原生类型，检查集合操作优先级。脚本的 `SET`、`SET LOCAL`、`RESET`、保存点和回滚更新 `DATE` 列声明、文本拼接及 `GREATEST`／`LEAST` 的类型和空值信息。初始开关取文档默认值，可通过语言选项传入实际连接配置。新增 40 条用例，全库 11,865 条。 [兼容选项](https://www.enterprisedb.com/docs/epas/latest/database_administration/01_configuration_parameters/03_configuration_parameters_by_functionality/11_compatibility_options/) · [数据类型](https://www.enterprisedb.com/docs/epas/14/epas_compat_reference/02_the_sql_language/02_data_types/) · [SELECT](https://www.enterprisedb.com/docs/epas/latest/reference/oracle_compatibility_reference/epas_compat_sql/71_select/)
+
+- 2026-12-06 · EDB 词法区分标识符内的 `#` 与独立 JSON 运算符，语法处理裸 `FINAL` 投影别名、指数 `**`／`^` 和 SQL 中误用的隐式游标属性。函数签名支持 `RETURN` 和 `RETURNS`，SQL 与 PL/pgSQL 过程模型保留参数绑定及兼容返回类型。EDB 专用 SPL 函数体另行验收。新增 32 条用例，全库 11,897 条。 [EPAS 与 PostgreSQL 的差异](https://www.enterprisedb.com/docs/epas/latest/planning/planning_prerequisites/epas_known_differences/) · [数学运算](https://www.enterprisedb.com/docs/epas/latest/reference/sql_reference/03_functions_and_operators/03_mathematical_functions_and_operators/)
+
+- 2026-12-06 · EDB 同义词加入脚本目录，支持替换、所有者语法、删除、事务回滚和保存点，按搜索路径解析查询和 DML 中的表别名并诊断已知失效或循环引用。数据库链接解析 OCI／postgres_fdw、认证和所有者语法，保留远端引用和源码位置。AST 和 IR 导出隐藏连接凭据。新增 60 条用例，全库 11,957 条。 [同义词](https://www.enterprisedb.com/docs/epas/latest/fundamentals/sql_fundamentals/03_advanced_concepts/04_synonyms/) · [创建链接](https://www.enterprisedb.com/docs/epas/latest/reference/oracle_compatibility_reference/epas_compat_sql/21_create_public_database_link/) · [修改链接](https://www.enterprisedb.com/docs/epas/latest/reference/oracle_compatibility_reference/epas_compat_sql/05a_alter_public_database_link/)
+
+- 2026-12-06 · EDB 层级查询支持 START WITH、CONNECT BY、ORDER SIBLINGS BY、LEVEL、PRIOR、CONNECT_BY_ROOT 和 SYS_CONNECT_BY_PATH。按 14.1 发布说明校验复合连接条件、可选 PRIOR 和父值投影。IR 保留条件、排序和父子列的绑定，嵌套查询各自管理层级作用域。新增 44 条用例，全库 12,001 条。 [层级查询](https://www.enterprisedb.com/docs/epas/latest/fundamentals/sql_fundamentals/03_advanced_concepts/05_hierarchical_queries/) · [14.1 发布说明](https://www.enterprisedb.com/docs/epas/14/epas_rel_notes/20_epas14_rel_notes/) · [根节点](https://www.enterprisedb.com/docs/epas/latest/fundamentals/sql_fundamentals/03_advanced_concepts/05_hierarchical_queries/06_retrieving_the_root_node_with_connect_by_root/)
+
+- 2026-12-06 · MySQL NDB Cluster（`mysql-ndb` / `ndbcluster`）首批 60 条用例通过隔离的 8.4.11 原生服务器对照。AST 保留索引前缀和 COMMENT 原文，IR 记录生效的存储选项、整列索引及已弃用的非 KEY 分区。原生实例默认引擎为 InnoDB。`SET DEFAULT` 可写入外键定义，实际父键的更新和删除仍由服务器拒绝。全库 12,061 条。 [NDB 语法差异](https://dev.mysql.com/doc/refman/8.4/en/mysql-cluster-limitations-syntax.html) · [注释选项](https://dev.mysql.com/doc/refman/8.4/en/create-table-ndb-comment-options.html) · [索引差异](https://dev.mysql.com/doc/refman/8.4/en/mysql-cluster-limitations-unsupported.html)
+
+- 2026-12-06 · MySQL NDB Cluster 新增 40 条脚本用例，全部通过 NDB 8.4.11 原生对照。脚本目录跟随 `ALTER TABLE … ENGINE`、`CREATE TABLE … LIKE` 和单表改名，绑定独立索引与 `ALTER TABLE`，在已知 NDB 表上诊断显式分区选择。列属性和前缀来自定义，缺少引擎信息时沿用 MySQL 基础规则。全库 12,101 条。 [SQL 语法差异](https://dev.mysql.com/doc/refman/8.4/en/mysql-cluster-limitations-syntax.html)
+
+- 2026-12-06 · H2 2.x 新增 `h2-oracle`、`h2-strict`，补齐 Regular 的相关基础语法。138 条新增用例通过 H2 2.5.252 原生对照。AST 保留字面量和类型的原始写法，IR 区分 Oracle 模式的空字符串、`DATE` 列类型、时间函数及序列值。脚本目录支持 `SET SCHEMA`、DROP SCHEMA 和 DDL 隐式提交。全库 12,239 条。 [兼容模式](https://h2database.com/html/features.html#compatibility) · [H2 命令](https://h2database.com/html/commands.html)
+
+- 2026-12-06 · H2 增加 34 条原生对照用例。Oracle 模式在匹配的 MERGE 更新或删除分支上支持动作后的 `WHERE`，条件在匹配分支的表作用域内解析。ALTER COLUMN 支持类型和 USING、空值约束、重命名与存在性保护。普通表、类型化 TABLE 源共用兼容类型解析。全库 12,273 条。 [MERGE 和 ALTER 参考](https://h2database.com/html/commands.html#merge_using)
+
+- 2026-12-06 · H2 生成列新增 9 条 H2 2.5.252 原生对照用例。直接 VALUES 与旧式 MERGE VALUES 要为生成列传入 DEFAULT。无列名清单时根据完整物理列序检查宽度，DROP EXPRESSION 后恢复该列的可写性。INSERT SELECT 和条件分支沿用依赖实际行的服务器校验。全库 12,282 条。 [生成列与 INSERT](https://h2database.com/html/commands.html#create_table)
+
+- 2026-12-06 · H2 Regular、Oracle 和 STRICT 的 `ROWNUM` 与 `ROWNUM()` 均绑定为 BIGINT 行号表达式。5 条用例通过 H2 2.5.252 原生对照，涵盖非法参数、筛选及加引号的同名列。全库 12,287 条。 [ROWNUM](https://h2database.com/html/functions.html#rownum)

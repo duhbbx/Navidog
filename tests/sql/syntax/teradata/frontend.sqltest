@@ -1,0 +1,37 @@
+catalog events <<SQL
+CREATE MULTISET TABLE facts."Events" (id BIGINT, "Item ID" BIGINT, group_id INT, score INTEGER)
+  PRIMARY INDEX (id);
+SQL
+case names-compare-case-insensitively valid catalog=events <<SQL
+SELECT "item id" FROM Facts."events";
+SQL
+case qualify-inline-window valid catalog=events <<SQL
+SELECT id, score FROM facts.events QUALIFY ROW_NUMBER() OVER (PARTITION BY group_id ORDER BY score DESC) = 1;
+SQL
+case qualify-alias valid catalog=events <<SQL
+SELECT id, RANK() OVER (ORDER BY score DESC) AS rk FROM facts.events QUALIFY rk <= 5;
+SQL
+case qualify-unknown-column semantic-error UnknownColumn catalog=events <<SQL
+SELECT id FROM facts.events QUALIFY ROW_NUMBER() OVER (ORDER BY missing) = 1;
+SQL
+case qualify-requires-analytical-function semantic-error InvalidQueryShape catalog=events <<SQL
+SELECT id FROM facts.events QUALIFY score > 10;
+SQL
+case top-with-ties valid catalog=events <<SQL
+SELECT TOP 5 WITH TIES id FROM facts.events ORDER BY score DESC;
+SQL
+case primary-index-is-distinct-from-key valid <<SQL
+CREATE SET TABLE events (id BIGINT PRIMARY KEY, v BIGINT) UNIQUE PRIMARY INDEX pi_events(v);
+SQL
+case no-primary-index valid <<SQL
+CREATE MULTISET TABLE events (id BIGINT) NO PRIMARY INDEX;
+SQL
+case index-field-missing semantic-error UnknownColumn <<SQL
+CREATE TABLE events (id INT) PRIMARY INDEX (missing);
+SQL
+case index-field-repeated semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT) PRIMARY INDEX (id, ID);
+SQL
+case duplicate-primary-index syntax-error <<SQL
+CREATE TABLE events (id INT) PRIMARY INDEX (id) NO PRIMARY INDEX;
+SQL

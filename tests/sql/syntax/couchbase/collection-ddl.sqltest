@@ -1,0 +1,126 @@
+case couchbase-create-scope-default-namespace valid <<SQL
+CREATE SCOPE default:`probe`.nd_scope_alpha IF NOT EXISTS;
+SQL
+case couchbase-create-scope-prefix-guard valid <<SQL
+CREATE SCOPE IF NOT EXISTS `probe`.nd_scope_beta;
+SQL
+case couchbase-create-scope-requires-bucket syntax-error ExpectedToken <<SQL
+CREATE SCOPE nd_no_bucket;
+SQL
+case couchbase-create-scope-system-namespace-rejected syntax-error ExpectedToken <<SQL
+CREATE SCOPE system:`probe`.nd_scope_sys;
+SQL
+case couchbase-create-scope-only-one-guard syntax-error ExpectedToken <<SQL
+CREATE SCOPE IF NOT EXISTS `probe`.nd_scope_gamma IF NOT EXISTS;
+SQL
+case couchbase-create-scope-quoted-leading-hyphen valid <<SQL
+CREATE SCOPE `probe`.`-nd-fixture` IF NOT EXISTS;
+SQL
+case couchbase-create-scope-underscore-prefix-invalid semantic-error InvalidQueryShape <<SQL
+CREATE SCOPE `probe`.`_nd_private` IF NOT EXISTS;
+SQL
+case couchbase-create-scope-percent-prefix-invalid semantic-error InvalidQueryShape <<SQL
+CREATE SCOPE `probe`.`%nd_private` IF NOT EXISTS;
+SQL
+case couchbase-create-scope-space-invalid semantic-error InvalidQueryShape <<SQL
+CREATE SCOPE `probe`.`nd invalid scope` IF NOT EXISTS;
+SQL
+case couchbase-create-collection-fully-qualified valid <<SQL
+CREATE COLLECTION default:`probe`.nd_fixture.nd_collection_a IF NOT EXISTS;
+SQL
+case couchbase-create-collection-prefix-guard valid <<SQL
+CREATE COLLECTION IF NOT EXISTS `probe`.nd_fixture.nd_collection_b;
+SQL
+case couchbase-create-collection-without-query-context semantic-error InvalidQueryShape <<SQL
+CREATE COLLECTION nd_unqualified IF NOT EXISTS;
+SQL
+case couchbase-create-collection-requires-all-qualified-components syntax-error ExpectedToken <<SQL
+CREATE COLLECTION `probe`.nd_bad_path IF NOT EXISTS;
+SQL
+case couchbase-create-collection-namespace-must-be-default syntax-error ExpectedToken <<SQL
+CREATE COLLECTION system:`probe`.nd_fixture.nd_reserved IF NOT EXISTS;
+SQL
+case couchbase-create-collection-max-ttl-inherit valid <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_ttl_a IF NOT EXISTS WITH {"maxTTL":0};
+SQL
+case couchbase-create-collection-max-ttl-integral-decimal valid <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_ttl_b IF NOT EXISTS WITH {"maxTTL":0.0};
+SQL
+case couchbase-create-collection-max-ttl-integral-exponent valid <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_ttl_c IF NOT EXISTS WITH {"maxTTL":0e0};
+SQL
+case couchbase-create-collection-max-ttl-uses-last-object-field valid <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_ttl_d IF NOT EXISTS WITH {"maxTTL":-2,"maxTTL":0};
+SQL
+case couchbase-create-collection-max-ttl-expression valid <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_ttl_e IF NOT EXISTS WITH {"maxTTL":1-1};
+SQL
+case couchbase-create-collection-max-ttl-fractional-invalid semantic-error InvalidQueryShape <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_ttl_f IF NOT EXISTS WITH {"maxTTL":0.5};
+SQL
+case couchbase-create-collection-max-ttl-below-minimum semantic-error InvalidQueryShape <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_ttl_g IF NOT EXISTS WITH {"maxTTL":-2};
+SQL
+case couchbase-create-collection-max-ttl-above-maximum semantic-error InvalidQueryShape <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_ttl_h IF NOT EXISTS WITH {"maxTTL":2147483648};
+SQL
+case couchbase-create-collection-max-ttl-quoted-value-invalid semantic-error InvalidQueryShape <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_ttl_i IF NOT EXISTS WITH {"maxTTL":"0"};
+SQL
+case couchbase-create-collection-max-ttl-option-name-sensitive semantic-error InvalidQueryShape <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_ttl_j IF NOT EXISTS WITH {"maxttl":0};
+SQL
+case couchbase-create-collection-max-ttl-null-invalid semantic-error InvalidQueryShape <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_ttl_k IF NOT EXISTS WITH {"maxTTL":NULL};
+SQL
+case couchbase-create-collection-max-ttl-missing-invalid semantic-error InvalidQueryShape <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_ttl_l IF NOT EXISTS WITH {"maxTTL":MISSING};
+SQL
+case couchbase-create-collection-unrecognized-option-invalid semantic-error InvalidQueryShape <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_ttl_m IF NOT EXISTS WITH {"maxTTL":0,"unexpected":1};
+SQL
+case couchbase-create-collection-empty-options-object-invalid semantic-error InvalidQueryShape <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_ttl_n IF NOT EXISTS WITH {};
+SQL
+case couchbase-create-collection-scalar-options-invalid semantic-error InvalidQueryShape <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_ttl_o IF NOT EXISTS WITH 0;
+SQL
+case couchbase-create-collection-array-options-invalid semantic-error InvalidQueryShape <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_ttl_p IF NOT EXISTS WITH [];
+SQL
+case couchbase-create-collection-document-option-cannot-reference-row syntax-error ExpectedToken <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_ttl_q IF NOT EXISTS WITH {"maxTTL":not_in_scope};
+SQL
+case couchbase-drop-collection-prefix-guard valid <<SQL
+DROP COLLECTION IF EXISTS `probe`.nd_fixture.nd_absent_a;
+SQL
+case couchbase-drop-collection-postfix-guard valid <<SQL
+DROP COLLECTION `probe`.nd_fixture.nd_absent_b IF EXISTS;
+SQL
+case couchbase-drop-scope-prefix-guard valid <<SQL
+DROP SCOPE IF EXISTS `probe`.nd_nonexistent_scope_a;
+SQL
+case couchbase-drop-scope-suffix-guard valid <<SQL
+DROP SCOPE `probe`.nd_nonexistent_scope_b IF EXISTS;
+SQL
+case couchbase-alter-collection-options-use-management-api-in-76 syntax-error ExpectedToken <<SQL
+ALTER COLLECTION `probe`.nd_fixture.nd_collection_b WITH {"maxTTL":0};
+SQL
+case couchbase-create-collection-rejects-dynamic-options-parameter syntax-error ExpectedToken <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_options_ttl IF NOT EXISTS WITH {"maxTTL":$ttl};
+SQL
+case couchbase-create-collection-rejects-subquery-option syntax-error ExpectedToken <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_options_subquery IF NOT EXISTS WITH {"maxTTL":(SELECT RAW 0)[0]};
+SQL
+case couchbase-create-collection-allows-computed-static-option-name valid <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_options_computed IF NOT EXISTS WITH {"max" || "TTL":0};
+SQL
+case couchbase-create-collection-rejects-nonstring-option-name semantic-error InvalidQueryShape <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_options_numkey IF NOT EXISTS WITH {"maxTTL":0,3:4};
+SQL
+case couchbase-create-collection-rejects-volatile-ttl-expression syntax-error ExpectedToken <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_options_random IF NOT EXISTS WITH {"maxTTL":FLOOR(RANDOM(0))};
+SQL
+case couchbase-create-collection-rejects-session-clock-in-option syntax-error ExpectedToken <<SQL
+CREATE COLLECTION `probe`.nd_fixture.nd_options_clock IF NOT EXISTS WITH {"maxTTL":NOW_MILLIS()*0};
+SQL

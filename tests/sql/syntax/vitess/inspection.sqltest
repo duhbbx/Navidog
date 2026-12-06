@@ -1,0 +1,187 @@
+case vitess-inspection-keyspaces valid <<SQL
+SHOW KEYSPACES;
+SQL
+case vitess-inspection-prefixed-keyspaces-like valid <<SQL
+SHOW VITESS_KEYSPACES LIKE 'comm%';
+SQL
+case vitess-inspection-keyspaces-where-ignored valid <<SQL
+SHOW VITESS_KEYSPACES WHERE ad_hoc_field=1;
+SQL
+case vitess-inspection-shards valid <<SQL
+SHOW VITESS_SHARDS;
+SQL
+case vitess-inspection-shards-like valid <<SQL
+SHOW VITESS_SHARDS LIKE 'commerce/%';
+SQL
+case vitess-inspection-shards-where-ignored valid <<SQL
+SHOW VITESS_SHARDS WHERE Shards LIKE 'commerce/%';
+SQL
+case vitess-inspection-tablets valid <<SQL
+SHOW VITESS_TABLETS;
+SQL
+case vitess-inspection-tablets-where-ignored valid <<SQL
+SHOW VITESS_TABLETS WHERE TabletType='PRIMARY';
+SQL
+case vitess-inspection-tablets-like valid <<SQL
+SHOW VITESS_TABLETS LIKE '%replica%';
+SQL
+case vitess-inspection-target valid <<SQL
+SHOW VITESS_TARGET;
+SQL
+case vitess-inspection-replication-status valid <<SQL
+SHOW VITESS_REPLICATION_STATUS;
+SQL
+case vitess-inspection-replication-status-like valid <<SQL
+SHOW VITESS_REPLICATION_STATUS LIKE 'commerce/-80';
+SQL
+case vitess-inspection-metadata-variables valid <<SQL
+SHOW VITESS_METADATA VARIABLES;
+SQL
+case vitess-inspection-metadata-variables-like valid <<SQL
+SHOW VITESS_METADATA VARIABLES LIKE 'deploy%';
+SQL
+case vitess-inspection-vschema-tables valid <<SQL
+SHOW VSCHEMA TABLES;
+SQL
+case vitess-inspection-vschema-keyspaces valid <<SQL
+SHOW VSCHEMA KEYSPACES;
+SQL
+case vitess-inspection-vschema-vindexes valid <<SQL
+SHOW VSCHEMA VINDEXES;
+SQL
+case vitess-inspection-vschema-vindexes-on-table valid <<SQL
+SHOW VSCHEMA VINDEXES ON commerce.orders;
+SQL
+case vitess-inspection-vschema-vindexes-from-table valid <<SQL
+SHOW VSCHEMA VINDEXES FROM orders;
+SQL
+case vitess-inspection-migrations valid <<SQL
+SHOW VITESS_MIGRATIONS;
+SQL
+case vitess-inspection-migrations-from-keyspace valid <<SQL
+SHOW VITESS_MIGRATIONS FROM commerce;
+SQL
+case vitess-inspection-migrations-from-in-keyspace valid <<SQL
+SHOW VITESS_MIGRATIONS IN commerce LIKE 'complete';
+SQL
+case vitess-inspection-migrations-where-scope valid <<SQL
+SHOW VITESS_MIGRATIONS WHERE MIGRATION_STATUS='running' AND rows_copied > 100;
+SQL
+case vitess-inspection-migrations-qualified-filter valid <<SQL
+SHOW VITESS_MIGRATIONS WHERE schema_migrations.migration_status != 'failed';
+SQL
+case vitess-inspection-migration-logs valid <<SQL
+SHOW VITESS_MIGRATION 'd_202601' LOGS;
+SQL
+case vitess-inspection-throttled-apps valid <<SQL
+SHOW VITESS_THROTTLED_APPS;
+SQL
+case vitess-inspection-throttler-status valid <<SQL
+SHOW VITESS_THROTTLER STATUS;
+SQL
+case vitess-inspection-global-gtid valid <<SQL
+SHOW GLOBAL GTID_EXECUTED FROM commerce;
+SQL
+case vitess-inspection-global-vgtid valid <<SQL
+SHOW GLOBAL VGTID_EXECUTED IN commerce;
+SQL
+case vitess-inspection-mysql-show-tables valid <<SQL
+SHOW TABLES;
+SQL
+case vitess-inspection-vexplain-default-plan valid <<SQL
+VEXPLAIN SELECT id FROM orders WHERE id=1;
+SQL
+case vitess-inspection-vexplain-plan-for-write valid <<SQL
+VEXPLAIN PLAN DELETE FROM orders WHERE id=1;
+SQL
+case vitess-inspection-vexplain-keys-update valid <<SQL
+VEXPLAIN KEYS UPDATE orders SET state='paid' WHERE id=1;
+SQL
+case vitess-inspection-vexplain-trace-write valid <<SQL
+VEXPLAIN TRACE DELETE FROM orders WHERE id=1;
+SQL
+case vitess-inspection-vexplain-queries-select valid <<SQL
+VEXPLAIN QUERIES SELECT id FROM orders WHERE id=1;
+SQL
+case vitess-inspection-vexplain-all-select valid <<SQL
+VEXPLAIN ALL SELECT id FROM orders WHERE id=1;
+SQL
+case vitess-inspection-vexplain-queries-directive valid <<SQL
+VEXPLAIN /*vt+ EXECUTE_DML_QUERIES */ QUERIES DELETE FROM orders WHERE id=1;
+SQL
+case vitess-inspection-vexplain-all-true-directive valid <<SQL
+VEXPLAIN /*vt+ execute_dml_queries=true */ ALL UPDATE orders SET state='paid' WHERE id=1;
+SQL
+case vitess-inspection-vexplain-directive-last-value valid <<SQL
+VEXPLAIN /*vt+ EXECUTE_DML_QUERIES=0 */ /*vt+ EXECUTE_DML_QUERIES=1 */ QUERIES INSERT INTO orders(id,state) VALUES (1,'paid');
+SQL
+case vitess-inspection-vexplain-cte-select valid <<SQL
+VEXPLAIN PLAN WITH source AS (SELECT 1 AS k) SELECT k FROM source;
+SQL
+case vitess-inspection-vexplain-scalar-bind valid <<SQL
+VEXPLAIN PLAN SELECT id FROM orders WHERE id=:record_id;
+SQL
+case vitess-inspection-replication-status-forbids-where syntax-error ExpectedToken <<SQL
+SHOW VITESS_REPLICATION_STATUS WHERE Keyspace='commerce';
+SQL
+case vitess-inspection-shards-requires-string-like syntax-error ExpectedToken <<SQL
+SHOW VITESS_SHARDS LIKE 123;
+SQL
+case vitess-inspection-vschema-tables-forbids-where syntax-error ExpectedToken <<SQL
+SHOW VSCHEMA TABLES WHERE 1;
+SQL
+case vitess-inspection-vschema-vindexes-forbids-in syntax-error ExpectedToken <<SQL
+SHOW VSCHEMA VINDEXES IN orders;
+SQL
+case vitess-inspection-vschema-vindexes-no-three-parts syntax-error ExpectedToken <<SQL
+SHOW VSCHEMA VINDEXES ON another.commerce.orders;
+SQL
+case vitess-inspection-migration-logs-requires-quoted-id syntax-error ExpectedToken <<SQL
+SHOW VITESS_MIGRATION job1 LOGS;
+SQL
+case vitess-inspection-migration-logs-no-postfix-filter syntax-error ExpectedToken <<SQL
+SHOW VITESS_MIGRATION 'job1' LOGS LIKE '%a';
+SQL
+case vitess-inspection-vexplain-requires-statement syntax-error ExpectedToken <<SQL
+VEXPLAIN PLAN;
+SQL
+case vitess-inspection-vexplain-unsupported-format syntax-error ExpectedToken <<SQL
+VEXPLAIN FORMAT=JSON SELECT 1;
+SQL
+case vitess-inspection-vexplain-forbids-ddl syntax-error ExpectedToken <<SQL
+VEXPLAIN CREATE TABLE records(id BIGINT);
+SQL
+case vitess-inspection-vexplain-forbids-procedures syntax-error ExpectedToken <<SQL
+VEXPLAIN CALL refresh_state();
+SQL
+case vitess-inspection-vexplain-queries-needs-write-opt-in semantic-error InvalidQueryShape <<SQL
+VEXPLAIN QUERIES DELETE FROM orders WHERE id=1;
+SQL
+case vitess-inspection-vexplain-all-needs-write-opt-in semantic-error InvalidQueryShape <<SQL
+VEXPLAIN ALL INSERT INTO orders(id,state) VALUES (1,'paid');
+SQL
+case vitess-inspection-vexplain-disabled-directive semantic-error InvalidQueryShape <<SQL
+VEXPLAIN /*vt+ EXECUTE_DML_QUERIES=0 */ QUERIES DELETE FROM orders WHERE id=1;
+SQL
+case vitess-inspection-vexplain-ignore-directive-after-mode semantic-error InvalidQueryShape <<SQL
+VEXPLAIN QUERIES /*vt+ EXECUTE_DML_QUERIES */ DELETE FROM orders WHERE id=1;
+SQL
+case vitess-inspection-vexplain-ignore-ordinary-comment semantic-error InvalidQueryShape <<SQL
+VEXPLAIN /* EXECUTE_DML_QUERIES */ QUERIES DELETE FROM orders WHERE id=1;
+SQL
+case vitess-inspection-vexplain-requires-directive-whitespace semantic-error InvalidQueryShape <<SQL
+VEXPLAIN /*vt+ EXECUTE_DML_QUERIES*/ QUERIES DELETE FROM orders WHERE id=1;
+SQL
+case vitess-inspection-migrations-checks-column semantic-error UnknownColumn <<SQL
+SHOW VITESS_MIGRATIONS WHERE no_such_migration_column=1;
+SQL
+case vitess-inspection-migrations-on-replica semantic-error InvalidQueryShape <<SQL
+USE `commerce@replica`;
+SHOW VITESS_MIGRATIONS FROM commerce;
+SQL
+case vitess-inspection-vexplain-forbids-table-expression syntax-error ExpectedToken <<SQL
+VEXPLAIN TABLE orders;
+SQL
+case vitess-inspection-vexplain-forbids-values-expression syntax-error ExpectedToken <<SQL
+VEXPLAIN VALUES (1);
+SQL
