@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 · 0.57.77 新增 64 条 HSQLDB 时态表用例，覆盖周期列、版本控制、历史读取和写入语义。当前累计 13,558 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 · 0.57.78 新增 99 条用例，覆盖 Vertica 投影定义、脚本目录及 Teradata 结果抽样与分层谓词。当前累计 13,657 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -212,8 +212,8 @@
 | SAP HANA | 18 | 系统 DUMMY 表、SELECT TOP／LIMIT、行列存储表、LOADABLE、SECONDDATE、UPSERT／REPLACE、分区目标与主键验证 |
 | Phoenix | 21 | SELECT 分页、UNSIGNED_LONG、SALT_BUCKETS、IMMUTABLE_ROWS、SPLIT ON、UPSERT VALUES／SELECT、原子更新与版本门槛 |
 | Informix | 12 | 前置 SKIP/FIRST/LIMIT、尾部 LIMIT、绑定参数、SERIAL8、引用限定名、临时表 WITH NO LOG |
-| Vertica | 14 | 大小写不敏感的名称查找、类型转换、LIMIT OVER 的分组与排序、表排序和分段／复制 |
-| Teradata | 11 | 大小写不敏感的名称查找、QUALIFY、TOP WITH TIES、SET／MULTISET 与主索引名称及字段校验 |
+| Vertica | 66 | 大小写不敏感的名称查找、类型转换、LIMIT OVER、表排序与分段、标准／实时聚合／Top-K 投影、编码、分区范围及脚本内投影变化。MATCH_COLUMNS、UDTF 投影和服务端目录同步待接入 |
+| Teradata | 58 | 名称查找、QUALIFY、TOP WITH TIES、SET／MULTISET、主索引、SAMPLE 行数或分数、分层谓词、替换与随机分配、SAMPLEID 作用域。待做服务端抽样对照 |
 | Exasol | 47 | 模式与字段绑定、分页、分布键、分区键、Skyline 组合偏好及分区 |
 | QuestDB | 18 | TIMESTAMP／TIMESTAMP_NS、PARTITION BY、LATEST ON、SAMPLE BY、FILL、时间列绑定和负数行数／边界式 LIMIT |
 | InfluxDB 3 Core SQL | 14 | API 具名参数、DataFusion 转换和分桶、补点缺少时间边界、选择器结构及字段绑定 |
