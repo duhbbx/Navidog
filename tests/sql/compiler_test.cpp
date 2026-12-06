@@ -68,6 +68,28 @@ void spannerChangeStreamModel() {
   catalog.tables.push_back(std::move(view));
   const auto invalid = compile(Dialect::PostgreSQL, "CREATE CHANGE STREAM reporting FOR event_view;", language, &catalog);
   CHECK(has(*invalid, DiagnosticCode::UnknownTable));
+
+  language.extension = SqlExtension::Spanner;
+  TableDefinition backing;
+  backing.database = "fixture";
+  backing.schema = "analytics";
+  backing.name = "demand";
+  backing.columns = {{"id", ValueType::Integer}, {"units", ValueType::Integer}};
+  backing.primaryKey = {"id"};
+  backing.primaryKeyKnown = true;
+  catalog.tables.push_back(std::move(backing));
+  const std::string google = "CREATE CHANGE STREAM reporting FOR ANALYTICS.DEMAND(Units) "
+      "OPTIONS (retention_period = '36h', exclude_update = NULL, value_capture_type = 'OLD_AND_NEW_VALUES');";
+  const auto stream = compile(Dialect::GoogleSql, google, language, &catalog,
+                              {"fixture", "", Dialect::GoogleSql});
+  success(*stream);
+  const auto &typed = *stream->model.at(0).spannerChangeStream;
+  CHECK(typed.name == std::vector<std::string>{"reporting"});
+  CHECK(typed.targets[0].table == (std::vector<std::string>{"analytics", "demand"}));
+  CHECK(typed.targets[0].columns == std::vector<std::string>{"units"});
+  CHECK(std::get<SpannerStreamDuration>(typed.options[0].value).seconds == 129600);
+  CHECK(std::holds_alternative<std::monostate>(typed.options[1].value));
+  CHECK(stream->source.slice(typed.targets[0].origin) == "ANALYTICS.DEMAND(Units)");
 }
 
 void spannerViewSecurityModel() {

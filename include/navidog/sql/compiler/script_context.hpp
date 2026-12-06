@@ -71,6 +71,7 @@ public:
       const std::vector<std::string> &) const override;
   std::optional<SqlType> findMariaDbSequenceType(const NameResolutionContext &,
       const std::vector<std::string> &) const override;
+  bool hasSpannerChangeStream(const NameResolutionContext &, const std::vector<std::string> &) const override;
   std::vector<PackageVariableDefinition> findEdbPackageVariables(const NameResolutionContext &,
       const std::vector<std::string> &) const override;
   std::vector<PackageTypeDefinition> findEdbPackageTypes(const NameResolutionContext &,

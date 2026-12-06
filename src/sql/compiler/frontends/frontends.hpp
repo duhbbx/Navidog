@@ -848,6 +848,7 @@ public:
   using GoogleSqlParser::GoogleSqlParser;
 
 private:
+  std::optional<Statement> dialectStatement() override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   bool allowsCreateOrReplace(ObjectKind kind) const override { return kind == ObjectKind::View; }
   bool alterDialectDdl(Statement &, DdlSyntax &) override;

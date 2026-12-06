@@ -142,3 +142,7 @@ BEGIN;
 CREATE CHANGE STREAM changes FOR ALL;
 COMMIT;
 SQL
+case guarded-existing-stream-does-not-bind-new-target script-valid catalog=events <<SQL
+CREATE CHANGE STREAM change_log;
+CREATE CHANGE STREAM IF NOT EXISTS public.change_log FOR unknown_table;
+SQL

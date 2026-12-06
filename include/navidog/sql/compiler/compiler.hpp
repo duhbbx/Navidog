@@ -5950,6 +5950,9 @@ public:
   virtual std::vector<PackageTypeDefinition> findEdbPackageTypes(const NameResolutionContext &,
       const std::vector<std::string> &) const { return {}; }
   virtual std::vector<CatalogObjectDefinition> listObjects(const NameResolutionContext&,CatalogObjectKind,std::size_t) const {return {};}
+  virtual bool hasSpannerChangeStream(const NameResolutionContext &, const std::vector<std::string> &) const {
+    return false;
+  }
   // Exact schema-qualified synonym lookup. The entry may omit an unknown target.
   virtual std::optional<CatalogObjectDefinition> findOracleSynonym(const NameResolutionContext &,
       const std::vector<std::string> &) const { return {}; }

@@ -108,6 +108,8 @@ void validateYdbNumericLiterals(Compilation &);
 void validateSpannerDdl(Compilation &, ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 void validateSpannerViewQuery(Compilation &, const ModelStatement &);
 void validateSpannerGoogleTable(Compilation &, const ModelDdl &, const DdlSyntax &);
+std::optional<TableDefinition> findSpannerGoogleRelation(const CatalogSnapshot &,
+    const NameResolutionContext &, const std::vector<std::string> &, const std::function<void()> &check);
 ModelSpannerStream lowerSpannerChangeStream(Compilation &, const SpannerStreamSyntax &,
                                            const NameResolutionContext &, const CatalogSnapshot *);
 void validateRedshiftSuperCall(Compilation &, const ModelStatement &, const ModelExpression &,
@@ -430,6 +432,7 @@ protected:
   const Token &current() const;
   void seek(std::size_t byteOffset);
   TriggerSyntax mySqlTriggerHeader(bool drop);
+  std::optional<Statement> spannerChangeStreamStatement();
   const Token &previous() const;
   bool at(std::string_view spelling, std::size_t ahead = 0) const;
   std::size_t keywordPhraseLength(std::string_view words) const;

@@ -3956,8 +3956,15 @@ class Completer {
   void targetColumns() {
     if (columnListTarget.empty()) return;
     const auto *snapshot=alterActions?static_cast<const CatalogSnapshot *>(alterActions.get()):catalog;
+    const bool googleStream = nameSite.spannerStreamSelectedColumns &&
+                              options.language.extension == SqlExtension::Spanner;
     const auto table = !nameSite.sqlServerOutputIntoLocal && snapshot
-        ? snapshot->findTable(names, columnListTarget) : std::optional<TableDefinition>{};
+        ? googleStream ? findSpannerGoogleRelation(*snapshot, names, columnListTarget, [&] { stop(); })
+                       : snapshot->findTable(names, columnListTarget)
+        : std::optional<TableDefinition>{};
+    std::unordered_set<std::string> googleSelected;
+    if (googleStream)
+      for (const auto &column : *nameSite.spannerStreamSelectedColumns) googleSelected.insert(asciiUpper(column));
     const auto &context = routineQueryContext ? *routineQueryContext : names;
     const auto local = nameSite.sqlServerOutputIntoLocal
         ? sqlServerLocalTable(context, columnListTarget.front()) : nullptr;
@@ -3967,7 +3974,7 @@ class Completer {
     for (const auto &column : definition->columns) {
       stop();
       if (++visited > options.maxCatalogEntries) { result.truncated = true; break; }
-      if (assignedColumns.count(key(column.name)) ||
+      if (assignedColumns.count(key(column.name)) || (googleStream && googleSelected.count(asciiUpper(column.name))) ||
           (nameSite.spannerStreamSelectedColumns && (postgresGeneratedColumn(column.postgresGenerated) ||
            std::find(definition->primaryKey.begin(), definition->primaryKey.end(), column.name) != definition->primaryKey.end())) ||
           (generationExpressionSlot && postgresGeneratedColumn(column.postgresGenerated)) ||

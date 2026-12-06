@@ -152,6 +152,21 @@ int main() {
       expect(optionsList, "VALUE_CAPTURE_TYPE", CompletionKind::Keyword);
       const auto stream = completeStream("CREATE CHANGE STREAM change_log; ALTER CHANGE STREAM change_l");
       expect(stream, "change_log", CompletionKind::Keyword);
+      options.language.extension = SqlExtension::Spanner;
+      const auto completeGoogleStream = [&](std::string text) {
+        lastCompletionInput = text;
+        return completeSql(Dialect::GoogleSql, text, text.size(), &catalog,
+                           {"app", "public", Dialect::GoogleSql}, options);
+      };
+      expect(completeGoogleStream("CREATE CHANGE STREAM changes FOR PUBLIC.ORDERS(am"), "amount", CompletionKind::Column);
+      const auto googleColumns = completeGoogleStream("CREATE CHANGE STREAM changes FOR ORDERS(AMOUNT, ");
+      expect(googleColumns, "user_id", CompletionKind::Column);
+      check(!find(googleColumns, "amount", CompletionKind::Column), "GoogleSQL offered a selected column");
+      check(!find(googleColumns, "id", CompletionKind::Column), "GoogleSQL offered an implicitly watched primary key");
+      expect(completeGoogleStream("ALTER CHANGE STREAM changes SET OPTIONS (retention_period = '2d', val"),
+             "VALUE_CAPTURE_TYPE", CompletionKind::Keyword);
+      expect(completeGoogleStream("CREATE CHANGE STREAM change_log; ALTER CHANGE STREAM change_l"), "change_log",
+             CompletionKind::Keyword);
     }
     {
       CompletionOptions options;

@@ -243,8 +243,18 @@ std::optional<std::int64_t> ttlDays(Compilation &c, std::string_view interval, S
 } // namespace
 
 std::optional<Statement> SpannerPostgresParser::dialectStatement() {
+  return spannerChangeStreamStatement();
+}
+
+std::optional<Statement> SpannerGoogleSqlParser::dialectStatement() {
+  if (auto stream = spannerChangeStreamStatement()) return stream;
+  return GoogleSqlParser::dialectStatement();
+}
+
+std::optional<Statement> Parser::spannerChangeStreamStatement() {
   if ((!at("CREATE") && !at("ALTER") && !at("DROP")) || !at("CHANGE", 1) || !at("STREAM", 2))
     return {};
+  const bool postgres = context_.options.extension == SqlExtension::SpannerPostgres;
   const bool create = at("CREATE"), drop = at("DROP");
   const auto begin = take().range.begin;
   expect("CHANGE");
@@ -348,7 +358,7 @@ std::optional<Statement> SpannerPostgresParser::dialectStatement() {
                 (boolean == "ON" || boolean == "YES" || boolean == "1" || boolean == "T"));
             const bool no = boolean == "FALSE" || (value.kind == TokenKind::String &&
                 (boolean == "OFF" || boolean == "NO" || boolean == "0" || boolean == "F"));
-            if ((value.kind != TokenKind::Word && value.kind != TokenKind::String) || (!yes && !no))
+            if ((value.kind != TokenKind::Word && !(postgres && value.kind == TokenKind::String)) || (!yes && !no))
               invalid("Spanner change stream filter option requires a Boolean");
             option.value = yes;
           }
@@ -363,16 +373,25 @@ std::optional<Statement> SpannerPostgresParser::dialectStatement() {
   if (create) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("FOR");
     if (eat("FOR")) tracking();
-    if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("WITH");
-    if (eat("WITH")) options(false);
+    const auto keyword = postgres ? "WITH" : "OPTIONS";
+    if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back(keyword);
+    if (eat(keyword)) options(false);
+    else if (!postgres && at("WITH")) fail("Spanner GoogleSQL change streams use OPTIONS");
   } else if (!drop) {
-    if (completionNameAhead()) nameCompletionProbe_->keywords = {"SET", "DROP FOR ALL", "RESET"};
+    if (completionNameAhead()) {
+      nameCompletionProbe_->keywords = {"SET", "DROP FOR ALL"};
+      if (postgres) nameCompletionProbe_->keywords.emplace_back("RESET");
+    }
     if (eat("SET")) {
-      if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("FOR");
+      if (completionNameAhead()) {
+        nameCompletionProbe_->keywords.emplace_back("FOR");
+        if (!postgres) nameCompletionProbe_->keywords.emplace_back("OPTIONS");
+      }
       if (eat("FOR")) {
         stream->action = SpannerStreamAction::SetTracking;
         tracking();
       } else {
+        if (!postgres) expect("OPTIONS");
         stream->action = SpannerStreamAction::SetOptions;
         options(false);
       }
@@ -380,10 +399,12 @@ std::optional<Statement> SpannerPostgresParser::dialectStatement() {
       expect("FOR");
       expect("ALL");
       stream->action = SpannerStreamAction::DropTracking;
-    } else {
+    } else if (postgres) {
       expect("RESET");
       stream->action = SpannerStreamAction::ResetOptions;
       options(true);
+    } else {
+      fail("Spanner GoogleSQL ALTER CHANGE STREAM requires SET FOR, SET OPTIONS or DROP FOR ALL");
     }
   }
   stream->origin = {begin, previous().range.end};
@@ -868,15 +889,46 @@ std::optional<Diagnostic> checkSpannerTtlColumnChange(
   return {};
 }
 
+std::optional<TableDefinition> findSpannerGoogleRelation(const CatalogSnapshot &catalog,
+    const NameResolutionContext &context, const std::vector<std::string> &target,
+    const std::function<void()> &check) {
+  if (target.empty() || target.size() > 2) return {};
+  if (auto table = catalog.findTable(context, target)) return table;
+  const auto database = asciiUpper(context.database);
+  const auto schema = asciiUpper(target.size() == 2 ? target.front() : context.schema);
+  const auto name = asciiUpper(target.back());
+  auto matches = catalog.matchingRelations(context, 2,
+      [&](const auto &actualDatabase, const auto &actualSchema, const auto &actualName, ObjectKind) {
+        check();
+        return asciiUpper(actualDatabase) == database && asciiUpper(actualSchema) == schema &&
+               asciiUpper(actualName) == name;
+      });
+  if (matches.size() != 1) return {};
+  auto &match = matches.front();
+  auto actual = context;
+  actual.schema = match.schema;
+  if (auto table = catalog.findTable(actual, {match.name})) return table;
+  return std::move(match);
+}
+
 ModelSpannerStream lowerSpannerChangeStream(Compilation &c, const SpannerStreamSyntax &syntax,
                                            const NameResolutionContext &names, const CatalogSnapshot *catalog) {
   const auto name = [&](const NamePart &part) {
     return canonicalIdentifier(c.dialect, c.ast.identifier(part.identifier), part.quoted);
   };
+  const bool postgres = c.options.extension == SqlExtension::SpannerPostgres;
   const auto qualified = [&](const QualifiedName &parts) {
     std::vector<std::string> result;
     for (const auto &part : parts) result.push_back(name(part));
     return result;
+  };
+  const auto equal = [&](std::string_view a, std::string_view b) {
+    return postgres ? a == b : asciiUpper(a) == asciiUpper(b);
+  };
+  const auto lookup = [&](const NameResolutionContext &context, const std::vector<std::string> &target) {
+    if (!catalog || target.empty() || target.size() > 2) return std::optional<TableDefinition>{};
+    return postgres ? catalog->findTable(context, target)
+                    : findSpannerGoogleRelation(*catalog, context, target, [&] { checkStop(c); });
   };
   ModelSpannerStream result;
   result.name = qualified(syntax.name);
@@ -885,12 +937,21 @@ ModelSpannerStream lowerSpannerChangeStream(Compilation &c, const SpannerStreamS
   result.guarded = syntax.guarded;
   result.options = syntax.options;
   result.origin = syntax.origin;
-  if (result.name.size() == 1) result.name.insert(result.name.begin(), "public");
-  if (result.name.size() != 2 || result.name.front() != "public")
+  auto streamContext = names;
+  if (postgres && result.name.size() == 1) result.name.insert(result.name.begin(), "public");
+  if (!postgres) streamContext.schema.clear();
+  const bool defaultSchema = postgres ? result.name.size() == 2 && result.name.front() == "public" : result.name.size() == 1;
+  const bool skipped = defaultSchema && result.action == SpannerStreamAction::Create && result.guarded &&
+      catalog && catalog->current() && catalog->hasSpannerChangeStream(streamContext, result.name);
+  if (!defaultSchema)
     c.report(DiagnosticCode::InvalidQueryShape, syntax.name.front().range,
-             "Spanner change streams must use the public schema");
-  else if (result.action == SpannerStreamAction::Create && catalog && catalog->current() &&
-           catalog->findTable(names, result.name))
+             postgres ? "Spanner change streams must use the public schema" : "Spanner GoogleSQL change streams use an unqualified name");
+  else if (!postgres && std::count_if(result.name.back().begin(), result.name.back().end(),
+      [](unsigned char ch) { return (ch & 0xc0u) != 0x80u; }) > 118)
+    c.report(DiagnosticCode::InvalidQueryShape, syntax.name.back().range,
+             "Spanner GoogleSQL change stream names are limited to 118 characters");
+  else if (result.action == SpannerStreamAction::Create && !skipped && catalog && catalog->current() &&
+           lookup(streamContext, result.name))
     c.report(DiagnosticCode::DuplicateAlias, syntax.name.back().range,
              "Spanner change stream name conflicts with a relation: " + result.name.back());
   std::set<std::vector<std::string>> seenTables;
@@ -899,37 +960,47 @@ ModelSpannerStream lowerSpannerChangeStream(Compilation &c, const SpannerStreamS
     auto &target = result.targets.emplace_back();
     target.table = qualified(input.table);
     target.origin = input.origin;
-    const auto table = catalog ? catalog->findTable(names, target.table) : std::nullopt;
+    const auto table = skipped ? std::optional<TableDefinition>{} : lookup(names, target.table);
     auto identity = target.table;
     if (identity.size() == 1) {
       const auto &schema = table && !table->schema.empty() ? table->schema : names.schema;
-      identity.insert(identity.begin(), schema.empty() ? "public" : schema);
+      if (!schema.empty() || postgres) identity.insert(identity.begin(), schema.empty() ? "public" : schema);
     }
-    if (target.table.size() > 2)
-      c.report(DiagnosticCode::InvalidQueryShape, input.origin,
-               "Spanner change stream table names permit a single schema qualifier");
-    if (!seenTables.insert(identity).second)
-      c.report(DiagnosticCode::DuplicateAlias, input.origin, "duplicate Spanner change stream table");
-    if ((!table && catalog && catalog->current() && catalog->tableLookupComplete(names, target.table)) ||
-        (table && table->kindKnown && table->kind != ObjectKind::Table))
-      c.report(DiagnosticCode::UnknownTable, input.origin, "Spanner change streams require an existing base table");
+    if (!skipped) {
+      if (target.table.size() > 2)
+        c.report(DiagnosticCode::InvalidQueryShape, input.origin,
+                 "Spanner change stream table names permit a single schema qualifier");
+      if (!seenTables.insert(identity).second)
+        c.report(DiagnosticCode::DuplicateAlias, input.origin, "duplicate Spanner change stream table");
+      if ((!table && catalog && catalog->current() && catalog->tableLookupComplete(names, target.table)) ||
+          (table && table->kindKnown && table->kind != ObjectKind::Table))
+        c.report(DiagnosticCode::UnknownTable, input.origin, "Spanner change streams require an existing base table");
+    }
+    if (table && !postgres) {
+      identity = {table->name};
+      if (!table->schema.empty()) identity.insert(identity.begin(), table->schema);
+    }
     target.table = std::move(identity);
     if (!input.columns) continue;
     auto &columns = target.columns.emplace();
     std::set<std::string> seenColumns;
     for (const auto &part : *input.columns) {
       checkStop(c);
-      const auto &column = columns.emplace_back(name(part));
-      if (!seenColumns.insert(column).second)
+      auto &column = columns.emplace_back(name(part));
+      if (!skipped && !seenColumns.insert(column).second)
         c.report(DiagnosticCode::DuplicateAlias, part.range, "duplicate Spanner change stream column: " + column);
       if (!table) continue;
-      const auto *field = findColumn(*table, column);
-      if (table->complete && !field)
+      const auto field = std::find_if(table->columns.begin(), table->columns.end(), [&](const auto &candidate) {
+        return equal(candidate.name, column);
+      });
+      if (field != table->columns.end() && !postgres) column = field->name;
+      if (table->complete && field == table->columns.end())
         c.report(DiagnosticCode::UnknownColumn, part.range, "Spanner change stream column not found: " + column);
-      if (std::find(table->primaryKey.begin(), table->primaryKey.end(), column) != table->primaryKey.end())
+      if (std::any_of(table->primaryKey.begin(), table->primaryKey.end(),
+                     [&](const auto &key) { return equal(key, column); }))
         c.report(DiagnosticCode::InvalidQueryShape, part.range,
                  "Spanner change streams track primary keys automatically: " + column);
-      else if (field && postgresGeneratedColumn(field->postgresGenerated))
+      else if (field != table->columns.end() && postgresGeneratedColumn(field->postgresGenerated))
         c.report(DiagnosticCode::InvalidQueryShape, part.range,
                  "Spanner change streams cannot explicitly track this generated column: " + column);
     }

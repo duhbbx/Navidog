@@ -590,6 +590,8 @@ struct ScriptContext::Impl {
     return {};
   }
   std::optional<Diagnostic> observePostgresPublication(const ModelPgPublication &, const NameResolutionContext &);
+  ObjectKey spannerStreamKey(const NameResolutionContext &, const std::vector<std::string> &) const;
+  const std::optional<CatalogObjectDefinition> *spannerStreamEntry(const ObjectKey &) const;
   std::optional<Diagnostic> observeSpannerChangeStream(const ModelSpannerStream &, const NameResolutionContext &);
   std::optional<Diagnostic> spannerStreamDependency(const ModelStatement &) const;
   std::optional<Diagnostic> observePostgresSubscription(const ModelPgSubscription &, const NameResolutionContext &);
@@ -825,23 +827,41 @@ struct ScriptContext::Impl {
   }
 };
 
+ScriptContext::Impl::ObjectKey ScriptContext::Impl::spannerStreamKey(
+    const NameResolutionContext &context, const std::vector<std::string> &name) const {
+  auto identity = objectKey(CatalogObjectKind::ChangeStream, context, name, {});
+  if (dialect == Dialect::GoogleSql) {
+    auto &key = std::get<1>(identity);
+    key.schema.clear();
+    key.name = asciiUpper(key.name);
+  }
+  return identity;
+}
+
+const std::optional<CatalogObjectDefinition> *ScriptContext::Impl::spannerStreamEntry(const ObjectKey &identity) const {
+  for (auto scope = this; scope;) {
+    const auto entry = scope->objects.find(identity);
+    if (entry != scope->objects.end()) return &entry->second;
+    const auto *parent = scope->baseCurrent() ? dynamic_cast<const ScriptContext *>(scope->base) : nullptr;
+    scope = parent && parent->d->dialect == dialect ? parent->d.get() : nullptr;
+  }
+  return nullptr;
+}
+
+bool ScriptContext::hasSpannerChangeStream(const NameResolutionContext &context,
+                                          const std::vector<std::string> &name) const {
+  if (const auto *known = d->spannerStreamEntry(d->spannerStreamKey(context, name))) return known->has_value();
+  return d->baseCurrent() && d->base->hasSpannerChangeStream(context, name);
+}
+
 std::optional<Diagnostic> ScriptContext::Impl::observeSpannerChangeStream(
     const ModelSpannerStream &command, const NameResolutionContext &context) {
   using Action = SpannerStreamAction;
   constexpr auto kind = CatalogObjectKind::ChangeStream;
-  const auto identity = objectKey(kind, context, command.name, {});
+  const auto identity = spannerStreamKey(context, command.name);
   const auto &key = std::get<1>(identity);
-  const std::optional<CatalogObjectDefinition> *known = nullptr;
-  for (auto scope = this; scope;) {
-    const auto entry = scope->objects.find(identity);
-    if (entry != scope->objects.end()) {
-      known = &entry->second;
-      break;
-    }
-    const auto *parent = scope->baseCurrent() ? dynamic_cast<const ScriptContext *>(scope->base) : nullptr;
-    scope = parent && parent->d->dialect == Dialect::PostgreSQL ? parent->d.get() : nullptr;
-  }
-  const bool present = known && known->has_value();
+  const auto *known = spannerStreamEntry(identity);
+  const bool present = known ? known->has_value() : baseCurrent() && base->hasSpannerChangeStream(context, command.name);
   const auto issue = [&](DiagnosticCode code, std::string text) {
     return Diagnostic{code, command.origin, std::move(text)};
   };
@@ -864,7 +884,7 @@ std::optional<Diagnostic> ScriptContext::Impl::observeSpannerChangeStream(
     bytes += keyBytes;
     return {};
   }
-  const auto prior = present ? (*known)->spannerChangeStream : nullptr;
+  const auto prior = known && present ? (*known)->spannerChangeStream : nullptr;
   auto updated = prior ? std::make_shared<ModelSpannerStream>(*prior) : std::make_shared<ModelSpannerStream>(command);
   if (command.action == Action::SetTracking || command.action == Action::DropTracking) {
     if (command.action == Action::DropTracking && prior && prior->tracking == SpannerStreamTracking::None &&
@@ -895,7 +915,7 @@ std::optional<Diagnostic> ScriptContext::Impl::observeSpannerChangeStream(
   }
   if (exceedsCatalogBudget(charge))
     return issue(DiagnosticCode::ResourceLimit, "Spanner change stream catalog limit exceeded");
-  CatalogObjectDefinition entry{kind, key.database, key.schema, key.name, {}, "Spanner change stream"};
+  CatalogObjectDefinition entry{kind, key.database, key.schema, command.name.back(), {}, "Spanner change stream"};
   entry.spannerChangeStream = std::move(updated);
   putObject(identity, std::move(entry));
   bytes += charge;
@@ -908,10 +928,11 @@ std::optional<Diagnostic> ScriptContext::Impl::spannerStreamDependency(const Mod
   const bool dropsColumns = query.kind == StatementKind::Alter &&
       std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) { return action.kind == AlterKind::DropColumn; });
   if (!dropsTable && !dropsColumns) return {};
+  const auto columnKey = [&](const std::string &name) { return dialect == Dialect::GoogleSql ? asciiUpper(name) : name; };
   const auto tableKey = [&](const auto &name) {
     auto identity = key(query.context, name);
-    if (identity.schema.empty()) identity.schema = "public";
-    return std::make_pair(identity.schema, identity.name);
+    if (dialect == Dialect::PostgreSQL && identity.schema.empty()) identity.schema = "public";
+    return std::make_pair(columnKey(identity.schema), columnKey(identity.name));
   };
   const auto database = canonical(query.context.database);
   std::set<ObjectKey> seen;
@@ -929,13 +950,15 @@ std::optional<Diagnostic> ScriptContext::Impl::spannerStreamDependency(const Mod
         if (dropsColumns && tracked == tableKey(ddl.name) && target.columns)
           for (const auto &action : ddl.actions)
             if (action.kind == AlterKind::DropColumn && action.name &&
-                std::find(target.columns->begin(), target.columns->end(), *action.name) != target.columns->end())
+                std::any_of(target.columns->begin(), target.columns->end(), [&](const auto &column) {
+                  return columnKey(column) == columnKey(*action.name);
+                }))
               return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin,
                                 "Spanner change stream " + value->name + " explicitly tracks column " + *action.name};
       }
     }
     const auto *parent = scope->baseCurrent() ? dynamic_cast<const ScriptContext *>(scope->base) : nullptr;
-    scope = parent && parent->d->dialect == Dialect::PostgreSQL ? parent->d.get() : nullptr;
+    scope = parent && parent->d->dialect == dialect ? parent->d.get() : nullptr;
   }
   return {};
 }
@@ -4582,7 +4605,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   const bool tableChanged = ddl.object == ObjectKind::Table &&
       (q.kind == StatementKind::Alter || q.kind == StatementKind::Drop ||
        q.kind == StatementKind::Truncate || q.kind == StatementKind::Rename);
-  if (tableChanged && program.sourceExtension == SqlExtension::SpannerPostgres)
+  if (tableChanged && (program.sourceExtension == SqlExtension::SpannerPostgres || program.sourceExtension == SqlExtension::Spanner))
     if (const auto issue = d->spannerStreamDependency(q)) return issue;
   const bool indexChanged = ddl.object == ObjectKind::Index && !ddl.indexedTable.empty() &&
       (q.kind == StatementKind::Create || q.kind == StatementKind::Drop);

@@ -1,0 +1,141 @@
+catalog events <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload JSON) PRIMARY KEY (id);
+CREATE TABLE audit.events (id INT64 NOT NULL, kind STRING(MAX)) PRIMARY KEY (id);
+CREATE TABLE readings (sensor_id INT64 NOT NULL, device_id INT64 NOT NULL, value INT64) PRIMARY KEY (sensor_id, device_id);
+SQL
+case watches-the-whole-database valid <<SQL
+CREATE CHANGE STREAM change_log FOR ALL OPTIONS (retention_period = '1d', value_capture_type = 'NEW_ROW');
+SQL
+case watches-the-whole-table valid catalog=events <<SQL
+CREATE CHANGE STREAM change_log FOR events;
+SQL
+case named-schema-table-is-accepted valid catalog=events <<SQL
+CREATE CHANGE STREAM change_log FOR audit.events(kind);
+SQL
+case stream-itself-requires-default-schema semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE CHANGE STREAM audit.change_log FOR audit.events(kind);
+SQL
+case keys-only-tracking-valid valid catalog=events <<SQL
+CREATE CHANGE STREAM change_log FOR events();
+SQL
+case no-tracking-when-for-is-absent valid <<SQL
+CREATE CHANGE STREAM change_log;
+SQL
+case table-and-column-lookup-is-case-insensitive valid catalog=events <<SQL
+CREATE CHANGE STREAM change_log FOR EVENTS(KIND), audit.events(Kind);
+SQL
+case duplicate-exact-table-name semantic-error DuplicateAlias catalog=events <<SQL
+CREATE CHANGE STREAM change_log FOR events(kind), events(payload);
+SQL
+case duplicate-exact-column-name semantic-error DuplicateAlias catalog=events <<SQL
+CREATE CHANGE STREAM change_log FOR events(kind, kind);
+SQL
+case case-variants-in-duplicate-target-follow-native-parser valid catalog=events <<SQL
+CREATE CHANGE STREAM change_log FOR events(kind), EVENTS(KIND);
+SQL
+case primary-key-column-is-already-tracked semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE CHANGE STREAM change_log FOR EVENTS(ID);
+SQL
+case composite-primary-key-column-is-already-tracked semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE CHANGE STREAM change_log FOR readings(DEVICE_ID, value);
+SQL
+case missing-table-is-diagnosed semantic-error UnknownTable catalog=events <<SQL
+CREATE CHANGE STREAM change_log FOR not_created;
+SQL
+case missing-column-is-diagnosed semantic-error UnknownColumn catalog=events <<SQL
+CREATE CHANGE STREAM change_log FOR audit.events(missing);
+SQL
+case view-is-not-a-base-table script-error UnknownTable catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT e.id FROM events e;
+CREATE CHANGE STREAM change_log FOR event_listing;
+SQL
+case cannot-reuse-an-existing-table-name semantic-error DuplicateAlias catalog=events <<SQL
+CREATE CHANGE STREAM EVENTS FOR ALL;
+SQL
+case all-filter-options-are-typed valid <<SQL
+CREATE CHANGE STREAM change_log OPTIONS (exclude_ttl_deletes = TRUE, exclude_insert = FALSE,
+    exclude_update = TRUE, exclude_delete = FALSE, allow_txn_exclusion = TRUE);
+SQL
+case optionally-quoted-option-name-is-valid valid <<SQL
+CREATE CHANGE STREAM change_log OPTIONS (`exclude_delete` = FALSE);
+SQL
+case quoted-boolean-is-invalid syntax-error InvalidQueryShape <<SQL
+CREATE CHANGE STREAM change_log OPTIONS (exclude_delete = 'true');
+SQL
+case filter-does-not-accept-integer-boolean syntax-error InvalidQueryShape <<SQL
+CREATE CHANGE STREAM change_log OPTIONS (exclude_delete = 1);
+SQL
+case lower-case-capture-string-is-invalid syntax-error InvalidQueryShape <<SQL
+CREATE CHANGE STREAM change_log OPTIONS (value_capture_type = 'new_row');
+SQL
+case mixed-retention-interval-is-rejected syntax-error InvalidQueryShape <<SQL
+CREATE CHANGE STREAM change_log OPTIONS (retention_period = '1d1h');
+SQL
+case managed-service-retention-upper-limit valid <<SQL
+CREATE CHANGE STREAM change_log OPTIONS (retention_period = '30d');
+SQL
+case longer-than-managed-retention-limit syntax-error InvalidQueryShape <<SQL
+CREATE CHANGE STREAM change_log OPTIONS (retention_period = '31d');
+SQL
+case creation-can-use-null-options valid <<SQL
+CREATE CHANGE STREAM change_log OPTIONS (retention_period = NULL, exclude_delete = NULL);
+SQL
+case option-key-can-appear-only-once syntax-error ExpectedToken <<SQL
+CREATE CHANGE STREAM change_log OPTIONS (exclude_delete = FALSE, exclude_delete = TRUE);
+SQL
+case postgres-with-syntax-is-rejected syntax-error ExpectedToken <<SQL
+CREATE CHANGE STREAM change_log WITH (retention_period = '1d');
+SQL
+case set-options-can-reset-to-default-with-null valid <<SQL
+ALTER CHANGE STREAM change_log SET OPTIONS (retention_period = NULL, exclude_delete = NULL);
+SQL
+case postgres-set-parentheses-are-rejected syntax-error ExpectedToken <<SQL
+ALTER CHANGE STREAM change_log SET (exclude_delete = FALSE);
+SQL
+case postgres-reset-syntax-is-rejected syntax-error ExpectedToken <<SQL
+ALTER CHANGE STREAM change_log RESET (exclude_delete);
+SQL
+case guarded-existing-stream-does-not-bind-new-target script-valid catalog=events <<SQL
+CREATE CHANGE STREAM change_log;
+CREATE CHANGE STREAM IF NOT EXISTS CHANGE_LOG FOR unknown_table;
+SQL
+case duplicate-create-is-case-insensitive script-error DuplicateAlias <<SQL
+CREATE CHANGE STREAM change_log;
+CREATE CHANGE STREAM CHANGE_LOG;
+SQL
+case lifecycle-and-managed-drop-guard script-valid catalog=events <<SQL
+CREATE CHANGE STREAM change_log FOR events();
+ALTER CHANGE STREAM CHANGE_LOG SET FOR ALL;
+ALTER CHANGE STREAM change_log SET OPTIONS (retention_period = '36h');
+ALTER CHANGE STREAM CHANGE_LOG DROP FOR ALL;
+DROP CHANGE STREAM change_log;
+DROP CHANGE STREAM IF EXISTS CHANGE_LOG;
+SQL
+case named-tracked-column-cannot-be-dropped script-error InvalidQueryShape catalog=events <<SQL
+CREATE CHANGE STREAM change_log FOR audit.events(KIND);
+ALTER TABLE audit.events DROP COLUMN kind;
+SQL
+case explicitly-tracked-table-cannot-be-dropped script-error InvalidQueryShape catalog=events <<SQL
+CREATE CHANGE STREAM change_log FOR EVENTS();
+DROP TABLE events;
+SQL
+case name-in-different-schema-does-not-block-alter script-valid catalog=events <<SQL
+CREATE CHANGE STREAM change_log FOR audit.events(kind);
+ALTER TABLE events DROP COLUMN kind;
+SQL
+case replacing-tracking-target-releases-dependency script-valid catalog=events <<SQL
+CREATE CHANGE STREAM change_log FOR audit.events(kind);
+ALTER CHANGE STREAM CHANGE_LOG SET FOR readings();
+ALTER TABLE audit.events DROP COLUMN kind;
+DROP TABLE audit.events;
+SQL
+case no-tracking-cannot-be-suspended-again script-error InvalidQueryShape <<SQL
+CREATE CHANGE STREAM change_log;
+ALTER CHANGE STREAM change_log DROP FOR ALL;
+SQL
+case longest-managed-change-stream-name valid <<SQL
+CREATE CHANGE STREAM aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;
+SQL
+case excessive-managed-change-stream-name semantic-error InvalidQueryShape <<SQL
+CREATE CHANGE STREAM bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb;
+SQL
