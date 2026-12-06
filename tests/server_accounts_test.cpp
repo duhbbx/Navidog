@@ -14,6 +14,26 @@ using S = AccountScope;
 class ServerAccountsTest final : public QObject {
     Q_OBJECT
 private slots:
+    void trinoRoleChangesRequireAnExplicitCatalog() {
+        ConnectionProfile p;
+        p.driver=K::Trino;
+        p.database="data-lake";
+        ServerAccountChange change;
+        change.principal={"reporting",{},P::Role,{},false};
+        QCOMPARE(previewServerAccountChange(p,change),QString(R"(CREATE ROLE "reporting" IN "data-lake")"));
+        change.action=A::Grant;
+        change.scope=S::Membership;
+        change.object="reader";
+        change.option=true;
+        QCOMPARE(previewServerAccountChange(p,change),QString(R"(GRANT "reader" TO ROLE "reporting" WITH ADMIN OPTION IN "data-lake")"));
+        change.scope=S::Relation;
+        change.schema="ops";
+        change.object="events";
+        change.privilege="SELECT";
+        QCOMPARE(previewServerAccountChange(p,change),QString(R"(GRANT SELECT ON TABLE "data-lake"."ops"."events" TO ROLE "reporting" WITH GRANT OPTION)"));
+        p.database="system";
+        QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(p,change),std::runtime_error);
+    }
     void redshiftGrantsToUsersAndRolesWithExactScope() {
         ConnectionProfile p;
         p.driver=K::Redshift;

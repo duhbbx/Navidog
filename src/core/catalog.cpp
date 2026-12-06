@@ -1025,6 +1025,8 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     return "SHOW CREATE TABLE "+sparkQualifiedName(p,n);
   }
   if (isHiveThrift(p.driver)) return "SHOW CREATE TABLE " + analyticalObjectName(n,p.driver);
+  if (p.driver==DatabaseKind::Trino && n.kind=="schema")
+    return "SHOW CREATE SCHEMA " + quoteIdentifier(n.database,p.driver) + "." + quoteIdentifier(n.schema,p.driver);
   if (isTrinoFamily(p.driver) && n.kind == "materializedView")
     return "SHOW CREATE MATERIALIZED VIEW " + analyticalObjectName(n, p.driver);
   if (p.driver==DatabaseKind::Databend && n.kind=="database")

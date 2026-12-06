@@ -283,6 +283,10 @@ QStringList pgwireCopyDefinition(Database& db,const ConnectionProfile& profile,c
 
 QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,const QString& destination={}) {
     auto target=node;if(!destination.isEmpty())target.object=target.name=destination;
+    if (p.driver==K::Trino) {
+        if (!destination.isEmpty()) fail("Trino 表导出需要使用原始表名。");
+        return {readTableDefinition(db,p,node,cancel,true).rawSql};
+    }
     if (p.driver==K::QuestDb) {
         if (!destination.isEmpty())
             return {"CREATE TABLE " + questDbName(target) + " (LIKE " + questDbName(node) + ')'};
@@ -658,6 +662,8 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if (k==K::Trino) return a==A::ExportCsv || a==A::ImportCsv || a==A::Dictionary ||
+        a==A::CountRows || a==A::ExportSql;
     if (usesVerifiedJdbcBaseTables(k)) return a==A::DeleteRows || a==A::ExportCsv || a==A::ImportCsv ||
         a==A::CountRows || a==A::Dictionary;
     if (usesInformixObjectCatalog(k)) return a==A::DeleteRows || a==A::ExportCsv || a==A::ImportCsv ||
@@ -1344,7 +1350,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         if (a == A::ExportSql && navidog::usesNativePostgres(p.driver)) return postgresDump(p,task,cancel,backgroundProgress);
-        auto connection = (p.driver==K::Db2 || p.driver==K::CnosDb || p.driver==K::KwDb) ? scopeDatabase(p,task.node) : p;
+        auto connection = (p.driver==K::Trino || p.driver==K::Db2 || p.driver==K::CnosDb || p.driver==K::KwDb) ? scopeDatabase(p,task.node) : p;
         if (usesInformixObjectCatalog(p.driver)) connection=informixObjectProfile(p,task.node);
         if (p.driver==K::CnosDb || p.driver==K::KwDb) connection.advanced.initialSql.clear();
         if (hasAnalyticalJdbcWorkbench(p.driver) || p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::ClickHouse || p.driver==K::Databend || hasOlapWorkbench(p.driver)) connection.advanced.initialSql.clear();
@@ -1360,7 +1366,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             connection.database.clear();
             connection.advanced.initialSql.clear();
         }
-        if (p.driver==K::Db2) connection.advanced.initialSql.clear();
+        if (p.driver==K::Trino || p.driver==K::Db2) connection.advanced.initialSql.clear();
         if (p.driver==K::Snowflake || p.driver==K::DatabricksSql) {
             connection.database=task.node.database;
             connection.advanced.initialSql.clear();
@@ -2112,6 +2118,103 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 fail("CSV 批量导入适用于 Firebird 的普通持久表。");
             return definition;
         };
+        if (p.driver==K::Trino && (a==A::ExportCsv || a==A::ExportSql)) {
+            if (task.node.database.isEmpty() || task.node.schema.isEmpty() || task.path.isEmpty())
+                fail("请选择完整的 Trino 表和导出文件。");
+            if (a==A::ExportSql && !task.withData) {
+                const auto ddl=readTableDefinition(*db,connection,task.node,cancel,true).rawSql.trimmed();
+                QSaveFile file(task.path);
+                if (!file.open(QIODevice::WriteOnly)) fail(file.errorString());
+                const auto bytes=(ddl+(ddl.endsWith(';')?"\n":";\n")).toUtf8();
+                if (file.write(bytes)!=bytes.size()) fail(file.errorString());
+                if (cancel->load() || !file.commit()) fail(cancel->load()?QString("导出已停止。"):file.errorString());
+                out.applied=true;
+                out.report="已保存表定义。";
+                return out;
+            }
+            if (a==A::ExportSql) fail("请选择结构转储，或在查询结果中生成 SQL INSERT。");
+            const auto snapshot=db->execute("SELECT * FROM "+tableQualifiedName(connection,task.node),
+                {std::clamp(task.maxRows,1,100000),32*1024*1024,1024*1024},cancel);
+            if (snapshot.cancelled || cancel->load()) { out.cancelled=true; return out; }
+            if (!snapshot.error.isEmpty()) fail(snapshot.error);
+            if (snapshot.truncated || snapshot.cellTruncated)
+                fail("表数据超过一次完整查询的导出上限，请缩小查询后导出。");
+            const auto exported=exportResultFile(task.path,snapshot,ResultExportFormat::Csv,p.driver,{},
+                {cancel,backgroundProgress});
+            out.applied=exported.error.isEmpty() && !exported.cancelled;
+            out.cancelled=exported.cancelled;
+            out.error=exported.error;
+            out.rows=out.applied?snapshot.rows.size():0;
+            out.report=QString("已导出 %1 行。").arg(out.rows);
+            return out;
+        }
+        if (p.driver==K::Trino && a==A::ImportCsv) {
+            if (p.http.enabled || task.node.kind!="table" || task.node.database.isEmpty() ||
+                task.node.schema.isEmpty() || task.node.schema.compare("system",Qt::CaseInsensitive)==0 ||
+                isSystemCatalogNode(p.driver,task.node) || task.maxRows<1)
+                fail("请选择可写用户表及有效导入范围。");
+            const auto table=readTableDefinition(*db,connection,task.node,cancel,true);
+            QFile file(task.path);
+            if (!file.open(QIODevice::ReadOnly)) fail(file.errorString());
+            if (file.size()>4*1024*1024) fail("单次 Trino CSV 导入文件不能超过 4 MiB。");
+            if (file.peek(3)==QByteArray::fromHex("efbbbf")) file.read(3);
+            QVector<CsvField> row;
+            if (!csvRow(file,row,cancel)) fail("CSV 文件为空。");
+            QVector<TableColumn> columns;
+            QStringList targets, records;
+            QVector<QVariant> bindings;
+            for (const auto& entry : row) {
+                const auto name=decode(entry.value);
+                const auto field=std::find_if(table.columns.cbegin(),table.columns.cend(),
+                    [&](const auto& item) { return item.name.compare(name,Qt::CaseInsensitive)==0; });
+                if (field==table.columns.cend() || !trinoScalarType(field->type))
+                    fail("目标表没有此标量字段："+name);
+                const auto target=quoteIdentifier(field->name,p.driver);
+                if (targets.contains(target)) fail("CSV 表头重复："+name);
+                targets << target;
+                columns << *field;
+            }
+            while (csvRow(file,row,cancel)) {
+                if (row.size()!=columns.size()) fail("CSV 字段数与表头不一致。");
+                if (records.size()>=std::min(task.maxRows,1000) || bindings.size()+row.size()>10000)
+                    fail("单次 Trino 导入最多 1000 行、10000 个字段值。");
+                QStringList cells;
+                for (int i=0;i<row.size();++i) {
+                    QVariant value;
+                    if (row[i].quoted || row[i].value!="\\N") {
+                        if (columns[i].type.compare("varbinary",Qt::CaseInsensitive)==0) {
+                            const auto encoded=row[i].value.mid(7);
+                            const auto decoded=QByteArray::fromBase64(encoded);
+                            if (!row[i].value.startsWith("base64:") || decoded.toBase64()!=encoded)
+                                fail("二进制字段使用 base64: 编码。");
+                            value=decoded.isEmpty()?QByteArray(""):decoded;
+                        } else value=row[i].value.isEmpty()?QStringLiteral(""):decode(row[i].value);
+                    }
+                    cells << bindDataColumn(bindings,value,p.driver,columns[i]);
+                }
+                records << "("+cells.join(", ")+")";
+            }
+            if (!records.isEmpty()) {
+                const auto fresh=readTableDefinition(*db,connection,task.node,cancel,true);
+                if (!sameTableStructure(table,fresh)) fail("目标表结构已变化，请重新读取。");
+                if (cancel->load()) { out.cancelled=true; return out; }
+                const auto result=db->executeBound("INSERT INTO "+tableQualifiedName(connection,table.node)+
+                    " ("+targets.join(", ")+") VALUES "+records.join(", "),bindings,{},cancel);
+                out.cancelled=result.cancelled;
+                out.commitUnknown=result.executionUnknown || result.cancelled;
+                out.error=result.error;
+                if (!out.error.isEmpty() || out.cancelled || out.commitUnknown) return out;
+                out.rows=result.affectedRows;
+                if (out.rows!=records.size()) {
+                    out.commitUnknown=true;
+                    out.error="服务器报告的行数与文件不一致，请核对后再执行。";
+                    return out;
+                }
+            }
+            out.applied=true;
+            out.report=QString("已导入 %1 行。").arg(out.rows);
+            return out;
+        }
         if (usesRemoteSqliteDialect(p.driver) && a==A::ExportCsv) {
             auto snapshot = db->execute("SELECT * FROM " + tableQualifiedName(connection, task.node),
                                         {std::clamp(task.maxRows, 1, 100000),32*1024*1024,1024*1024}, cancel);

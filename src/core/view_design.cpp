@@ -337,6 +337,12 @@ QString clickHouseMaterializedViewAlterSql(const ConnectionProfile& p, const Cat
 QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode& n) {
     if(n.kind!="materializedView" || !supportsMaterializedViewRefresh(p.driver))fail("此对象不支持刷新物化视图数据");
     if (p.driver==K::Oscar) return oscarMaterializedViewRefreshSql(p,n);
+    if (p.driver==K::Trino) {
+        if (p.readOnly || p.http.enabled || n.database.isEmpty() || n.schema.isEmpty() ||
+            n.object.isEmpty() || n.schema.compare("system", Qt::CaseInsensitive)==0 || isSystemCatalogNode(p.driver,n))
+            fail("请选择用户 Catalog 中的物化视图。");
+        return "REFRESH MATERIALIZED VIEW "+viewQualifiedName(p,n);
+    }
     if (p.driver==K::Redshift) {
         if (p.readOnly || p.http.enabled || n.schema.isEmpty() || n.kind!="materializedView" ||
             isSystemCatalogNode(p.driver,n) || n.tableProperties.value("redshiftSubtype").toString()=="ICEBERG MATERIALIZED VIEW")

@@ -1,6 +1,8 @@
 #include "navidog/informix.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/vendor_routines.hpp"
+#include "navidog/query_context.hpp"
+#include "navidog/database_tools.hpp"
 #include "navidog/package_members.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/snowflake_catalog.hpp"
@@ -515,6 +517,45 @@ QString vendorRoutineCompileSql(const ConnectionProfile& p,const CatalogNode& n)
     if(p.driver!=K::SapHana || n.kind!="procedure")fail("此例程没有独立编译操作");
     return "ALTER PROCEDURE "+qualified(p,n)+" RECOMPILE";
 }
+QString trinoRoutineValidationSql(const SourceDefinition& definition) {
+    if (!definition.exists || definition.node.kind!="function") fail("请选择已保存的 Trino 用户函数。");
+    const Tokens tokens(definition.sql,K::Trino);
+    const auto declaration=header(tokens,K::Trino);
+    if (declaration.kind!="function" || declaration.body<0 ||
+        (!tokens.word(declaration.body,"RETURN") && !tokens.word(declaration.body,"BEGIN")))
+        fail("只可校验具备完整 SQL 主体的 Trino 函数。");
+    if (normalizedType(trinoSignature(declaration.types))!=normalizedType(definition.node.key))
+        fail("函数签名已变化，请重新读取。");
+    singleDefinition(tokens,K::Trino,declaration);
+    auto bytes=tokens.bytes;
+    if (tokens.text(tokens.values.size()-1)==";") bytes.truncate(tokens.values.last().begin);
+    for (int i=declaration.body-2;i>=0;--i) {
+        if (tokens.values[i].begin<static_cast<std::size_t>(declaration.end)) break;
+        if (tokens.word(i,"SECURITY") && (tokens.word(i+1,"INVOKER") || tokens.word(i+1,"DEFINER")))
+            bytes.remove(tokens.values[i].begin,tokens.values[i+1].end-tokens.values[i].begin);
+        if (tokens.word(i,"LANGUAGE") && !tokens.word(i+1,"SQL"))
+            fail("非 SQL 函数请使用相应运行时的校验。");
+    }
+    const auto local=q(declaration.parts.back(),K::Trino);
+    bytes.replace(0,declaration.end,("WITH FUNCTION "+local).toUtf8());
+    QStringList arguments;
+    for (const auto& type : declaration.types) arguments << "CAST(NULL AS "+type+")";
+    return "EXPLAIN (TYPE VALIDATE) "+QString::fromUtf8(bytes)+"\nSELECT "+local+"("+arguments.join(", ")+")";
+}
+
+void validateTrinoRoutine(Database& database,const ConnectionProfile& profile,const CatalogNode& node,
+                          const Cancellation& cancel) {
+    if (profile.driver!=K::Trino || profile.http.enabled || node.schema.isEmpty() ||
+        node.schema.compare("system",Qt::CaseInsensitive)==0 || isSystemCatalogNode(profile.driver,node))
+        fail("请选择可校验的 Trino 用户函数。");
+    const auto scoped=scopeDatabase(profile,node);
+    applyQuerySchema(database,scoped,node.schema,cancel);
+    const auto definition=readVendorRoutine(database,scoped,node,cancel);
+    const auto result=run(database,trinoRoutineValidationSql(definition),cancel,2);
+    if (result.rows.size()!=1 || !result.rows.front().value(0).toBool())
+        fail("Trino 未确认函数校验通过。");
+}
+
 QString rewriteVendorRoutine(const QString& sql,const ConnectionProfile& p,const CatalogNode& n) {
     const Tokens t(sql,p.driver);const auto h=header(t,p.driver);auto bytes=t.bytes;
     bytes.replace(h.begin,h.end-h.begin,qualified(p,n).toUtf8());return QString::fromUtf8(bytes);
@@ -675,7 +716,15 @@ SourceDesignResult applyVendorRoutine(const ConnectionProfile& p,const SourceDef
     SourceDesignResult out;out.definition=before;std::unique_ptr<Database> db;bool attempted=false;
     try {
         const auto sql=vendorRoutineChangeSql(p,before,requested,input,remove);
-        db=connectDatabase(p);
+        auto connection=p;
+        if (p.driver==K::Trino) {
+            if (requested.schema.isEmpty() || requested.schema.compare("system",Qt::CaseInsensitive)==0 ||
+                isSystemCatalogNode(p.driver,requested)) fail("系统函数仅供查看。");
+            connection=scopeDatabase(p,requested);
+            connection.advanced.initialSql.clear();
+        }
+        db=connectDatabase(connection);
+        if (p.driver==K::Trino) applyQuerySchema(*db,connection,requested.schema,c);
         if(p.driver==K::BigQuery) db->setQuerySchema(requested.schema,c);
         if(transwarp(p.driver)){run(*db,"USE "+q(domesticScope(p,requested),K::MariaDB),c);run(*db,"SET plsql.use.slash=true",c);}
         if(remove && (transwarp(p.driver) || (p.driver==K::Oscar && requested.kind=="procedure"))){auto group=requested;group.key.clear();if(domesticSources(*db,p,group,c,false).size()!=1)fail("此数据库按名称删除整组重载；请在 SQL 中明确处理所有签名，当前重载未删除");}

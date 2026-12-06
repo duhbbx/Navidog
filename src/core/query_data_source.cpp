@@ -111,7 +111,7 @@ std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind, boo
             name.replace(QString(2, close), QString(close));
         }
         if (name.isEmpty() || (!ivoryDelimited && part.contains('\\')) || name.startsWith('#') ||
-            relation.names.size() == (kind==DatabaseKind::IoTDb && !iotdbTable ? 128 : (kind==DatabaseKind::KwDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::BigQuery || kind==DatabaseKind::DuckDb) ? 3 : 2))
+            relation.names.size() == (kind==DatabaseKind::IoTDb && !iotdbTable ? 128 : (isTrinoFamily(kind) || kind==DatabaseKind::KwDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::BigQuery || kind==DatabaseKind::DuckDb) ? 3 : 2))
             return {};
         relation.names << name;
         relation.identifiers << identifier;
@@ -369,7 +369,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return usesInformixObjectCatalog(driver) || usesVerifiedJdbcBaseTables(driver) || driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
+    return driver==DatabaseKind::Trino || usesInformixObjectCatalog(driver) || usesVerifiedJdbcBaseTables(driver) || driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Phoenix ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
@@ -896,6 +896,23 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         const auto relation = simpleSelect(text, kind,profile.iotdbTable);
         if (!relation)
             return {};
+        if (kind==K::Trino) {
+            const auto namespaces=database.execute("SELECT current_catalog,current_schema",{1,8192,1024},cancel);
+            if (namespaces.cancelled || !namespaces.error.isEmpty() || namespaces.rows.size()!=1) return {};
+            CatalogNode node;
+            const auto count=relation->names.size();
+            node.kind="table";
+            node.database=count==3?relation->names[0].toLower():namespaces.rows[0].value(0).toString();
+            node.schema=count>=2?relation->names[count-2].toLower():namespaces.rows[0].value(1).toString();
+            node.object=node.name=relation->names.back().toLower();
+            if (node.database.isEmpty() || node.schema.isEmpty() || isSystemCatalogNode(kind,node)) return {};
+            QueryDataSource source{node.database,node.schema,node.object,relation->filter};
+            if (snapshot) {
+                if (auto proof=trinoEditableQuerySnapshot(database,profile,node,relation->filter,*snapshot,cancel))
+                    source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(std::move(*proof));
+            }
+            return source;
+        }
         if (kind==K::KwDb) {
             CatalogNode node;
             node.kind="table";

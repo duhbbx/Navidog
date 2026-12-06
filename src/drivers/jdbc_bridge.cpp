@@ -462,7 +462,9 @@ private:
         const auto bytes = query.toUtf8();
         const std::string_view source(bytes.constData(), size_t(bytes.size()));
         std::string error;
-        if (!cypher_ && !(definitionMode_ && (sql::isCompoundDefinition(source, dialect_) || sql::isPackageDefinition(source, sql::Dialect::Oracle))) &&
+        const bool trinoValidation=definitionMode_ && dialect_==sql::Dialect::Trino &&
+            query.startsWith("EXPLAIN (TYPE VALIDATE) WITH FUNCTION ",Qt::CaseInsensitive);
+        if (!cypher_ && !trinoValidation && !(definitionMode_ && (sql::isCompoundDefinition(source, dialect_) || sql::isPackageDefinition(source, sql::Dialect::Oracle))) &&
             !sql::isSingleStatement(source, dialect_, error))
             fail(QString::fromStdString(error));
         if (accessReadOnly_ && !accessReadOnlyStatement(query))
@@ -494,6 +496,17 @@ private:
         // Db2/JCC 4.33 can treat a leading newline in a PL/SQL body as an
         // empty statement (SQL0198N). Preserve all content inside the definition.
         auto submitted=db2_ && definitionMode_?query.trimmed():query;
+        if (dialect_==sql::Dialect::Trino) {
+            const auto lexed=sql::lex(source,dialect_);
+            const auto last=std::find_if(lexed.tokens.rbegin(),lexed.tokens.rend(),
+                [](const auto& token) { return token.kind!=sql::TokenKind::Comment; });
+            if (last!=lexed.tokens.rend() && last->kind==sql::TokenKind::Symbol &&
+                source.substr(last->begin,last->end-last->begin)==";") {
+                auto statement=bytes;
+                statement.remove(last->begin,last->end-last->begin);
+                submitted=QString::fromUtf8(statement);
+            }
+        }
         if(hsql_){
             const auto lexed=sql::lex(source,dialect_);QVector<sql::Token> tokens;
             for(auto token:lexed.tokens)if(token.kind!=sql::TokenKind::Comment)tokens<<token;

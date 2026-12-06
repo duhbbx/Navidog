@@ -391,12 +391,14 @@ class CachedQueryRowsDialog final : public navidog::ui::Dialog {
         const bool idle = requestId_.isEmpty();
         grid_->setEnabled(idle);
         const bool quest = target_.driver==navidog::DatabaseKind::QuestDb;
-        insert_->setEnabled(idle && (!quest || (model_->canInsertSingleRow && !model_->pendingCount())));
+        const bool trino = target_.driver==navidog::DatabaseKind::Trino;
+        insert_->setEnabled(idle && (!(quest || trino) || (model_->canInsertSingleRow && !model_->pendingCount())));
         auto removable = !grid_->selectionModel()->selectedIndexes().isEmpty();
-        if (quest && removable) {
+        if ((quest || trino) && removable) {
             QSet<int> rows;
             for (const auto& index:grid_->selectionModel()->selectedIndexes()) rows.insert(index.row());
-            removable = rows.size()==1 && model_->rows[*rows.cbegin()].state==navidog::DataRowState::Inserted;
+            removable = trino ? model_->canDeleteStagedRows(rows.values()) :
+                rows.size()==1 && model_->rows[*rows.cbegin()].state==navidog::DataRowState::Inserted;
         }
         if (target_.driver==navidog::DatabaseKind::Tdengine && !navidog::tdengineCanDelete(model_->schema)) {
             for (const auto& index : grid_->selectionModel()->selectedIndexes())
@@ -462,7 +464,12 @@ public:
         page.schema = table;
         page.result = original;
         page.versions=versions;
-        page.editable = !quest;
+        const bool trino = target.driver==navidog::DatabaseKind::Trino;
+        page.editable = !(quest || trino);
+        if (trino) {
+            page.canInsertSingleRow=table.node.tableProperties.contains("trinoIcebergVersion");
+            page.canUpdateSingleRow=page.canInsertSingleRow && versions.size()==original.rows.size();
+        }
         if (quest) {
             page.canInsertSingleRow = navidog::canInsertQuestDbRows(target,table);
             page.canUpdateSingleRow = navidog::canUpdateQuestDbRow(target,table);
@@ -477,6 +484,7 @@ public:
         layout->addWidget(grid_, 1);
         status_ = new QLabel(QString("当前结果有 %1 行。双击可编辑的单元格，提交时会核对原始值。")
                                  .arg(original.rows.size()));
+        if (trino) status_->setText("Iceberg 每次提交一行，提交时核对原记录与文件。");
         if (quest)
             status_->setText(page.canUpdateSingleRow ? "可新增或编辑一行，提交时会核对原记录。" :
                              "可新增一行，提交后重新运行查询读取结果。");
@@ -594,7 +602,14 @@ bool DataGridModel::setData(const QModelIndex& i,const QVariant& input,int role)
 }
 void DataGridModel::setPage(const navidog::DataPageResult& page){beginResetModel();schema=page.schema;editable=page.editable;canInsertSingleRow=page.canInsertSingleRow;canModifyCqlRow=page.canModifyCqlRow;canUpdateSingleRow=page.canUpdateSingleRow;rows.clear();for(int i=0;i<page.result.rows.size();++i){navidog::DataRowChange row;row.original=row.values=page.result.rows[i];row.version=page.versions.value(i);rows<<row;}endResetModel();emit pendingChanged();}
 void DataGridModel::addRow(){if((!editable && (!canInsertSingleRow || pendingCount())) || rows.size()>=1000)return;int index=rows.size();beginInsertRows({},index,index);navidog::DataRowChange row;row.state=navidog::DataRowState::Inserted;row.values.resize(schema.columns.size());rows<<row;endInsertRows();emit pendingChanged();}
-bool DataGridModel::canDeleteCqlRows(const QVector<int>& selection) const {
+bool DataGridModel::canDeleteStagedRows(const QVector<int>& selection) const {
+    if (canUpdateSingleRow && schema.node.tableProperties.contains("trinoIcebergVersion") &&
+        selection.size()==1) {
+        const auto index=selection.front();
+        if (index<0 || index>=rows.size()) return false;
+        const auto& row=rows[index];
+        return !row.version.isEmpty() && (row.state!=navidog::DataRowState::Clean || !pendingCount());
+    }
     if (selection.isEmpty() || selection.size() > navidog::maxCqlDeleteRows) return false;
     using State = navidog::DataRowState;
     const QSet<int> selected(selection.cbegin(),selection.cend());
@@ -622,12 +637,12 @@ bool DataGridModel::canDeleteCqlRows(const QVector<int>& selection) const {
         navidog::cqlDataRowsSharePartition(schema, originals);
 }
 void DataGridModel::deleteRows(QVector<int> selection) {
-    if ((!editable && !canInsertSingleRow && !canModifyCqlRow) || selection.isEmpty())
+    if ((!editable && !canInsertSingleRow && !canModifyCqlRow && !canUpdateSingleRow) || selection.isEmpty())
         return;
     std::sort(selection.begin(), selection.end(), std::greater<int>{});
     selection.erase(std::unique(selection.begin(), selection.end()), selection.end());
     const bool toggle = selection.size() == 1;
-    if (!editable && !canDeleteCqlRows(selection)) return;
+    if (!editable && !canDeleteStagedRows(selection)) return;
     if (schema.node.tableProperties.value("tdengineDataGrid").toBool() && !navidog::tdengineCanDelete(schema) &&
         std::any_of(selection.cbegin(),selection.cend(),[&](int index) {
             return index>=0 && index<rows.size() && rows[index].state!=navidog::DataRowState::Inserted;
@@ -774,7 +789,7 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     };
     QMenu* dataMenu = nullptr;
     QToolButton* resultTools = nullptr;
-    const bool toolsInResult = navidog::hasAnalyticalJdbcWorkbench(driver_) || navidog::hasOlapWorkbench(driver_) || driver_==navidog::DatabaseKind::SQLite || driver_==navidog::DatabaseKind::Kylin || driver_==navidog::DatabaseKind::SunDb || driver_==navidog::DatabaseKind::Oscar || driver_==navidog::DatabaseKind::XuguDb || driver_==navidog::DatabaseKind::Redshift ||
+    const bool toolsInResult = driver_==navidog::DatabaseKind::Trino || navidog::hasAnalyticalJdbcWorkbench(driver_) || navidog::hasOlapWorkbench(driver_) || driver_==navidog::DatabaseKind::SQLite || driver_==navidog::DatabaseKind::Kylin || driver_==navidog::DatabaseKind::SunDb || driver_==navidog::DatabaseKind::Oscar || driver_==navidog::DatabaseKind::XuguDb || driver_==navidog::DatabaseKind::Redshift ||
         driver_==navidog::DatabaseKind::Tdengine || driver_==navidog::DatabaseKind::IoTDb || driver_==navidog::DatabaseKind::CnosDb || driver_==navidog::DatabaseKind::Db2 || driver_==navidog::DatabaseKind::Access || driver_==navidog::DatabaseKind::ManticoreSearch ||
         driver_==navidog::DatabaseKind::ClickHouse || driver_==navidog::DatabaseKind::DuckDb || driver_==navidog::DatabaseKind::Databend ||
         navidog::isCqlFamily(driver_) || usesTranswarpWarehouse(driver_) ||
@@ -917,7 +932,7 @@ void DataPane::updateActions() {
     const bool updatable = loaded && (model->canModifyCqlRow || model->canUpdateSingleRow) && !busy_ && !blocked;
     add->setEnabled((writable || (insertable && !dirty)) && model->rowCount() < 1000);
     auto selected = writable || insertable || updatable ? selectedRowsForDeletion() : QVector<int>{};
-    if (!writable && !model->canDeleteCqlRows(selected)) selected.clear();
+    if (!writable && !model->canDeleteStagedRows(selected)) selected.clear();
     if (driver_==navidog::DatabaseKind::Tdengine && !navidog::tdengineCanDelete(model->schema) &&
         std::any_of(selected.cbegin(),selected.cend(),[this](int index) {
             return model->rows.value(index).state!=navidog::DataRowState::Inserted;
@@ -967,7 +982,7 @@ void DataPane::updateActions() {
     grid->setEnabled(!busy_);
     if (loaded)
         transaction->setText(blocked ? "提交结果待核对，请重新加载确认后再编辑"
-                           : driver_==navidog::DatabaseKind::QuestDb && dirty
+                           : (driver_==navidog::DatabaseKind::QuestDb || driver_==navidog::DatabaseKind::Trino) && dirty
                                ? QString("%1 行待提交，记录尚未写入。").arg(model->pendingCount())
                            : (page.canInsertSingleRow || page.canModifyCqlRow) && dirty
                                ? QString("%1 行待提交。服务器会核对主键和原始记录。").arg(model->pendingCount())

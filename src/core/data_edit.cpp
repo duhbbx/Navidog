@@ -16,6 +16,7 @@
 #include "navidog/cql_views.hpp"
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/database_tools.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/query_data_source.hpp"
 #include "navidog/snowflake_catalog.hpp"
@@ -55,7 +56,7 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
     args << value;
     if (k == K::ClickHouse)
         return QString("{ndg_b%1:String}").arg(args.size());
-    if (k == K::SQLServer || k==K::Access || k==K::BigQuery || k == K::Trino || usesTranswarpWarehouse(k) || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
+    if (k == K::SQLServer || k==K::Access || k==K::BigQuery || isTrinoFamily(k) || usesTranswarpWarehouse(k) || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
         return "?";
     return ((usesNativePostgres(k) || k == K::DuckDb || k == K::QuestDb || k==K::KwDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
@@ -110,11 +111,15 @@ QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const Table
         const auto type = bind(args, column.type, k);
         return "CAST(" + marker + ", " + type + ")";
     }
-    if (k == K::Trino) {
-        static const QRegularExpression scalarType(
-            R"(^(tinyint|smallint|integer|bigint|real|double|boolean|date|decimal\([0-9]{1,2},\s*[0-9]{1,2}\)|(?:varchar|char)(?:\([0-9]{1,7}\))?|(?:time|timestamp)(?:\([0-9]{1,2}\))?(?: with time zone)?)$)");
-        if (!scalarType.match(column.type).hasMatch())
-            fail("此列类型不支持按值比较，请使用自定义 WHERE");
+    if (isTrinoFamily(k)) {
+        if (!trinoScalarType(column.type))
+            fail("此列类型不支持按值比较，请使用自定义 WHERE。");
+        if (column.type.compare("varbinary",Qt::CaseInsensitive)==0 && !isNull(value) &&
+            value.userType()!=QMetaType::QByteArray) {
+            static const QRegularExpression hex(R"(\A(?:[0-9A-Fa-f]{2})*\z)");
+            if (!hex.match(value.toString()).hasMatch()) fail("二进制字段请输入十六进制值。");
+            args.last()=QByteArray::fromHex(value.toString().toLatin1());
+        }
         return "CAST(" + marker + " AS " + column.type + ")";
     }
     if ((!usesOracleSql(k) && !usesSchemaOnlyJdbc(k)) || isNull(value)) return marker;
@@ -192,6 +197,106 @@ TableDefinition readAnalyticalDataTable(Database& db, const ConnectionProfile& p
     }
     return definition;
 }
+QString trinoIcebergWriteVersion(Database& db, const ConnectionProfile& profile,
+                                const TableDefinition& table, const Cancellation& cancel) {
+    const auto& node=table.node;
+    if (profile.driver!=K::Trino || profile.readOnly || profile.http.enabled || node.kind!="table" ||
+        node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty() ||
+        node.schema.compare("system",Qt::CaseInsensitive)==0 || isSystemCatalogNode(profile.driver,node) ||
+        table.columns.isEmpty() || table.columns.size()>256 ||
+        !std::all_of(table.columns.cbegin(),table.columns.cend(),[](const auto& c) {
+            return trinoScalarType(c.type) && c.name.compare("$path",Qt::CaseInsensitive)!=0;
+        })) return {};
+    const auto connector=db.executeBound("SELECT connector_name FROM system.metadata.catalogs WHERE catalog_name=?",
+        {node.database},{2,8192,1024},cancel);
+    if (connector.cancelled || cancel->load()) fail("操作已停止。");
+    if (!connector.error.isEmpty() || connector.truncated || connector.rows.size()!=1 ||
+        connector.rows.front().value(0).toString()!="iceberg") return {};
+    const auto ddl=db.execute(definitionSql(profile,node),{2,4*1024*1024,1048576},cancel);
+    if (ddl.cancelled || cancel->load()) fail("操作已停止。");
+    static const QRegularExpression format(R"((?:^|\s)format_version\s*=\s*[23](?:\s*[,)]))",
+        QRegularExpression::CaseInsensitiveOption);
+    if (!ddl.error.isEmpty() || ddl.truncated || ddl.cellTruncated || ddl.rows.size()!=1 ||
+        !format.match(ddl.rows.front().value(0).toString()).hasMatch()) return {};
+    auto metadata=node;
+    metadata.object+="$metadata_log_entries";
+    const auto latest=db.execute("SELECT file FROM "+tableQualifiedName(profile,metadata)+
+        " ORDER BY timestamp DESC LIMIT 2",{2,65536,32768},cancel);
+    if (latest.cancelled || cancel->load()) fail("操作已停止。");
+    if (!latest.error.isEmpty() || latest.truncated || latest.cellTruncated) return {};
+    return latest.rows.value(0).value(0).toString();
+}
+
+DataCommitResult writeTrinoIcebergRow(Database& database,const ConnectionProfile& profile,
+    const TableDefinition& schema,const QVector<DataRowChange>& changes,const Cancellation& cancel) {
+    DataCommitResult out;
+    const auto node=schema.node;
+    if (changes.size()!=1) fail("Iceberg 数据页每次只能提交一行。");
+    const auto current=readAnalyticalDataTable(database,profile,node,cancel);
+    const auto liveVersion=trinoIcebergWriteVersion(database,profile,current,cancel);
+    const auto baseline=schema.node.tableProperties.value("trinoIcebergVersion").toString();
+    if (liveVersion.isEmpty() || liveVersion!=baseline || !sameTableStructure(schema,current))
+        fail("表身份、结构或快照已变化，请刷新后核对。");
+    const auto& change=changes.front();
+    const auto table=tableQualifiedName(profile,node);
+    const auto fields=names(schema,profile.driver);
+    QString statement;
+    QVector<QVariant> args;
+    if (change.state==DataRowState::Inserted) {
+        if (change.values.size()!=fields.size()) fail("新增记录字段数不一致。");
+        QStringList targets, values;
+        for (const auto i : change.touched) {
+            if (i<0 || i>=fields.size()) fail("新增字段不在原始结构中。");
+            if (change.defaulted.contains(i)) continue;
+            targets << fields[i];
+            values << bindColumn(args,change.values[i],profile.driver,schema.columns[i]);
+        }
+        if (targets.isEmpty()) fail("请至少填写一个字段。");
+        statement="INSERT INTO "+table+" ("+targets.join(", ")+") VALUES ("+values.join(", ")+")";
+    } else if (change.state==DataRowState::Modified || change.state==DataRowState::Deleted) {
+        if (change.original.size()!=fields.size() || change.values.size()!=fields.size() || change.version.isEmpty())
+            fail("缺少用于核对的 Iceberg 原始记录。");
+        const auto match=[&](const QString& qualifier) {
+            QStringList terms{qualifier+quoteIdentifier("$path",profile.driver)+" = "+bind(args,change.version,profile.driver)};
+            for (int i=0;i<fields.size();++i)
+                terms << qualifier+fields[i]+" IS NOT DISTINCT FROM "+
+                    bindColumn(args,change.original[i],profile.driver,schema.columns[i]);
+            return terms.join(" AND ");
+        };
+        // The source is empty if the original row is stale or still has a duplicate in its file.
+        // Matching and mutation use one connector MERGE statement and one native snapshot.
+        const auto sourceMatch=match({});
+        const auto targetMatch=match("t.");
+        statement="MERGE INTO "+table+" AS t USING (SELECT count(*) AS n FROM "+table+
+            " WHERE "+sourceMatch+") AS s ON s.n=1 AND "+targetMatch;
+        if (change.state==DataRowState::Deleted) statement += " WHEN MATCHED THEN DELETE";
+        else {
+            QStringList assignments;
+            for (const auto i : change.touched) {
+                if (i<0 || i>=fields.size() || change.defaulted.contains(i))
+                    fail("Iceberg 仅支持明确填写的更新值。");
+                assignments << fields[i]+" = "+bindColumn(args,change.values[i],profile.driver,schema.columns[i]);
+            }
+            if (assignments.isEmpty()) fail("请选择需要修改的字段。");
+            statement += " WHEN MATCHED THEN UPDATE SET "+assignments.join(", ");
+        }
+    } else fail("未找到可提交的修改。");
+    if (cancel->load()) { out.cancelled=true; return out; }
+    const auto result=database.executeBound(statement,args,{},cancel);
+    out.cancelled=result.cancelled;
+    out.commitUnknown=result.executionUnknown || result.cancelled || result.affectedRows>1;
+    out.error=result.error;
+    if (out.cancelled || out.commitUnknown || !out.error.isEmpty()) return out;
+    if (result.affectedRows!=1) {
+        out.error="没有唯一匹配的原记录，或服务器未确认写入一条记录。请重新加载。";
+        return out;
+    }
+    if (change.state==DataRowState::Inserted) out.inserted=1;
+    else if (change.state==DataRowState::Modified) out.updated=1;
+    else out.deleted=1;
+    return out;
+}
+
 QString keyWhere(const TableDefinition& d,const QVector<QVariant>& original,QVector<QVariant>& args,K k) {
     if (k==K::Phoenix) return phoenixKeyPredicate(d, original);
     if(original.size()!=d.columns.size())fail("原始行不完整");QStringList clauses;
@@ -1540,6 +1645,40 @@ DataCommitResult writeManticoreRows(Database& db,const TableDefinition& schema,c
         return result;
     }
 }
+std::optional<EditableQuerySnapshot> trinoEditableQuerySnapshot(Database& db,
+    const ConnectionProfile& profile,const CatalogNode& node,const QString& filter,
+    const QueryResult& snapshot,const Cancellation& cancel) {
+    if (snapshot.rows.size()>100 || snapshot.truncated || snapshot.cellTruncated ||
+        snapshot.cancelled || !snapshot.error.isEmpty()) return {};
+    auto table=readAnalyticalDataTable(db,profile,node,cancel);
+    const auto version=trinoIcebergWriteVersion(db,profile,table,cancel);
+    if (version.isEmpty()) return {};
+    QStringList expected;
+    for (const auto& field : table.columns) expected << field.name;
+    if (snapshot.columns!=expected) return {};
+    const auto projection=names(table,profile.driver);
+    const auto condition=filter.isEmpty()?QString{}:" WHERE ("+dataWhereExpression(profile.driver,filter)+")";
+    const auto rows=check(db,"SELECT "+projection.join(", ")+", \"$path\" FROM "+
+        tableQualifiedName(profile,table.node)+condition+" LIMIT "+QString::number(snapshot.rows.size()+1),
+        {},cancel,{int(snapshot.rows.size()+1),8*1024*1024,65536});
+    if (rows.rows.size()!=snapshot.rows.size() || rows.truncated || rows.cellTruncated ||
+        rows.columns.size()!=expected.size()+1) return {};
+    QVector<QString> paths;
+    for (const auto& original : snapshot.rows) {
+        QString path;
+        for (auto row : rows.rows) {
+            const auto candidate=row.takeLast().toString();
+            if (row!=original) continue;
+            if (!path.isEmpty() || candidate.isEmpty()) return {};
+            path=candidate;
+        }
+        if (path.isEmpty()) return {};
+        paths << std::move(path);
+    }
+    table.node.tableProperties["trinoIcebergVersion"]=version;
+    return EditableQuerySnapshot{std::move(table),std::move(paths)};
+}
+
 bool supportsDataBrowsing(DatabaseKind kind) {
     return supportsDataEditing(kind) || kind==K::CnosDb || kind==K::IoTDb || kind==K::Tdengine || kind==K::QuestDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind==K::Databend || kind==K::Kylin || kind==K::Hive || kind == K::ClickHouse || kind == K::Trino || isCqlFamily(kind);
 }
@@ -2018,7 +2157,9 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         const bool sparkVersioned=usesSparkObjectDialect(k) && sparkWritableTable(out.schema) && !p.readOnly;
         const bool impalaVersioned=k==K::Impala && impalaWritableTable(out.schema) && !p.readOnly;
         const bool warehouseVersioned=hiveVersioned || sparkVersioned || impalaVersioned;
+        const auto trinoVersion=trinoIcebergWriteVersion(*db,p,out.schema,cancel);
         auto select=columns;if(versioned)select<<"xmin::text";
+        if (!trinoVersion.isEmpty()) select<<quoteIdentifier("$path",k);
         if (hiveVersioned) select<<hiveRowIdentitySql();
         if (sparkVersioned) select<<sparkRowIdentitySql();
         if (impalaVersioned) select<<impalaRowIdentitySql();
@@ -2168,11 +2309,19 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         QueryLimits limits;limits.maxRows=request.pageSize+1;out.result=check(*db,sql,args,cancel,limits);if(oracleOffset){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows)row.removeLast();}
         out.hasMore=out.result.rows.size()>request.pageSize || out.result.truncated;
         if(out.result.rows.size()>request.pageSize)out.result.rows.removeLast();
-        if(versioned || warehouseVersioned){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows){out.versions<<row.takeLast().toString();}}
+        if(versioned || warehouseVersioned || !trinoVersion.isEmpty()){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows){out.versions<<row.takeLast().toString();}}
         else out.versions.resize(out.result.rows.size());
         const bool editing = supportsDataEditing(k);
         out.editable = editing && out.readOnlyReason.isEmpty() && cached.editRestriction.isEmpty() && !p.http.enabled && !p.readOnly &&
             request.node.kind == "table" && (warehouseVersioned || !keys.isEmpty()) && !out.result.cellTruncated && !out.result.truncated;
+        if (k==K::Trino && !trinoVersion.isEmpty()) {
+            out.schema.node.tableProperties["trinoIcebergVersion"]=trinoVersion;
+            out.canInsertSingleRow=true;
+            out.canUpdateSingleRow=!out.result.truncated && !out.result.cellTruncated;
+            out.readOnlyReason=out.canUpdateSingleRow ? "Iceberg 每次提交一行。服务器核对原记录与文件。" :
+                "结果包含截断值。可以新增记录。";
+            return out;
+        }
         if (k==K::Tdengine) {
             const bool full = !out.result.truncated && !out.result.cellTruncated &&
                 std::equal(columns.cbegin(), columns.cend(), out.result.columns.cbegin(), out.result.columns.cend(),
@@ -2312,6 +2461,20 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             return appendKwDbTimeSeries(*db,target,schema,changes,cancel);
         } catch (const std::exception& error) {
             DataCommitResult result;
+            result.cancelled=cancel->load();
+            if (!result.cancelled) result.error=QString::fromUtf8(error.what());
+            return result;
+        }
+    }
+    if (p.driver==K::Trino) {
+        DataCommitResult result;
+        try {
+            auto target=scopeDatabase(p,schema.node);
+            target.advanced.initialSql.clear();
+            if (cancel->load()) { result.cancelled=true; return result; }
+            auto database=connectDatabase(target);
+            return writeTrinoIcebergRow(*database,target,schema,changes,cancel);
+        } catch (const std::exception& error) {
             result.cancelled=cancel->load();
             if (!result.cancelled) result.error=QString::fromUtf8(error.what());
             return result;

@@ -417,6 +417,7 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
     case E::CnosDb: case E::IoTDb: case E::Tdengine: return p.database;
     case E::Oracle: case E::Spanner: case E::Hana: return p.database;
     case E::Databricks: return firstColumn(read(db,"SELECT current_catalog()",cancel)).value(0);
+    case E::Trino: return firstColumn(read(db,"SELECT current_catalog",cancel)).value(0);
     case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
     case E::H2: return firstColumn(read(db, "SELECT CURRENT_CATALOG", cancel)).value(0);
     case E::Db2: return firstColumn(read(db, "VALUES CURRENT SERVER", cancel)).value(0);
@@ -709,6 +710,23 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
         }
         break;
     }
+    case E::Trino: {
+        const auto user=firstColumn(read(db,"SELECT current_user",cancel)).value(0);
+        if (!user.isEmpty()) out.principals << ServerPrincipal{user,{},P::User,"外部认证 · 当前用户",true};
+        if (out.database.isEmpty() || out.database.compare("system",Qt::CaseInsensitive)==0) {
+            out.notice="请在导航中选择支持角色管理的用户 Catalog。";
+            break;
+        }
+        readSection(out.notice,cancel,"角色目录",[&] {
+            const auto roles=read(db,"SHOW ROLES FROM "+identifier(out.database,p.driver),cancel);
+            for (const auto& name : firstColumn(roles)) {
+                if (name.isEmpty()) continue;
+                const bool fixed=QStringList{"admin","public"}.contains(name.toLower());
+                out.principals << ServerPrincipal{name,{},P::Role,fixed?"内置角色":"Catalog 角色",fixed};
+            }
+        });
+        break;
+    }
     case E::Redshift:
         readSection(out.notice,cancel,"用户目录",[&] {
             appendPrincipals(out,read(db,"SELECT usename,CASE WHEN usesuper THEN '超级用户' ELSE '数据库用户' END,"
@@ -846,6 +864,22 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     ServerAccountDetails details;
     switch (engine) {
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
+    case E::Trino: {
+        const auto catalog=activeDatabase(db,p,cancel);
+        if (catalog.isEmpty() || catalog.compare("system",Qt::CaseInsensitive)==0) break;
+        const auto name=identifier(catalog,p.driver);
+        readSection(details.notice,cancel,"可见表授权",[&] {
+            appendRows(details,read(db,"SELECT table_schema,table_name,privilege_type,is_grantable FROM "+name+
+                ".information_schema.table_privileges WHERE grantee="+key+
+                " AND grantee_type="+literal(principal.kind==P::Role?"ROLE":"USER")+
+                " ORDER BY table_schema,table_name,privilege_type",cancel),"表授权");
+        });
+        if (principal.kind==P::User)
+            readSection(details.notice,cancel,"当前用户角色",[&] {
+                appendRows(details,read(db,"SHOW ROLE GRANTS FROM "+name,cancel),"角色");
+            });
+        break;
+    }
     case E::CnosDb: {
         const auto name=cnosDbLiteral(principal.name);
         if (principal.kind==P::Role) {
@@ -1264,6 +1298,13 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
             if (!isSystemCatalogNode(p.driver,node)) names<<node.name;
         return names;
     }
+    case E::Trino: {
+        if (p.database.isEmpty() || p.database.compare("system",Qt::CaseInsensitive)==0) return {};
+        auto names=firstColumn(read(db,"SHOW SCHEMAS FROM "+identifier(p.database,p.driver),cancel));
+        names.removeAll("information_schema");
+        names.removeAll("system");
+        return names;
+    }
     case E::Redshift:
         return firstColumn(read(db,"SELECT schema_name FROM svv_redshift_schemas "
             "WHERE database_name=current_database() ORDER BY 1 LIMIT 5001",cancel));
@@ -1295,6 +1336,11 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::Trino && scope==S::Relation) {
+        if (p.database.isEmpty() || schema.isEmpty() || p.database.compare("system",Qt::CaseInsensitive)==0 ||
+            QStringList{"system","information_schema"}.contains(schema.toLower())) return {};
+        return firstColumn(read(db,"SHOW TABLES FROM "+identifier(p.database,p.driver)+"."+identifier(schema,p.driver),cancel));
+    }
     if (engine==E::Redshift && scope==S::Relation)
         return firstColumn(read(db,"SELECT table_name FROM svv_redshift_tables WHERE database_name=current_database() "
             "AND schema_name="+literal(schema)+" ORDER BY 1 LIMIT 5001",cancel));

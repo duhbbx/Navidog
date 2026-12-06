@@ -11,6 +11,7 @@
 #include "jdbc_catalog.hpp"
 #include "postgres_catalog_names.hpp"
 #include <QHash>
+#include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
 
@@ -720,6 +721,13 @@ TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cance
     if (out.columns.isEmpty()) throw std::runtime_error("未读取到所选 Schema 的字段");
     out.detailsLoaded = true;
     return out;
+}
+
+bool trinoScalarType(const QString& type) {
+    static const QRegularExpression scalar(
+        R"(\A(?:tinyint|smallint|integer|bigint|real|double|boolean|date|uuid|ipaddress|varbinary|decimal\([0-9]{1,2},\s*[0-9]{1,2}\)|(?:varchar|char)(?:\([0-9]{1,10}\))?|(?:time|timestamp)(?:\([0-9]{1,2}\))?(?: with time zone)?)\z)",
+        QRegularExpression::CaseInsensitiveOption);
+    return scalar.match(type).hasMatch();
 }
 
 QueryResult readTrinoMaterializedViews(Database& db, const QString& catalog, const QString& schema,

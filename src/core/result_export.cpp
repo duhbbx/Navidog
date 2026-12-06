@@ -8,6 +8,7 @@
 #include "navidog/bigquery.hpp"
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/result_export.hpp"
+#include "jdbc_catalog.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
@@ -463,7 +464,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const bool clickhouse=kind==DatabaseKind::ClickHouse;
         const bool databend=kind==DatabaseKind::Databend;
         const bool olap=hasOlapWorkbench(kind);
-        const bool typed=quest || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || usesInformixObjectCatalog(kind) || kind==DatabaseKind::Firebird || kind==DatabaseKind::KwDb || kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
+        const bool typed=isTrinoFamily(kind) || quest || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || usesInformixObjectCatalog(kind) || kind==DatabaseKind::Firebird || kind==DatabaseKind::KwDb || kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
             kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
             usesPostgresResultValues(kind) || kind==DatabaseKind::Phoenix || manticore || access || bigquery || spanner || clickhouse || databend || olap || kind==DatabaseKind::SapHana;
@@ -489,7 +490,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             if (result.truncated || result.cellTruncated)
                 write("-- WARNING: result/cells are truncated; this is not a full data backup.\n");
         }
-        const auto catalog=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || usesSparkObjectDialect(kind)) && !database.isEmpty() && !schema.isEmpty()
+        const auto catalog=(isTrinoFamily(kind) || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || usesSparkObjectDialect(kind)) && !database.isEmpty() && !schema.isEmpty()
             ? quoteIdentifier(database,kind)+'.' : QString{};
         if (manticore && (!schema.isEmpty() || !database.isEmpty())) fail("Manticore 目标表没有数据库或 Schema 限定。");
         if (access && !schema.isEmpty()) fail("Access 文件内没有独立 Schema。");
@@ -556,6 +557,18 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields<<cnosDbLiteral(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::QuestDb) {
                     fields<<questDbInsertLiteral(value,result.columnTypes.value(column));
+                } else if (isTrinoFamily(kind)) {
+                    const auto type=result.columnTypes.value(column);
+                    if (!value.isValid() || value.isNull()) fields << "NULL";
+                    else if (type.compare("varbinary",Qt::CaseInsensitive)==0) {
+                        if (value.userType()!=QMetaType::QByteArray) fail("二进制字段需要完整的二进制缓存。");
+                        fields << "X'"+QString::fromLatin1(value.toByteArray().toHex())+"'";
+                    } else {
+                        const auto text=value.toString();
+                        if (!trinoScalarType(type) || value.userType()==QMetaType::QByteArray || text.contains(QChar::Null))
+                            fail("Trino SQL 导出需要可精确表示的标量字段。请先转换此列："+result.columns[column]);
+                        fields << "CAST("+literal(text,kind)+" AS "+type+")";
+                    }
                 } else if (kind==DatabaseKind::Phoenix) {
                     fields<<phoenixScalarSql(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::SapHana) {

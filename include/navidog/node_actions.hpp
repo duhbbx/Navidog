@@ -191,7 +191,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (kind == "materializedView" &&
         (supportsSourceDesign(driver, kind) || supportsMaterializedViewRefresh(driver))) {
         QVector<A> actions{A::Preview, A::NewQuery};
-        if (driver == DatabaseKind::QuestDb || driver==DatabaseKind::GBase8s || driver == DatabaseKind::ClickHouse || driver==DatabaseKind::Databend || driver == DatabaseKind::MySQL || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || usesNativePostgres(driver) ||
+        if (driver == DatabaseKind::Trino || driver == DatabaseKind::QuestDb || driver==DatabaseKind::GBase8s || driver == DatabaseKind::ClickHouse || driver==DatabaseKind::Databend || driver == DatabaseKind::MySQL || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || usesNativePostgres(driver) ||
             hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver)) actions << A::EditSource;
         if (supportsMaterializedViewRefresh(driver)) actions << A::RefreshMaterializedView;
         if (supportsObjectRename(driver, kind)) actions << A::RenameObject;
@@ -288,6 +288,19 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             A::Dictionary,A::MaintainTable,A::GenerateTableData,A::TablePermissions,A::TableModel,A::Refresh,A::CopyName};
         if (kind=="columns" || kind=="indexes") return {A::NewTableChild,A::Refresh,A::CopyName};
         if (kind=="column" || kind=="index") return details({A::EditTableChild,A::DeleteTableChild,A::Definition,A::Refresh,A::CopyName});
+    }
+    if (driver==DatabaseKind::Trino) {
+        if (kind=="database") return {opened ? A::CloseDatabase : A::OpenDatabase,A::NewQuery,A::NewSchema,A::ServerAccounts,A::Refresh,A::CopyName};
+        if (kind=="schema") return {opened ? A::CloseDatabase : A::OpenDatabase,A::NamespaceProperties,
+            A::NewQuery,A::NewTable,A::NewSchema,A::DropNamespace,A::DropCascade,A::DumpDatabaseSql,
+            A::ClearAllTables,A::DropAllTables,A::Refresh,A::CopyName};
+        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh,A::CopyName};
+        if (kind=="views") return {A::NewSource,A::Refresh,A::CopyName};
+        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,
+            A::AlterTable,A::ImportTable,A::ExportTable,A::Dictionary,A::Refresh,A::CopyName};
+        if (kind=="view") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,
+            A::EditSource,A::DropSource,A::Refresh,A::CopyName};
+        if (kind=="columns") return {A::Refresh,A::CopyName};
     }
     if(isTrinoFamily(driver) || (isHiveThrift(driver) && driver!=DatabaseKind::Hive && driver!=DatabaseKind::SparkSql) || isCqlFamily(driver) || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Databend || driver==DatabaseKind::CnosDb || driver==DatabaseKind::Tdengine) {
         if(kind=="database" || kind=="schema")

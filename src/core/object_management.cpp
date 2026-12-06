@@ -77,7 +77,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    if (usesInformixObjectCatalog(kind) || kind==K::SunDb || kind==K::Oscar || kind==K::KwDb || kind==K::Firebird) return true;
+    if (kind==K::Trino || usesInformixObjectCatalog(kind) || kind==K::SunDb || kind==K::Oscar || kind==K::KwDb || kind==K::Firebird) return true;
     return kind==K::QuestDb || kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
@@ -830,6 +830,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
+    if (driver==K::Trino) return kind=="schema";
     if (driver==K::IoTDb || driver==K::CnosDb || driver==K::Teradata || driver==K::GBase8a || driver==K::ClickHouse || driver==K::Databend || hasOlapWorkbench(driver)) return kind=="database";
     if (driver==K::Phoenix) return kind=="table" || kind=="view";
     if (driver==K::SapHana || driver==K::Vertica || driver==K::Exasol) return kind=="schema" || kind=="table";
@@ -854,6 +855,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
+    if (driver==K::Trino) return kind=="function";
     if (usesInformixObjectCatalog(driver)) return routine(kind) || (driver==K::GBase8s && isPackageObject(kind));
     if (driver==K::Firebird) return routine(kind) || kind=="trigger" || isPackageObject(kind);
     if (driver==K::Redshift) return routine(kind);
@@ -2277,6 +2279,24 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
     if (rename == RenameMethod::Db2) return renameDb2Object(profile, node, newName, cancel);
     CatalogObjectChangeResult result;
     try {
+        if (profile.driver==K::Trino && node.kind=="function" && change==Change::Compile) {
+            auto target=scopeDatabase(profile,node);
+            target.advanced.initialSql.clear();
+            auto database=connectDatabase(target);
+            validateTrinoRoutine(*database,target,node,cancel);
+            result.applied=true;
+            return result;
+        }
+        if (profile.driver==K::Trino && node.kind=="materializedView" && change==Change::RefreshMaterializedView) {
+            const auto sql=materializedViewRefreshSql(profile,node);
+            auto target=scopeDatabase(profile,node);
+            target.advanced.initialSql.clear();
+            auto database=connectDatabase(target);
+            readSourceDefinition(*database,target,node,cancel);
+            read(*database,sql,cancel);
+            result.applied=true;
+            return result;
+        }
         if (profile.driver==K::Redshift && routine(node.kind) && change==Change::Compile) {
             auto target=profile;
             target.advanced.initialSql.clear();

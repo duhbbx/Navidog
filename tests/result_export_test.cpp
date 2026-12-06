@@ -1153,6 +1153,19 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void trinoTypedInsertRetainsEmptyTextAndBinary() {
+        QueryResult result;
+        result.columns=QStringList{"payload","amount","raw"};
+        result.columnTypes=QStringList{"varchar","decimal(20,4)","varbinary"};
+        result.rows={{QStringLiteral(""),QString("9999999999999999.1200"),QByteArray::fromHex("00ff")}};
+        const auto sql=exportInsertRows(result,DatabaseKind::Trino,"ops","events",cancellation(),false,"data-lake");
+        QVERIFY(sql.contains(R"(INSERT INTO "data-lake"."ops"."events")"));
+        QVERIFY(sql.contains("CAST('' AS varchar)"));
+        QVERIFY(sql.contains("CAST('9999999999999999.1200' AS decimal(20,4))"));
+        QVERIFY(sql.contains("X'00ff'"));
+        result.columnTypes[1]="array(bigint)";
+        QVERIFY_EXCEPTION_THROWN(exportInsertRows(result,DatabaseKind::Trino,"ops","events",cancellation()),std::runtime_error);
+    }
     void informixCachedValuesPreserveDatesDecimalsAndEmptyText() {
         QueryResult result;
         result.columns={"amount","when","flag","note"};

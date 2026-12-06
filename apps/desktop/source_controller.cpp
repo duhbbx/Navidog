@@ -678,7 +678,9 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
             const auto preview = navidog::catalogObjectChangeSql(previewProfile, node, change);
             navidog::ui::confirmObjectDrop(this, previewProfile, node, change, preview, submit);
         } else {
-            if (change != Change::Rename) navidog::catalogObjectChangeSql(previewProfile, node, change);
+            if (change != Change::Rename &&
+                !(previewProfile.driver==navidog::DatabaseKind::Trino && change==Change::Compile))
+                navidog::catalogObjectChangeSql(previewProfile, node, change);
             submit({});
         }
     } catch (const std::exception& error) {
@@ -962,7 +964,7 @@ void MainWindow::callSource(SourcePane* pane, bool trace) {
     }
     if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::SunDb ||
         pane->profile.driver==navidog::DatabaseKind::Oscar || pane->profile.driver==navidog::DatabaseKind::XuguDb ||
-        pane->profile.driver==navidog::DatabaseKind::Redshift ||
+        pane->profile.driver==navidog::DatabaseKind::Redshift || pane->profile.driver==navidog::DatabaseKind::Trino ||
         pane->profile.driver==navidog::DatabaseKind::Db2 ||
         (pane->profile.driver==navidog::DatabaseKind::Teradata && node.kind=="procedure") ||
         pane->profile.driver==navidog::DatabaseKind::SQLServer ||

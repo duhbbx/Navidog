@@ -148,8 +148,8 @@ QStringList primary(const TableDefinition& d,bool original=false) {
 bool sameProperties(const TableColumn& a,const TableColumn& b) {
     return std::tie(a.type,a.nullable,a.defaultExpression,a.primaryKey,a.comment,a.autoIncrement,a.generatedExpression,a.generation,a.collation,a.attributes)==std::tie(b.type,b.nullable,b.defaultExpression,b.primaryKey,b.comment,b.autoIncrement,b.generatedExpression,b.generation,b.collation,b.attributes);
 }
-QueryResult checked(Database& db,const QString& sql,const Cancellation& cancel) {
-    auto r=db.execute(sql,{},cancel);if(r.cancelled)fail("操作已停止");if(!r.error.isEmpty())fail(r.error);
+QueryResult checked(Database& db,const QString& sql,const Cancellation& cancel,QueryLimits limits={}) {
+    auto r=db.execute(sql,limits,cancel);if(r.cancelled)fail("操作已停止");if(!r.error.isEmpty())fail(r.error);
     if(r.truncated || r.cellTruncated)fail("表结构超过读取上限，未加载不完整结构");return r;
 }
 
@@ -279,7 +279,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     if (p.driver==K::DatabricksSql) return databricksQualifiedName(p,n);
     if (usesSparkObjectDialect(p.driver)) return sparkQualifiedName(p,n);
     if (p.driver==K::Impala) return impalaQualifiedName(p,n);
-    if(n.kind=="view" || n.kind=="materializedView")return viewQualifiedName(p,n);
+    if(isTrinoFamily(p.driver) || n.kind=="view" || n.kind=="materializedView")return viewQualifiedName(p,n);
     QStringList parts;
     if(mysql(p.driver) && !n.database.isEmpty())parts<<n.database;
     else {
@@ -289,6 +289,52 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     parts<<n.object;for(auto& part:parts)part=quoteIdentifier(part,p.driver);return parts.join('.');
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
+    if (isTrinoFamily(p.driver)) {
+        auto target = node;
+        if (target.database.isEmpty()) target.database = p.database;
+        if (target.database.isEmpty() || target.schema.isEmpty() || target.object.isEmpty())
+            fail("请选择 Catalog 与 Schema 下的表或视图。");
+        const auto name = tableQualifiedName(p,target);
+        const auto fields = checked(db,"SHOW COLUMNS FROM "+name,cancel,{4096,4*1024*1024,16384});
+        if (fields.rows.isEmpty() || fields.truncated || fields.cellTruncated)
+            fail("未完整读取表字段。");
+        TableDefinition definition;
+        definition.exists = true;
+        definition.node = target;
+        for (const auto& row : fields.rows) {
+            TableColumn field;
+            field.name = field.originalName = row.value(0).toString();
+            field.type = row.value(1).toString();
+            field.comment = row.value(3).toString();
+            if (field.name.isEmpty() || field.type.isEmpty()) fail("字段目录不完整。");
+            definition.columns << field;
+        }
+        definition.detailsLoaded = details;
+        if (details) {
+            const auto catalog=quoteIdentifier(target.database,p.driver);
+            const auto attributes=db.executeBound("SELECT column_name,is_nullable,column_default FROM "+catalog+
+                ".information_schema.columns WHERE table_schema=? AND table_name=? ORDER BY ordinal_position",
+                {target.schema,target.object},{4096,4*1024*1024,16384},cancel);
+            if (attributes.cancelled || cancel->load()) fail("操作已停止。");
+            if (!attributes.error.isEmpty()) fail(attributes.error);
+            if (attributes.truncated || attributes.cellTruncated || attributes.rows.size()!=definition.columns.size())
+                fail("未读到完整字段属性。");
+            for (int i=0;i<definition.columns.size();++i) {
+                auto& field=definition.columns[i];
+                const auto& attribute=attributes.rows[i];
+                const auto nullable=attribute.value(1).toString();
+                if (attribute.value(0).toString()!=field.name || (nullable!="YES" && nullable!="NO"))
+                    fail("字段目录发生变化，请刷新。");
+                field.nullable=nullable=="YES";
+                field.defaultExpression=attribute.value(2).toString();
+            }
+            const auto source = checked(db,definitionSql(p,target),cancel,{2,4*1024*1024,1048576});
+            definition.rawSql = source.rows.value(0).value(0).toString();
+            if (source.rows.size()!=1 || source.truncated || source.cellTruncated || definition.rawSql.isEmpty())
+                fail("未完整读取原生对象定义。");
+        }
+        return definition;
+    }
     if (p.driver==K::QuestDb) return readQuestDbTable(db,node,cancel,details);
     if (p.driver==K::Tdengine) return readTdengineTable(db,node,cancel,details);
     if (p.driver==K::IoTDb) return readIoTDbTable(db,p,node,cancel,details);
@@ -610,6 +656,73 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     }
     if (p.driver==K::KwDb && (kwdbTimeSeries(before.node) || kwdbTimeSeries(input.node)))
         return kwdbTimeSeriesTableSql(before,input);
+    if (p.driver==K::Trino) {
+        const auto& node = input.node;
+        if (node.kind!="table" || node.database.isEmpty() || node.schema.isEmpty() ||
+            node.object.trimmed().isEmpty() || node.schema.compare("system",Qt::CaseInsensitive)==0 ||
+            isSystemCatalogNode(p.driver,node) || input.columns.isEmpty())
+            fail("请选择用户表并填写至少一个字段。");
+        if (before.exists && (before.node.database!=node.database || before.node.schema!=node.schema ||
+            before.node.object!=node.object || before.rawSql.isEmpty()))
+            fail("已有表设计需要原始结构和同一 Catalog、Schema、表名。");
+        if (!input.objects.isEmpty() || !input.primaryKeyName.isEmpty() ||
+            !input.engine.isEmpty() || !input.charset.isEmpty() || !input.collation.isEmpty() ||
+            !input.tablespace.isEmpty() || !input.rowFormat.isEmpty() || input.withoutRowid)
+            fail("连接器专用属性和约束请通过原生 SQL 管理。");
+        const auto name = tableQualifiedName(p,node);
+        const auto alter = "ALTER TABLE "+name+" ";
+        QStringList statements, columns, originalOrder;
+        QSet<QString> uniqueNames, originalNames;
+        for (const auto& field : input.columns) {
+            validate(field,p.driver);
+            const auto folded = field.name.toCaseFolded();
+            if (uniqueNames.contains(folded) || field.primaryKey || field.autoIncrement ||
+                (!before.exists && !field.defaultExpression.isEmpty()) || !field.generatedExpression.isEmpty() ||
+                !field.collation.isEmpty() || !field.attributes.isEmpty())
+                fail("字段名重复或包含通用设计器不支持的属性。");
+            uniqueNames.insert(folded);
+            auto ddl = columnSql(field,p.driver,false);
+            if (!field.comment.isEmpty()) ddl += " COMMENT " + literal(field.comment,p.driver);
+            if (!before.exists) { columns << ddl; continue; }
+            if (field.originalName.isEmpty()) {
+                if (!field.defaultExpression.isEmpty()) fail("为新字段设置默认值请使用连接器原生 SQL。");
+                statements << alter+"ADD COLUMN "+ddl;
+                continue;
+            }
+            const auto old = std::find_if(before.columns.cbegin(),before.columns.cend(),
+                [&](const auto& candidate) { return candidate.name==field.originalName; });
+            if (old==before.columns.cend() || originalNames.contains(old->name))
+                fail("字段来源已变化，请重新读取。");
+            originalNames.insert(old->name);
+            originalOrder << old->name;
+            const auto oldName=quoteIdentifier(old->name,p.driver);
+            if (field.name!=old->name) statements << alter+"RENAME COLUMN "+oldName+" TO "+quoteIdentifier(field.name,p.driver);
+            if (field.type!=old->type) statements << alter+"ALTER COLUMN "+oldName+" SET DATA TYPE "+field.type;
+            if (field.defaultExpression!=old->defaultExpression) {
+                statements << alter+"ALTER COLUMN "+oldName+(field.defaultExpression.isEmpty()?
+                    QString(" DROP DEFAULT") : " SET DEFAULT "+field.defaultExpression);
+            }
+            if (field.nullable!=old->nullable) {
+                if (!field.nullable) fail("为已有字段添加 NOT NULL 请使用连接器原生 SQL。");
+                statements << alter+"ALTER COLUMN "+oldName+" DROP NOT NULL";
+            }
+            if (field.comment!=old->comment)
+                statements << "COMMENT ON COLUMN "+name+"."+oldName+" IS "+literal(field.comment,p.driver);
+        }
+        if (!before.exists)
+            return {"CREATE TABLE "+name+" ("+columns.join(", ")+")"+
+                (input.comment.isEmpty()?QString{}:" COMMENT "+literal(input.comment,p.driver))};
+        QStringList kept;
+        for (const auto& old : before.columns) {
+            if (originalNames.contains(old.name)) kept << old.name;
+            else statements << alter+"DROP COLUMN "+quoteIdentifier(old.name,p.driver);
+        }
+        if (kept!=originalOrder) fail("调整已有字段顺序请使用连接器原生 SQL。");
+        if (input.comment!=before.comment)
+            statements << "COMMENT ON TABLE "+name+" IS "+literal(input.comment,p.driver);
+        if (statements.size()>1) fail("连接器 DDL 可能独立提交。请每次保存一项变更。");
+        return statements;
+    }
     if (p.driver==K::QuestDb) return questDbTableChanges(before,input);
     if (p.driver==K::Tdengine) return tdengineTableChanges(before,input);
     if (p.driver==K::IoTDb && p.iotdbTable) return iotdbTableChanges(before,input);
@@ -1338,7 +1451,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if(cancel->load()) {result.cancelled=true;return result;}
         if (!db) {
             auto connection = usesInformixObjectCatalog(p.driver) ? informixObjectProfile(p,after.node) : p;
-            if (p.driver==K::GBase8a) {
+            if (p.driver==K::Trino || p.driver==K::GBase8a) {
                 connection.database=after.node.database;
                 connection.advanced.initialSql.clear();
             }
@@ -1467,6 +1580,8 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if (before.exists) {
             if (!before.detailsLoaded) fail("请重新读取完整表结构后再保存。");
             const auto current=readTableDefinition(*db,p,before.node,cancel);
+            if (p.driver==K::Trino && current.rawSql!=before.rawSql)
+                fail("Trino 原生表定义已变化，请重新读取。");
             if (usesVerifiedJdbcBaseTables(p.driver) && current.node.key!=before.node.key)
                 fail("表身份已变化，请重新读取。");
             if (usesInformixObjectCatalog(p.driver) && current.node.key!=before.node.key)

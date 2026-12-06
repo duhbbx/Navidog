@@ -1,4 +1,5 @@
 #include "navidog/jdbc_routine_call.hpp"
+#include "jdbc_catalog.hpp"
 #include "navidog/package_members.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/sql.hpp"
@@ -219,6 +220,30 @@ QString jdbcDebugCallSql(DatabaseKind kind, const SourceDefinition& definition, 
 
 JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& definition,
                                 const QHash<int,JdbcRoutineArgument>& values) {
+    if (kind==DatabaseKind::Trino) {
+        const auto& node=definition.node;
+        if (!definition.exists || node.kind!="function" || node.key.isEmpty() || definition.parameters.size()>256)
+            fail("请选择具有完整签名的函数重载。");
+        JdbcRoutineCall result;
+        QStringList arguments;
+        for (int i=0;i<definition.parameters.size();++i) {
+            const auto& parameter=definition.parameters[i];
+            const auto mode=argumentType(parameter);
+            const auto value=values.value(i);
+            if (mode.returned) continue;
+            if (!mode.input || mode.output || !trinoScalarType(mode.type) ||
+                value.mode==JdbcRoutineArgumentMode::Default)
+                fail("请在 SQL 编辑器中用原生类型填写所有参数。");
+            const bool binary=mode.type.compare("varbinary",Qt::CaseInsensitive)==0;
+            const auto jdbc=binary ? -3 : 12;
+            result.parameters << JdbcCallParameter{parameter.name,mode.type,jdbc,true,false,
+                value.mode==JdbcRoutineArgumentMode::Value ? valueFor(value.text,jdbc) : QVariant{}};
+            arguments << "CAST(? AS "+mode.type+")";
+        }
+        result.sql="SELECT "+identifier(node.database,kind)+"."+identifier(node.schema,kind)+"."+
+            identifier(node.object,kind)+"("+arguments.join(", ")+") AS RESULT";
+        return result;
+    }
     const auto db2 = kind == DatabaseKind::Db2;
     const auto teradata = kind == DatabaseKind::Teradata;
     const bool redshift=kind==DatabaseKind::Redshift;
@@ -320,14 +345,15 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
     const bool db2 = profile.driver == DatabaseKind::Db2;
     const bool teradata = profile.driver == DatabaseKind::Teradata;
     const bool redshift = profile.driver == DatabaseKind::Redshift;
-    if ((!usesSchemaOnlyJdbc(profile.driver) && !db2 && !teradata && !redshift && profile.driver!=DatabaseKind::SunDb && profile.driver!=DatabaseKind::Oscar && profile.driver!=DatabaseKind::XuguDb) || profile.readOnly || profile.http.enabled)
+    const bool trino = profile.driver == DatabaseKind::Trino;
+    if ((!trino && !usesSchemaOnlyJdbc(profile.driver) && !db2 && !teradata && !redshift && profile.driver!=DatabaseKind::SunDb && profile.driver!=DatabaseKind::Oscar && profile.driver!=DatabaseKind::XuguDb) || profile.readOnly || profile.http.enabled)
         fail("执行例程需要可写的 JDBC 连接。");
     const auto call = jdbcRoutineCall(profile.driver, definition, args);
-    auto connection = profile;
+    auto connection = trino ? scopeDatabase(profile,definition.node) : profile;
     connection.advanced.initialSql.clear();
     if (teradata) connection.database=definition.node.database;
     const auto db = connectDatabase(connection);
-    if (!teradata) applyQuerySchema(*db, profile, definition.node.schema, cancel);
+    if (!teradata) applyQuerySchema(*db, connection, definition.node.schema, cancel);
     const auto current = readSourceDefinition(*db, profile, definition.node, cancel);
     if (db2 && (current.creationContext.value("db2RoutineId") != definition.creationContext.value("db2RoutineId") ||
         current.creationContext.value("db2ModuleId") != definition.creationContext.value("db2ModuleId")))
@@ -341,7 +367,7 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
             now.tableProperties.value("defaulted") != before.tableProperties.value("defaulted"))
             fail("例程参数已变化，请重新读取后调用。");
     }
-    if (redshift || (db2 && definition.node.kind == "function")) {
+    if (trino || redshift || (db2 && definition.node.kind == "function")) {
         QVector<QVariant> bound;
         for (const auto& parameter : call.parameters) bound << parameter.value;
         return db->executeBound(call.sql,bound,{5000,16 * 1024 * 1024,1024 * 1024},cancel);

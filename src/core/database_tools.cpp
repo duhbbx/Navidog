@@ -7,6 +7,10 @@
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/database_tools.hpp"
+#include "navidog/source_design.hpp"
+#include "navidog/query_context.hpp"
+#include "navidog/sql.hpp"
+#include <QSaveFile>
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
 #include "navidog/cnosdb.hpp"
@@ -401,7 +405,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
     if (kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || kind==K::Firebird) return !schema;
     if (kind==K::Neo4j || kind==K::Teradata || kind==K::GBase8a || hasOlapWorkbench(kind)) return !schema && !withData;
-    if (kind==K::Vertica || kind==K::Exasol || kind==K::Phoenix || kind==K::BigQuery || kind==K::Spanner || kind==K::SapHana) return schema && !withData;
+    if (kind==K::Trino || kind==K::Vertica || kind==K::Exasol || kind==K::Phoenix || kind==K::BigQuery || kind==K::Spanner || kind==K::SapHana) return schema && !withData;
     if (kind==K::Snowflake || kind==K::DatabricksSql) return !withData;
     if (kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind)) return schema && !withData;
     if (kind==K::Impala) return !schema && !withData;
@@ -413,6 +417,111 @@ bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
     return kind == K::SQLServer || usesTypedPgwireValues(kind) ||
            (schema ? kind == K::Oracle || kind == K::Dameng || kind == K::DuckDb || kind == K::Db2 || isCqlFamily(kind)
                    : kind == K::SQLite || kind == K::Firebird || kind == K::ClickHouse || isMySqlFamily(kind));
+}
+
+QString exportTrinoSchema(const ConnectionProfile& profile,const CatalogNode& node,
+                          const QString& path,const TaskContext& task) {
+    try {
+        const auto kind=profile.driver;
+        const auto& cancel=task.cancel;
+        require(kind==K::Trino && !profile.http.enabled && node.kind=="schema" &&
+            !node.database.isEmpty() && !node.schema.isEmpty() && !path.isEmpty() &&
+            !isSystemCatalogNode(kind,node),"请选择要导出的 Trino 用户 Schema。");
+        auto target=scopeDatabase(profile,node);
+        target.advanced.initialSql.clear();
+        auto db=connectDatabase(target);
+        applyQuerySchema(*db,target,node.schema,cancel);
+        QSaveFile file(path);
+        require(file.open(QIODevice::WriteOnly),file.errorString());
+        const auto write=[&](QString sql) {
+            require(!cancel->load(),"导出已停止。");
+            sql=sql.trimmed();
+            require(!sql.isEmpty(),"对象定义为空，未写入不完整的导出。");
+            if (!sql.endsWith(';')) sql+=';';
+            const auto bytes=(sql+"\n\n").toUtf8();
+            require(file.write(bytes)==bytes.size(),file.errorString());
+        };
+        const auto readDefinition=[&](const CatalogNode& object) {
+            const auto result=db->execute(definitionSql(target,object),{2,4*1024*1024,1048576},cancel);
+            require(!cancel->load() && !result.cancelled,"导出已停止。");
+            require(result.error.isEmpty(),result.error);
+            require(result.rows.size()==1 && !result.truncated && !result.cellTruncated,
+                "对象定义未完整返回："+object.name);
+            return result.rows.front().value(0).toString();
+        };
+        write(readDefinition(node));
+        write("USE "+quoteIdentifier(node.database,kind)+"."+quoteIdentifier(node.schema,kind));
+        QMap<QString,QString> views;
+        qint64 count=0;
+        for (const auto& group : {"tables","functions","views","materializedViews"}) {
+            auto folder=node;
+            folder.kind=QString::fromLatin1(group);
+            const auto catalog=loadCatalog(*db,target,folder,cancel);
+            require(!catalog.cancelled && !catalog.truncated && catalog.error.isEmpty(),
+                "对象目录未完整返回："+folder.kind+" "+catalog.error);
+            for (const auto& object : catalog.nodes) {
+                const auto sql=object.kind=="function" ? readSourceDefinition(*db,target,object,cancel).sql :
+                    readDefinition(object);
+                if (object.kind=="view" || object.kind=="materializedView")
+                    views.insert(object.object.toCaseFolded(),sql);
+                else write(sql);
+                if (task.report) task.report({++count,0,TaskUnit::Items,"正在读取 Trino 定义"});
+            }
+        }
+        const auto dependencies=[&](const QString& source) {
+            QSet<QString> names;
+            const auto bytes=source.toUtf8();
+            const auto result=sql::lex(bytes.toStdString(),sql::Dialect::Trino);
+            require(result.diagnostics.empty(),"无法读取视图依赖。");
+            QVector<sql::Token> tokens;
+            for (const auto& token : result.tokens)
+                if (token.kind!=sql::TokenKind::Comment) tokens << token;
+            const auto part=[&](qsizetype index) {
+                const auto& token=tokens[index];
+                auto value=QString::fromUtf8(bytes.mid(token.begin,token.end-token.begin));
+                if (token.kind==sql::TokenKind::Identifier && value.startsWith('"') && value.endsWith('"'))
+                    value=value.mid(1,value.size()-2).replace("\"\"","\"");
+                return value.toCaseFolded();
+            };
+            for (qsizetype i=0;i+1<tokens.size();++i) {
+                if (tokens[i].kind!=sql::TokenKind::Word || (part(i)!="from" && part(i)!="join")) continue;
+                QStringList pathParts;
+                auto j=i+1;
+                while (j<tokens.size() && (tokens[j].kind==sql::TokenKind::Word || tokens[j].kind==sql::TokenKind::Identifier)) {
+                    pathParts << part(j++);
+                    if (j>=tokens.size() || part(j)!=".") break;
+                    ++j;
+                }
+                if (pathParts.isEmpty() || pathParts.size()>3 ||
+                    (pathParts.size()==3 && pathParts.front()!=node.database.toCaseFolded()) ||
+                    (pathParts.size()>=2 && pathParts[pathParts.size()-2]!=node.schema.toCaseFolded()))
+                    continue;
+                names.insert(pathParts.back());
+            }
+            return names;
+        };
+        QMap<QString,QSet<QString>> edges;
+        for (auto it=views.cbegin();it!=views.cend();++it) {
+            auto refs=dependencies(it.value());
+            refs.remove(it.key());
+            edges.insert(it.key(),refs);
+        }
+        while (!views.isEmpty()) {
+            QStringList ready;
+            for (auto it=views.cbegin();it!=views.cend();++it) {
+                const auto& refs=edges[it.key()];
+                if (std::none_of(refs.cbegin(),refs.cend(),[&](const auto& name) { return views.contains(name); }))
+                    ready << it.key();
+            }
+            require(!ready.isEmpty(),"无法确认视图依赖顺序，原导出文件未覆盖。");
+            for (const auto& name : ready) write(views.take(name));
+        }
+        require(!cancel->load(),"导出已停止。");
+        require(file.commit(),file.errorString());
+        return {};
+    } catch (const std::exception& error) {
+        return QString::fromUtf8(error.what());
+    }
 }
 
 ConnectionProfile scopeDatabase(ConnectionProfile profile, const CatalogNode& node) {

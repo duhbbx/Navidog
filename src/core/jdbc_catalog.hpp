@@ -18,6 +18,9 @@ void gaussTransaction(Database&, TransactionAction, const Cancellation&);
 CatalogResult loadJdbcCatalog(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 MetadataSnapshot collectJdbcMetadata(Database&, const ConnectionProfile&, const QString&, const Cancellation&, bool);
 MetadataSnapshot collectTrinoMetadata(Database&, const ConnectionProfile&, const QString&, const Cancellation&, bool);
+bool trinoScalarType(const QString& type);
+std::optional<EditableQuerySnapshot> trinoEditableQuerySnapshot(Database&,const ConnectionProfile&,
+    const CatalogNode&,const QString& filter,const QueryResult&,const Cancellation&);
 QueryResult readTrinoMaterializedViews(Database&, const QString& catalog, const QString& schema,
                                        QueryLimits, const Cancellation&);
 TableDefinition readJdbcTable(Database&, const CatalogNode&, const Cancellation&, bool readPrimaryKeys=true, bool exactScope=false);

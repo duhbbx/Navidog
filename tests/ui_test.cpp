@@ -11322,10 +11322,10 @@ a
         QVERIFY(!(model.flags(model.index(0,0)) & Qt::ItemIsEditable));
         QVERIFY(!(model.flags(model.index(0,2)) & Qt::ItemIsEditable));
         QVERIFY(!(model.flags(model.index(2,1)) & Qt::ItemIsEditable));
-        QVERIFY(!model.canDeleteCqlRows({2}));
+        QVERIFY(!model.canDeleteStagedRows({2}));
         QVERIFY(model.setData(model.index(0,1), "changed"));
-        QVERIFY(model.canDeleteCqlRows({0}));
-        QVERIFY(!model.canDeleteCqlRows({1}));
+        QVERIFY(model.canDeleteStagedRows({0}));
+        QVERIFY(!model.canDeleteStagedRows({1}));
         QVERIFY(!model.setData(model.index(1,1), "another change"));
         model.addRow();
         QCOMPARE(model.rowCount(), 3);
@@ -11360,19 +11360,19 @@ a
         page.result.rows = {{1,"east",1,"one"}, {1,"east",2,"two"}, {1,"west",1,"one"}};
         DataGridModel model;
         model.setPage(page);
-        QVERIFY(model.canDeleteCqlRows({0,1}));
-        QVERIFY(!model.canDeleteCqlRows({0,2}));
+        QVERIFY(model.canDeleteStagedRows({0,1}));
+        QVERIFY(!model.canDeleteStagedRows({0,2}));
         model.deleteRows({0,2});
         QVERIFY(model.changes().isEmpty());
         model.deleteRows({0,1});
         QCOMPARE(model.changes().size(), 2);
-        QVERIFY(!model.canDeleteCqlRows({2}));
+        QVERIFY(!model.canDeleteStagedRows({2}));
         QVERIFY(!model.setData(model.index(2,3),"separate action"));
         model.deleteRows({0});
         QCOMPARE(model.changes().size(), 1);
         model.discard();
         QVERIFY(model.setData(model.index(1,3),"change that needs a separate commit"));
-        QVERIFY(!model.canDeleteCqlRows({0,1}));
+        QVERIFY(!model.canDeleteStagedRows({0,1}));
         QCOMPARE(model.changes().front().state, DataRowState::Modified);
     }
 

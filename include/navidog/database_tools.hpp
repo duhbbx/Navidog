@@ -1,5 +1,6 @@
 #pragma once
 #include "namespace_design.hpp"
+#include "background_tasks.hpp"
 #include "table_design.hpp"
 #include <QFlags>
 #include <functional>
@@ -64,6 +65,7 @@ using DatabaseProgress = std::function<void(int, int)>;
 
 bool supportsDatabaseEdit(DatabaseKind);
 bool supportsDatabaseSqlDump(DatabaseKind, bool schema, bool withData = false);
+QString exportTrinoSchema(const ConnectionProfile&,const CatalogNode&,const QString&,const TaskContext&);
 ConnectionProfile scopeDatabase(ConnectionProfile, const CatalogNode&);
 DatabaseProperties loadDatabaseProperties(const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 QString alterDatabaseSql(const ConnectionProfile&, const CatalogNode&, const DatabaseProperties&);

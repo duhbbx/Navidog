@@ -407,6 +407,14 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
     if (p.driver == DatabaseKind::YashanDb && (protectedSchema(p.driver, change.principal.name) ||
         (change.action != A::Create && change.principal.kind == P::User && change.principal.name == p.user)))
         fail("内置账号和当前连接用户不能通过此工作台修改。");
+    if (engine==E::Trino) {
+        if (p.database.isEmpty() || p.database.compare("system",Qt::CaseInsensitive)==0 ||
+            QStringList{"admin","public"}.contains(change.principal.name.toLower()))
+            fail("请选择用户 Catalog 下的自定义角色。");
+        if (permissionAction(change.action) && change.scope==S::Membership &&
+            change.object.compare(change.principal.name,Qt::CaseInsensitive)==0)
+            fail("角色不能加入自身。");
+    }
     if (engine==E::Redshift) {
         const auto name=change.principal.name.toLower();
         if (name=="rdsdb" || name=="public" || name.startsWith("sys:") ||
@@ -464,6 +472,27 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::Trino) {
+        const auto catalog=identifier(p.database,p.driver);
+        const auto role=identifier(change.principal.name,p.driver);
+        const auto in=" IN "+catalog;
+        if (change.action==A::Create) return "CREATE ROLE "+role+in;
+        if (change.action==A::Drop) return "DROP ROLE "+role+in;
+        const bool grant=change.action==A::Grant;
+        const auto recipient=QString(grant?" TO ROLE ":" FROM ROLE ")+role;
+        if (change.scope==S::Membership) {
+            const auto parent=identifier(change.object,p.driver);
+            return QString(grant?"GRANT ":change.option?"REVOKE ADMIN OPTION FOR ":"REVOKE ")+parent+
+                recipient+(grant && change.option?" WITH ADMIN OPTION":"")+in;
+        }
+        if (QStringList{"information_schema","system"}.contains(change.schema.toLower()))
+            fail("请选择用户 Schema。");
+        const auto schema=catalog+"."+identifier(change.schema,p.driver);
+        const auto on=change.scope==S::Schema ? " ON SCHEMA "+schema :
+            " ON TABLE "+schema+"."+identifier(change.object,p.driver);
+        return QString(grant?"GRANT ":change.option?"REVOKE GRANT OPTION FOR ":"REVOKE ")+change.privilege+
+            on+recipient+(grant && change.option?" WITH GRANT OPTION":"");
+    }
     if (engine==E::Redshift) {
         const bool role=change.principal.kind==P::Role;
         const auto name=principalSql(p.driver,change.principal);
@@ -1075,6 +1104,18 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         if (actual!=expected)
             fail("连接打开的数据库与预览范围不一致。请刷新工作台。");
         scoped.database=actual;
+    }
+    if (engine==E::Trino) {
+        if (activeDatabase(db,p,cancel)!=scoped.database)
+            fail("实际 Catalog 与预览范围不一致，请重新打开权限工作台。");
+        const auto roles=firstColumn(read(db,"SHOW ROLES FROM "+identifier(scoped.database,p.driver),cancel));
+        if (change.action!=A::Create && !roles.contains(change.principal.name))
+            fail("角色已变化，请刷新目录。");
+        if (permissionAction(change.action) && change.scope==S::Membership && !roles.contains(change.object))
+            fail("父角色已变化，请刷新目录。");
+        if (permissionAction(change.action) && change.scope==S::Relation &&
+            !serverAccountObjects(db,scoped,S::Relation,change.schema,cancel).contains(change.object))
+            fail("目标表已变化，请刷新目录。");
     }
     if (engine==E::Redshift && change.action!=A::Create) {
         const auto identity=change.principal.kind==P::Role ?
