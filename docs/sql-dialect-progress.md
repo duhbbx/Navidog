@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 · 0.57.68 新增 72 条方言用例，涵盖 Snowflake 半结构化函数、Redshift SUPER 路径和 Spanner PostgreSQL 生成列依赖。当前累计 12,885 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 · 0.57.69 新增 46 条方言用例，涵盖 Derby 会话临时表和 schema 切换，以及 EDB SPL 自治事务。当前累计 12,931 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -25,7 +25,7 @@
 | 13 | Cloudberry、RisingWave、Materialize | 已接入 PostgreSQL 家族的独立前端。覆盖表分布策略、水位线与视图发出条件、物化视图集群与输出约束。 | 补 Cloudberry 传统分区、RisingWave 窗口表函数与连接器 DDL、Materialize 历史保留和 SUBSCRIBE。 |
 | 14 | Apache Ignite 2／3 | 两个独立前端。按产品版本校验缓存选项、主键、亲和或共置键及分页；Ignite 3 分布区支持创建、修改、重命名、设默认与删除。两代的二级索引均已对照 2.17.0 和 3.1.0。 | 补复杂写入语句、Ignite 3 后续版本的 TREE 索引，以及分布区目录依赖和默认状态。 |
 | 15 | Access、InterSystems IRIS／Caché | Access 支持方括号、日期、货币、DISTINCTROW 与 TOP。IRIS 和 Caché 共享 DISTINCT BY、TOP、前缀和包含匹配，IRIS 另外支持现代分页。 | 补 Access TRANSFORM、PARAMETERS 和 ACE 服务端验收，IRIS 箭头连接、隐含行标识和完整类映射，Caché 旧版本服务端验收。 |
-| 16 | HSQLDB、Apache Derby | 两个独立前端已接入并对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。 | 补 HSQLDB 文件源、时态表和 SQL/PSM，Derby 会话临时表、游标和锁定读。 |
+| 16 | HSQLDB、Apache Derby | 两个独立前端已对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。Derby 支持声明会话临时表、同名永久表遮蔽、生成列写入检查及 SET SCHEMA。 | 补 HSQLDB 文件源、时态表和 SQL/PSM，Derby 游标、锁定读、SESSION 对象在视图和触发器中的限制。 |
 | 17 | 崖山 YashanDB、KWDB | 崖山 Oracle 兼容语法支持 HEAP/TAC/LSC、排序和维护选项，已在 23.4 实测。KWDB 支持时序库、标签、主标签及生命周期和哈希设置。 | KWDB 服务端验收待做。补崖山 MySQL 模式和分区表布局，KWDB 补列压缩选项和时序函数。 |
 | 18 | TDSQL MySQL、OpenTenBase、PolarDB-X | 已接入 TDSQL SHARDKEY、OpenTenBase SHARD 和存储组、PolarDB-X AUTO 与 DRDS 两类分布语法、库模式和全局索引。 | 补 TDSQL 一级 Range/List、OpenTenBase 版本化分区、PolarDB-X 新版分区算法与实际库模式识别。三者服务端验收待做。 |
 | 19 | GBase 8a、GBase 8s | 独立前端保留 8a 分布键与复制表，以及 8s 日志、表类型、锁和分片谓词。8s 已对照 8.8 实库。 | 对照 8a 实库，补 8s ALTER FRAGMENT、区间分片和 SPL 过程。 |
@@ -78,7 +78,7 @@
 | 57 | Db2 for z/OS | 独立 db2-zos 前端，识别 z/OS 标识符与 CREATE／ALTER／DROP DATABASE、STOGROUP。AST 和 IR 保留缓冲池、存储类、磁盘卷、加密密钥标签及 CCSID，按脚本中已知的存储对象诊断。表空间支持现代 UTS 的增长和范围分区、页号、分区存储、物理依赖和工作文件用途。支持显式数据库／表空间位置、删除保护、编码、日志与 DATA CAPTURE 校验。285 条文档对照用例。 | 补 CREATE INDEX 的物理布局、非 UTS、未限定位置的目录解析及实机验收。 |
 | 58 | MariaDB Oracle 模式 | 独立 mariadb-oracle 配置，覆盖查询、声明类型和 SQL/PL 函数、过程及匿名块。建立参数、局部变量、游标参数、循环记录和异常处理作用域，IR 保留游标实参与行类型、SELECT INTO 和异常条件。 | 继续验证包、触发器和用户定义异常。接入连接模式和脚本 SQL_MODE 切换。 |
 | 59 | Microsoft Fabric Warehouse | 独立 fabric-warehouse 配置，已覆盖持久化类型、CTAS、聚簇、两种临时表、标识列、非强制键、ALTER COLUMN 扩宽、FROM-first、QUALIFY、GROUP／ORDER BY ALL、命名窗口和嵌套 CTE。 | 已补 SELECT INTO、查询时间旅行、COPY INTO 和 BULK INSERT。继续补 OPENROWSET 的平台选项、平台函数及云端验收。 |
-| 60 | EDB Postgres Advanced Server | 独立 edb-postgres-advanced 配置，覆盖 Oracle 兼容类型和函数、同义词、数据库链接、层级查询及 Redwood 设置的事务作用域。SPL 支持过程、匿名块、显式游标、游标循环和行类型、SELECT INTO、EXECUTE IMMEDIATE、包规范与包体、公开变量和成员作用域。已支持 12+ 显式及默认 ROWID。 | 补包公开游标和类型、包成员签名校验、SPL 集合、类型与过程的同义词绑定、旧版 OID 兼容、外表 ROWIDS 及实库验收。 |
+| 60 | EDB Postgres Advanced Server | 独立 edb-postgres-advanced 配置，覆盖 Oracle 兼容类型和函数、同义词、数据库链接、层级查询及 Redwood 设置。SPL 支持过程、匿名块、显式游标、SELECT INTO、动态 SQL、包作用域和自治事务。已支持 12+ 显式及默认 ROWID。 | 补包公开游标和类型、包成员签名校验、SPL 集合、类型与过程的同义词绑定、旧版 OID 兼容、外表 ROWIDS 及实库验收。 |
 | 61 | MySQL NDB Cluster | 独立 mysql-ndb 配置。分析显式 NDB 表的表／列注释选项、分区键、索引、缺省值、自动增长和外键操作。 | 已补表空间、磁盘列和 Disk Data 生命周期。补原生集群元数据、磁盘容量和多表重命名。 |
 | 62 | H2 2.x Oracle / STRICT | 独立 h2-oracle 和 h2-strict 编译配置。覆盖 H2 原生字面量、Oracle 兼容类型和空字符串语义、序列、当前 schema、DDL 隐式提交、MERGE 分支、ALTER COLUMN 与生成列 VALUES 写入验证。 | H2 Legacy JDBC URL 与脚本可选择 Regular、Oracle 和 STRICT。其余兼容模式已登记在第 63–66 项。补读取普通 H2 连接的实际模式和运行时约束验证。 |
 | 63 | H2 2.x PostgreSQL 模式 | 独立 h2-postgresql 配置，支持模式切换、ON CONFLICT DO NOTHING、UPDATE FROM、分组序号和 H2 兼容类型。 | 补基于实际模式和标识符大小写的系统列绑定，其余 PostgreSQL 扩展逐项核对。 |
@@ -231,7 +231,7 @@
 | InterSystems IRIS | 22 | DISTINCT BY 输入列绑定、TOP、LIMIT/FETCH、%NOLOCK、%STARTSWITH 和包含谓词 |
 | InterSystems Caché | 7 | DISTINCT BY、TOP、%NOLOCK、前缀和包含谓词，保留独立连接与编译身份 |
 | HSQLDB | 24 | MEMORY/CACHED/TEXT、IDENTITY、SELECT LIMIT/TOP、ANSI 分页、EXPLAIN 以及带数据和空表 CTAS |
-| Apache Derby | 23 | ANSI 分页、WITH NO DATA、列名重映射、IDENTITY、生成列和 FOR BIT DATA |
+| Apache Derby | 58 | ANSI 分页、WITH NO DATA、列名重映射、IDENTITY、生成列、FOR BIT DATA、会话临时表和 schema 切换 |
 | 崖山 YashanDB | 17 | Oracle 兼容查询、HEAP/TAC/LSC、LSC 排序、MCOL 和维护操作 |
 | KWDB | 24 | 时序库、分区间隔、标签、主标签、表保留期、哈希设置及跨语句字段绑定 |
 | TDSQL MySQL | 13 | SHARDKEY、广播表、分片字段类型及主键和唯一键覆盖检查 |
@@ -272,7 +272,7 @@
 | Db2 for z/OS | 285 | 数据库、缓冲池、CCSID、存储组、卷集合、加密标签、UTS 分区、页号、工作文件、表位置、删除保护、表选项与物理脚本依赖 |
 | MariaDB Oracle 模式 | 148 | 引号、DUAL、MINUS、类型重映射、脚本目录、函数、过程、局部作用域、循环、游标及异常处理 |
 | Microsoft Fabric Warehouse | 217 | 表与类型、CTAS、聚簇、列扩宽、FROM-first、QUALIFY、窗口、GROUP／ORDER BY ALL、嵌套 CTE、SELECT INTO、时间旅行、COPY INTO 和 BULK INSERT |
-| EDB Postgres Advanced Server | 283 | 兼容类型及函数、Redwood 事务作用域、同义词、数据库链接、层级查询、ROWID、SPL 过程与匿名块、游标行类型、包规范、包体和公开状态 |
+| EDB Postgres Advanced Server | 294 | 兼容类型及函数、Redwood 事务作用域、同义词、数据库链接、层级查询、ROWID、SPL 过程与匿名块、游标行类型、包规则和自治事务 |
 | MySQL NDB Cluster | 128 | 显式存储引擎、注释、分区、索引、自动增长、外键、加列和默认值、改名、CREATE LIKE、分区 DML 及 Disk Data |
 | DuckDB | 98 | 列选择器、Lambda、宏、`FROM` 优先与通配符修饰 |
 | ClickHouse | 43 | 查询修饰、采样、通配符排除、`WITH FILL` |
@@ -700,3 +700,7 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · Snowflake 新增 JSON 解析、ARRAY／OBJECT 构造、GET／GET_PATH、类型识别和补全。检查参数数量、对象键值对和提取参数。新增 21 条用例。 [PARSE_JSON](https://docs.snowflake.com/en/sql-reference/functions/parse_json) · [GET](https://docs.snowflake.com/en/sql-reference/functions/get)
 
 - 2026-12-06 · Redshift 新增 SUPER 和 VARBYTE 类型，支持对象和数组的混合 PartiQL 路径、JSON 解析及序列化。IR 保留路径根列和完整路径，CTE 保留 SUPER 类型。新增 23 条本地用例。 [SUPER 路径](https://docs.aws.amazon.com/redshift/latest/dg/query-super.html) · [JSON 函数](https://docs.aws.amazon.com/redshift/latest/dg/json-functions.html)
+
+- 2026-12-06 · Derby 接入 DECLARE GLOBAL TEMPORARY TABLE 和 SET SCHEMA，区分 SESSION 临时表与同名永久表，记录提交和回滚时的行处理选项。生成列表达式允许使用，显式写入需要 DEFAULT。新增 35 条用例，关键行为对照 Derby 10.17.1.0。 [临时表](https://db.apache.org/derby/docs/10.17/ref/rrefdeclaretemptable.html)
+
+- 2026-12-06 · EDB SPL 接入 PRAGMA AUTONOMOUS_TRANSACTION 和块内 COMMIT、ROLLBACK、SAVEPOINT。类型化过程模型、嵌入 SQL 和导航保留自治事务的词法作用域。新增 11 条用例与编辑器补全，商业实例待验收。 [自治事务](https://www.enterprisedb.com/docs/epas/latest/application_programming/epas_compat_spl/06_transaction_control/03_pragma_autonomous_transaction/)

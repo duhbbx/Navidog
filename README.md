@@ -13,6 +13,7 @@ Navidog is a native database workbench built with C++ and Qt Widgets. Manage con
 
 [0.57.43 TiDB object operations and table constraints](docs/release-0.57.43.md)
 
+- [0.57.69 Derby session tables and EDB SPL autonomous transactions](docs/release-0.57.69.md)
 - [0.57.68 Snowflake and Redshift semi-structured SQL and Spanner schema checks](docs/release-0.57.68.md)
 - [0.57.67 EDB packages and Spanner PostgreSQL generated columns](docs/release-0.57.67.md)
 - [0.57.66 Snowflake FLATTEN and T-SQL bulk import analysis](docs/release-0.57.66.md)
