@@ -592,7 +592,8 @@ public:
     if (m.informixDatabaseSession) m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
     if (s.useSchema) {
       m.useSchema = identifier(c, *s.useSchema);
-      if (c.dialect == Dialect::H2) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+      if (c.dialect == Dialect::H2 || c.dialect == Dialect::MonetDb)
+        m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     }
     if (s.kind == StatementKind::UseSchema && c.dialect == Dialect::Derby)
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;

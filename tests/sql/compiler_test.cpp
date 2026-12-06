@@ -3278,6 +3278,30 @@ void ydbIndexesThroughScriptContext() {
   CHECK(!stale->ok() && has(*stale, DiagnosticCode::InvalidQueryShape));
   CHECK(stale->source.slice(stale->diagnostics.back().range) == "i");
 }
+void monetDbSchemaSelection() {
+  constexpr auto dialect = Dialect::MonetDb;
+  const std::string sql =
+      "CREATE TABLE main_schema.ledger (debit INT); "
+      "CREATE TABLE \"ExactCase\".ledger (credit DOUBLE); "
+      "SET SCHEMA main_schema; BEGIN TRANSACTION; "
+      "SET CURRENT_SCHEMA \"ExactCase\"; ROLLBACK; "
+      "SELECT credit, current_schema FROM ledger;";
+  const auto verify = [&](const std::string &text) {
+    const auto result = compile(dialect, text);
+    success(*result);
+    const auto &roots = result->model.roots;
+    const auto &use = result->model.at(roots.at(4) - 1);
+    CHECK(use.useSchema == "ExactCase" && use.transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
+    const auto &query = result->model.at(roots.back() - 1);
+    CHECK(query.context.schema == "ExactCase" && query.tables.front().definition->schema == "ExactCase");
+    const auto &current = query.expressions.at(query.projections.at(1).expression);
+    CHECK(current.kind == ExprKind::Call && current.value == "KEYWORD" && current.type == ValueType::String);
+  };
+  verify(sql);
+  const auto formatted = formatSql(dialect, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  verify(formatted.sql);
+}
 void monetDbIndexAndAccessModel() {
   constexpr auto dialect = Dialect::MonetDb;
   const std::string sql =
@@ -13945,6 +13969,7 @@ int main() {
       {"SingleStore physical keys and series time survive lowering", singleStoreSqlFrontend},
       {"Hologres table properties retain typed column modes", hologresTableOptions},
       {"MonetDB merge table keys and partition bounds survive lowering", monetDbMergeTableModel},
+      {"MonetDB schema selection survives transaction rollback and binds tables", monetDbSchemaSelection},
       {"MonetDB index kind, uniqueness spelling and table access reach the model", monetDbIndexAndAccessModel},
       {"MonetDB Unicode values and quoted names retain their source and bindings", monetDbUnicodeTokens},
       {"Firebolt table layout, index lifecycles and cloning are modeled", fireboltPhysicalTableModel},

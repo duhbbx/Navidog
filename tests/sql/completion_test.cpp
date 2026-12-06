@@ -589,6 +589,15 @@ int main() {
       expect(suggest("SELECT TO| FROM LEDGER"), "TOP", CompletionKind::Keyword);
     }
     {
+      constexpr auto monet = Dialect::MonetDb;
+      MemoryCatalog catalog;
+      catalog.objects.push_back({CatalogObjectKind::Schema, "app", "", "billing"});
+      catalog.tables.push_back({"app", "billing", "ledger", {{"debit", ValueType::Integer}}, true, true});
+      expect(complete(monet, "SET SCHEMA bi|", &catalog), "billing", CompletionKind::Schema);
+      expect(complete(monet, "SET CURRENT_SCHEMA bi|", &catalog), "billing", CompletionKind::Schema);
+      expect(complete(monet, "SET SCHEMA billing; SELECT de| FROM ledger", &catalog), "debit", CompletionKind::Column);
+    }
+    {
       constexpr auto cnos = Dialect::CnosDb;
       expect(complete(cnos, "SHOW QU|"), "QUERIES", CompletionKind::Keyword);
       expect(complete(cnos, "DESCRIBE TA|"), "TABLE", CompletionKind::Keyword);

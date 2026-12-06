@@ -4919,6 +4919,13 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if (standalone) d->finish();
     return error;
   }
+  if (d->dialect == Dialect::MonetDb && q.kind == StatementKind::Drop &&
+      ddl.object == ObjectKind::Schema && !q.context.schema.empty() &&
+      ((!ddl.name.empty() && d->canonical(ddl.name.back()) == d->canonical(q.context.schema)) ||
+       std::any_of(ddl.names.begin(), ddl.names.end(), [&](const auto &name) {
+         return !name.empty() && d->canonical(name.back()) == d->canonical(q.context.schema);
+       })))
+    return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "MonetDB cannot drop the current schema"};
   if (d->dialect == Dialect::H2 && ddl.object == ObjectKind::Schema && !ddl.name.empty()) {
     const auto schema = d->key(q.context, {ddl.name.back(), ""});
     const auto current = d->h2SchemaState(schema);

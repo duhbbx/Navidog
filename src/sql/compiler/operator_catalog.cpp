@@ -131,7 +131,7 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("%EXACT",scalar,IS,1,1,ValueType::String,false,false,false);
     add("TIDB_VERSION",scalar,TI,0,0,ValueType::String,false,false,false);
     add("H2VERSION",scalar,H2,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
-    add("CURRENT_SCHEMA",scalar,H2,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
+    add("CURRENT_SCHEMA",scalar,H2|mask(Dialect::MonetDb),0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
     add("RANDOM_UUID",scalar,H2,0,1,ValueType::Unknown,false,false,false,FunctionVolatility::Volatile);
     add("TIDB_CURRENT_TSO",scalar,TI,0,0,ValueType::Integer,false,false,false,FunctionVolatility::Volatile);
     add("OB_VERSION",scalar,OB,0,0,ValueType::String,false,false,false);

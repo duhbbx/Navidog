@@ -1610,8 +1610,9 @@ ExprId Parser::primary() {
       fail("SQL Server does not have a bare CURRENT_TIME expression in this parser profile");
     if (context_.dialect==Dialect::SQLServer && (word=="IDENTITYCOL" || word=="ROWGUIDCOL"))
       fail("SQL Server implicit identity/rowguid column references require attribute binding",DiagnosticCode::UnsupportedSyntax);
-    if (context_.dialect==Dialect::PostgreSQL &&
-        (word=="CURRENT_CATALOG" || word=="CURRENT_ROLE" || word=="CURRENT_SCHEMA")) {
+    if ((context_.dialect == Dialect::PostgreSQL &&
+         (word == "CURRENT_CATALOG" || word == "CURRENT_ROLE" || word == "CURRENT_SCHEMA")) ||
+        (context_.dialect == Dialect::MonetDb && word == "CURRENT_SCHEMA")) {
       const auto part=take();
       return node({ExprKind::Call,part.range,"KEYWORD",{{context_.ast.intern(word),false,part.range}}, {}});
     }

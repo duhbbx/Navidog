@@ -1664,6 +1664,9 @@ class Printer {
               fail("Trino session namespace values require their native SQL representation");
             if (namespaceKeyword && !hasFeatureGrammar({dialect, targetExtension}, SqlFeature::TrinoCurrentNamespace))
               fail("current catalog and schema values require Trino 357 or newer", DiagnosticCode::UnsupportedVersion);
+          } else if (keyword == "CURRENT_SCHEMA" && program.sourceDialect == Dialect::MonetDb) {
+            if (dialect != Dialect::MonetDb)
+              fail("MonetDB CURRENT_SCHEMA requires its native session semantics");
           } else if (!pg() && (namespaceKeyword || keyword == "CURRENT_ROLE" || (keyword == "USER" && !mssql())))
             fail("PostgreSQL session value keyword requires an explicit target mapping");
           if ((keyword == "SESSIONTIMEZONE" || keyword == "DBTIMEZONE") && !oracle())
@@ -5958,7 +5961,10 @@ public:
     case StatementKind::InformixDatabaseSession:
       fail("Informix database session commands require native database selection");
     case StatementKind::UseSchema:
-      fail("schema selection requires native session semantics");
+      if (program.sourceDialect != Dialect::MonetDb || dialect != Dialect::MonetDb || !q.useSchema)
+        fail("schema selection requires native session semantics");
+      put("SET SCHEMA ");
+      identifier(*q.useSchema);
       break;
     case StatementKind::MySqlDo:
       if (program.sourceDialect != dialect || program.sourceExtension != targetExtension ||

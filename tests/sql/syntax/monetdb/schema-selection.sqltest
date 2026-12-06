@@ -1,0 +1,81 @@
+catalog namespaces <<SQL
+CREATE TABLE alpha.ledger (debit INT, account INT);
+CREATE TABLE beta.ledger (credit INT, account INT);
+CREATE TABLE "MixedCase".ledger (amount INT);
+SQL
+case set-schema-selects-unqualified-table valid catalog=namespaces <<SQL
+SET SCHEMA alpha;
+SELECT debit FROM ledger;
+SET SCHEMA beta;
+SELECT credit FROM ledger;
+SQL
+case set-current-schema-alternative valid catalog=namespaces <<SQL
+SET CURRENT_SCHEMA beta;
+SELECT credit, CURRENT_SCHEMA FROM ledger;
+SQL
+case unquoted-schema-is-case-folded valid catalog=namespaces <<SQL
+SET SCHEMA ALPHA;
+SELECT debit FROM ledger;
+SQL
+case quoted-schema-keeps-exact-case valid catalog=namespaces <<SQL
+SET SCHEMA "MixedCase";
+SELECT amount FROM ledger;
+SQL
+case chosen-schema-controls-column-binding semantic-error UnknownColumn catalog=namespaces <<SQL
+SET SCHEMA beta;
+SELECT debit FROM ledger;
+SQL
+case explicit-schema-qualifier-still-wins valid catalog=namespaces <<SQL
+SET SCHEMA beta;
+SELECT debit FROM alpha.ledger;
+SQL
+case local-schema-changes-survive-rollback valid catalog=namespaces <<SQL
+SET SCHEMA alpha;
+START TRANSACTION;
+SET SCHEMA beta;
+ROLLBACK;
+SELECT credit FROM ledger;
+SQL
+case savepoint-rollback-keeps-session-schema valid catalog=namespaces <<SQL
+SET SCHEMA alpha;
+START TRANSACTION;
+SAVEPOINT saved;
+SET CURRENT_SCHEMA beta;
+ROLLBACK TO SAVEPOINT saved;
+SELECT credit FROM ledger;
+ROLLBACK;
+SQL
+case cannot-drop-current-schema semantic-error InvalidQueryShape <<SQL
+CREATE SCHEMA alpha;
+SET SCHEMA alpha;
+DROP SCHEMA alpha;
+SQL
+case cannot-cascade-drop-current-schema semantic-error InvalidQueryShape <<SQL
+CREATE SCHEMA alpha;
+SET SCHEMA alpha;
+DROP SCHEMA IF EXISTS alpha CASCADE;
+SQL
+case can-drop-different-schema-after-switch valid <<SQL
+CREATE SCHEMA alpha;
+SET SCHEMA alpha;
+SET SCHEMA sys;
+DROP SCHEMA alpha;
+SQL
+case rejects-string-literal syntax-error ExpectedToken <<SQL
+SET SCHEMA 'alpha';
+SQL
+case rejects-qualified-schema syntax-error ExpectedToken <<SQL
+SET SCHEMA sys.alpha;
+SQL
+case rejects-postgres-verb syntax-error ExpectedToken <<SQL
+SET SCHEMA TO alpha;
+SQL
+case rejects-current-schema-assignment-equals syntax-error ExpectedToken <<SQL
+SET CURRENT_SCHEMA = alpha;
+SQL
+case rejects-local-schema-prefix syntax-error ExpectedToken <<SQL
+SET LOCAL SCHEMA alpha;
+SQL
+case rejects-session-schema-prefix syntax-error ExpectedToken <<SQL
+SET SESSION SCHEMA alpha;
+SQL

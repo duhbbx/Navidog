@@ -38,6 +38,7 @@ bool PostgreSQLParser::sessionStatementAhead() const {
     return false;
   if (at("SHOW") || at("RESET")) return true;
   std::size_t offset = at("LOCAL", 1) || (at("SESSION", 1) && !at("AUTHORIZATION", 2)) ? 2 : 1;
+  if (context_.dialect == Dialect::MonetDb && at("CURRENT_SCHEMA", offset)) return true;
   if (at("SCHEMA", offset) || at("SEARCH_PATH", offset) || at("NAMES", offset) ||
       at("ROLE", offset) || (at("SESSION", offset) && at("AUTHORIZATION", offset + 1)) ||
       (at("TIME", offset) && at("ZONE", offset + 1))) return true;
@@ -87,6 +88,18 @@ Statement PostgreSQLParser::sessionStatement() {
   const bool set = at("SET");
   const std::size_t offset = set && !system && (at("LOCAL", 1) || (at("SESSION", 1) && !at("AUTHORIZATION", 2))) ? 2 : 1;
   const auto &parameter = tokens_[std::min(cursor_ + offset, tokens_.size() - 1)];
+  if (context_.dialect == Dialect::MonetDb && !system && set &&
+      (at("CURRENT_SCHEMA", offset) || (at("SCHEMA", offset) && !at("=", offset + 1)))) {
+    expect("SET");
+    if (!eat("SCHEMA")) expect("CURRENT_SCHEMA");
+    const auto name = referencedName(NameCompletionKind::Schema);
+    if (name.size() != 1 || (current().kind != TokenKind::End && !at(";")))
+      fail("MonetDB SET SCHEMA requires one unqualified schema identifier");
+    Statement statement;
+    statement.kind = StatementKind::UseSchema;
+    statement.useSchema = name.front();
+    return statement;
+  }
   if (!system && !at(".", offset + 1) && (asciiUpper(parameter.value) == "SEARCH_PATH" ||
       (set && at("SCHEMA", offset) && !at("TO", offset + 1) && !at("=", offset + 1))))
     return searchPathStatement();
