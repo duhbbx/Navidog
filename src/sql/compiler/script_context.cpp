@@ -193,6 +193,7 @@ struct ScriptContext::Impl {
     bool unknown = false;
   };
   PgPathState pgSessionPath, pgEffectivePath;
+  std::optional<DrillQuotingState> drillQuotingState;
   LocalNamePolicy pgDefaultRoutinePolicy = LocalNamePolicy::ErrorOnConflict;
   LocalNamePolicy pgSessionRoutinePolicy = LocalNamePolicy::ErrorOnConflict;
   LocalNamePolicy pgEffectiveRoutinePolicy = LocalNamePolicy::ErrorOnConflict;
@@ -1183,6 +1184,9 @@ ScriptContext::ScriptContext(Dialect dialect, const CatalogSnapshot *base,
   if (d->names.separateMySqlSchema || dialect == Dialect::Cassandra)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base))
       d->selectedSchema = parent->d->selectedSchema;
+  if (dialect == Dialect::Drill)
+    if (const auto *parent = dynamic_cast<const ScriptContext *>(base); parent && parent->d->dialect == dialect)
+      d->drillQuotingState = parent->d->drillQuotingState;
   if (dialect == Dialect::SQLServer)
     if (const auto *parent = dynamic_cast<const ScriptContext *>(base)) {
       d->synapseMultiColumnDistribution = parent->d->synapseMultiColumnDistribution;
@@ -1258,6 +1262,7 @@ void ScriptContext::invalidate() {
   d->vitessInTransaction = false;
   d->vitessVSchema.reset();
   d->drillPlugin.reset();
+  d->drillQuotingState.reset();
   d->names.pinotRequestOptions.reset();
   d->pinotTables.clear();
   d->synapseMultiColumnDistribution.reset();
@@ -1378,6 +1383,8 @@ NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext resu
   return result;
 }
 void ScriptContext::applyLanguageOptions(LanguageOptions &options) const {
+  if (d->dialect == Dialect::Drill && d->drillQuotingState)
+    options.drillQuotingState = *d->drillQuotingState;
   if (d->h2Mode) options.extension = *d->h2Mode;
   if (d->sqlAnywhereQuotedIdentifier) options.sqlAnywhereQuotedIdentifier = *d->sqlAnywhereQuotedIdentifier;
   if (d->sqlAnywhereLimitKeyword) options.sqlAnywhereLimitKeyword = *d->sqlAnywhereLimitKeyword;
@@ -3821,6 +3828,9 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if (command.kind == DrillCommandKind::Use) {
       d->drillPlugin = command.workspace.front();
       d->selectedSchema = command.workspace.size() == 2 ? command.workspace.back() : std::string{};
+    } else if (command.quoting) {
+      if (!d->drillQuotingState) d->drillQuotingState.emplace();
+      d->drillQuotingState->apply(*command.quoting);
     }
     return {};
   }

@@ -2980,6 +2980,43 @@ void drillWorkspaceAndFilesModel() {
   success(*compile(Dialect::Drill, "SELECT 1 AS [bracket identifier]", mode));
   CHECK(!compile(Dialect::Drill, "SELECT 1 AS \"double quote\"", mode)->ok());
 }
+void drillQuoteModesFollowTheScript() {
+  const auto dialect = Dialect::Drill;
+  const NameResolutionContext names{"dfs", "tmp", dialect};
+  ScriptContext session(dialect, nullptr, names);
+  const auto apply = [&](const std::string &sql) {
+    const auto change = compile(dialect, sql, {}, &session, names);
+    success(*change);
+    CHECK(change->model.roots.size() == 1);
+    const auto root = change->model.roots.front();
+    const auto &statement = change->model.at(root - 1);
+    CHECK(statement.drillCommand && statement.drillCommand->kind == DrillCommandKind::Quoting);
+    CHECK(statement.drillCommand->quoting && change->source.slice(statement.drillCommand->quoting->origin) == sql);
+    CHECK(!session.observe(change->model, root));
+  };
+  apply(R"sql(ALTER SYSTEM SET planner.parser.quoting_identifiers = '"')sql");
+  success(*compile(dialect, R"sql(SELECT 1 AS "double quote")sql", {}, &session, names));
+  apply(R"sql(SET "planner.parser.quoting_identifiers" = '[')sql");
+  success(*compile(dialect, "SELECT 1 AS [bracket]", {}, &session, names));
+  apply("RESET [planner.parser.quoting_identifiers]");
+  success(*compile(dialect, R"sql(SELECT 1 AS "double again")sql", {}, &session, names));
+  apply("ALTER SYSTEM RESET planner.parser.quoting_identifiers");
+  success(*compile(dialect, "SELECT 1 AS `backtick`", {}, &session, names));
+
+  const std::string source = R"sql(
+    alter SYSTEM set planner.parser.quoting_identifiers = '"';
+    SELECT "x" FROM (SELECT 1 AS "x") t;
+    SET "planner.parser.quoting_identifiers"='[';
+    SELECT [y] FROM (SELECT 1 AS [y]) t;
+  )sql";
+  const auto formatted = formatSql(dialect, source);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  const auto script = compile(dialect, formatted.sql);
+  success(*script);
+  CHECK(script->model.roots.size() == 4);
+  CHECK(dumpModel(*script).find("\"scope\":\"system\"") != std::string::npos);
+  CHECK(dumpModel(*script).find("\"mode\":\"bracket\"") != std::string::npos);
+}
 void crateDbTableModel() {
   LanguageOptions options;
   options.extension = SqlExtension::CrateDb;
@@ -13663,6 +13700,7 @@ int main() {
       {"H2 compatibility modes preserve literal, temporal and sequence semantics", h2CompatibilityModel},
       {"MySQL NDB binds engine options and distinguishes physical index prefixes", mysqlNdbStorageModel},
       {"Drill workspace scopes, file names and metadata filters are modeled", drillWorkspaceAndFilesModel},
+      {"Drill quote options affect script lexing, formatting and resumed sessions", drillQuoteModesFollowTheScript},
       {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},
       {"CrateDB object fields, projected arrays and the effective key policy reach the model", crateDbObjectExpressionModel},
       {"YDB parameters and table layout retain their types", ydbTableAndParameterModel},

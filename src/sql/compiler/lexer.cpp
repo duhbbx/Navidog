@@ -148,6 +148,8 @@ public:
     const bool yellowbrick = c.options.extension == SqlExtension::Yellowbrick;
     const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
     const bool drill = c.dialect == Dialect::Drill;
+    auto drillQuoting = c.options.drillQuotingState;
+    std::size_t drillStatementStart = 0;
     const bool pinot = c.dialect == Dialect::Pinot;
     const bool cubrid = c.dialect == Dialect::Cubrid;
     const bool sqlAnywhere = c.dialect == Dialect::SqlAnywhere;
@@ -436,7 +438,7 @@ public:
         continue;
       }
       if (drill) {
-        const auto mode = c.options.drillIdentifierQuote;
+        const auto mode = drillQuoting.effective(c.options.drillIdentifierQuote);
         if (s[i] == '"' || s[i] == '`') {
           const bool accepted = mode == DrillIdentifierQuote::Backtick ? s[i] == '`' :
               mode == DrillIdentifierQuote::DoubleQuote && s[i] == '"';
@@ -900,6 +902,14 @@ public:
         ++i;
         emit(TokenKind::Symbol, start);
         if (h2 && s[start] == ';') updateH2LexingMode();
+        if (drill && s[start] == ';') {
+          if (const auto command = parseDrillQuotingChange(c, c.tokens, drillStatementStart, c.tokens.size() - 1)) {
+            if (!command->error) drillQuoting.apply(command->command);
+            else if (!opaqueComments && !recoverSymbols)
+              c.report(command->error->code, command->error->range, command->error->message);
+          }
+          drillStatementStart = c.tokens.size();
+        }
         continue;
       }
       ++i;

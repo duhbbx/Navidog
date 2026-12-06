@@ -1,0 +1,117 @@
+catalog drill_quote_demo <<SQL
+CREATE TABLE dfs.tmp.inventory AS SELECT 1 AS item_id, 'bolt' AS label;
+SQL
+case unqualified-session-option valid catalog=drill_quote_demo <<SQL
+SET planner.parser.quoting_identifiers = '"';
+SELECT "item_id" FROM dfs.tmp."inventory";
+SQL
+case explicit-session-option valid <<SQL
+ALTER SESSION SET planner.parser.quoting_identifiers = '[';
+SELECT [item number] FROM (SELECT 1 AS [item number]) t;
+SQL
+case backtick-detached-after-quote-change syntax-error LexicalError <<SQL
+SET planner.parser.quoting_identifiers = '"';
+SELECT `old` FROM (SELECT 1 AS "old") t;
+SQL
+case bracket-parameter-uses-current-mode valid <<SQL
+SET planner.parser.quoting_identifiers = '[';
+SET [planner.parser.quoting_identifiers] = '`';
+SELECT `value` FROM (SELECT 1 AS `value`) t;
+SQL
+case quoted-parameter-uses-current-mode valid <<SQL
+SET `planner.parser.quoting_identifiers` = '"';
+SET "planner.parser.quoting_identifiers" = '[';
+SELECT [value] FROM (SELECT 1 AS [value]) t;
+SQL
+case double-and-bracket-names-bind-to-same-catalog valid catalog=drill_quote_demo <<SQL
+SET planner.parser.quoting_identifiers = '"';
+SELECT "label" FROM dfs.tmp."inventory";
+SET planner.parser.quoting_identifiers = '[';
+SELECT [label] FROM dfs.tmp.[inventory];
+SQL
+case unknown-column-with-active-bracket-mode semantic-error UnknownColumn catalog=drill_quote_demo <<SQL
+SET planner.parser.quoting_identifiers = '[';
+SELECT [missing] FROM dfs.tmp.[inventory];
+SQL
+case explicit-session-reset-restores-default valid <<SQL
+ALTER SESSION SET planner.parser.quoting_identifiers = '"';
+ALTER SESSION RESET planner.parser.quoting_identifiers;
+SELECT `label` FROM (SELECT 1 AS `label`) t;
+SQL
+case unqualified-reset-restores-default valid <<SQL
+SET planner.parser.quoting_identifiers = '"';
+RESET "planner.parser.quoting_identifiers";
+SELECT `label` FROM (SELECT 1 AS `label`) t;
+SQL
+case session-reset-rejects-former-double-identifier syntax-error LexicalError <<SQL
+SET planner.parser.quoting_identifiers = '"';
+RESET planner.parser.quoting_identifiers;
+SELECT "old";
+SQL
+case alter-system-applies-to-unconfigured-session valid <<SQL
+ALTER SYSTEM SET planner.parser.quoting_identifiers = '"';
+SELECT "label" FROM (SELECT 1 AS "label") t;
+SQL
+case explicit-session-value-takes-precedence valid <<SQL
+ALTER SESSION SET planner.parser.quoting_identifiers = '`';
+ALTER SYSTEM SET planner.parser.quoting_identifiers = '[';
+SELECT `label` FROM (SELECT 1 AS `label`) t;
+SQL
+case session-reset-restores-system-mode valid <<SQL
+ALTER SYSTEM SET planner.parser.quoting_identifiers = '[';
+ALTER SESSION SET planner.parser.quoting_identifiers = '"';
+SELECT "label" FROM (SELECT 1 AS "label") t;
+ALTER SESSION RESET planner.parser.quoting_identifiers;
+SELECT [label] FROM (SELECT 1 AS [label]) t;
+SQL
+case reset-system-restores-backtick valid <<SQL
+ALTER SYSTEM SET planner.parser.quoting_identifiers = '[';
+ALTER SYSTEM RESET planner.parser.quoting_identifiers;
+SELECT `label` FROM (SELECT 1 AS `label`) t;
+SQL
+case system-reset-keeps-session-override valid <<SQL
+ALTER SYSTEM SET planner.parser.quoting_identifiers = '[';
+ALTER SESSION SET planner.parser.quoting_identifiers = '"';
+ALTER SYSTEM RESET planner.parser.quoting_identifiers;
+SELECT "label" FROM (SELECT 1 AS "label") t;
+SQL
+case quote-option-bounded-by-real-semicolon valid <<SQL
+SELECT 'SET planner.parser.quoting_identifiers = ";"';
+-- A comment is not a quote option.
+SET /* actual option */ planner.parser.quoting_identifiers = '"';
+SELECT 1 AS "contains;semicolon";
+RESET planner.parser.quoting_identifiers;
+SELECT 1 AS `contains;semicolon`;
+SQL
+case wrong-quote-for-parameter-is-lexical-error syntax-error LexicalError <<SQL
+SET planner.parser.quoting_identifiers = '"';
+SET `planner.parser.quoting_identifiers` = '[';
+SQL
+case option-requires-single-character syntax-error InvalidQueryShape <<SQL
+SET planner.parser.quoting_identifiers = 'DOUBLE_QUOTE';
+SQL
+case option-rejects-right-bracket syntax-error InvalidQueryShape <<SQL
+SET planner.parser.quoting_identifiers = ']';
+SQL
+case option-rejects-empty syntax-error InvalidQueryShape <<SQL
+SET planner.parser.quoting_identifiers = '';
+SQL
+case option-requires-string syntax-error ExpectedToken <<SQL
+SET planner.parser.quoting_identifiers = 1;
+SQL
+case option-requires-equals syntax-error ExpectedToken <<SQL
+SET planner.parser.quoting_identifiers TO '"';
+SQL
+case option-rejects-trailing-input syntax-error ExpectedToken <<SQL
+SET planner.parser.quoting_identifiers = '"' WITH OPTION;
+SQL
+case reset-has-no-value syntax-error ExpectedToken <<SQL
+RESET planner.parser.quoting_identifiers = '[';
+SQL
+case supports-release-1-11 valid version=1.11.0 <<SQL
+ALTER SESSION SET planner.parser.quoting_identifiers = '"';
+SELECT 1 AS "valid";
+SQL
+case earlier-release-rejects-the-option syntax-error UnsupportedVersion version=1.10.0 <<SQL
+ALTER SESSION SET planner.parser.quoting_identifiers = '"';
+SQL

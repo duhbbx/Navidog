@@ -4104,11 +4104,18 @@ void synapseCompatibilityJson(std::ostream &out, const std::optional<SynapseComp
 template <class Qualified, class Print>
 void drillCommandJson(std::ostream &out, const std::optional<BasicDrillCommand<Qualified>> &command, Print writeNames) {
   if (!command) return;
-  constexpr const char *kinds[]{"use", "show-files", "show-tables", "show-schemas"};
+  constexpr const char *kinds[]{"use", "show-files", "show-tables", "show-schemas", "quoting"};
   out << ",\"drillCommand\":{\"kind\":" << json(kinds[static_cast<std::size_t>(command->kind)])
       << ",\"workspace\":";
   writeNames(command->workspace);
   if (command->pattern) out << ",\"pattern\":" << json(*command->pattern);
+  if (const auto &quoting = command->quoting) {
+    out << ",\"quoting\":{\"scope\":" << json(quoting->system ? "system" : "session")
+        << ",\"mode\":";
+    if (quoting->value) out << json(drillQuoteName(*quoting->value));
+    else out << "null";
+    out << '}';
+  }
   out << ",\"range\":";
   range(out, command->origin);
   out << '}';

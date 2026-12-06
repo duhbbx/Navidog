@@ -236,6 +236,7 @@ constexpr auto featureTable = [] {
   registerFeatures({D::Oracle, E::Dameng}, {{F::RoutineSqlBody}, {F::NativeRoutineEmission},
                                            {F::StandardTrim}, {F::DamengIdentity}});
   registerFeatures({D::MonetDb, E::None}, {{F::MonetDbUnicodeQuoted, nativeProductVersion<11, 33>}});
+  registerFeatures({D::Drill, E::None}, {{F::DrillQuotingOptions, nativeProductVersion<1, 11>}});
   registerFeatures({D::Firebird, E::None}, {{F::RoutineSqlBody}, {F::FirebirdExtendedTypes, nativeProductVersion<4, 0>},
                                           {F::FirebirdWideHexLiteral, nativeProductVersion<4, 0, 1>},
                                           {F::FirebirdSessionManagement, nativeProductVersion<4, 0>},

@@ -427,7 +427,7 @@ public:
       for (auto &part : workspace)
         part = canonicalIdentifier(Dialect::PostgreSQL, std::move(part), false);
       m.drillCommand = BasicDrillCommand<std::vector<std::string>>{
-          command.kind, std::move(workspace), command.pattern, command.origin};
+          command.kind, std::move(workspace), command.pattern, command.origin, command.quoting};
     }
     if (s.ydbDeclaration) {
       const auto &declaration = *s.ydbDeclaration;

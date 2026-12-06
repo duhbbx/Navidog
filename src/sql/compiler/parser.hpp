@@ -92,6 +92,15 @@ std::optional<Diagnostic> applyAuroraDsqlTableChanges(TableDefinition &, const M
 void validateYellowbrickLayout(Compilation &, ModelStatement &, TableDefinition);
 void validateYellowbrickPartitions(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateDrillCtas(Compilation &, const ModelStatement &, const TableDefinition &);
+struct ParsedDrillQuotingChange {
+  DrillQuotingChange command;
+  std::size_t next = 0;
+  std::optional<Diagnostic> error;
+};
+std::optional<ParsedDrillQuotingChange> parseDrillQuotingChange(
+    Compilation &, const std::vector<Token> &, std::size_t begin, std::size_t end);
+const char *drillQuoteName(DrillIdentifierQuote);
+
 void validateAthenaCtas(Compilation &, const ModelStatement &, const TableDefinition &);
 void validateAthenaTable(Compilation &, const ModelDdl &);
 void validateAthenaPartitionChange(Compilation &, const ModelStatement &, const CatalogSnapshot *);

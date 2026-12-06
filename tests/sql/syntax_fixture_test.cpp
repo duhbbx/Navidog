@@ -231,6 +231,7 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
   case Dialect::Vertica:
   case Dialect::Teradata:
   case Dialect::Exasol:
+  case Dialect::Drill:
   case Dialect::MonetDb:
   case Dialect::QuestDb:
   case Dialect::InfluxDb3:

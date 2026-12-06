@@ -334,6 +334,21 @@ struct ServerVersionOptions {
   bool operator!=(const ServerVersionOptions &other) const { return !(*this == other); }
 };
 enum class DrillIdentifierQuote { Backtick, DoubleQuote, Bracket };
+struct DrillQuotingChange {
+  bool system = false;
+  std::optional<DrillIdentifierQuote> value; // No value represents RESET.
+  SourceRange origin;
+};
+struct DrillQuotingState {
+  std::optional<DrillIdentifierQuote> system, session;
+  DrillIdentifierQuote effective(DrillIdentifierQuote initial) const {
+    return session.value_or(system.value_or(initial));
+  }
+  void apply(const DrillQuotingChange &change) {
+    if (change.system) system = change.value.value_or(DrillIdentifierQuote::Backtick);
+    else session = change.value;
+  }
+};
 enum class SqlServerResultAnalysis { None, Batch, EmbeddedBatches };
 enum class BabelfishRowversionMode { Strict, Ignore, Unknown };
 struct LanguageOptions : ServerVersionOptions {
@@ -367,6 +382,7 @@ struct LanguageOptions : ServerVersionOptions {
   bool sqlAnywhereLimitKeyword = false;
   bool sqlAnywhereLimitNonKeyword = false;
   DrillIdentifierQuote drillIdentifierQuote = DrillIdentifierQuote::Backtick;
+  DrillQuotingState drillQuotingState;
   // Effective SQL Server ANSI_NULLS mode, when known by the caller or script.
   std::optional<bool> sqlServerAnsiNulls;
   void setServerVersions(const ServerVersionOptions &versions) { ServerVersionOptions::operator=(versions); }
@@ -4492,12 +4508,13 @@ template <class Name> struct BasicSingleStoreLayout {
   std::optional<SourceRange> columnGroup;
   std::vector<SingleStoreTableOption> options;
 };
-enum class DrillCommandKind { Use, ShowFiles, ShowTables, ShowSchemas };
+enum class DrillCommandKind { Use, ShowFiles, ShowTables, ShowSchemas, Quoting };
 template <class Qualified> struct BasicDrillCommand {
   DrillCommandKind kind = DrillCommandKind::Use;
   Qualified workspace;
   std::optional<std::string> pattern;
   SourceRange origin;
+  std::optional<DrillQuotingChange> quoting;
 };
 enum class FireboltTableKind { Fact, Dimension };
 enum class FireboltPrimaryIndexAction { None, Define, Replace, Drop };
