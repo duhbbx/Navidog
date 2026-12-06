@@ -2904,10 +2904,16 @@ template <class Name, class Qualified> struct BasicPackageDeclaration {
   SourceRange origin;
   std::optional<OracleSqlMacro> oracleSqlMacro;
 };
+template<class Name> struct BasicPackageRestriction {
+  Name routine;
+  std::vector<std::string> flags;
+  SourceRange origin;
+};
 template <class Name, class Qualified> struct BasicPackageSpec {
   Qualified name;
   std::optional<Name> endName;
   std::vector<BasicPackageDeclaration<Name, Qualified>> declarations;
+  std::vector<BasicPackageRestriction<Name>> edbRestrictions;
   PackageAuth auth=PackageAuth::Default;
   PackageEdition edition=PackageEdition::Default;
   bool drop=false, replace=false, bodyOnly=false;

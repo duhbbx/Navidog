@@ -124,7 +124,7 @@ CatalogSnapshot::matchingRelations(const NameResolutionContext &context,std::siz
 bool oraclePackagedRoutineMatches(const NameResolutionContext &context,
                                   const RoutineDefinition &routine,
                                   const std::vector<std::string> &name) {
-  if (context.dialect != Dialect::Oracle || routine.packageName.empty() ||
+  if ((context.dialect != Dialect::Oracle && !context.edbCompatibility) || routine.packageName.empty() ||
       name.size() < 2 || name.size() > 3 || routine.database != context.database)
     return false;
   const auto &owner = name.size() == 3 ? name.front() : context.schema;
@@ -5791,7 +5791,10 @@ private:
     package->drop=syntax.drop;
     package->replace=syntax.replace;
     package->bodyOnly=syntax.bodyOnly;
-    statement.transactionEffect=TransactionEffect::ImplicitCommit;
+    const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
+    statement.transactionEffect = edb ? TransactionEffect::TransactionalDdl : TransactionEffect::ImplicitCommit;
+    for (const auto &pragma : syntax.edbRestrictions)
+      package->edbRestrictions.push_back({identifier(c, pragma.routine), pragma.flags, pragma.origin});
     if(syntax.endName) {
       package->endName=identifier(c,*syntax.endName);
       if(*package->endName!=package->name.back())
@@ -5843,7 +5846,7 @@ private:
       auto resolved=resolveDeclaredType(type,activeProfile(),use);
       if(!resolved.error.empty())
         c.report(DiagnosticCode::InvalidQueryShape,type.origin,resolved.error);
-      if(use==TypeUse::Signature && (!type.arguments.empty() || type.lengthSemantics))
+      if(!edb && use==TypeUse::Signature && (!type.arguments.empty() || type.lengthSemantics))
         c.report(DiagnosticCode::InvalidQueryShape,type.origin,
                  "Oracle formal parameter and result types cannot contain inline size constraints");
       return std::make_pair(std::move(type),std::move(resolved.type));
@@ -5884,7 +5887,7 @@ private:
              (bound.defaultValue && bound.mode!=ParameterMode::In))
             c.report(DiagnosticCode::InvalidQueryShape,parameter.origin,
                      "NOCOPY requires OUT or IN OUT, and only IN parameters may have defaults");
-          signature.push_back(bound.name);
+          if (!edb) signature.push_back(bound.name);
           // Exact spellings, and the built-in NUMBER family, cannot overload on mode alone.
           std::string typeKey;
           if(resolved.family==TypeFamily::Decimal && resolved.opaqueName.empty())typeKey="NUMBER";

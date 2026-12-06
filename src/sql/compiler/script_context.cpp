@@ -153,7 +153,9 @@ struct ScriptContext::Impl {
   std::map<std::vector<std::string>, std::vector<IoTDbMeasurement>> iotDbDevices;
   bool iotDbCatalogInherited = true;
   std::vector<RoutineDefinition> routines;
-  std::map<Key, std::vector<RoutineDefinition>> packages;
+  using Packages = std::map<Key, std::vector<RoutineDefinition>>;
+  Packages packages;
+  UndoLog<Packages> packageUndo;
   std::set<std::pair<Key, OracleRoutineObject>> staleOracleSignatures;
   Objects objects;
   PgSchemaOrigins pgSchemaOrigins;
@@ -182,7 +184,7 @@ struct ScriptContext::Impl {
   std::optional<EdbCompatibility> edbDefaults, edbSession, edbEffective;
   bool pgSessionPrincipalUnknown = false, pgEffectivePrincipalUnknown = false;
   struct Checkpoint {
-    std::size_t relationEdits, objectEdits, pgSchemaEdits, pgRoutineSchemaEdits, pgForeignImportEdits, duckDbMacroEdits;
+    std::size_t relationEdits, objectEdits, pgSchemaEdits, pgRoutineSchemaEdits, pgForeignImportEdits, duckDbMacroEdits, packageEdits;
     std::size_t routines, bytes, cursorGeneration;
     PgPathState pgSessionPath, pgEffectivePath;
     LocalNamePolicy pgSessionRoutinePolicy, pgEffectiveRoutinePolicy;
@@ -276,7 +278,7 @@ struct ScriptContext::Impl {
   }
   Checkpoint checkpoint() const {
     return {relationUndo.size(), objectUndo.size(), pgSchemaUndo.size(), pgRoutineSchemaUndo.size(),
-            pgForeignImportUndo.size(), duckDbMacroUndo.size(),
+            pgForeignImportUndo.size(), duckDbMacroUndo.size(), packageUndo.size(),
             routines.size(), bytes, cursorGeneration,
             pgSessionPath, pgEffectivePath, pgSessionRoutinePolicy, pgEffectiveRoutinePolicy,
             polarSessionSkipPartitionValidation, polarEffectiveSkipPartitionValidation,
@@ -301,6 +303,7 @@ struct ScriptContext::Impl {
     rewind(pgRoutineSchemas, pgRoutineSchemaUndo, state.pgRoutineSchemaEdits);
     rewind(pgForeignImports, pgForeignImportUndo, state.pgForeignImportEdits);
     rewind(duckDbMacros, duckDbMacroUndo, state.duckDbMacroEdits);
+    rewind(packages, packageUndo, state.packageEdits);
     routines.resize(state.routines);
     bytes = state.bytes;
     pgSessionPath = std::move(state.pgSessionPath);
@@ -345,6 +348,7 @@ struct ScriptContext::Impl {
     pgRoutineSchemaUndo.clear();
     pgForeignImportUndo.clear();
     duckDbMacroUndo.clear();
+    packageUndo.clear();
     startsWithSavepoint = false;
   }
   void clearDeclarations(bool keepMySqlAccounts = false) {
@@ -2577,7 +2581,7 @@ ScriptContext::findRoutines(const NameResolutionContext &ctx,
       if (out.back().schema != *schema) out.back().schema = *schema;
     }
   }
-  if (d->dialect == Dialect::Oracle && name.size() >= 2 && name.size() <= 3) {
+  if ((d->dialect == Dialect::Oracle || ctx.edbCompatibility) && name.size() >= 2 && name.size() <= 3) {
     const auto &owner = name.size() == 3 ? name.front() : ctx.schema;
     const auto package = d->packages.find(d->packageKey(ctx.database, owner, name[name.size() - 2]));
     if (package != d->packages.end()) {
@@ -2616,7 +2620,7 @@ bool ScriptContext::routineLookupComplete(const NameResolutionContext &ctx,
         d->oracleSignatureStale(ctx.database, owner, name[name.size() - 2], name.back(), procedure))
       return false;
   }
-  if (d->dialect == Dialect::Oracle && name.size() == 3 &&
+  if ((d->dialect == Dialect::Oracle || ctx.edbCompatibility) && name.size() == 3 &&
       d->packages.count(d->packageKey(ctx.database, name[0], name[1])))
     return true;
   if (!d->pgSchemaOrigins.empty() && !name.empty()) {
@@ -4165,11 +4169,12 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   }
   if (q.package) {
     const auto &package = *q.package;
+    const bool edb = program.sourceExtension == SqlExtension::EdbAdvancedServer;
     if (package.drop && package.bodyOnly) {
-      d->finish();
+      if (!edb) d->finish();
       return {}; // A body drop keeps the public specification and its declarations.
     }
-    const auto owner = d->key(d->names, package.name);
+    const auto owner = d->key(q.context, package.name);
     auto charge = sizeof(Key) + owner.database.size() + owner.schema.size() + owner.name.size();
     std::vector<RoutineDefinition> declared;
     for (const auto &member : package.declarations) {
@@ -4183,7 +4188,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       routine.resultType = typeCategory(member.type.name, d->dialect);
       if (!procedure)
         routine.sqlType = std::make_shared<const SqlType>(
-            resolveDeclaredType(member.type, d->dialect, TypeUse::Signature).type);
+            resolveDeclaredType(member.type, program.sourceProfile(), TypeUse::Signature).type);
       auto parameters = std::make_shared<std::vector<RoutineFormalParameter>>();
       charge += sizeof(RoutineDefinition) + member.name.size() + routine.packageName.size() +
                 owner.database.size() + owner.schema.size() + typeSyntaxBytes(member.type);
@@ -4202,14 +4207,15 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if ((d->packages.size() >= 1024 && !d->packages.count(owner)) ||
         charge > 8 * 1024 * 1024 - d->bytes)
       return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script package declaration budget exceeded"};
-    d->finish(); // Oracle package DDL implicitly commits.
+    if (!edb) d->finish(); // Oracle package DDL implicitly commits.
+    if (d->transactionStart) d->remember(d->packages, d->packageUndo, owner);
     d->packages.insert_or_assign(owner, std::move(declared));
     if (!package.bodyOnly) d->staleOracleSignatures.erase({owner, OracleRoutineObject::Package});
     d->bytes += charge;
     const Impl::ObjectKey object{CatalogObjectKind::Package, owner, {}};
     if (package.drop) d->putObject(object, {});
     else d->putObject(object, CatalogObjectDefinition{CatalogObjectKind::Package,
-        owner.database, owner.schema, owner.name, {}, "PL/SQL package"});
+        owner.database, owner.schema, owner.name, {}, edb ? "SPL package" : "PL/SQL package"});
     return {};
   }
   if (q.sqlServerCreateStatistics || !q.sqlServerDropStatistics.empty()) {

@@ -192,7 +192,7 @@ inline bool damengTriggerAliasToken(std::string_view name) {
     if (!start(ch) && ch != '$' && ch != '#' && !(ch >= '0' && ch <= '9')) return false;
   return true;
 }
-std::size_t statementEndIndex(Dialect, const std::vector<Token> &, std::size_t);
+std::size_t statementEndIndex(DialectProfile, const std::vector<Token> &, std::size_t);
 struct FirebirdClientToken {
   SourceRange range;
   bool directive;

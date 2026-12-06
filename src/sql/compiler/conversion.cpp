@@ -548,7 +548,8 @@ bool statementSeparator(const Token &token) {
   return token.kind == TokenKind::Symbol && token.value == ";";
 }
 } // namespace
-std::size_t statementEndIndex(Dialect dialect, const std::vector<Token> &tokens, std::size_t start) {
+std::size_t statementEndIndex(DialectProfile profile, const std::vector<Token> &tokens, std::size_t start) {
+  const auto dialect = profile.dialect;
   const auto word = [&](std::size_t index, std::string_view value) {
     return index < tokens.size() && tokens[index].kind == TokenKind::Word &&
            asciiUpper(tokens[index].value) == value;
@@ -556,10 +557,10 @@ std::size_t statementEndIndex(Dialect dialect, const std::vector<Token> &tokens,
   bool trigger = dialect == Dialect::SQLite && word(start, "CREATE") &&
       (word(start+1, "TRIGGER") || ((word(start+1, "TEMP") || word(start+1, "TEMPORARY")) && word(start+2, "TRIGGER")));
   bool package=false;
-  if(dialect==Dialect::Oracle && word(start,"CREATE")) {
+  if ((dialect == Dialect::Oracle || profile.extension == SqlExtension::EdbAdvancedServer) && word(start, "CREATE")) {
     auto next=start+1;
     if(word(next,"OR") && word(next+1,"REPLACE"))next+=2;
-    if(word(next,"EDITIONABLE") || word(next,"NONEDITIONABLE"))++next;
+    if (dialect == Dialect::Oracle && (word(next,"EDITIONABLE") || word(next,"NONEDITIONABLE"))) ++next;
     package=word(next,"PACKAGE") && !word(next+1,"BODY");
   }
   if(mysqlFamily(dialect) && word(start,"CREATE")) {
@@ -598,12 +599,12 @@ std::size_t statementEndIndex(Dialect dialect, const std::vector<Token> &tokens,
   return tokens.size();
 }
 namespace {
-std::size_t scriptStatementEnd(Dialect dialect, const std::vector<Token> &tokens, std::size_t first,
+std::size_t scriptStatementEnd(DialectProfile profile, const std::vector<Token> &tokens, std::size_t first,
                                std::size_t sourceSize, std::optional<std::size_t> nextBatch) {
-  const auto next = statementEndIndex(dialect, tokens, first);
+  const auto next = statementEndIndex(profile, tokens, first);
   if (next >= tokens.size()) return sourceSize;
   // A normalized GO separates client batches without terminating a native statement.
-  if (dialect == Dialect::SQLServer && nextBatch && tokens[next].range.begin == *nextBatch)
+  if (profile.dialect == Dialect::SQLServer && nextBatch && tokens[next].range.begin == *nextBatch)
     return *nextBatch;
   return tokens[next].range.end;
 }
@@ -1032,7 +1033,7 @@ ScriptCheckResult checkSqlScript(Dialect dialect, std::string source,
         break;
       }
     } else {
-      end = scriptStatementEnd(dialect, tokens, i, normalized.size(),
+      end = scriptStatementEnd({dialect, options.extension}, tokens, i, normalized.size(),
                                batch == separators.end() ? std::nullopt : std::optional<std::size_t>{*batch});
       auto c = compile(dialect, normalized.substr(begin, end - begin), options,
                        activeCatalog, context.namesAtStatement(names));
@@ -4055,7 +4056,7 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
           return dumpRoutineModel(routine, remaining, options.language.shouldStop);
         });
       } else {
-        end = scriptStatementEnd(source, stream, cursor, normalized.size(),
+        end = scriptStatementEnd({source, options.language.extension}, stream, cursor, normalized.size(),
                                  batch == separators.end() ? std::nullopt : std::optional<std::size_t>{*batch});
         if (!checkLexicalMode(false)) break;
         auto sourceNames = context.namesAtStatement(options.names);

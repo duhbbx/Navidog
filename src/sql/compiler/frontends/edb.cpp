@@ -6,6 +6,7 @@ std::optional<Statement> EdbAdvancedServerParser::dialectStatement() {
   if (!at("CREATE") && !at("ALTER") && !at("DROP")) return std::nullopt;
   const bool replace = at("CREATE") && at("OR", 1) && at("REPLACE", 2);
   std::size_t offset = replace ? 3 : 1;
+  if ((at("CREATE") || at("DROP")) && at("PACKAGE", offset)) return compatiblePackageStatement();
   if (at("PUBLIC", offset)) ++offset;
   if (at("SYNONYM", offset)) return synonymStatement();
   if (!replace && at("DATABASE", offset) && at("LINK", offset + 1)) return databaseLinkStatement();

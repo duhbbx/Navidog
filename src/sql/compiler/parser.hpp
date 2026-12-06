@@ -671,6 +671,7 @@ protected:
   RoleAccount mySqlRoleAccount(bool allowCurrentUser = false);
   virtual Statement triggerStatement();
   virtual Statement packageStatement();
+  Statement compatiblePackageStatement();
   BasicTypeSpec<QualifiedName> typeSpec(bool literalName=false);
   virtual void typePrefix(BasicTypeSpec<QualifiedName> &) {}
   virtual bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) { return false; }

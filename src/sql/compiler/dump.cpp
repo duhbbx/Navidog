@@ -1619,6 +1619,22 @@ void packageJson(std::ostream &out,const Compilation &c,
     out<<",\"endName\":";
     writer(decltype(package->name){*package->endName});
   }
+  if (!package->edbRestrictions.empty()) {
+    out << ",\"edbRestrictions\":[";
+    bool comma = false;
+    for (const auto &pragma : package->edbRestrictions) {
+      if (comma) out << ',';
+      comma = true;
+      out << "{\"routine\":";
+      writer(decltype(package->name){pragma.routine});
+      out << ",\"flags\":";
+      strings(out, pragma.flags);
+      out << ",\"range\":";
+      range(out, pragma.origin);
+      out << '}';
+    }
+    out << ']';
+  }
   out<<",\"declarations\":[";
   bool first=true;
   for(const auto &declaration:package->declarations) {

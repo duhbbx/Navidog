@@ -1188,7 +1188,7 @@ SqlOutline outlineSql(Dialect dialect, std::string source, LanguageOptions optio
         }
       }
 
-      const auto next = statementEndIndex(dialect, tokens, i);
+      const auto next = statementEndIndex({dialect, options.extension}, tokens, i);
       const auto last = std::min(next, tokens.size() - 1);
       auto range = SourceRange{begin, tokens[last].range.end};
       // Client delimiters are not part of the SQL node copied to the clipboard.

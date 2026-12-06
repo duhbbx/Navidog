@@ -493,7 +493,8 @@ class Completer {
         }
       } else {
         const auto trigger=triggerKeyword(significant,i);
-        auto next = dialect == Dialect::Oracle ? statementEndIndex(dialect, significant, i)
+        const bool packageDialect = dialect == Dialect::Oracle || preludeLanguage.extension == SqlExtension::EdbAdvancedServer;
+        auto next = packageDialect ? statementEndIndex({dialect, preludeLanguage.extension}, significant, i)
                    : trigger ? triggerTerminator(significant, *trigger + 1) : i;
         while (next < significant.size() &&
                significant[next].kind != TokenKind::End &&

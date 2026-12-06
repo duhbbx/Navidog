@@ -1,0 +1,92 @@
+case package-with-public-state-and-overloads valid <<SQL
+CREATE OR REPLACE PACKAGE public.inventory AUTHID CURRENT_USER AS
+  base_value CONSTANT integer := 1;
+  counter integer DEFAULT base_value + 4;
+  PROCEDURE adjust (amount IN integer DEFAULT 1, new_total OUT integer);
+  FUNCTION current_value RETURN integer;
+  FUNCTION current_value (delta IN integer) RETURN integer DETERMINISTIC;
+  PRAGMA RESTRICT_REFERENCES(current_value, WNDS, RNDS, TRUST);
+END inventory;
+SQL
+case package-with-quoted-identifier valid <<SQL
+CREATE PACKAGE public."AuditState" AUTHID DEFINER IS
+  "AlertCount" integer;
+  PROCEDURE reset;
+END "AuditState";
+SQL
+case dropping-package-body valid <<SQL
+DROP PACKAGE BODY public.inventory;
+SQL
+case dropping-complete-package valid <<SQL
+DROP PACKAGE public.inventory;
+SQL
+case incompatible-pragma syntax-error <<SQL
+CREATE PACKAGE public.inventory AS
+  FUNCTION current_value RETURN integer;
+  PRAGMA RESTRICT_REFERENCES(current_value, UNKNOWN_FLAG);
+END;
+SQL
+case package-state-read-before-declaration semantic-error UnknownColumn <<SQL
+CREATE PACKAGE public.inventory AS
+  early integer DEFAULT late;
+  late integer DEFAULT 3;
+END;
+SQL
+case package-constant-without-default semantic-error InvalidQueryShape <<SQL
+CREATE PACKAGE public.inventory AS
+  counter CONSTANT integer;
+END;
+SQL
+case package-duplicate-parameter semantic-error InvalidQueryShape <<SQL
+CREATE PACKAGE public.inventory AS
+  PROCEDURE adjust (amount IN integer, amount IN integer);
+END;
+SQL
+case package-end-name-case-sensitive semantic-error InvalidQueryShape <<SQL
+CREATE PACKAGE "Inventory" AS
+  PROCEDURE adjust;
+END inventory;
+SQL
+case package-arity-is-checked-from-script script-error RoutineArgumentCount <<SQL
+CREATE PACKAGE public.inventory AS
+  FUNCTION current_value (delta IN integer) RETURN integer;
+END;
+SELECT public.inventory.current_value(1, 2);
+SQL
+case package-body-drop-retains-specification script-error RoutineArgumentCount <<SQL
+CREATE PACKAGE public.inventory AS
+  FUNCTION current_value (delta IN integer) RETURN integer;
+END;
+DROP PACKAGE BODY public.inventory;
+SELECT public.inventory.current_value(1, 2);
+SQL
+case complete-package-drop-removes-specification script-error UnknownRoutine <<SQL
+CREATE PACKAGE public.inventory AS
+  FUNCTION current_value RETURN integer;
+END;
+DROP PACKAGE public.inventory;
+SELECT public.inventory.current_value();
+SQL
+case package-replacement-rolls-back script-error UnknownRoutine <<SQL
+CREATE PACKAGE public.inventory AS
+  FUNCTION current_value RETURN integer;
+END;
+BEGIN;
+CREATE OR REPLACE PACKAGE public.inventory AS
+  FUNCTION replacement RETURN integer;
+END;
+ROLLBACK;
+SELECT public.inventory.current_value();
+SELECT public.inventory.replacement();
+SQL
+case package-savepoint-rollback-restores-signature script-error RoutineArgumentCount <<SQL
+BEGIN;
+CREATE PACKAGE public.inventory AS
+  FUNCTION current_value RETURN integer;
+END;
+SAVEPOINT before_drop;
+DROP PACKAGE public.inventory;
+ROLLBACK TO SAVEPOINT before_drop;
+COMMIT;
+SELECT public.inventory.current_value(2);
+SQL

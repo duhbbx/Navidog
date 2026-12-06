@@ -85,7 +85,10 @@ ExprId Parser::oracleListAgg(QualifiedName name, std::size_t begin) {
 Statement Parser::packageStatement() {
   fail("package syntax requires the Oracle frontend",DiagnosticCode::UnsupportedSyntax);
 }
-Statement OracleParser::packageStatement() {
+Statement OracleParser::packageStatement() { return compatiblePackageStatement(); }
+
+Statement Parser::compatiblePackageStatement() {
+  const bool edb = context_.options.extension == SqlExtension::EdbAdvancedServer;
   Statement result;
   result.kind=StatementKind::Package;
   auto package=std::make_shared<PackageSyntax>();
@@ -93,15 +96,15 @@ Statement OracleParser::packageStatement() {
   if(!package->drop) {
     expect("CREATE");
     if(eat("OR")) {expect("REPLACE");package->replace=true;}
-    if(eat("EDITIONABLE"))package->edition=PackageEdition::Editionable;
-    else if(eat("NONEDITIONABLE"))package->edition=PackageEdition::NonEditionable;
+    if(!edb && eat("EDITIONABLE"))package->edition=PackageEdition::Editionable;
+    else if(!edb && eat("NONEDITIONABLE"))package->edition=PackageEdition::NonEditionable;
   }
   expect("PACKAGE");
   if (at("BODY") && !package->drop)
     fail("CREATE PACKAGE BODY uses the procedural compiler", DiagnosticCode::UnsupportedSyntax);
   package->bodyOnly = package->drop && eat("BODY");
   package->name = package->drop ? referencedName(NameCompletionKind::Package) : qualifiedName();
-  if(package->name.size()>2)fail("Oracle package names allow only a schema qualifier");
+  if(package->name.size()>2)fail("package names allow only a schema qualifier");
   if(!package->drop) {
     if(eat("AUTHID")) {
       if(eat("CURRENT_USER"))package->auth=PackageAuth::CurrentUser;
@@ -113,6 +116,32 @@ Statement OracleParser::packageStatement() {
       using Kind=PackageDeclarationKind;
       BasicPackageDeclaration<NamePart,QualifiedName> declaration;
       declaration.origin.begin=current().range.begin;
+      if (edb && eat("PRAGMA")) {
+        expect("RESTRICT_REFERENCES");
+        expect("(");
+        BasicPackageRestriction<NamePart> pragma;
+        pragma.origin.begin = declaration.origin.begin;
+        if (eat("DEFAULT")) pragma.routine = {context_.ast.intern("DEFAULT"), false, previous().range};
+        else pragma.routine = namePart();
+        expect(",");
+        do {
+          if (completionNameAhead()) nameCompletionProbe_->keywords = {"RNDS", "RNPS", "TRUST", "WNDS", "WNPS"};
+          const auto flag = asciiUpper(current().value);
+          if (current().kind != TokenKind::Word ||
+              (flag != "RNDS" && flag != "RNPS" && flag != "TRUST" && flag != "WNDS" && flag != "WNPS"))
+            fail("invalid EDB RESTRICT_REFERENCES flag");
+          syntaxNode();
+          take();
+          pragma.flags.push_back(flag);
+        } while (eat(","));
+        expect(")");
+        expect(";");
+        pragma.origin.end = previous().range.end;
+        package->edbRestrictions.push_back(std::move(pragma));
+        continue;
+      }
+      if (edb && (at("TYPE") || at("CURSOR")))
+        fail("EDB package type and cursor declarations require procedural catalog binding", DiagnosticCode::UnsupportedSyntax);
       const bool procedure=eat("PROCEDURE");
       const bool function=!procedure && eat("FUNCTION");
       declaration.name=namePart();
@@ -126,7 +155,7 @@ Statement OracleParser::packageStatement() {
             parameter.name=namePart();
             if(eat("IN"))parameter.mode=eat("OUT")?ParameterMode::InOut:ParameterMode::In;
             else if(eat("OUT"))parameter.mode=ParameterMode::Out;
-            parameter.noCopy=eat("NOCOPY");
+            parameter.noCopy=!edb && eat("NOCOPY");
             parameter.type=typeSpec();
             if(eat("DEFAULT") || eat(":=")) {
               parameter.defaultValue=expression();
