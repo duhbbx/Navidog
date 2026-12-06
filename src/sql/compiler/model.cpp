@@ -2836,6 +2836,12 @@ public:
     }
     m.prewhere = ids[s.prewhere];
     m.qualify = ids[s.qualify];
+    if (s.exasolSkyline) {
+      auto skyline = std::make_shared<ExasolSkyline>(*s.exasolSkyline);
+      for (auto &term : skyline->terms) term.expression = ids[term.expression];
+      for (auto &key : skyline->partitionBy) key = ids[key];
+      m.exasolSkyline = std::move(skyline);
+    }
     if (s.manticoreOptions) {
       auto options = std::make_shared<std::vector<BasicManticoreQueryOption<std::string>>>();
       for (const auto &written : *s.manticoreOptions) {
@@ -4584,6 +4590,12 @@ public:
     if (!couchbaseQuery)
       bind(m, m.where, visible, sqlAnywhereAliases, ctes, outer, pendingQueries,
            visibleShape, 1, false, sqlAnywhereAliases);
+    if (m.exasolSkyline) {
+      for (const auto &term : m.exasolSkyline->terms)
+        bind(m, term.expression, visible, false, ctes, outer, pendingQueries, visibleShape);
+      for (const auto key : m.exasolSkyline->partitionBy)
+        bind(m, key, visible, false, ctes, outer, pendingQueries, visibleShape);
+    }
     if (m.sqlServerCreateStatistics)
       bind(m, m.sqlServerCreateStatistics->filter, visible, false, ctes, outer, pendingQueries, visibleShape);
     if (m.postgresStatistics) {
@@ -6409,6 +6421,10 @@ private:
     }
     work.push_back(s.prewhere);
     work.push_back(s.qualify);
+    if (s.exasolSkyline) {
+      for (const auto &term : s.exasolSkyline->terms) work.push_back(term.expression);
+      work.insert(work.end(), s.exasolSkyline->partitionBy.begin(), s.exasolSkyline->partitionBy.end());
+    }
     if (s.tdengineWindow) {
       work.insert(work.end(), s.tdengineWindow->keys.begin(), s.tdengineWindow->keys.end());
       work.insert(work.end(), s.tdengineWindow->fillValues.begin(), s.tdengineWindow->fillValues.end());

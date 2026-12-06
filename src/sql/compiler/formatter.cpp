@@ -485,6 +485,7 @@ class Layout {
   }
   bool queryTailStart(std::size_t i) const {
     if (i < tokens.size() && tokens[i].clickHouseInterpolation) return true;
+    if (dialect == Dialect::Exasol && is(i, "PREFERRING")) return true;
     if (is(i, "QUALIFY") && hasFeatureGrammar({dialect, options.language.extension}, SqlFeature::Qualify)) return true;
     if (!usesCoreSqlGrammar(options.language.extension)) return false;
     if (dialect == Dialect::SQLServer)
@@ -585,6 +586,9 @@ class Layout {
         "OF",        "BEFORE",      "AFTER",     "INSTEAD",    "ENABLE",
         "EXTRACT", "YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND", "MICROSECOND", "YEAR_MONTH", "DAY_HOUR", "DAY_MINUTE", "DAY_SECOND", "HOUR_MINUTE", "HOUR_SECOND", "MINUTE_SECOND", "DAY_MICROSECOND", "HOUR_MICROSECOND", "MINUTE_MICROSECOND", "SECOND_MICROSECOND", "EPOCH", "DOW", "DOY", "ISODOW", "ISOYEAR", "TIMEZONE", "TIMEZONE_HOUR", "TIMEZONE_MINUTE", "TIMEZONE_REGION", "TIMEZONE_ABBR", "DATE", "TIME", "TIMESTAMP", "INTERVAL", "ZONE", "WITHOUT", "LOCAL", "DISABLE", "SHOW", "DESCRIBE", "DATABASES", "SCHEMAS", "TABLES", "COLUMNS", "FIELDS", "INDEXES", "KEYS", "STATUS", "VARIABLES", "GLOBAL", "SESSION", "PROCESSLIST", "EXTENDED", "EVENT", "SCHEDULE", "EVERY", "STARTS", "ENDS", "COMPLETION", "PRESERVE", "REPLICA"};
     const bool arithmeticKeyword = mysql(dialect) && (token.up == "DIV" || token.up == "MOD");
+    const bool exasolPreference = dialect == Dialect::Exasol &&
+        (token.up == "PREFERRING" || token.up == "HIGH" || token.up == "LOW" ||
+         token.up == "PLUS" || token.up == "PRIOR" || token.up == "INVERSE");
     static const std::unordered_set<std::string> tidbKeywords = {
         "AUTO_RANDOM", "AUTO_RANDOM_BASE", "SHARD_ROW_ID_BITS", "PRE_SPLIT_REGIONS",
         "CLUSTERED", "NONCLUSTERED", "PLACEMENT", "POLICY", "ADMIN", "DDL", "JOBS"};
@@ -646,7 +650,7 @@ class Layout {
     const bool sqlServerStatisticsKeyword = dialect == Dialect::SQLServer &&
         sqlServerStatisticsKeywords.count(token.up);
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
-        (!token.contextualKeyword && !arithmeticKeyword && !distributedKeyword && !hierarchyKeyword &&
+        (!token.contextualKeyword && !arithmeticKeyword && !exasolPreference && !distributedKeyword && !hierarchyKeyword &&
          !identityOverrideKeyword && !damengAutoIncrementKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword && !firebirdKeyword &&
          !oracleTypeKeyword && !oracleCompileKeyword && !oracleWaitKeyword && !mysqlFullTextKeyword && !mysqlIndexVisibilityKeyword && !cockroachIndexKeyword &&
          !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !windowNullKeyword && !keywords.count(token.up)))

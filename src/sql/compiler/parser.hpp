@@ -395,6 +395,7 @@ struct NameCompletionProbe {
     std::vector<std::string> target, rows, tables;
   };
   std::optional<DerbyTriggerSite> derbyTrigger;
+  bool exasolPreferenceExpression = false;
 };
 std::unique_ptr<Compilation> compileWithNameCompletion(
     Dialect, std::string, LanguageOptions, const CatalogSnapshot *,
@@ -773,6 +774,7 @@ protected:
   virtual void beforeJoinCondition(Relation &) {}
   void distinctOnClause(SelectStatement &);
   virtual void hierarchyClause(SelectStatement &) {}
+  virtual void rowPreferenceClause(Statement &) {}
   virtual void selectAfterBody(SelectStatement &) {}
   virtual void beforeSelectOrder(SelectStatement &) {}
   virtual void pagination(SelectStatement &statement);

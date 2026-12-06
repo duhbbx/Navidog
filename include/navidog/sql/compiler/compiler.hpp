@@ -1326,6 +1326,20 @@ constexpr bool isSqlServerJsonOutput(SqlServerOutputMode mode) {
   return mode == SqlServerOutputMode::JsonAuto || mode == SqlServerOutputMode::JsonPath;
 }
 std::string_view sqlServerOutputName(SqlServerOutputMode);
+enum class ExasolPreferenceKind { Predicate, High, Low, Group, Inverse, Plus, PriorTo };
+struct ExasolSkyline {
+  struct Term {
+    ExasolPreferenceKind kind;
+    ExprId expression = 0;
+    // One-based indices into terms. Children precede the parent.
+    std::size_t left = 0, right = 0;
+    SourceRange origin;
+  };
+  std::vector<Term> terms;
+  std::vector<ExprId> partitionBy;
+  std::size_t root = 0;
+  SourceRange origin;
+};
 struct OracleHierarchy {
   ExprId startWith = 0, connectBy = 0;
   bool noCycle = false;
@@ -5634,6 +5648,7 @@ struct Statement {
   std::optional<FirebirdSessionSyntax> firebirdSession;
   std::optional<SqlServerOutput> sqlServerOutput;
   std::optional<OracleHierarchy> hierarchy;
+  std::shared_ptr<const ExasolSkyline> exasolSkyline;
   std::vector<CommonTableExpression> ctes;
   bool recursiveWith = false;
   TableQuerySyntax tableQuery = TableQuerySyntax::None;
@@ -6556,6 +6571,7 @@ struct ModelStatement {
   std::optional<FirebirdSessionSyntax> firebirdSession;
   std::optional<SqlServerOutput> sqlServerOutput;
   std::optional<OracleHierarchy> hierarchy;
+  std::shared_ptr<const ExasolSkyline> exasolSkyline;
   std::optional<SelectIntoAssignment> selectInto; // Bound routine symbols, never table creation.
   QueryScope scope;
   bool catalogChecked = false;

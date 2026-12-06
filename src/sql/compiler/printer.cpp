@@ -3818,6 +3818,55 @@ class Printer {
       expr(q, q.where, ExpressionRoot::Delimited);
     }
   }
+  void exasolSkyline(const ModelStatement &q) {
+    if (!q.exasolSkyline) return;
+    if (dialect != Dialect::Exasol || program.sourceDialect != Dialect::Exasol ||
+        (q.kind != StatementKind::Select && q.kind != StatementKind::Update && q.kind != StatementKind::Delete))
+      fail("PREFERRING requires the native Exasol Skyline semantics");
+    const auto &skyline = *q.exasolSkyline;
+    using Kind = ExasolPreferenceKind;
+    enum class Token { Term, Close, Plus, PriorTo };
+    std::vector<std::pair<Token, std::size_t>> pending{{Token::Term, skyline.root}};
+    put(" PREFERRING ");
+    while (!pending.empty()) {
+      tick();
+      const auto [token, index] = pending.back();
+      pending.pop_back();
+      if (token == Token::Close) { put(")"); continue; }
+      if (token == Token::Plus) { put(" PLUS "); continue; }
+      if (token == Token::PriorTo) { put(" PRIOR TO "); continue; }
+      if (!index || index > skyline.terms.size())
+        fail("invalid Exasol preference term", DiagnosticCode::InvalidQueryShape);
+      const auto &term = skyline.terms[index - 1];
+      if (term.left >= index || term.right >= index)
+        fail("cyclic Exasol preference term", DiagnosticCode::InvalidQueryShape);
+      switch (term.kind) {
+      case Kind::Group:
+      case Kind::Inverse:
+        put(term.kind == Kind::Inverse ? "INVERSE(" : "(");
+        pending.emplace_back(Token::Close, 0);
+        pending.emplace_back(Token::Term, term.left);
+        break;
+      case Kind::Plus:
+      case Kind::PriorTo:
+        pending.emplace_back(Token::Term, term.right);
+        pending.emplace_back(term.kind == Kind::Plus ? Token::Plus : Token::PriorTo, 0);
+        pending.emplace_back(Token::Term, term.left);
+        break;
+      case Kind::High:
+      case Kind::Low:
+      case Kind::Predicate:
+        if (term.kind == Kind::High) put("HIGH ");
+        else if (term.kind == Kind::Low) put("LOW ");
+        expr(q, term.expression, ExpressionRoot::Delimited);
+        break;
+      }
+    }
+    if (!skyline.partitionBy.empty()) {
+      put(" PARTITION BY ");
+      separated(skyline.partitionBy, [&](auto key) { expr(q, key, ExpressionRoot::Delimited); });
+    }
+  }
   void sqlServerCursor(const ModelStatement &q) {
     if (!mssql() || program.sourceDialect != dialect)
       fail("Transact-SQL cursors require the source cursor semantics");
@@ -4399,6 +4448,7 @@ class Printer {
       expr(q, tree.connectBy, ExpressionRoot::Delimited);
       if (!startFirst) startWith();
     }
+    exasolSkyline(q);
     if (q.groupQuantifier && (!pg() || program.sourceDialect != dialect || q.groupByAll ||
                               (q.groupBy.empty() && q.groupingSets.empty())))
       fail("explicit grouping-set quantifiers require PostgreSQL 14 or an equivalent target rewrite");
@@ -4862,6 +4912,7 @@ class Printer {
       relation(q, q.sourceFrom);
     }
     where(q);
+    exasolSkyline(q);
     if (firebird()) {
       order(q);
       pagination(q);
@@ -4917,6 +4968,7 @@ class Printer {
       }
     }
     where(q);
+    exasolSkyline(q);
     if (firebird()) {
       order(q);
       pagination(q);
@@ -10699,13 +10751,14 @@ GeneratedSql generateSql(const ModelProgram &model, Dialect target,
 }
 GeneratedSql generateSql(const ModelProgram &model, DialectProfile target,
                          GenerationOptions options) {
-  const bool nativeDerbyTriggers = target == DialectProfile{Dialect::Derby} &&
-      model.sourceProfile() == target && !model.roots.empty() &&
+  const bool nativeDialect = target == DialectProfile{Dialect::Derby} || target == DialectProfile{Dialect::Exasol};
+  const bool verifiedNative = nativeDialect && model.sourceProfile() == target && !model.roots.empty() &&
       std::all_of(model.roots.begin(), model.roots.end(), [&](QueryId id) {
-        return id && id <= model.queries.size() && model.queries[id - 1].trigger &&
-            model.queries[id - 1].trigger->derby;
+        if (!id || id > model.queries.size()) return false;
+        const auto &root = model.queries[id - 1];
+        return target.dialect == Dialect::Derby ? bool(root.trigger && root.trigger->derby) : bool(root.exasolSkyline);
       });
-  if (!nativeDerbyTriggers && (analysisOnlyProfile(model.sourceProfile()) || analysisOnlyProfile(target))) {
+  if (!verifiedNative && (analysisOnlyProfile(model.sourceProfile()) || analysisOnlyProfile(target))) {
     GeneratedSql result;
     result.diagnostics.push_back({DiagnosticCode::UnsupportedSyntax, {},
                                   "this SQL frontend supports syntax and IR analysis"});

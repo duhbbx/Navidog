@@ -368,6 +368,7 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     child(excerpt(shifted(sql.db2SetLockTimeout->origin, shift)), sql.db2SetLockTimeout->origin);
   if (sql.firebirdSession)
     child(excerpt(shifted(sql.firebirdSession->origin, shift)), sql.firebirdSession->origin);
+  if (sql.exasolSkyline) child("PREFERRING", sql.exasolSkyline->origin);
   if (sql.db2BusinessPortion) child("FOR PORTION OF BUSINESS_TIME", sql.db2BusinessPortion->origin);
   if (sql.db2WriteIsolation && sql.db2WriteIsolation->level)
     child("WITH " + std::string(db2IsolationName(*sql.db2WriteIsolation->level)), sql.db2WriteIsolation->origin);
@@ -404,6 +405,10 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
 
   // Follow expression references without publishing a node for every literal.
   std::vector<ExprId> expressions{sql.where, sql.having, sql.mergeOn};
+  if (sql.exasolSkyline) {
+    for (const auto &term : sql.exasolSkyline->terms) expressions.push_back(term.expression);
+    expressions.insert(expressions.end(), sql.exasolSkyline->partitionBy.begin(), sql.exasolSkyline->partitionBy.end());
+  }
   if (sql.hierarchy) {
     expressions.push_back(sql.hierarchy->startWith);
     expressions.push_back(sql.hierarchy->connectBy);

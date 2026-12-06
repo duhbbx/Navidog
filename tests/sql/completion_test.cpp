@@ -1926,6 +1926,23 @@ int main() {
              "TOTAL_AMOUNT", CompletionKind::Column);
     }
     {
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "SALES", "FUNDS", {{"SCORE", ValueType::Decimal},
+          {"FEE", ValueType::Decimal}, {"SEGMENT", ValueType::String}, {"ACTIVE", ValueType::Boolean}}, true, true});
+      const auto exasol = [&](std::string sql) {
+        return complete(Dialect::Exasol, std::move(sql), &catalog, "SALES");
+      };
+      expect(exasol("SELECT * FROM funds PREF|"), "PREFERRING", CompletionKind::Keyword);
+      expect(exasol("SELECT * FROM funds PREFERRING |"), "HIGH", CompletionKind::Keyword);
+      expect(exasol("SELECT * FROM funds PREFERRING |"), "ACTIVE", CompletionKind::Column);
+      expect(exasol("SELECT * FROM funds PREFERRING HIGH sco|"), "SCORE", CompletionKind::Column);
+      expect(exasol("SELECT * FROM funds PREFERRING HIGH score PLUS LO|"), "LOW", CompletionKind::Keyword);
+      expect(exasol("SELECT * FROM funds PREFERRING HIGH score PRI|"), "PRIOR TO", CompletionKind::Keyword);
+      expect(exasol("SELECT * FROM funds PREFERRING HIGH score PRIOR T|"), "TO", CompletionKind::Keyword);
+      expect(exasol("SELECT * FROM funds PREFERRING HIGH score PARTITION BY seg|"), "SEGMENT", CompletionKind::Column);
+      expect(exasol("DELETE FROM funds PREF|"), "PREFERRING", CompletionKind::Keyword);
+    }
+    {
       constexpr auto oracle = Dialect::Oracle;
       MemoryCatalog catalog;
       catalog.tables.push_back({"app", "public", "USERS", {{"ID", ValueType::Integer}}});

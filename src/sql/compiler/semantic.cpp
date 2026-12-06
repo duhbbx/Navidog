@@ -1555,6 +1555,27 @@ public:
       walk(q, q.where, false, false);
       if (q.rowPolicy) walk(q, q.rowPolicy->check, false, false);
       walk(q, q.prewhere, false, false);
+      if (q.exasolSkyline) {
+        for (const auto &term : q.exasolSkyline->terms) {
+          if (!term.expression) continue;
+          const auto &value = expr(q, term.expression);
+          const bool boolean = value.type == ValueType::Boolean;
+          const bool numeric = value.type == ValueType::Integer || value.type == ValueType::Decimal;
+          if (value.kind == ExprKind::Row)
+            report(value, "Exasol PREFERRING requires a scalar expression");
+          else if (value.type != ValueType::Unknown && value.type != ValueType::Null &&
+                   !boolean && (term.kind == ExasolPreferenceKind::Predicate || !numeric))
+            report(value, term.kind == ExasolPreferenceKind::Predicate
+                ? "Exasol preference predicates require a Boolean expression"
+                : "Exasol HIGH and LOW require a numeric or Boolean expression");
+          walk(q, term.expression, true, true);
+        }
+        for (const auto key : q.exasolSkyline->partitionBy) {
+          if (expr(q, key).kind == ExprKind::Row)
+            report(expr(q, key), "Exasol preference partitions require scalar expressions");
+          walk(q, key, true, true);
+        }
+      }
       walk(q, q.qualify, true, true);
       if (q.sqliteMaintenance && q.sqliteMaintenance->filename) {
         const auto id = q.sqliteMaintenance->filename;

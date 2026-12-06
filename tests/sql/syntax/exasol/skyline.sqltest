@@ -1,0 +1,122 @@
+catalog funds <<SQL
+CREATE TABLE funds (id BIGINT, fee DECIMAL(18,2), score DECIMAL(18,2), label VARCHAR(40), segment DATE, active BOOLEAN);
+CREATE TABLE rivals (id BIGINT, score DECIMAL(18,2));
+SQL
+case equal-importance valid catalog=funds <<SQL
+SELECT id FROM funds PREFERRING HIGH score PLUS LOW fee;
+SQL
+case ordered-preferences valid catalog=funds <<SQL
+SELECT id FROM funds WHERE active
+PREFERRING (LOW ROUND(fee / 1000) PLUS HIGH ROUND(score / 10)) PRIOR TO (label = 'green')
+ORDER BY id;
+SQL
+case inverse valid catalog=funds <<SQL
+SELECT id FROM funds PREFERRING INVERSE(HIGH score PLUS (label = 'green'));
+SQL
+case no-high-needed-for-boolean valid catalog=funds <<SQL
+SELECT id FROM funds PREFERRING active AND (fee < 12 OR score > 9);
+SQL
+case numeric-preference-can-take-boolean valid catalog=funds <<SQL
+SELECT id FROM funds PREFERRING HIGH (fee > 10) PLUS LOW (score < 5);
+SQL
+case predicate-starts-with-parenthesized-value valid catalog=funds <<SQL
+SELECT id FROM funds PREFERRING (fee + 2) * 2 <= score;
+SQL
+case nested-predicate-starts-with-parentheses valid catalog=funds <<SQL
+SELECT id FROM funds PREFERRING INVERSE(((fee + 2)) < score);
+SQL
+case grouped-boolean-logic valid catalog=funds <<SQL
+SELECT id FROM funds PREFERRING (active) OR ((fee * 2) < 10);
+SQL
+case partitioned-preference valid catalog=funds <<SQL
+SELECT id FROM funds PREFERRING HIGH score PARTITION BY segment, UPPER(label)
+ORDER BY id LIMIT 8;
+SQL
+case grouped-result valid catalog=funds <<SQL
+SELECT segment, COUNT(*) FROM funds PREFERRING LOW fee GROUP BY segment;
+SQL
+case quoted-reserved-identifier valid <<SQL
+SELECT "PREFERRING" FROM (SELECT 1 AS "PREFERRING") q PREFERRING LOW "PREFERRING";
+SQL
+case reserved-identifier-is-lexically-distinct syntax-error <<SQL
+SELECT HIGH FROM funds;
+SQL
+case unknown-column-in-score semantic-error UnknownColumn catalog=funds <<SQL
+SELECT id FROM funds PREFERRING HIGH missing;
+SQL
+case unknown-column-in-boolean-preference semantic-error UnknownColumn catalog=funds <<SQL
+SELECT id FROM funds PREFERRING missing > 10;
+SQL
+case unknown-column-in-partition semantic-error UnknownColumn catalog=funds <<SQL
+SELECT id FROM funds PREFERRING HIGH score PARTITION BY missing;
+SQL
+case qualified-scope valid catalog=funds <<SQL
+SELECT f.id FROM funds f JOIN rivals r ON f.id = r.id PREFERRING HIGH r.score PLUS LOW f.fee;
+SQL
+case ambiguous-scope semantic-error AmbiguousColumn catalog=funds <<SQL
+SELECT f.id FROM funds f JOIN rivals r ON f.id = r.id PREFERRING HIGH score;
+SQL
+case known-text-is-not-a-numeric-preference semantic-error InvalidQueryShape catalog=funds <<SQL
+SELECT id FROM funds PREFERRING LOW label;
+SQL
+case bare-numeric-is-not-a-predicate semantic-error InvalidQueryShape catalog=funds <<SQL
+SELECT id FROM funds PREFERRING score;
+SQL
+case inverse-requires-delimiters syntax-error <<SQL
+SELECT id FROM funds PREFERRING INVERSE HIGH score;
+SQL
+case invalid-priority-separator syntax-error <<SQL
+SELECT id FROM funds PREFERRING HIGH fee PRIOR score;
+SQL
+case second-preferring-clause syntax-error <<SQL
+SELECT id FROM funds PREFERRING HIGH score PREFERRING LOW fee;
+SQL
+case partition-by-requires-expression syntax-error <<SQL
+SELECT id FROM funds PREFERRING LOW fee PARTITION id;
+SQL
+case update valid catalog=funds <<SQL
+UPDATE funds SET fee = 0 WHERE active PREFERRING HIGH score;
+SQL
+case update-no-where valid catalog=funds <<SQL
+UPDATE funds SET fee = 0 PREFERRING HIGH score PARTITION BY label;
+SQL
+case update-bound-predicate valid catalog=funds <<SQL
+UPDATE funds f SET fee = 0 PREFERRING f.active AND f.score > 10;
+SQL
+case delete valid catalog=funds <<SQL
+DELETE FROM funds WHERE fee > 20 PREFERRING LOW score;
+SQL
+case delete-partition valid catalog=funds <<SQL
+DELETE FROM funds PREFERRING INVERSE(HIGH score) PARTITION BY segment;
+SQL
+case delete-with-missing-column semantic-error UnknownColumn catalog=funds <<SQL
+DELETE FROM funds PREFERRING LOW missing;
+SQL
+case delete-with-known-text semantic-error InvalidQueryShape catalog=funds <<SQL
+DELETE FROM funds PREFERRING LOW label;
+SQL
+case late-after-group syntax-error <<SQL
+SELECT id FROM funds GROUP BY id PREFERRING HIGH id;
+SQL
+case nested-cte valid catalog=funds <<SQL
+WITH eligible AS (SELECT id, fee FROM funds PREFERRING HIGH score)
+SELECT id FROM eligible PREFERRING LOW fee;
+SQL
+case fromless-7-new valid version=7.1.21 <<SQL
+SELECT 1 PREFERRING LOW 1;
+SQL
+case fromless-7-old syntax-error UnsupportedVersion version=7.1.20 <<SQL
+SELECT 1 PREFERRING LOW 1;
+SQL
+case fromless-8-new valid version=8.9.0 <<SQL
+SELECT 1 PREFERRING LOW 1;
+SQL
+case fromless-8-old syntax-error UnsupportedVersion version=8.8.0 <<SQL
+SELECT 1 PREFERRING LOW 1;
+SQL
+case explicit-source-on-old-version valid version=7.1.20 catalog=funds <<SQL
+SELECT id FROM funds PREFERRING LOW fee;
+SQL
+case late-after-order syntax-error <<SQL
+SELECT id FROM funds ORDER BY id PREFERRING HIGH id;
+SQL

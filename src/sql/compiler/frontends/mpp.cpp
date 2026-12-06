@@ -160,8 +160,134 @@ bool TeradataParser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
+bool ExasolParser::nameToken() const {
+  return !at("PREFERRING") && !at("HIGH") && !at("LOW") && !at("INVERSE") &&
+      !at("PLUS") && !at("PRIOR") && Parser::nameToken();
+}
+
+ExprId ExasolParser::specializedValue() {
+  if (at("PREFERRING") || at("HIGH") || at("LOW") || at("INVERSE") || at("PLUS") || at("PRIOR"))
+    fail("quote this reserved Exasol keyword to use it as an identifier");
+  return 0;
+}
+
+bool ExasolParser::customAliasBoundary() const {
+  return at("PREFERRING") || (nameCompletionProbe_ && nameCompletionProbe_->offset == current().range.begin);
+}
+
+bool ExasolParser::preferenceGroup() {
+  if (!at("(")) return false;
+  if (skylineParenEnds_.empty()) {
+    skylineParenEnds_.resize(tokens_.size());
+    std::vector<std::size_t> stack;
+    for (std::size_t i = 0; i < tokens_.size(); ++i) {
+      if ((i & 255u) == 0) checkStop(context_);
+      const auto &token = tokens_[i];
+      if (token.kind != TokenKind::Symbol) continue;
+      if (token.value == "(") stack.push_back(i);
+      if (token.value == ")" && !stack.empty()) {
+        skylineParenEnds_[stack.back()] = i;
+        stack.pop_back();
+      }
+      if (token.value == ";") stack.clear();
+    }
+  }
+  const auto end = skylineParenEnds_[cursor_];
+  if (!end) return true;
+  const auto next = end + 1 - cursor_;
+  // A scalar operator following the close parenthesis makes this a predicate
+  // that starts with a parenthesized expression, rather than a preference group.
+  for (const auto *op : {"+", "-", "*", "/", "||", "=", "<>", "!=", "<", "<=", ">", ">=",
+                         "AND", "OR", "IS", "BETWEEN", "IN", "LIKE", "NOT"})
+    if (at(op, next)) return false;
+  return true;
+}
+
+std::size_t ExasolParser::preferenceTerm(ExasolSkyline &skyline, unsigned precedence, std::size_t depth) {
+  using Kind = ExasolPreferenceKind;
+  if (depth >= context_.options.limits.nesting)
+    fail("Exasol preference expression nesting limit exceeded", DiagnosticCode::ResourceLimit);
+  const auto add = [&](ExasolSkyline::Term term) {
+    syntaxNode();
+    skyline.terms.push_back(std::move(term));
+    return skyline.terms.size();
+  };
+  const auto offer = [&](std::initializer_list<const char *> words) {
+    if (completionNameAhead())
+      nameCompletionProbe_->keywords.insert(nameCompletionProbe_->keywords.end(), words.begin(), words.end());
+  };
+  offer({"HIGH", "LOW", "INVERSE"});
+  const auto begin = current().range.begin;
+  ExasolSkyline::Term term{Kind::Predicate, 0, 0, 0, {begin, begin}};
+  if (at("INVERSE") || preferenceGroup()) {
+    term.kind = eat("INVERSE") ? Kind::Inverse : Kind::Group;
+    expect("(");
+    term.left = preferenceTerm(skyline, 0, depth + 1);
+    expect(")");
+  } else {
+    if (eat("HIGH")) term.kind = Kind::High;
+    else if (eat("LOW")) term.kind = Kind::Low;
+    if (completionNameAhead()) nameCompletionProbe_->exasolPreferenceExpression = true;
+    term.expression = expression();
+    requireScalar(term.expression);
+  }
+  term.origin.end = previous().range.end;
+  auto left = add(std::move(term));
+  for (;;) {
+    offer({"PLUS", "PRIOR TO"});
+    const bool plus = at("PLUS");
+    const unsigned next = plus ? 2 : at("PRIOR") ? 1 : 0;
+    if (!next || next < precedence) break;
+    take();
+    if (!plus) {
+      offer({"TO"});
+      expect("TO");
+    }
+    const auto right = preferenceTerm(skyline, next + 1, depth + 1);
+    left = add({plus ? Kind::Plus : Kind::PriorTo, 0, left, right,
+                {begin, skyline.terms[right - 1].origin.end}});
+  }
+  return left;
+}
+
+void ExasolParser::rowPreferenceClause(Statement &query) {
+  if (query.kind != StatementKind::Select && query.kind != StatementKind::Update &&
+      query.kind != StatementKind::Delete) return;
+  if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("PREFERRING");
+  if (!eat("PREFERRING")) return;
+  const auto begin = previous().range.begin;
+  const auto &version = context_.options.nativeProductVersion;
+  if (query.kind == StatementKind::Select && !query.from && version &&
+      !(version->major < 8 ? version->couldMeet(7, 1, 21) : version->couldMeet(8, 9)))
+    fail("FROM-less PREFERRING requires Exasol 7.1.21 or 8.9.0 or later", DiagnosticCode::UnsupportedVersion);
+  auto skyline = std::make_shared<ExasolSkyline>();
+  skyline->root = preferenceTerm(*skyline, 0, 0);
+  if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("PARTITION BY");
+  if (eat("PARTITION")) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("BY");
+    expect("BY");
+    do {
+      if (skyline->partitionBy.size() >= context_.options.limits.columnsPerQuery)
+        fail("Exasol preference partition key limit exceeded", DiagnosticCode::ResourceLimit);
+      if (completionNameAhead()) nameCompletionProbe_->exasolPreferenceExpression = true;
+      const auto key = expression();
+      requireScalar(key);
+      skyline->partitionBy.push_back(key);
+    } while (eat(","));
+  }
+  skyline->origin = {begin, previous().range.end};
+  query.exasolSkyline = std::move(skyline);
+  if (at("PREFERRING")) fail("duplicate Exasol PREFERRING clause");
+}
+
+void ExasolParser::selectAfterBody(SelectStatement &) {
+  if (at("PREFERRING")) fail("Exasol PREFERRING must precede GROUP BY, HAVING and WINDOW clauses");
+}
+
 void ExasolParser::pagination(SelectStatement &query) {
+  if (at("PREFERRING")) fail("Exasol PREFERRING must precede ORDER BY and LIMIT");
   limitOffset(query, true, false);
+  if (at("PREFERRING")) fail("Exasol PREFERRING must precede ORDER BY and LIMIT");
 }
 
 bool ExasolParser::customTableElement(DdlSyntax &ddl) {

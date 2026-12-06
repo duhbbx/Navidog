@@ -908,6 +908,7 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
       requireScalar(s.where);
     }
   }
+  rowPreferenceClause(s);
   if (dmlGrammar().mysql && allowLimit) {
     orderBy(s);
     if (eat("LIMIT")) {

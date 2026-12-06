@@ -8333,6 +8333,14 @@ class Completer {
       expect = Expect::CatalogObject;
       return;
     }
+    if (nameSite.exasolPreferenceExpression) {
+      if (!quotedPrefix && !parameterPrefix && qualifier.empty())
+        for (const auto &word : nameSite.keywords)
+          add(word, word, "Exasol Skyline preference", CompletionKind::Keyword, 145);
+      expect = Expect::Expression;
+      punctuationCompletion = true;
+      return;
+    }
     if (!nameSite.keywords.empty() && !firebirdScalar) {
       if (nameSite.kind == NameCompletionKind::MaterializedView) {
         if (!quotedPrefix && !parameterPrefix && qualifier.empty())

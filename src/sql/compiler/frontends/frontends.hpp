@@ -1056,6 +1056,14 @@ private:
   bool nullOrdering() const override { return true; }
   void pagination(SelectStatement &) override;
   bool customTableElement(DdlSyntax &) override;
+  bool nameToken() const override;
+  ExprId specializedValue() override;
+  bool customAliasBoundary() const override;
+  void rowPreferenceClause(Statement &) override;
+  void selectAfterBody(SelectStatement &) override;
+  std::size_t preferenceTerm(ExasolSkyline &, unsigned precedence, std::size_t depth);
+  bool preferenceGroup();
+  std::vector<std::size_t> skylineParenEnds_;
 };
 class QuestDbParser final : public Parser {
 public:

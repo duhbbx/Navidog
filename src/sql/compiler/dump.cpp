@@ -967,6 +967,26 @@ void sqlServerOutputJson(std::ostream &out, const std::optional<SqlServerOutput>
       << ",\"schemaNamespace\":" << output->schemaNamespace
       << ",\"elements\":" << static_cast<int>(output->elements) << '}';
 }
+void exasolSkylineJson(std::ostream &out, const std::shared_ptr<const ExasolSkyline> &skyline) {
+  if (!skyline) return;
+  constexpr std::string_view kinds[]{"predicate", "high", "low", "group", "inverse", "plus", "prior-to"};
+  out << ",\"exasolSkyline\":{\"root\":" << skyline->root << ",\"range\":";
+  range(out, skyline->origin);
+  out << ",\"partitionBy\":";
+  numbers(out, skyline->partitionBy);
+  out << ",\"terms\":[";
+  bool first = true;
+  for (const auto &term : skyline->terms) {
+    if (!first) out << ',';
+    first = false;
+    out << "{\"kind\":" << json(kinds[static_cast<std::size_t>(term.kind)])
+        << ",\"expression\":" << term.expression << ",\"left\":" << term.left
+        << ",\"right\":" << term.right << ",\"range\":";
+    range(out, term.origin);
+    out << '}';
+  }
+  out << "]}";
+}
 void hierarchyJson(std::ostream &out, const std::optional<OracleHierarchy> &tree) {
   if (!tree) return;
   out << ",\"hierarchy\":{\"startWith\":" << tree->startWith << ",\"connectBy\":" << tree->connectBy
@@ -5171,6 +5191,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   db2IsolationJson(out, "db2WriteIsolation", s.db2WriteIsolation);
   sqlServerOutputJson(out, s.sqlServerOutput);
   hierarchyJson(out, s.hierarchy);
+  exasolSkylineJson(out, s.exasolSkyline);
   out << ",\"groupBy\":";
   numbers(out, s.groupBy);
   out<<",\"groupingSets\":[";for(std::size_t i=0;i<s.groupingSets.size();++i){if(i)out<<',';numbers(out,s.groupingSets[i]);}out<<']';
@@ -5825,6 +5846,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     }
     sqlServerOutputJson(out, m.sqlServerOutput);
     hierarchyJson(out, m.hierarchy);
+    exasolSkylineJson(out, m.exasolSkyline);
     if (!m.distinctOn.empty()) {
       out << ",\"distinctOn\":";
       numbers(out, m.distinctOn);

@@ -12631,6 +12631,53 @@ select sales_id from orders;)";
     CHECK(!parse(sql)->ok());
   CHECK(!parse("SET SCHEMA '" + std::string(129, 'x') + "';")->ok());
 }
+void exasolSkylineModel() {
+  constexpr auto dialect = Dialect::Exasol;
+  const std::string sql =
+      "SELECT id FROM funds WHERE active "
+      "preferring (low fee plus high score) prior to inverse(label = 'green') "
+      "partition by segment ORDER BY id;";
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"", "", "FUNDS", {{"ID", ValueType::Integer}, {"FEE", ValueType::Decimal},
+      {"SCORE", ValueType::Decimal}, {"LABEL", ValueType::String}, {"SEGMENT", ValueType::String},
+      {"ACTIVE", ValueType::Boolean}}, true, true});
+  const auto compiled = compile(dialect, sql, {}, &catalog);
+  success(*compiled);
+  const auto &root = compiled->model.at(compiled->model.roots.front() - 1);
+  const auto &skyline = *root.exasolSkyline;
+  using Kind = ExasolPreferenceKind;
+  const auto &priority = skyline.terms.at(skyline.root - 1);
+  CHECK(priority.kind == Kind::PriorTo && priority.left && priority.right);
+  CHECK(skyline.terms.at(priority.left - 1).kind == Kind::Group);
+  CHECK(skyline.terms.at(priority.right - 1).kind == Kind::Inverse);
+  for (const auto &term : skyline.terms) {
+    if (term.kind == Kind::Low || term.kind == Kind::High)
+      CHECK(root.expressions.at(term.expression).binding.has_value());
+  }
+  CHECK(skyline.partitionBy.size() == 1 && root.expressions.at(skyline.partitionBy.front()).binding.has_value());
+  CHECK(compiled->source.slice(skyline.origin) ==
+        "preferring (low fee plus high score) prior to inverse(label = 'green') partition by segment");
+  CHECK(dumpAST(*compiled).find("\"exasolSkyline\":") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"prior-to\"") != std::string::npos);
+  const auto native = generateSql(compiled->model, dialect);
+  if (!native.ok()) throw std::runtime_error(native.diagnostics.front().message);
+  CHECK(native.sql.find("PREFERRING") != std::string::npos);
+  success(*compile(dialect, native.sql, {}, &catalog));
+  CHECK(!generateSql(compiled->model, Dialect::PostgreSQL).ok());
+  const auto formatted = formatSql(dialect, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("PREFERRING") != std::string::npos);
+  CHECK(formatSql(dialect, formatted.sql).sql == formatted.sql);
+  success(*compile(dialect, formatted.sql, {}, &catalog));
+  const auto outline = outlineSql(dialect, sql);
+  CHECK(outline.roots.size() == 1 && outlineNode(outline.roots.front().children, "PREFERRING"));
+
+  std::string longSeries = "SELECT id FROM funds PREFERRING HIGH score";
+  for (int i = 0; i < 140; ++i) longSeries += " PLUS LOW fee";
+  longSeries += ';';
+  const auto longModel = compile(dialect, longSeries, {}, &catalog);
+  success(*longModel);
+  CHECK(generateSql(longModel->model, dialect).ok());
+}
 void derbyCursorClauses() {
   constexpr auto dialect = Dialect::Derby;
   const std::string sql = "SELECT id FROM accounts FOR UPDATE OF balance, note WITH RS;";
@@ -13157,6 +13204,7 @@ int main() {
       {"Set operators enforce engine versions, typing and precedence", versionedSetOperators},
       {"Db2 isolation tracks requested statement and session scopes", db2IsolationSettings},
       {"Derby triggers bind transition rows and preserve native definitions", derbyTriggerScopes},
+      {"Exasol preference terms bind to row sources and retain native order", exasolSkylineModel},
       {"Derby cursor read modes and isolation retain a typed source clause", derbyCursorClauses},
       {"MariaDB RETURNING binds the write target and respects version limits", mariaDbReturning},
       {"H2 EXPLAIN retains the planned statement and execution mode", h2Explain},

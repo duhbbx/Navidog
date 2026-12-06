@@ -2561,6 +2561,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       requireScalar(s.where);
     }
     hierarchyClause(s);
+    rowPreferenceClause(s);
     const auto havingClause = [&] {
       if (!eat("HAVING")) return;
       if (s.having) fail("duplicate HAVING clause");
