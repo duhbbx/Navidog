@@ -1,4 +1,6 @@
-#include "navidog/catalog.hpp"
+#include "navidog/bigquery.hpp"
+#include <QDateTime>
+#include <QHash>
 #include "collector.hpp"
 #include "http_json.hpp"
 
@@ -81,7 +83,16 @@ QVariant resultCell(const QJsonValue &value, const QJsonObject &field, Collector
         return bytes;
     }
     QString text;
-    if (value.isObject()) text = QString::fromUtf8(QJsonDocument(value.toObject()).toJson(QJsonDocument::Compact));
+    if (field.value("type").toString()=="TIMESTAMP" && field.value("mode").toString()!="REPEATED") {
+        bool ok=false;
+        const auto micros=value.toVariant().toLongLong(&ok);
+        if (!ok) fail("BigQuery 返回了无效的时间戳");
+        auto seconds=micros/1000000;
+        auto fraction=micros%1000000;
+        if (fraction<0) { --seconds; fraction+=1000000; }
+        text=QDateTime::fromSecsSinceEpoch(seconds,Qt::UTC).toString("yyyy-MM-dd HH:mm:ss")+
+             QString(".%1+00").arg(fraction,6,10,QChar('0'));
+    } else if (value.isObject()) text = QString::fromUtf8(QJsonDocument(value.toObject()).toJson(QJsonDocument::Compact));
     else if (value.isArray()) text = QString::fromUtf8(QJsonDocument(value.toArray()).toJson(QJsonDocument::Compact));
     else text = value.toVariant().toString();
 
@@ -102,7 +113,10 @@ class BigQueryDatabase final : public Database {
     native::HttpJsonTransport transport_;
     native::HttpHeaders headers_{{"Content-Type","application/json"}};
     QString project_, dataset_, region_, maxBilled_;
-    int connectMs_, queryMs_;
+    QHash<QString,QString> datasetLocations_;
+    int connectMs_;
+    bool readOnly_;
+    int queryMs_;
 
     QByteArray projectPath() const { return "/bigquery/v2/projects/" + segment(project_); }
 
@@ -131,8 +145,22 @@ class BigQueryDatabase final : public Database {
         }
     }
 
+    QJsonObject getDataset(const QString& name,const Cancellation& cancel) {
+        return request("GET",projectPath()+"/datasets/"+segment(name),{},QDeadlineTimer(queryMs_),cancel);
+    }
+
+    QString datasetLocation(const QString& name,const Cancellation& cancel) {
+        auto found=datasetLocations_.constFind(name);
+        if (found!=datasetLocations_.cend()) return *found;
+        const auto location=getDataset(name,cancel).value("location").toString();
+        if (location.isEmpty()) fail("BigQuery 未返回数据集位置");
+        datasetLocations_.insert(name,location);
+        return location;
+    }
+
     void run(const QString &sql, const QVector<QVariant> &bindings, Collector &out, const Cancellation &cancel) {
-        Job job{"navidog_" + QUuid::createUuid().toString(QUuid::Id128),region_};
+        Job job{"navidog_" + QUuid::createUuid().toString(QUuid::Id128),
+                dataset_.isEmpty() ? region_ : datasetLocation(dataset_,cancel)};
         const auto deadline = QDeadlineTimer(queryMs_);
         const auto jobs = projectPath()+"/jobs";
         QJsonObject reference{{"projectId",project_},{"jobId",job.id}};
@@ -162,10 +190,16 @@ class BigQueryDatabase final : public Database {
             do {
                 const auto pageSize = QString::number(qBound(1,out.limits.maxRows-int(out.result.rows.size())+1,200));
                 auto target = option(option(base,"timeoutMs","1000"),"maxResults",pageSize);
+                target = option(target,"formatOptions.useInt64Timestamp","true");
                 const auto page = request("GET",option(target,"pageToken",pageToken),{},deadline,cancel);
                 if (!page.value("jobComplete").toBool()) {
                     QThread::msleep(30);
                     continue;
+                }
+                if (!complete) {
+                    const auto status=request("GET",option(jobs+"/"+segment(job.id),"location",job.region),
+                                          {},deadline,cancel).value("status").toObject().value("errorResult").toObject();
+                    if (!status.isEmpty()) fail(operationError(status));
                 }
                 complete = true;
                 if (fields.isEmpty()) {
@@ -173,7 +207,7 @@ class BigQueryDatabase final : public Database {
                     if (fields.size() > 4096) fail("BigQuery 结果列数超出限制");
                     for (const auto &entry : fields) {
                         out.result.columns << entry.toObject().value("name").toString().left(512);
-                        out.result.columnTypes << entry.toObject().value("type").toString().left(128);
+                        out.result.columnTypes << bigQueryFieldType(entry.toObject());
                     }
                 }
                 if (page.contains("numDmlAffectedRows"))
@@ -199,6 +233,17 @@ class BigQueryDatabase final : public Database {
             } while (!complete || !pageToken.isEmpty());
         } catch (...) {
             if (submitted && !complete && (cancel->load() || deadline.hasExpired())) cancelJob(job);
+            if (submitted && bigQueryTransactionScript(sql)) {
+                out.result.executionUnknown=true;
+                try {
+                    const auto path=option(jobs+"/"+segment(job.id),"location",job.region);
+                    const auto status=request("GET",path,{},QDeadlineTimer(1800),cancellation()).value("status").toObject();
+                    if (status.value("state")=="DONE" && status.value("errorResult").isObject())
+                        out.result.executionUnknown=false;
+                } catch (const std::exception&) {
+                    // The status may be unavailable after an interrupted submission.
+                }
+            }
             throw;
         }
     }
@@ -233,12 +278,31 @@ public:
         project_(profile.database.section('.',0,0)),dataset_(profile.database.section('.',1,1)),
         region_(profile.bigQueryLocation),maxBilled_(profile.bigQueryMaxBilled),
         connectMs_(profile.advanced.connectTimeout*1000),
+        readOnly_(profile.readOnly),
         queryMs_((profile.advanced.readTimeout > 0 ? profile.advanced.readTimeout : 30)*1000) {
         if (!profile.password.isEmpty()) headers_ << qMakePair(QByteArray("Authorization"), "Bearer " + profile.password.toUtf8());
         request("GET",projectPath()+"/datasets?maxResults=1",{},QDeadlineTimer(connectMs_),cancellation());
     }
 
-    QStringList tables() override { return {}; }
+    void setQuerySchema(const QString& schema,const Cancellation& cancel) override {
+        if (!schema.isEmpty()) {
+            bigQueryDatasetName(project_,schema);
+            datasetLocation(schema,cancel);
+        }
+        dataset_=schema;
+    }
+
+    QStringList tables() override {
+        if (dataset_.isEmpty()) return {};
+        CatalogNode parent;
+        parent.kind="tables";
+        parent.schema=dataset_;
+        const auto result=nativeCatalog(parent,cancellation());
+        if (!result.error.isEmpty()) fail(result.error);
+        QStringList names;
+        for (const auto& node : result.nodes) names<<node.object;
+        return names;
+    }
     QString serverVersion() override { return "BigQuery REST v2"; }
     TransactionState transactionState() const override { return TransactionState::Unavailable; }
     QueryResult execute(const QString &sql,QueryLimits limits,const Cancellation &cancel) override {
@@ -246,15 +310,19 @@ public:
     }
     QueryResult executeBound(const QString &sql,const QVector<QVariant> &bindings,QueryLimits limits,const Cancellation &cancel) override {
         Collector out(limits);
+        bool completed=false;
         try {
-            native::validate(sql,sql::Dialect::GoogleSql);
+            if (readOnly_ && !bigQueryReadOnlySql(sql)) fail("BigQuery 只读连接仅允许查询。");
+            if (!(definitionMode_ && bigQueryTransactionScript(sql)))
+                native::validate(sql,sql::Dialect::GoogleSql,definitionMode_);
             run(sql,bindings,out,cancel);
+            completed=true;
         } catch (const Cancelled &) {
             out.result.cancelled = true;
         } catch (const std::exception &error) {
             out.result.error = QString::fromUtf8(error.what());
         }
-        out.result.cancelled |= cancel->load();
+        if (!completed) out.result.cancelled |= cancel->load();
         return std::move(out.result);
     }
 
@@ -265,48 +333,83 @@ public:
             if (name.isEmpty()) return;
             auto node = parent;
             node.kind = kind;
+            node.database = project_;
             node.name = name;
             node.detail = detail;
             node.comment = comment;
             node.expandable = expandable;
             if (kind == "schema") node.schema = name;
-            if (kind == "table" || kind == "view") node.object = name;
+            if (kind == "table" || kind == "view" || kind=="materializedView") node.object = name;
             out.nodes << std::move(node);
         };
         try {
             const auto datasets = projectPath()+"/datasets";
+            const auto tablePath=datasets+'/'+segment(parent.schema)+"/tables";
             if (parent.kind == "connection") {
                 directory(datasets+"?maxResults=200","datasets",out,cancel,[&](const QJsonObject &item) {
-                    add("schema",item.value("datasetReference").toObject().value("datasetId").toString(),
-                        item.value("location").toString(), true, item.value("description").toString());
+                    const auto name=item.value("datasetReference").toObject().value("datasetId").toString();
+                    const auto location=item.value("location").toString();
+                    if (!name.isEmpty() && !location.isEmpty()) datasetLocations_.insert(name,location);
+                    add("schema",name,location,true,item.value("description").toString());
                 });
             } else if (parent.kind == "schema") {
                 add("tables","表");
                 add("views","视图");
-            } else if (parent.kind == "tables" || parent.kind == "views") {
-                const auto path = datasets+'/'+segment(parent.schema)+"/tables?maxResults=200";
-                directory(path,"tables",out,cancel,[&](const QJsonObject &item) {
+                add("materializedViews","物化视图");
+                add("functions","函数");
+                add("procedures","存储过程");
+            } else if (parent.kind == "tables" || parent.kind == "views" || parent.kind=="materializedViews") {
+                directory(tablePath+"?maxResults=200","tables",out,cancel,[&](const QJsonObject &item) {
                     const auto type = item.value("type").toString();
-                    const bool view = type == "VIEW" || type == "MATERIALIZED_VIEW";
-                    if (view == (parent.kind == "views")) {
-                        add(view ? "view" : "table", item.value("tableReference").toObject().value("tableId").toString(),
-                            type, true, item.value("description").toString());
+                    const QString kind=type=="VIEW" ? "view" : type=="MATERIALIZED_VIEW" ? "materializedView" : "table";
+                    if (kind+"s" == parent.kind) {
+                        const auto name=item.value("tableReference").toObject().value("tableId").toString();
+                        if (!name.isEmpty()) {
+                            add(kind,name,type,true,item.value("description").toString());
+                            out.nodes.back().key=item.value("creationTime").toVariant().toString();
+                        }
                     }
                 });
-            } else if (parent.kind == "table" || parent.kind == "view") {
+            } else if (parent.kind == "table" || parent.kind == "view" || parent.kind=="materializedView") {
                 add("columns","字段");
-            } else if (parent.kind == "columns") {
-                const auto path = datasets+'/'+segment(parent.schema)+"/tables/"+segment(parent.object);
-                const auto table = request("GET",path,{},QDeadlineTimer(queryMs_),cancel);
-                for (const auto &entry : table.value("schema").toObject().value("fields").toArray()) {
-                    if (out.nodes.size() >= 2000) {
-                        out.truncated = true;
-                        break;
+                if (parent.kind=="table" && parent.detail=="TABLE") {
+                    add("primaryKeys","主键");
+                    add("foreignKeys","外键");
+                    add("indexes","索引");
+                }
+            } else if (parent.kind=="bigQueryDatasetDetails") {
+                const auto data=getDataset(parent.schema,cancel);
+                add("schema",parent.schema,data.value("location").toString(),true,data.value("description").toString());
+                out.nodes.back().tableProperties=data.toVariantMap();
+            } else if (QStringList{"columns","primaryKeys","foreignKeys","bigQueryTableDetails"}.contains(parent.kind)) {
+                const auto table = request("GET",tablePath+'/'+segment(parent.object),{},QDeadlineTimer(queryMs_),cancel);
+                if (parent.kind=="bigQueryTableDetails") {
+                    const auto type=table.value("type").toString();
+                    add(type=="VIEW" ? "view" : type=="MATERIALIZED_VIEW" ? "materializedView" : "table",
+                        parent.object,type,true,table.value("description").toString());
+                    out.nodes.back().tableProperties=table.toVariantMap();
+                    out.nodes.back().key=table.value("creationTime").toVariant().toString();
+                } else if (parent.kind=="columns") {
+                    for (const auto &entry : table.value("schema").toObject().value("fields").toArray()) {
+                        if (out.nodes.size() >= 2000) { out.truncated = true; break; }
+                        const auto field=entry.toObject();
+                        add("column",field.value("name").toString(),bigQueryFieldType(field),false,
+                            field.value("description").toString());
                     }
-                    const auto field = entry.toObject();
-                    auto type = field.value("type").toString();
-                    if (field.value("mode").toString() == "REPEATED") type = "ARRAY<"+type+">";
-                    add("column", field.value("name").toString(), type, false, field.value("description").toString());
+                } else {
+                    const auto constraints=table.value("tableConstraints").toObject();
+                    if (parent.kind=="primaryKeys") {
+                        QStringList names;
+                        for (const auto& value : constraints.value("primaryKey").toObject().value("columns").toArray())
+                            names<<value.toString();
+                        if (!names.isEmpty()) add("primaryKey","PRIMARY KEY",names.join(", "),false);
+                    } else {
+                        for (const auto& value : constraints.value("foreignKeys").toArray()) {
+                            const auto foreign=value.toObject();
+                            add("foreignKey",foreign.value("name").toString(),
+                                foreign.value("referencedTable").toObject().value("tableId").toString(),false);
+                        }
+                    }
                 }
             }
         } catch (const Cancelled &) {

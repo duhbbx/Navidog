@@ -50,7 +50,7 @@ bool canSelectDatabase(DatabaseKind driver) {
 
 bool canSelectSchema(const ConnectionProfile& profile) {
     const auto driver = profile.driver;
-    return !profile.http.enabled && !isInterSystems(driver) && !isSpanner(driver) && driver != DatabaseKind::BigQuery &&
+    return !profile.http.enabled && !isInterSystems(driver) && !isSpanner(driver) &&
         (usesPostgresCompatibleSql(driver) || usesSchemaAtConnection(driver) || isTrinoFamily(driver) || driver == DatabaseKind::DuckDb);
 }
 

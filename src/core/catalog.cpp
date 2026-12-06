@@ -1,3 +1,4 @@
+#include "navidog/bigquery.hpp"
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/kylin_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
@@ -765,6 +766,7 @@ CatalogResult loadRabbitMqCatalog(Database &db, const CatalogNode &parent, const
 }
 } // namespace
 QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
+  if (driver==DatabaseKind::BigQuery) return bigQueryIdentifier(std::move(name));
   if (driver == DatabaseKind::IvorySql) {
     // The Oracle parser applies its session case rules only to ordinary quoted identifiers.
     name.replace("\\", "\\\\").replace("\"", "\"\"");
@@ -897,8 +899,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(node);
   if (isEtcd(p.driver)) return etcdCommand(node);
   if (p.driver == DatabaseKind::BigQuery) {
-    const auto qualified = p.database.section('.',0,0)+'.'+node.schema+'.'+node.object;
-    return "SELECT * FROM " + quoteIdentifier(qualified,p.driver) + " LIMIT 100";
+    return "SELECT * FROM " + bigQueryRelationName(p,node) + " LIMIT 100";
   }
   if (p.driver == DatabaseKind::RocketMq) return rocketMqCommand(node);
   if (p.driver == DatabaseKind::Kafka) return kafkaCommand(node);
@@ -965,6 +966,12 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (p.driver==DatabaseKind::BigQuery) {
+    if (QStringList{"table","view","materializedView"}.contains(n.kind))
+      return "SELECT ddl FROM "+bigQueryInfo(p,n,"TABLES")+" WHERE table_name = "+bigQueryString(n.object);
+    if (isRoutineObject(n.kind))
+      return "SELECT ddl FROM "+bigQueryInfo(p,n,"ROUTINES")+" WHERE routine_name = "+bigQueryString(n.object);
+  }
   if (p.driver==DatabaseKind::DynamoDb && n.kind=="dynamoTable")
     return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","describe"},{"table",n.object}}).toJson(QJsonDocument::Compact));
   if (p.driver==DatabaseKind::ManticoreSearch) return manticorePreview(n,true);
@@ -1316,6 +1323,23 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     result.cancelled = cancel->load();
     if (!result.cancelled && n.kind == "connection")
       result.nodes << child(n,"nativeWireInfo","服务信息",false,db.serverVersion());
+    return result;
+  }
+  if (p.driver==DatabaseKind::BigQuery && n.kind=="indexes") {
+    CatalogResult result;
+    try {
+      for (const auto& index : readBigQueryIndexes(db,p,n,cancel)) {
+        auto child=n;
+        child.kind="index";
+        child.name=index.name;
+        child.detail=index.method;
+        child.expandable=false;
+        result.nodes<<std::move(child);
+      }
+    } catch (const std::exception& error) {
+      result.error=QString::fromUtf8(error.what());
+      result.cancelled=cancel->load();
+    }
     return result;
   }
   if (p.driver == DatabaseKind::BigQuery || p.driver == DatabaseKind::NebulaGraph || p.driver == DatabaseKind::Nats || isHttpMetadataService(p.driver) || p.driver==DatabaseKind::Mqtt) return db.nativeCatalog(n,cancel);

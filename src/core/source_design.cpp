@@ -1,3 +1,4 @@
+#include "navidog/bigquery.hpp"
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/hive_catalog.hpp"
@@ -295,7 +296,14 @@ Target target(const QByteArray& bytes,K kind){auto parsed=sql::lex(bytes.toStdSt
         return identifier;
     }
     value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return navidog::usesPostgresCompatibleSql(kind)?value.toLower():(usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::H2 || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake)?value.toUpper():value;};
-    out.begin=tokens[index].begin;out.name=name(index);out.end=tokens[index].end;if(index+2<tokens.size() && word(index+1)=="."){out.schema=out.name;out.name=name(index+2);out.end=tokens[index+2].end;if(index+3<tokens.size() && word(index+3)=="."){if(!isTrinoFamily(kind) && kind!=K::DuckDb && kind!=K::Snowflake && kind!=K::DatabricksSql && !usesSparkObjectDialect(kind))fail("请使用当前数据库中的 Schema / 对象名称");if(index+4>=tokens.size())fail("对象名称不完整");out.database=out.schema;out.schema=out.name;out.name=name(index+4);out.end=tokens[index+4].end;if(index+5<tokens.size() && word(index+5)==".")fail("对象名称层级过多");}}
+    out.begin=tokens[index].begin;out.name=name(index);out.end=tokens[index].end;if(index+2<tokens.size() && word(index+1)=="."){out.schema=out.name;out.name=name(index+2);out.end=tokens[index+2].end;if(index+3<tokens.size() && word(index+3)=="."){if(!isTrinoFamily(kind) && kind!=K::BigQuery && kind!=K::DuckDb && kind!=K::Snowflake && kind!=K::DatabricksSql && !usesSparkObjectDialect(kind))fail("请使用当前数据库中的 Schema / 对象名称");if(index+4>=tokens.size())fail("对象名称不完整");out.database=out.schema;out.schema=out.name;out.name=name(index+4);out.end=tokens[index+4].end;if(index+5<tokens.size() && word(index+5)==".")fail("对象名称层级过多");}}
+    if (kind==K::BigQuery && out.schema.isEmpty() && out.name.contains('.')) {
+        const auto parts=out.name.split('.');
+        if (parts.size()<2 || parts.size()>3 || parts.contains(QString{})) fail("BigQuery 对象名称层级无效。");
+        out.name=parts.last();
+        out.schema=parts[parts.size()-2];
+        if (parts.size()==3) out.database=parts.front();
+    }
     if (kind==K::ArgoDb && out.kind=="view") {
         int depth=0;
         for (int i=index+1;i+1<tokens.size();++i) {
@@ -459,7 +467,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
-    if (object=="materializedView") return (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind);
+    if (object=="materializedView") return kind==K::BigQuery || (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind);
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -723,6 +731,17 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?qualified(original,n):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && p.driver==K::H2?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
+    if (original.driver==K::BigQuery && isSourceRelation(node.kind)) {
+        const auto relation=readBigQueryTable(db,original,node,cancel,true);
+        if (relation.rawSql.isEmpty()) fail("BigQuery 未返回完整视图定义。");
+        SourceDefinition out;
+        out.exists=true;
+        out.node=node;
+        out.sql=relation.rawSql;
+        out.creationContext["identity"]=relation.node.key;
+        out.creationContext["etag"]=relation.node.tableProperties.value("etag").toString();
+        return out;
+    }
     if (original.driver==K::Impala && (node.kind=="view" || node.kind=="function"))
         return readImpalaSource(db,original,node,cancel);
     if (usesSparkObjectDialect(original.driver) && (node.kind=="view" || node.kind=="function"))
@@ -1057,14 +1076,14 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if(isSourceRelation(node.kind) && before.exists && (before.node.kind!=node.kind || before.node.object!=node.object ||
             before.node.database!=node.database || before.node.schema!=node.schema))
             fail("编辑目标与原对象不一致，请重新打开对象；重命名请使用导航菜单");
-        if(!remove && before.exists && node.kind=="materializedView" && !clickHouseMaterializedView && !heatWaveView && !postgresMaterializedView && !cockroachView && p.driver!=K::Snowflake && p.driver!=K::DatabricksSql)
+        if(!remove && before.exists && node.kind=="materializedView" && !clickHouseMaterializedView && !heatWaveView && !postgresMaterializedView && !cockroachView && p.driver!=K::Snowflake && p.driver!=K::DatabricksSql && p.driver!=K::BigQuery)
             fail("修改物化视图定义请先生成专用迁移 SQL");
         QString statement;if(!remove){if(sql.contains(QChar(0)))fail("对象定义包含空字符");const auto bytes=sql.toUtf8();if(bytes.size()>4*1024*1024)fail("定义超过 4 MB");
             const auto span=definitionSpan(bytes,p.driver);
             const auto definition=bytes.mid(span.begin,span.end-span.begin);
             const auto found=target(definition,p.driver);
             if(isSourceRelation(node.kind) && found.ifNotExists)fail("保存对象请移除 IF NOT EXISTS，以免误认或跳过已有对象");
-            auto schema=(mysql(p.driver) || isAnalyticalMySql(p.driver) || p.driver==K::ClickHouse || p.driver==K::Databend || p.driver==K::Impala)?(node.database.isEmpty()?p.database:node.database):node.schema;const auto matches=[&](const QString& a,const QString& b){return a==b || ((original.driver==K::DatabricksSql || original.driver==K::Hive || usesTranswarpWarehouse(original.driver) || usesSparkObjectDialect(original.driver) || original.driver==K::Impala) && a.compare(b,Qt::CaseInsensitive)==0) || (original.driver==K::IvorySql && a==ivorySqlIdentifierCase(b));};if(found.kind!=node.kind || !matches(found.name,node.object) || (!found.schema.isEmpty() && !matches(found.schema,schema)) || (!found.database.isEmpty() && !matches(found.database,(isTrinoFamily(p.driver) && node.database.isEmpty()?p.database:node.database))))fail("定义中的对象名称 / 类型与当前对象不一致，请在新建对象时填写对应名称");
+            auto schema=(mysql(p.driver) || isAnalyticalMySql(p.driver) || p.driver==K::ClickHouse || p.driver==K::Databend || p.driver==K::Impala)?(node.database.isEmpty()?p.database:node.database):node.schema;const auto matches=[&](const QString& a,const QString& b){return a==b || ((original.driver==K::DatabricksSql || original.driver==K::Hive || usesTranswarpWarehouse(original.driver) || usesSparkObjectDialect(original.driver) || original.driver==K::Impala) && a.compare(b,Qt::CaseInsensitive)==0) || (original.driver==K::IvorySql && a==ivorySqlIdentifierCase(b));};if(found.kind!=node.kind || !matches(found.name,node.object) || (!found.schema.isEmpty() && !matches(found.schema,schema)) || (!found.database.isEmpty() && !matches(found.database,(p.driver==K::BigQuery ? p.database.section('.',0,0) : isTrinoFamily(p.driver) && node.database.isEmpty()?p.database:node.database))))fail("定义中的对象名称 / 类型与当前对象不一致，请在新建对象时填写对应名称");
             const std::string_view view(definition.constData(),definition.size());
             if(p.driver==K::DatabricksSql || p.driver==K::Hive || usesTranswarpWarehouse(p.driver) || usesSparkObjectDialect(p.driver) || p.driver==K::Impala || (!span.compound && !sql::isCompoundDefinition(view,dialect(p.driver)))){std::string error;if(!sql::isSingleStatement(view,dialect(p.driver),error))fail(QString::fromStdString(error));}
             if (clickHouseMaterializedView && before.exists)
@@ -1155,6 +1174,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             connection.advanced.initialSql.clear();
         }
         db=connectDatabase(connection);
+        if (p.driver==K::BigQuery) db->setQuerySchema(node.schema,cancel);
         if (hasGaussDatabaseNode(original.driver) || usesPostgresDatabaseCatalogJdbc(original.driver) || usesGaussWireCatalog(original.driver) || usesPostgresCoordinator(original.driver))
             requirePostgresJdbcDatabase(*db,node.database,cancel,original.driver);
         if (cockroachView && before.exists && !remove)

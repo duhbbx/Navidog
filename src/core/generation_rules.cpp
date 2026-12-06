@@ -89,10 +89,10 @@ FieldType fieldType(const TableColumn& column) {
     out.timeZone = type.contains("with time zone") || out.name == "timestamptz";
     const auto base = out.name.section(' ', 0, 0);
     if (QStringList{"tinyint", "smallint", "mediumint", "int", "integer", "bigint", "int2",
-                    "int4", "int8", "serial", "smallserial", "bigserial"}.contains(base))
+                    "int4", "int8", "int64", "serial", "smallserial", "bigserial"}.contains(base))
         out.family = Family::Integer;
     else if (QStringList{"decimal", "numeric", "number", "real", "float", "double",
-                         "binary_float", "binary_double", "money", "smallmoney"}.contains(base))
+                         "binary_float", "binary_double", "float64", "bignumeric", "money", "smallmoney"}.contains(base))
         out.family = Family::Decimal;
     else if (QStringList{"char", "character", "varchar", "varchar2", "nvarchar", "nvarchar2",
                          "nchar", "text", "tinytext", "mediumtext", "longtext", "ntext",

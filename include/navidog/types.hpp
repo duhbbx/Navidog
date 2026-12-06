@@ -136,6 +136,7 @@ struct QueryResult {
     std::optional<qint64> redisValueLength, redisKeyCount;
     qint64 affectedRows = 0, elapsedMs = 0, cachedBytes = 0;
     bool truncated = false, cancelled = false, cellTruncated = false;
+    bool executionUnknown = false; // Submission succeeded or may have succeeded before transport failed.
 };
 struct EditableQuerySnapshot;
 struct QueryDataSource {

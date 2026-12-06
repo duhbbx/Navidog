@@ -1,3 +1,4 @@
+#include "navidog/bigquery.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/spark_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
@@ -196,6 +197,7 @@ static QString firebirdDatabaseCharset(QString input) {
 }
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
+    if (driver==DatabaseKind::BigQuery) return kind==NamespaceKind::Schema;
     if (driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) return true;
     if(kind==NamespaceKind::Schema)return usesTranswarpWarehouse(driver) || driver==DatabaseKind::Hive || usesSparkObjectDialect(driver) || usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
         usesPostgresDatabaseCatalogJdbc(driver) ||
@@ -215,6 +217,8 @@ bool supportsNamespaceDrop(DatabaseKind driver,NamespaceKind kind) {
 QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,bool cascade) {
     require(!profile.readOnly,"只读连接不能删除数据库或 Schema。");
     require(supportsNamespaceDrop(profile.driver,kind),"此驱动不支持删除该类型对象。");
+    if (profile.driver==DatabaseKind::BigQuery)
+        return "DROP SCHEMA "+bigQueryDatasetName(profile.database.section('.',0,0),name)+(cascade?" CASCADE;":" RESTRICT;");
     if (profile.driver == DatabaseKind::Firebird) {
         const auto target = firebirdDatabaseLocation(name);
         require(!cascade && !profile.http.enabled && target == profile.database,
@@ -387,6 +391,10 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 #endif
         }
         auto administration=profile;
+        if (profile.driver==DatabaseKind::BigQuery) {
+            administration.database=profile.database.section('.',0,0)+"."+name;
+            administration.advanced.initialSql.clear();
+        }
         if (profile.driver==DatabaseKind::Impala) {
             administration.database="default";
             administration.advanced.initialSql.clear();
@@ -523,6 +531,11 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     require(!p.readOnly,"只读连接不能创建数据库或 Schema。");
     require(supportsNamespace(p.driver,d.kind),"此驱动不支持直接创建该类型对象。");
+    if (p.driver==DatabaseKind::BigQuery) {
+        require(d.owner.isEmpty(),"BigQuery 数据集访问权限由 IAM 管理。");
+        return "CREATE SCHEMA "+bigQueryDatasetName(p.database.section('.',0,0),d.name)+
+            (p.bigQueryLocation.isEmpty()?QString{}:" OPTIONS(location="+bigQueryString(p.bigQueryLocation)+")")+";";
+    }
     if (isCqlFamily(p.driver)) return keyspaceSql(p, d);
     if (isMongoFamily(p.driver)) return mongoCreateDatabaseCommand(d);
     if (p.driver == DatabaseKind::Firebird) {
@@ -609,7 +622,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
 }
 NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind kind,const Cancellation& cancel, const QString& keyspace) {
     NamespaceOptions options;
-    if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::Hive || usesTranswarpWarehouse(p.driver) || usesSparkObjectDialect(p.driver) || p.driver==DatabaseKind::Impala || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql || isMongoFamily(p.driver))return options;
+    if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::BigQuery || p.driver==DatabaseKind::Hive || usesTranswarpWarehouse(p.driver) || usesSparkObjectDialect(p.driver) || p.driver==DatabaseKind::Impala || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql || isMongoFamily(p.driver))return options;
     try {
         require(supportsNamespace(p.driver,kind),"此驱动不支持该操作。");
         auto administration = p;
@@ -690,6 +703,10 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
             if (p.driver==DatabaseKind::DatabricksSql && d.kind==NamespaceKind::Database) administration.database.clear();
             if (isCqlFamily(p.driver)) administration.database.clear();
             if (isMongoFamily(p.driver)) administration.database = d.name;
+            if (p.driver==DatabaseKind::BigQuery) {
+                administration.database=p.database.section('.',0,0);
+                administration.advanced.initialSql.clear();
+            }
             if (usesPostgresDatabaseCatalogJdbc(p.driver)) administration.advanced.initialSql.clear();
             auto db=connectDatabase(administration);
             if (p.driver==DatabaseKind::Kyuubi)

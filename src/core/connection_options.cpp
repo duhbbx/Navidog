@@ -213,7 +213,7 @@ void validateConnectionOptions(const ConnectionProfile& p){
             if (!ok || budget < 1 || QString::number(budget) != p.bigQueryMaxBilled)
                 fail("扫描预算须为正整数字节数");
         }
-        if (p.ssh.enabled || p.http.enabled || p.readOnly || !p.user.isEmpty())
+        if (p.ssh.enabled || p.http.enabled || !p.user.isEmpty())
             fail("请使用 BigQuery REST 端点与 Google IAM 授权");
         if (p.tls && !p.password.isEmpty() && !token.match(p.password).hasMatch())
             fail("BigQuery OAuth 访问令牌格式无效");

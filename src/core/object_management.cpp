@@ -1,3 +1,5 @@
+#include "navidog/data_edit.hpp"
+#include "navidog/bigquery.hpp"
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/kylin_catalog.hpp"
 #include "postgres_catalog_names.hpp"
@@ -66,7 +68,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    return kind == K::SQLite || kind == K::SQLServer || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
+    return kind == K::SQLite || kind == K::SQLServer || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
 
@@ -797,6 +799,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
+    if (driver==K::BigQuery) return kind=="schema";
     if (driver==K::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver)) return kind=="schema";
     if (driver==K::Impala) return kind=="database";
     if (driver==K::Snowflake || driver==K::DatabricksSql) return kind=="database" || kind=="schema" || kind=="table";
@@ -1159,6 +1162,64 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                                               const CatalogNode& node, const Cancellation& cancel) {
     if (node.kind == "tablespace")
         return readTablespaceDetails(db, original, node, cancel);
+    if (original.driver==K::BigQuery && !isRoutineObject(node.kind)) {
+        CatalogObjectDetails details;
+        try {
+            add(details.properties,"名称",node.name.isEmpty()?node.object:node.name);
+            add(details.properties,"项目",original.database.section('.',0,0));
+            add(details.properties,"数据集",node.schema);
+            add(details.properties,"对象类型",node.kind=="schema" ? "数据集" : catalogObjectTypeName(node.kind));
+            if (node.kind=="schema") {
+                const auto metadata=readBigQueryMetadata(db,node,cancel);
+                add(details.properties,"位置",metadata.detail);
+                add(details.properties,"说明",metadata.comment);
+                add(details.properties,"标识",metadata.tableProperties.value("id").toString());
+                add(details.properties,"默认排序规则",metadata.tableProperties.value("defaultCollation").toString());
+            } else {
+                auto tableNode=node;
+                if (tableChild(node.kind)) tableNode.kind="table";
+                const auto table=readBigQueryTable(db,original,tableNode,cancel,true);
+                add(details.properties,"表格类型",table.node.detail);
+                if (!tableChild(node.kind)) {
+                    add(details.properties,"说明",table.comment);
+                    add(details.properties,"行数",table.node.tableProperties.value("numRows").toString());
+                    add(details.properties,"逻辑字节数",table.node.tableProperties.value("numBytes").toString());
+                    details.sql=table.rawSql;
+                } else if (node.kind=="column") {
+                    const auto found=std::find_if(table.columns.cbegin(),table.columns.cend(),[&](const auto& column){return column.name==node.name;});
+                    if (found==table.columns.cend()) fail("BigQuery 字段已变化，请刷新目录。");
+                    add(details.properties,"字段类型",found->type);
+                    add(details.properties,"可为空",found->nullable ? "是" : "否");
+                    add(details.properties,"默认值",found->defaultExpression);
+                    add(details.properties,"说明",found->comment);
+                } else if (node.kind=="primaryKey") {
+                    QStringList columns;
+                    for (const auto field : primaryKeyColumns(table)) columns<<table.columns[field].name;
+                    add(details.properties,"字段",columns.join(", "));
+                    add(details.properties,"约束执行","NOT ENFORCED");
+                } else {
+                    const auto found=std::find_if(table.objects.cbegin(),table.objects.cend(),[&](const auto& object) {
+                        return object.name==node.name && (node.detail.isEmpty() || object.method.isEmpty() || object.method==node.detail);
+                    });
+                    if (found==table.objects.cend()) fail("BigQuery 索引或约束已变化，请刷新目录。");
+                    if (found->kind==TableObjectKind::Index) {
+                        add(details.properties,"索引类型",found->method);
+                        add(details.properties,"字段",found->expression);
+                        details.sql=found->sql;
+                    } else {
+                        add(details.properties,"字段",found->columns.join(", "));
+                        add(details.properties,"引用表",found->referenceSchema+"."+found->referenceTable);
+                        add(details.properties,"引用字段",found->referenceColumns.join(", "));
+                        add(details.properties,"约束执行","NOT ENFORCED");
+                    }
+                }
+            }
+        } catch (const std::exception& error) {
+            details.warning=QString::fromUtf8(error.what());
+            details.incompleteDefinition=true;
+        }
+        return details;
+    }
     if (original.driver==K::Access) {
         CatalogObjectDetails details;
         try {
@@ -2068,6 +2129,10 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         auto sql = catalogObjectChangeSql(profile, node, change, newName);
         if (cancel->load()) { result.cancelled = true; return result; }
         auto targetProfile = profile;
+        if (profile.driver==K::BigQuery) {
+            targetProfile=scopeDatabase(profile,node);
+            targetProfile.advanced.initialSql.clear();
+        }
         const bool damengCascade = profile.driver == K::Dameng && change == Change::DropCascade &&
             (node.kind == "table" || node.kind == "view");
         const bool heatWaveRefresh = usesStandardMySqlDialect(profile.driver) && change == Change::RefreshMaterializedView;

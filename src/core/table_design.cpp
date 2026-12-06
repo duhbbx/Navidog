@@ -1,3 +1,4 @@
+#include "navidog/bigquery.hpp"
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/kylin_catalog.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
@@ -174,6 +175,7 @@ void executeTableDdl(Database& db, const ConnectionProfile& profile, const Catal
 }
 }
 QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
+    if (p.driver==K::BigQuery) return bigQueryRelationName(p,n);
     if (p.driver==K::ManticoreSearch) return manticoreTableName(n);
     if (p.driver==K::Access) return accessTableName(n);
     if (p.driver==K::Kylin) return kylinQualifiedName(n);
@@ -192,6 +194,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     parts<<n.object;for(auto& part:parts)part=quoteIdentifier(part,p.driver);return parts.join('.');
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
+    if (p.driver==K::BigQuery) return readBigQueryTable(db,p,node,cancel,details);
     if (p.driver==K::ManticoreSearch) return readManticoreTable(db,node,cancel,details);
     if (p.driver==K::Access) return readAccessTable(db,node,cancel,details);
     if (isCqlFamily(p.driver)) return readCqlDataSchema(db,p,node,cancel);
@@ -373,6 +376,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     return out;
 }
 QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) {
+    if (p.driver==K::BigQuery) return bigQueryTableChanges(p,{},after).value(0);
     if (p.driver==K::ManticoreSearch) return manticoreCreateTable(after);
     if (p.driver==K::Access) return accessTableDdl(after).value(0);
     if (p.driver == K::TdSql) validateTdSqlTableDesign({},after);
@@ -408,6 +412,7 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
         accessMethod+tableOptionsSql(p,after)+suffix;
 }
 QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& input) {
+    if (p.driver==K::BigQuery) return bigQueryTableChanges(p,before,input);
     if (p.driver==K::ManticoreSearch) return manticoreTableChanges(before,input);
     if (p.driver==K::Access) return accessTableChanges(before,input);
     auto after=input;
@@ -1052,6 +1057,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
                 connection.advanced.initialSql.clear();
             }
             db = connectDatabase(connection);
+            if (p.driver==K::BigQuery) db->setQuerySchema(after.node.schema,cancel);
             if (p.driver==K::Inceptor && !before.exists && after.engine=="TORC")
                 checked(*db,"SET transaction.type=inceptor",cancel);
             if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);

@@ -1,3 +1,4 @@
+#include "navidog/bigquery.hpp"
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/result_export.hpp"
 #include "navidog/manticore.hpp"
@@ -394,10 +395,11 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         if (tableName.trimmed().isEmpty()) fail("SQL 导出需要目标表名");
         const bool manticore=kind==DatabaseKind::ManticoreSearch;
         const bool access=kind==DatabaseKind::Access;
+        const bool bigquery=kind==DatabaseKind::BigQuery;
         const bool typed=kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
             kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
-            usesPostgresResultValues(kind) || manticore || access;
+            usesPostgresResultValues(kind) || manticore || access || bigquery;
         if (typed && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
@@ -411,7 +413,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
             }
-            columns << (manticore ? manticoreName(name,true) : access ? accessIdentifier(name) : quoteIdentifier(name, kind));
+            columns << (manticore ? manticoreName(name,true) : access ? accessIdentifier(name) : bigquery ? bigQueryIdentifier(name) : quoteIdentifier(name, kind));
         }
         if (header) {
             write("-- Navidog: cached result only; binary values preserved.\n");
@@ -424,8 +426,18 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             ? quoteIdentifier(database,kind)+'.' : QString{};
         if (manticore && (!schema.isEmpty() || !database.isEmpty())) fail("Manticore 目标表没有数据库或 Schema 限定。");
         if (access && !schema.isEmpty()) fail("Access 文件内没有独立 Schema。");
+        QString bigQueryTable;
+        if (bigquery) {
+            if (!database.isEmpty() && !schema.isEmpty()) bigQueryDatasetName(database,schema);
+            QStringList parts;
+            if (!database.isEmpty() && !schema.isEmpty()) parts<<database;
+            if (!schema.isEmpty()) parts<<schema;
+            parts<<tableName;
+            if (tableName.contains('.') || tableName.contains('*')) fail("请输入单个 BigQuery 目标表名。");
+            bigQueryTable=bigQueryIdentifier(parts.join('.'));
+        }
         const auto table = manticore ? manticoreName(tableName) : access ? accessIdentifier(tableName) :
-            catalog+(schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
+            bigquery ? bigQueryTable : catalog+(schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
         prefix = "INSERT INTO " + table + " (" + columns.join(", ") + ")" +
             (kind==DatabaseKind::Snowflake || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ? " SELECT " : postgresIdentity ? " OVERRIDING SYSTEM VALUE VALUES (" : " VALUES (");
         if (header && usesPostgresResultValues(kind) && !result.postgresOutputSettings.isEmpty()) {
@@ -470,6 +482,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     field.name=result.columns[column];
                     field.type=result.columnTypes.value(column);
                     fields<<manticoreValue(value,field);
+                } else if (kind==DatabaseKind::BigQuery) {
+                    fields<<bigQueryValueSql(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::Access) {
                     fields<<accessValueSql(value,result.columnTypes.value(column));
                 } else if (isMySqlFamily(kind))

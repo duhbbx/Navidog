@@ -42,6 +42,13 @@ QVariant TableObjectModel::data(const QModelIndex& i,int role)const{if(!i.isVali
     if(kind==O::Check && c==1)return o.expression;if(kind==O::Trigger && c==1)return o.sql.simplified();return {};
 }
 Qt::ItemFlags TableObjectModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid() || i.row()>=objects.size())return f;auto& o=objects[i.row()];int c=i.column();if(!o.protectedReason.isEmpty())return f;
+    if (driver==K::BigQuery) {
+        if (kind==O::Index) {
+            const bool editable=o.originalName.isEmpty() ? (c==0 || c==1 || c==3) : c==1 && o.method=="SEARCH";
+            return editable ? f|Qt::ItemIsEditable : f;
+        }
+        if (kind==O::ForeignKey) return c<=4 ? f|Qt::ItemIsEditable : f;
+    }
     if (driver==K::DatabricksSql) {
         if (kind==O::ForeignKey) return c<=4 || c==10 ? f|Qt::ItemIsEditable : f;
         if (kind==O::Check && c==2) return f;
@@ -98,5 +105,5 @@ void TableObjectModel::remove(int r){if(r<0 || r>=objects.size() || !objects[r].
 QStringList TableObjectModel::choices(int c)const {if(kind==O::ForeignKey && (c==5 || c==6)){if(driver==K::DuckDb)return {"NO ACTION"};if(navidog::usesOracleSql(driver))return c==5?QStringList{"NO ACTION","CASCADE","SET NULL"}:QStringList{"NO ACTION"};
         if(driver==K::Db2)return c==5?QStringList{"NO ACTION","RESTRICT","CASCADE","SET NULL"}:QStringList{"NO ACTION","RESTRICT"};
         if(driver==K::Firebird)return {"NO ACTION","CASCADE","SET NULL","SET DEFAULT"};if(driver==K::SQLServer || driver==K::Dameng)return {"NO ACTION","CASCADE","SET NULL","SET DEFAULT"};if(navidog::isMySqlFamily(driver))return {"NO ACTION","RESTRICT","CASCADE","SET NULL"};return {"NO ACTION","RESTRICT","CASCADE","SET NULL","SET DEFAULT"};}
-    if(kind==O::Index && c==3){if(driver==K::Dameng)return {"NORMAL","FULLTEXT"};if(driver==K::DuckDb)return {"ART"};if(driver==K::TiDB)return {"BTREE"};if(driver==K::GoldenDb)return {"BTREE","GLOBAL","FULLTEXT"};if(navidog::isMySqlFamily(driver))return {"BTREE","HASH","FULLTEXT","SPATIAL"};if(driver==K::PostgreSQL)return {"btree","hash","gin","gist","spgist","brin"};if(driver==K::CockroachDb)return {"btree","gin"};if(driver==K::YugabyteDb)return {"lsm"};if(driver==K::OpenGauss || navidog::usesPostgresTableDesignJdbc(driver))return {"btree","hash","gin","gist"};if(driver==K::Firebird)return {"ASCENDING","DESCENDING"};if(driver==K::SQLServer)return {"NONCLUSTERED","CLUSTERED"};}return {};
+    if(kind==O::Index && c==3){if(driver==K::BigQuery)return {"SEARCH","VECTOR IVF","VECTOR TREE_AH"};if(driver==K::Dameng)return {"NORMAL","FULLTEXT"};if(driver==K::DuckDb)return {"ART"};if(driver==K::TiDB)return {"BTREE"};if(driver==K::GoldenDb)return {"BTREE","GLOBAL","FULLTEXT"};if(navidog::isMySqlFamily(driver))return {"BTREE","HASH","FULLTEXT","SPATIAL"};if(driver==K::PostgreSQL)return {"btree","hash","gin","gist","spgist","brin"};if(driver==K::CockroachDb)return {"btree","gin"};if(driver==K::YugabyteDb)return {"lsm"};if(driver==K::OpenGauss || navidog::usesPostgresTableDesignJdbc(driver))return {"btree","hash","gin","gist"};if(driver==K::Firebird)return {"ASCENDING","DESCENDING"};if(driver==K::SQLServer)return {"NONCLUSTERED","CLUSTERED"};}return {};
 }

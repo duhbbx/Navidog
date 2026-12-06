@@ -71,6 +71,7 @@ QString metadataIdentity(const ConnectionProfile &p) {
                int(p.oracle.addressKind), int(p.oracle.role),
                p.oracle.configDirectory, p.oracle.externalAuthentication};
   if (p.driver==DatabaseKind::Kyuubi) parts.append(configuredKyuubiEngine(p));
+  if (p.driver==DatabaseKind::BigQuery) parts.append(p.database.section('.',0,0));
   if (p.driver==DatabaseKind::Kylin) {
     try {
       const auto endpoint=kylinEndpoint(p);
@@ -83,6 +84,7 @@ QString metadataIdentity(const ConnectionProfile &p) {
 }
 QString metadataDatabase(const ConnectionProfile &profile, const QString &selected) {
   if (profile.driver==DatabaseKind::ManticoreSearch) return {};
+  if (profile.driver==DatabaseKind::BigQuery) return profile.database.section('.',0,0);
   if (profile.driver==DatabaseKind::Kylin && selected.isEmpty()) {
     try { return kylinEndpoint(profile).project; }
     catch (const std::exception&) { return profile.database; }

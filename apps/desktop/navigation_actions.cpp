@@ -533,7 +533,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::NewSchema:
       added = menu.addAction(
           driver == navidog::DatabaseKind::Oracle ? "新建用户 / Schema"
-          : navidog::isCqlFamily(driver) ? "新建键空间" : "新建 Schema",
+          : navidog::isCqlFamily(driver) ? "新建键空间" : driver==navidog::DatabaseKind::BigQuery ? "新建数据集" : "新建 Schema",
           this, [this, item] {
             namespaceDialog(item, navidog::NamespaceKind::Schema);
           });
@@ -543,6 +543,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     case A::DropNamespace:
       added = menu.addAction(navidog::isCqlFamily(driver) ? "删除键空间"
+                             : driver==navidog::DatabaseKind::BigQuery ? "删除数据集"
                              : kind == "database" ? "删除数据库"
                              : driver == navidog::DatabaseKind::Oracle
                                  ? "删除用户 / Schema"

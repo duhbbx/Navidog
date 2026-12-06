@@ -1,3 +1,4 @@
+#include "navidog/bigquery.hpp"
 #include "navidog/kylin_catalog.hpp"
 #include "navidog/access.hpp"
 #include "navidog/kyuubi_backend.hpp"
@@ -130,6 +131,8 @@ void metadata_detail::appendPostgresTypeMetadata(
 MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const QString &schema,
                                  const Cancellation &cancel, bool searchOnly, bool includeSystemObjects) {
+  if (p.driver==DatabaseKind::BigQuery)
+    return collectBigQueryMetadata(db,p,schema,cancel,true,searchOnly,false);
   if (p.driver==DatabaseKind::Access)
     return collectAccessMetadata(db,p,cancel,true,false);
   if (p.driver==DatabaseKind::ManticoreSearch)

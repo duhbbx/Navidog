@@ -1,3 +1,4 @@
+#include "navidog/bigquery.hpp"
 #include "navidog/warehouse_data_edit.hpp"
 #include "data_generation_internal.hpp"
 #include "generation_rules.hpp"
@@ -166,7 +167,7 @@ QueryResult execute(Database& db, const QString& sql, const Cancellation& cancel
 
 QString dbCharset(Database& db, K driver, const TableDefinition& table, const Cancellation& cancel) {
     if (!table.charset.isEmpty()) return table.charset.toLower();
-    if (driver==K::ManticoreSearch) return "utf8";
+    if (driver==K::ManticoreSearch || driver==K::BigQuery) return "utf8";
     QString sql;
     if (driver == K::SQLite) sql = "PRAGMA encoding";
     else if (usesNativePostgres(driver)) sql = "SHOW server_encoding";
@@ -819,11 +820,33 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     const bool warehouse=driver==K::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==K::Impala;
     if (warehouse && (count>1000 || insertColumns.isEmpty()))
         fail("单次生成最多 1000 行，至少需要一个显式写入字段。");
-    if (beginWrite && !warehouse) beginWrite();
+    if (beginWrite && !warehouse && driver!=K::BigQuery) beginWrite();
     Random random(task.generation.seed);
     for (auto& pool : pools) {
         if (pool.unique && count > pool.rows.size()) fail("自动外键的可用唯一键数量不足：" + pool.name);
         std::shuffle(pool.rows.begin(), pool.rows.end(), random);
+    }
+    if (driver==K::BigQuery) {
+        if (count>1000 || insertIndices.isEmpty() || count*insertIndices.size()>10000)
+            fail("BigQuery 单次生成最多 1000 行或 10000 个显式值。");
+        QVector<QVector<QVariant>> rows;
+        for (qint64 row=0;row<count;++row) {
+            if (cancel->load()) fail("BigQuery 数据生成已停止。");
+            const auto generated=makeRow(fields,pools,driver,row,random,true,uniqueBytes);
+            QVector<QVariant> values;
+            for (const auto field : insertIndices) values<<generated[field];
+            rows<<std::move(values);
+        }
+        const auto committed=appendBigQueryRows(db,profile,table,insertIndices,rows,cancel);
+        outcome.rows=committed.inserted;
+        outcome.error=committed.error;
+        outcome.cancelled=committed.cancelled;
+        outcome.commitUnknown=committed.commitUnknown;
+        outcome.rolledBack=committed.rolledBack;
+        outcome.applied=outcome.rows==count && outcome.error.isEmpty() && !outcome.cancelled;
+        outcome.report=QString("已确认写入 BigQuery %1 行。").arg(outcome.rows);
+        if (progress) progress(outcome.rows,count);
+        return;
     }
     if (cql) {
         try {

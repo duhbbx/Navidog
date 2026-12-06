@@ -233,20 +233,20 @@ public:
 };
 
 QString localPredicate(const QString& expression, const QHash<QString,QString>& names,
-                       bool mysql, bool sqlServer, bool spark, bool emptyStringIsNull) {
+                       bool mysql, bool sqlServer, bool spark, bool emptyStringIsNull,bool bigquery) {
     static const QSet<QString> operators{"AND", "OR", "NOT", "IS", "NULL", "IN", "BETWEEN", "LIKE", "ESCAPE", "TRUE", "FALSE",
         "CASE", "WHEN", "THEN", "ELSE", "END", "CAST", "AS", "DISTINCT", "FROM"};
     auto bytes = expression.toUtf8();
     const auto lexed = sql::lex(bytes.toStdString(), mysql ? sql::Dialect::MySQL : sqlServer ? sql::Dialect::SQLServer :
-        spark ? sql::Dialect::SparkSql : sql::Dialect::Oracle);
+        bigquery ? sql::Dialect::GoogleSql : spark ? sql::Dialect::SparkSql : sql::Dialect::Oracle);
     const auto original = bytes;
     for (auto token = lexed.tokens.crbegin(); token != lexed.tokens.crend(); ++token) {
         const auto part = original.mid(token->begin, token->end - token->begin);
         if (mysql && token->kind == sql::TokenKind::Symbol &&
             (part == "||" || part == "&&" || part == "|"))
             fail("离线 WHERE 请使用 AND 或 OR");
-        if (spark && token->kind==sql::TokenKind::String) {
-            if (part.startsWith("$$") || part.contains(char(92)))
+        if ((spark || bigquery) && token->kind==sql::TokenKind::String) {
+            if (part.startsWith("$$") || part.contains(char(92)) || (bigquery && part.left(3)==QByteArray(3,part.front())))
                 fail("缓存 WHERE 支持普通字符串。请在查询中使用带转义或美元引号的字符串。");
             if (part.startsWith(char(34))) {
                 auto text=part.mid(1,part.size()-2);
@@ -259,7 +259,7 @@ QString localPredicate(const QString& expression, const QHash<QString,QString>& 
         } else if (mysql && part.startsWith('"')) {
             fail("离线 WHERE 中请用反引号引用列名，用单引号引用字符串");
         } else if (token->kind == sql::TokenKind::Identifier &&
-                   (((mysql || spark) && part.startsWith('`')) || (sqlServer && (part.startsWith('[') || part.startsWith('"'))))) {
+                   (((mysql || spark || bigquery) && part.startsWith('`')) || (sqlServer && (part.startsWith('[') || part.startsWith('"'))))) {
             auto name = QString::fromUtf8(part.mid(1, part.size() - 2));
             if (part.startsWith('`')) name.replace("``", "`");
             else if (part.startsWith('[')) name.replace("]]", "]");
@@ -365,7 +365,7 @@ QVector<int> filterCachedDocuments(const QueryResult& result, const QString& fil
 }
 
 bool supportsCachedSqlWhere(DatabaseKind driver) {
-    return driver==DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return driver==DatabaseKind::BigQuery || driver==DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
@@ -380,7 +380,8 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     const bool spark=driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
     const bool postgres = usesPostgresResultValues(driver);
     const bool cql = isCqlFamily(driver);
-    const bool emptyStringIsNull = !mysql && !sqlServer && !postgres && !cql;
+    const bool bigquery=driver==DatabaseKind::BigQuery;
+    const bool emptyStringIsNull = !mysql && !sqlServer && !postgres && !cql && !bigquery;
     const auto expression = dataWhereExpression(driver, where);
     const auto dialectType = [](Compiler::Dialect dialect, const char* type) {
         const auto parsed = Compiler::catalogTypeFromText(dialect, type);
@@ -402,7 +403,14 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     QSet<QString> aliases;
     QHash<QString,QString> identifiers;
     for (int i = 0; i < result.columns.size(); ++i) {
-        const auto type = cachedType(result.columnTypes.value(i), mysql, sqlServer, postgres, cql);
+        auto declared=result.columnTypes.value(i);
+        if (bigquery) {
+            const auto base=declared.section('(',0,0).toUpper();
+            if (base=="INT64" || base=="FLOAT64" || base=="BIGNUMERIC") declared="NUMERIC";
+            else if (base=="BOOL") declared="BOOLEAN";
+            else if (base=="BYTES" || base.startsWith("ARRAY<") || base.startsWith("STRUCT<")) declared="BLOB";
+        }
+        const auto type = cachedType(declared, mysql, sqlServer, postgres, cql);
         auto name = result.columns.at(i);
         if (aliases.contains(name) || name.isEmpty()) {
             name = "COLUMN_" + QString::number(i + 1);
@@ -410,8 +418,8 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
         }
         aliases.insert(name);
         const auto folded = name.toUpper();
-        if ((mysql || sqlServer || spark) && identifiers.contains(folded)) identifiers[folded].clear();
-        else if (mysql || sqlServer || spark || (cql ? name == name.toLower() : name == folded)) identifiers.insert(folded, name);
+        if ((mysql || sqlServer || spark || bigquery) && identifiers.contains(folded)) identifiers[folded].clear();
+        else if (mysql || sqlServer || spark || bigquery || (cql ? name == name.toLower() : name == folded)) identifiers.insert(folded, name);
         types << type;
         const auto valueType = type == CachedType::Number ? Compiler::ValueType::Decimal :
             type == CachedType::Boolean ? Compiler::ValueType::Boolean : Compiler::ValueType::String;
@@ -422,7 +430,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     catalog.tables.push_back(std::move(table));
     const auto quote = [](const QString& name) { return quoteIdentifier(name, DatabaseKind::PostgreSQL); };
     const auto statement = "SELECT " + quote(rowId) + " FROM " + quote(relation) + " WHERE (" +
-        (postgres ? expression : localPredicate(expression, identifiers, mysql, sqlServer, spark,emptyStringIsNull)) + ')';
+        (postgres ? expression : localPredicate(expression, identifiers, mysql, sqlServer, spark,emptyStringIsNull,bigquery)) + ')';
     const auto query = Compiler::compile(localDialect, statement.toStdString(), {}, &catalog,
         {cacheDatabase, cacheSchema, localDialect});
     if (!query->ok())

@@ -754,6 +754,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (isCqlFamily(driver)) return {"table","view","column","schema","index"};
     if (driver==K::ManticoreSearch) return {"table","column","index","function","materializedView"};
     if (driver==K::Access) return {"table","view","accessSavedQuery","column","index"};
+    if (driver==K::BigQuery) return {"table","view","materializedView","column","schema","index","function","procedure"};
     if (isCommandDatabase(driver) || driver == K::Unknown || driver == K::Ssh) return {};
     QStringList kinds{"table", "view", "column"};
     if (scope.database) kinds << "database";

@@ -1,3 +1,4 @@
+#include "navidog/bigquery.hpp"
 #include "navidog/manticore.hpp"
 #include "navidog/access.hpp"
 #include "navidog/spark_catalog.hpp"
@@ -455,13 +456,18 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
         result.notices<<"Manticore 模型展示搜索表、文档键及可读取的二级索引。";
         return result;
     }
-    const auto schema = resolveSchema(db,profile,options,cancel);
+    const auto schema = kind==K::BigQuery && options.schema.isEmpty() ? profile.database.section('.',1,1) :
+        resolveSchema(db,profile,options,cancel);
     if (schema.isEmpty()) design::fail("请选择具体的数据库或 Schema");
     project.schema = schema;
     project.title = schema + " · ER 图";
     if (isMySqlFamily(kind) || kind==K::Impala) project.database = schema;
-    if (kind==K::Kylin || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || isCqlFamily(kind)) {
+    if (kind==K::BigQuery || kind==K::Kylin || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || isCqlFamily(kind)) {
         if (kind==K::Kylin) project.database=kylinEndpoint(profile).project;
+        if (kind==K::BigQuery) {
+            project.database=profile.database.section('.',0,0);
+            result.notices<<"BigQuery 模型中的主键和外键是服务器声明的关系。";
+        }
         if (usesTranswarpWarehouse(kind)) project.database=schema;
         if (isCqlFamily(kind)) {
             project.database=schema;

@@ -257,7 +257,7 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
             emit statusChanged(QString::fromUtf8(error.what()));
             return;
         }
-    } else if (target.driver!=navidog::DatabaseKind::Kyuubi && !pane.database.isEmpty() && !navidog::isFileDatabase(target.driver) &&
+    } else if (target.driver!=navidog::DatabaseKind::Kyuubi && target.driver!=navidog::DatabaseKind::BigQuery && !pane.database.isEmpty() && !navidog::isFileDatabase(target.driver) &&
         !navidog::usesOracleSql(target.driver))
         target.database = pane.database;
     navidog::QueryLimits limits;

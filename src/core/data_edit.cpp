@@ -1,3 +1,4 @@
+#include "navidog/bigquery.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/cql_values.hpp"
@@ -43,7 +44,7 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
     args << value;
     if (k == K::ClickHouse)
         return QString("{ndg_b%1:String}").arg(args.size());
-    if (k == K::SQLServer || k==K::Access || k == K::Trino || usesTranswarpWarehouse(k) || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
+    if (k == K::SQLServer || k==K::Access || k==K::BigQuery || k == K::Trino || usesTranswarpWarehouse(k) || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
         return "?";
     return ((usesNativePostgres(k) || k == K::DuckDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
@@ -110,6 +111,7 @@ QueryResult check(Database& db,const QString& sql,const QVector<QVariant>& args,
     if(cancel->load())fail("操作已停止");auto r=db.executeBound(sql,args,limits,cancel);if(r.cancelled)fail("操作已停止");if(!r.error.isEmpty())fail(r.error);return r;
 }
 QString dataIdentifier(QString name, K kind) {
+    if (kind==K::BigQuery) return bigQueryIdentifier(name);
     if (kind==K::Access) return accessIdentifier(name);
     if (kind == K::ClickHouse) {
         name.replace("\\", "\\\\").replace("`", "\\`");
@@ -703,6 +705,12 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
             return condition == DataFilter::Contains ? "position(toString(" + column + "), " + text + ") > 0"
                                                      : "startsWith(toString(" + column + "), " + text + ")";
         }
+        if (kind==K::BigQuery) {
+            const auto text=bind(args,value.toString(),kind);
+            const auto expression="CAST("+column+" AS STRING)";
+            return condition==DataFilter::Contains ? "STRPOS("+expression+", "+text+") > 0" :
+                "STARTS_WITH("+expression+", "+text+")";
+        }
         if (kind==K::Access) {
             const auto text=bind(args,value.toString(),kind);
             return "InStr(1, CStr("+column+"), "+text+", 1)"+
@@ -722,6 +730,10 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
         return "CAST(" + column + " AS " + type + ") LIKE " + bind(args, pattern, kind) + " ESCAPE '!'";
     }
     default: fail("筛选方式无效");
+    }
+    if (kind==K::BigQuery) {
+        args<<value;
+        return column+comparison+bigQueryDataValue(info);
     }
     return column + comparison + bindColumn(args, value, kind, info);
 }
@@ -942,8 +954,194 @@ QString dataWhereExpression(DatabaseKind kind, const QString& input) {
 }
 
 bool supportsDataEditing(DatabaseKind kind) {
-    return kind == K::SQLite || kind == K::DuckDb || kind==K::Access || kind==K::ManticoreSearch || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala || usesNativePostgres(kind) ||
+    return kind == K::SQLite || kind == K::DuckDb || kind==K::Access || kind==K::ManticoreSearch || kind==K::BigQuery || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala || usesNativePostgres(kind) ||
         isMySqlFamily(kind) || kind == K::Oracle || kind == K::SQLServer || usesDriverEditTransaction(kind);
+}
+
+QString bigQueryDataPageSql(const ConnectionProfile& profile,const TableDefinition& schema,
+                            const DataPageRequest& request,QVector<QVariant>& bindings) {
+    const auto columns=names(schema,K::BigQuery);
+    if (columns.isEmpty() || request.pageSize<1 || request.pageSize>1000 || request.offset<0 ||
+        request.offset>1000000000 || request.filters.size()>maxDataFilterTerms)
+        fail("BigQuery 数据页范围或字段无效。");
+    const auto apply=[&](int field,DataFilter operation,const QVariant& value) {
+        if (field<0 || field>=columns.size()) fail("请选择有效的 BigQuery 筛选字段。");
+        const auto& column=schema.columns[field];
+        if (operation==DataFilter::Contains || operation==DataFilter::StartsWith) {
+            if (column.type.section('(',0,0)=="BYTES") fail("BigQuery BYTES 字段仅支持精确比较。");
+        }
+        if (operation!=DataFilter::IsNull && operation!=DataFilter::IsNotNull && !bigQueryScalarColumn(column))
+            fail("请选择 BigQuery 标量字段做条件比较。");
+        return filterPredicate(columns[field],column,operation,value,bindings,K::BigQuery);
+    };
+    QStringList conditions, order;
+    if (!request.filterExpression.isEmpty())
+        conditions<<dataWhereExpression(K::BigQuery,request.filterExpression);
+    else if (!request.filters.isEmpty())
+        for (const auto& item : request.filters) conditions<<apply(dataColumn(schema,item.column),item.operation,item.value);
+    else if (request.filter!=DataFilter::None)
+        conditions<<apply(request.filterColumn,request.filter,request.filterValue);
+    for (const auto& [field,descending] : resolveOrder(schema,request,primaryKeyColumns(schema))) {
+        if (!bigQueryScalarColumn(schema.columns[field])) fail("请选择 BigQuery 标量字段排序。");
+        order<<columns[field]+(descending?" DESC":" ASC");
+    }
+    auto sql="SELECT "+columns.join(", ")+" FROM "+bigQueryRelationName(profile,schema.node);
+    if (!conditions.isEmpty()) sql+=" WHERE ("+conditions.join(request.matchAny?" OR ":" AND ")+")";
+    if (!order.isEmpty()) sql+=" ORDER BY "+order.join(", ");
+    return sql+QString(" LIMIT %1 OFFSET %2").arg(request.pageSize+1).arg(request.offset);
+}
+
+DataCommitResult writeBigQueryRows(Database& db,const ConnectionProfile& profile,const TableDefinition& snapshot,
+                                   const QVector<DataRowChange>& changes,const Cancellation& cancel) {
+    DataCommitResult result;
+    try {
+        if (profile.readOnly || snapshot.node.kind!="table" || snapshot.node.detail!="TABLE" ||
+            snapshot.node.key.isEmpty() || changes.size()>1000 || primaryKeyColumns(snapshot).isEmpty() ||
+            !std::all_of(snapshot.columns.cbegin(),snapshot.columns.cend(),bigQueryScalarColumn))
+            fail("BigQuery 编辑需要原生表、完整标量字段、主键与至多 1000 行的变更。");
+        if (changes.isEmpty()) return result;
+        const auto current=readBigQueryTable(db,profile,snapshot.node,cancel,false);
+        if (current.node.key!=snapshot.node.key || current.node.detail!="TABLE" || !sameTableStructure(snapshot,current))
+            fail("BigQuery 表身份或结构已变化，请刷新数据。");
+        const auto table=bigQueryRelationName(profile,current.node);
+        const auto columns=names(current,K::BigQuery);
+        const auto keys=primaryKeyColumns(current);
+        QVector<QVariant> bindings;
+        QStringList statements{"BEGIN TRANSACTION;"};
+        int inserted=0, updated=0, deleted=0;
+        qint64 bytes=0;
+        const auto param=[&](int field,const QVariant& value) {
+            if (field<0 || field>=columns.size()) fail("BigQuery 数据字段位置无效。");
+            const auto size=value.userType()==QMetaType::QByteArray ? value.toByteArray().size() : value.toString().size()*3;
+            bytes+=size;
+            if (bindings.size()>=10000 || size>1024*1024 || bytes>4*1024*1024)
+                fail("BigQuery 变更超过单次作业的参数上限。请分批提交。");
+            bindings<<value;
+            return bigQueryDataValue(current.columns[field]);
+        };
+        const auto byKey=[&](const QVector<QVariant>& row) {
+            QStringList conditions;
+            for (const auto field : keys) {
+                if (row.value(field).isNull()) fail("BigQuery 主键值不能为空。");
+                conditions<<columns[field]+" = "+param(field,row[field]);
+            }
+            return conditions.join(" AND ");
+        };
+        for (const auto& change : changes) {
+            if (cancel->load()) fail("BigQuery 编辑已停止。");
+            if (change.state==DataRowState::Clean) continue;
+            const bool insert=change.state==DataRowState::Inserted;
+            const bool remove=change.state==DataRowState::Deleted;
+            if (change.values.size()!=columns.size() || (!insert && change.original.size()!=columns.size()))
+                fail("BigQuery 数据行已变化，请刷新后重试。");
+            if (insert) {
+                for (const auto field : keys)
+                    if (!change.touched.contains(field) || change.defaulted.contains(field))
+                        fail("新增 BigQuery 记录需要显式填写全部主键。");
+                statements<<"ASSERT (SELECT COUNT(*) FROM "+table+" WHERE "+byKey(change.values)+
+                    ") = 0 AS 'Primary key already exists';";
+                QStringList values;
+                for (int i=0;i<columns.size();++i)
+                    values<<(change.touched.contains(i) && !change.defaulted.contains(i) ? param(i,change.values[i]) : QString("DEFAULT"));
+                statements<<"INSERT INTO "+table+" ("+columns.join(", ")+") VALUES ("+values.join(", ")+");";
+                ++inserted;
+            } else {
+                if (!remove && change.touched.isEmpty()) continue;
+                statements<<"ASSERT (SELECT COUNT(*) FROM "+table+" WHERE "+byKey(change.original)+
+                    ") = 1 AS 'Primary key is missing or ambiguous';";
+                QStringList assignments, originals;
+                if (!remove) {
+                    auto touched=change.touched.values();
+                    std::sort(touched.begin(),touched.end());
+                    for (const auto field : touched) {
+                        if (field<0 || field>=columns.size() || keys.contains(field)) fail("请保留 BigQuery 原有主键。");
+                        assignments<<columns[field]+" = "+(change.defaulted.contains(field) ?
+                            QString("DEFAULT") : param(field,change.values[field]));
+                    }
+                }
+                for (int i=0;i<columns.size();++i)
+                    originals<<columns[i]+" IS NOT DISTINCT FROM "+param(i,change.original[i]);
+                statements<<(remove ? "DELETE FROM "+table : "UPDATE "+table+" SET "+assignments.join(", "))+
+                    " WHERE "+originals.join(" AND ")+";";
+                if (remove) ++deleted;
+                else ++updated;
+            }
+            statements<<"ASSERT @@row_count = 1 AS 'Modified row count or snapshot changed';";
+        }
+        if (inserted+updated+deleted==0) return result;
+        statements<<"COMMIT TRANSACTION;";
+        const auto script=statements.join('\n');
+        if (script.toUtf8().size()>900000) fail("BigQuery 变更脚本过长，请分批提交。");
+        db.setQuerySchema(current.node.schema,cancel);
+        if (cancel->load()) fail("BigQuery 编辑已停止。");
+        const auto response=db.executeDefinition(script,{1},cancel,bindings);
+        if (!response.error.isEmpty() || response.cancelled) {
+            result.error=response.error.isEmpty() ? "BigQuery 编辑已停止。" : response.error;
+            result.cancelled=response.cancelled;
+            result.commitUnknown=response.executionUnknown;
+            result.rolledBack=!result.commitUnknown;
+            return result;
+        }
+        result.inserted=inserted;
+        result.updated=updated;
+        result.deleted=deleted;
+    } catch (const std::exception& error) {
+        result.error=QString::fromUtf8(error.what());
+        result.cancelled=cancel->load();
+    }
+    return result;
+}
+
+DataCommitResult appendBigQueryRows(Database& db,const ConnectionProfile& profile,const TableDefinition& schema,
+                                    const QVector<int>& fields,const QVector<QVector<QVariant>>& rows,
+                                    const Cancellation& cancel) {
+    DataCommitResult output;
+    try {
+        if (profile.readOnly || schema.node.detail!="TABLE" || schema.node.key.isEmpty() ||
+            fields.isEmpty() || rows.isEmpty() || rows.size()>1000 || rows.size()*fields.size()>10000)
+            fail("请选择 BigQuery 原生表和明确的字段。每次最多导入 1000 行或 10000 个值。");
+        const auto live=readBigQueryTable(db,profile,schema.node,cancel,false);
+        if (live.node.key!=schema.node.key || live.node.detail!="TABLE" || !sameTableStructure(schema,live))
+            fail("BigQuery 表身份或结构已变化，请刷新后重试。");
+        QStringList columns, markers, values;
+        QSet<int> seen;
+        for (const auto field : fields) {
+            if (field<0 || field>=schema.columns.size() || seen.contains(field))
+                fail("BigQuery 写入字段无效或重复。");
+            seen.insert(field);
+            columns<<bigQueryIdentifier(schema.columns[field].name);
+            markers<<bigQueryDataValue(schema.columns[field]);
+        }
+        QVector<QVariant> bindings;
+        const auto tuple="("+markers.join(", ")+")";
+        qint64 bytes=0;
+        for (const auto& row : rows) {
+            if (cancel->load()) fail("BigQuery 导入已停止。");
+            if (row.size()!=fields.size()) fail("BigQuery 数据行字段数量不一致。");
+            for (const auto& value : row) {
+                const auto size=value.userType()==QMetaType::QByteArray ? value.toByteArray().size() : value.toString().size()*3;
+                bytes+=size;
+                if (size>1024*1024 || bytes>4*1024*1024) fail("BigQuery 导入数据超出单作业上限，请分批提交。");
+                bindings<<value;
+            }
+            values<<tuple;
+        }
+        const auto script="BEGIN TRANSACTION;\nINSERT INTO "+bigQueryRelationName(profile,schema.node)+" ("+
+            columns.join(", ")+") VALUES "+values.join(", ")+";\nASSERT @@row_count = "+QString::number(rows.size())+
+            " AS 'Unexpected imported row count';\nCOMMIT TRANSACTION;";
+        if (script.toUtf8().size()>900000) fail("BigQuery 导入脚本过长，请分批提交。");
+        db.setQuerySchema(schema.node.schema,cancel);
+        const auto response=db.executeDefinition(script,{1},cancel,bindings);
+        output.cancelled=response.cancelled;
+        output.error=response.error;
+        output.commitUnknown=response.executionUnknown;
+        output.rolledBack=!response.error.isEmpty() && !output.commitUnknown;
+        if (response.error.isEmpty() && !response.cancelled) output.inserted=int(rows.size());
+    } catch (const std::exception& error) {
+        output.error=QString::fromUtf8(error.what());
+        output.cancelled=cancel->load();
+    }
+    return output;
 }
 
 QString accessDataPageSql(const TableDefinition& table,const DataPageRequest& request,QVector<QVariant>& bindings) {
@@ -1503,6 +1701,22 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         }
         out.request.refreshSchema = false;
         out.schema = cached.schema;
+        if (k==K::BigQuery) {
+            db->setQuerySchema(out.schema.node.schema,cancel);
+            QVector<QVariant> bindings;
+            out.result=check(*db,bigQueryDataPageSql(p,out.schema,request,bindings),bindings,cancel,{request.pageSize+1});
+            out.hasMore=out.result.rows.size()>request.pageSize || out.result.truncated;
+            if (out.result.rows.size()>request.pageSize) out.result.rows.removeLast();
+            const auto keys=primaryKeyColumns(out.schema);
+            out.editable=!p.readOnly && out.schema.node.kind=="table" && out.schema.node.detail=="TABLE" &&
+                !out.schema.node.key.isEmpty() && !keys.isEmpty() && !out.result.cellTruncated && !out.result.truncated &&
+                std::all_of(out.schema.columns.cbegin(),out.schema.columns.cend(),bigQueryScalarColumn);
+            for (const auto& row : out.result.rows)
+                for (const auto key : keys) if (row.value(key).isNull()) out.editable=false;
+            if (!out.editable) out.readOnlyReason="BigQuery 数据编辑需要完整的原生表快照、标量字段与非空主键。";
+            out.versions.resize(out.result.rows.size());
+            return out;
+        }
         if (k==K::Access) {
             QVector<QVariant> bindings;
             out.result=check(*db,accessDataPageSql(out.schema,request,bindings),bindings,cancel,{request.pageSize+1});
@@ -1758,6 +1972,21 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
     return out;
 }
 DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinition& schema,const QVector<DataRowChange>& changes,const Cancellation& cancel) {
+    if (p.driver==K::BigQuery) {
+        DataCommitResult result;
+        try {
+            if (p.readOnly) fail("只读 BigQuery 连接不能编辑数据。");
+            if (cancel->load()) { result.cancelled=true; return result; }
+            auto profile=p;
+            profile.advanced.initialSql.clear();
+            auto database=connectDatabase(profile);
+            return writeBigQueryRows(*database,profile,schema,changes,cancel);
+        } catch (const std::exception& error) {
+            result.error=QString::fromUtf8(error.what());
+            result.cancelled=cancel->load();
+            return result;
+        }
+    }
     if (p.driver==K::Access) {
         DataCommitResult result;
         try {

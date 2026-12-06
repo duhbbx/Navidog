@@ -95,9 +95,10 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         QVector<A> a={opened?A::Disconnect:A::Connect,A::Separator,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::Separator};
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
         if(usesOracleSql(driver) || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss ||
-           supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver))a<<A::NewSchema;
+           supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery)a<<A::NewSchema;
         a<<A::NewQuery;
         if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
+        if (driver==DatabaseKind::BigQuery) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
         if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala || driver==DatabaseKind::Kylin || usesTranswarpWarehouse(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) && !isTrinoFamily(driver) && (!isHiveThrift(driver) || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql) && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
@@ -169,7 +170,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (kind == "materializedView" &&
         (supportsSourceDesign(driver, kind) || supportsMaterializedViewRefresh(driver))) {
         QVector<A> actions{A::Preview, A::NewQuery};
-        if (driver == DatabaseKind::ClickHouse || driver == DatabaseKind::MySQL || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || usesNativePostgres(driver) ||
+        if (driver == DatabaseKind::ClickHouse || driver == DatabaseKind::MySQL || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || usesNativePostgres(driver) ||
             hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver)) actions << A::EditSource;
         if (supportsMaterializedViewRefresh(driver)) actions << A::RefreshMaterializedView;
         if (supportsObjectRename(driver, kind)) actions << A::RenameObject;
@@ -374,7 +375,27 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             return {A::Refresh,A::CopyName};
         return {A::CopyName};
     }
-    if (isInterSystems(driver) || isSpanner(driver) || driver==DatabaseKind::BigQuery) {
+    if (driver==DatabaseKind::BigQuery) {
+        if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
+            A::DropNamespace,A::DropCascade,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::SearchDatabase,A::NewTable,
+            A::NewSourceList,A::DumpDatabaseSql,A::Refresh,A::CopyName};
+        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
+            A::AlterTable,A::RenameTable,A::DropTable,A::DeleteRows,A::TruncateTable,A::CopyTable,A::ImportTable,
+            A::ExportTable,A::DumpTable,A::Dictionary,A::MaintainTable,A::GenerateTableData,A::TablePermissions,
+            A::TableModel,A::Refresh,A::CopyName};
+        if (kind=="views" || kind=="materializedViews") return {A::NewSource,A::Refresh};
+        if (kind=="view" || kind=="materializedView") {
+            QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::EditSource,A::DropSource};
+            if (kind=="materializedView") actions<<A::RefreshMaterializedView;
+            return actions<<A::Refresh<<A::CopyName;
+        }
+        if (kind=="columns" || kind=="foreignKeys" || kind=="indexes") return {A::NewTableChild,A::Refresh};
+        if (kind=="column" || kind=="foreignKey" || kind=="primaryKey" || kind=="index")
+            return {A::ObjectProperties,A::EditTableChild,A::DeleteTableChild,A::Refresh,A::CopyName};
+        return {A::Refresh,A::CopyName};
+    }
+    if (isInterSystems(driver) || isSpanner(driver)) {
         if (kind == "schema") return {A::NewQuery,A::Separator,A::Refresh,A::CopyName};
         if (kind == "table" || kind == "view") return {A::Preview,A::NewQuery,A::Separator,A::Refresh,A::CopyName};
         if (QStringList{"tables","views","columns","functions","procedures"}.contains(kind))
@@ -660,6 +681,9 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
                 actions.removeAll(action);
         }
     }
+    if (driver==DatabaseKind::BigQuery && n.kind=="table" && !n.detail.isEmpty() && n.detail!="TABLE")
+        return {NodeAction::Preview,NodeAction::Definition,NodeAction::ObjectProperties,NodeAction::NewQuery,
+                NodeAction::ExportTable,NodeAction::Refresh,NodeAction::CopyName};
     if (driver==DatabaseKind::Impala) {
         if (n.kind=="database" && n.database.compare("default",Qt::CaseInsensitive)==0) {
             actions.removeAll(NodeAction::DropNamespace);

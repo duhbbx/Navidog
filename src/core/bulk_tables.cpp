@@ -1,3 +1,4 @@
+#include "navidog/bigquery.hpp"
 #include "navidog/manticore.hpp"
 #include "navidog/access.hpp"
 #include "navidog/hive_catalog.hpp"
@@ -60,8 +61,8 @@ ConnectionProfile targetProfile(const ConnectionProfile& profile, const CatalogN
     auto target = usesSparkObjectDialect(profile.driver) ? scopeSparkCatalog(profile,scope.database)
         : scopeDatabase(profile,scope);
     if (profile.driver==K::Hive) target.database=scope.schema.isEmpty() ? profile.database : scope.schema;
-    if (profile.driver==K::BigQuery || isTrinoFamily(profile.driver)) target.database=profile.database;
-    if (isFileDatabase(profile.driver) || usesSchemaAtConnection(profile.driver) ||
+    if (isTrinoFamily(profile.driver)) target.database=profile.database;
+    if (isFileDatabase(profile.driver) || (usesSchemaAtConnection(profile.driver) && profile.driver!=K::BigQuery) ||
         profile.driver==K::Rqlite || profile.driver==K::CloudflareD1 || profile.driver==K::Turso) target.database=profile.database;
     if (profile.driver==K::ManticoreSearch) target.database.clear();
     target.advanced.initialSql.clear();
@@ -123,6 +124,20 @@ bool truth(const QVariant& value) {
 QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, CatalogNode scope, const Cancellation& cancel) {
     QVector<CatalogNode> out;
     const auto k=p.driver;
+    if (k==K::BigQuery) {
+        auto folder=scope;
+        folder.kind="tables";
+        if (folder.schema.isEmpty()) folder.schema=p.database.section('.',1,1);
+        if (folder.schema.isEmpty()) design::fail("请先选择要维护的 BigQuery 数据集。");
+        const auto listed=loadCatalog(db,p,folder,cancel);
+        if (cancel->load() || listed.cancelled) design::fail("操作已停止");
+        if (!listed.error.isEmpty()) design::fail(listed.error);
+        if (listed.truncated) design::fail("BigQuery 未返回完整的表目录。");
+        for (const auto& node : listed.nodes)
+            if (node.detail=="TABLE" && (scope.kind!="table" || node.object==scope.object))
+                out<<node;
+        return out;
+    }
     if (k==K::Access || k==K::ManticoreSearch) {
         const auto single=scope.kind=="table";
         auto folder=scope;
@@ -399,8 +414,9 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         const auto& node=in.tables[i];
         positions.insert(tableKey(node,k),i);
         if (k==K::BigQuery) {
-            const auto identifier=p.database.section('.',0,0)+"."+node.schema+"."+node.object;
-            qualified<<quoteIdentifier(identifier,k);
+            qualified<<bigQueryRelationName(p,node);
+            if (node.key.isEmpty()) out.blockers<<label(node)+" 缺少可核对的 BigQuery 创建标识。";
+            out.dependencyProof<<QStringList{label(node),node.key};
         } else qualified<<quote(node,k);
         out.tables<<label(node);
     }

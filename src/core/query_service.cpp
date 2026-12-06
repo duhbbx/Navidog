@@ -1,3 +1,4 @@
+#include "navidog/bigquery.hpp"
 #include "navidog/kylin_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/spark_catalog.hpp"
@@ -283,6 +284,13 @@ public:
             const auto dialect=scriptDialect(profile.driver);
             auto bytes=script.toUtf8();std::vector<sql::StatementSpan> statements;if(options.transaction==TransactionAction::None)statements=sql::splitStatements(bytes.toStdString(),dialect);
             if(options.transaction==TransactionAction::None)outcome.analysis=analyzeQueryScript(profile,options.schema,std::string_view(bytes.constData(),bytes.size()),statements,cancel);
+            const bool bigQueryScript=profile.driver==DatabaseKind::BigQuery &&
+                options.transaction==TransactionAction::None && bigQueryTransactionScript(script);
+            if (bigQueryScript) {
+                if (!options.bindings.isEmpty())
+                    throw std::runtime_error("BigQuery 事务脚本请在脚本中声明和使用变量。");
+                statements={{0,std::size_t(bytes.size()),true}};
+            }
             QHash<int, const BoundQueryStatement*> bindings;
             for (const auto& bound : options.bindings) {
                 if (bound.index < 0 || std::size_t(bound.index) >= statements.size() ||
@@ -402,13 +410,18 @@ public:
                 }
             }
             outcome.transactionState=active.db->transactionState();
-            if (options.trackResultSource && options.autoCommit && options.bindings.isEmpty() &&
-                outcome.transactionState == TransactionState::Idle && !outcome.sessionContextChanged &&
+            const bool bigquery=profile.driver==DatabaseKind::BigQuery;
+            if (options.trackResultSource && (options.autoCommit || bigquery) && options.bindings.isEmpty() &&
+                (outcome.transactionState == TransactionState::Idle || bigquery) && !outcome.sessionContextChanged &&
                 !outcome.explained && !outcome.analyzedOnly && outcome.result.error.isEmpty() &&
                 !outcome.result.cancelled && outcome.executedStatements == 1 &&
                 outcome.statements.size() == 1 && outcome.results.size() == 1 &&
-                !outcome.result.columns.isEmpty())
-                outcome.dataSource = queryDataSource(*active.db, profile, outcome.statements.front(), cancel, &outcome.result);
+                !outcome.result.columns.isEmpty()) {
+                auto sourceProfile=profile;
+                if (bigquery && !options.schema.isEmpty())
+                    sourceProfile.database=profile.database.section('.',0,0)+"."+options.schema;
+                outcome.dataSource = queryDataSource(*active.db, sourceProfile, outcome.statements.front(), cancel, &outcome.result);
+            }
             if(outcome.result.cancelled && profile.driver!=DatabaseKind::SQLite){sessions.erase(key);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}
         }catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());auto it=sessions.find(key);if(it!=sessions.end() && !it->second.db){sessions.erase(it);}else if(it!=sessions.end() && it->second.db){outcome.transactionState=it->second.db->transactionState();if(!it->second.db->healthy()){sessions.erase(it);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Unknown;}}}
         if(cancel->load()){outcome.result.cancelled=true;if(profile.driver!=DatabaseKind::SQLite && sessions.erase(key)){outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}}
@@ -672,7 +685,7 @@ bool QueryService::metadata(const ConnectionProfile& original,const QString& dat
     ++metadataLoads_;
     // Catalog navigation must never queue behind a slow automatic metadata scan.
     // Each refresh owns a short-lived driver connection on this dedicated thread.
-    QMetaObject::invokeMethod(refresh ? metadataWorker_ : metadataDiskWorker_,[this,profile,scope,schema,requestId,refresh,token,epoch,path,invalidationPending]{
+    QMetaObject::invokeMethod(refresh ? metadataWorker_ : metadataDiskWorker_,[this,profile,scope,schema=profile.driver==DatabaseKind::BigQuery && schema.isEmpty() ? original.database.section('.',1,1) : schema,requestId,refresh,token,epoch,path,invalidationPending]{
         const OperationTimer timing(refresh ? TimedOperation::RefreshMetadata : TimedOperation::LoadMetadataCache);
         MetadataResult result;result.fromDisk=!refresh;
         try {MetadataStore store(path);if(refresh){if(token->load())throw std::runtime_error("metadata refresh cancelled");auto db=connectDatabase(profile);auto collected=collectMetadata(*db,profile,schema,token);if(token->load())throw std::runtime_error("metadata refresh cancelled");store.replace(collected);result.snapshot=std::make_shared<const MetadataSnapshot>(std::move(collected));}else result.snapshot=store.load(metadataKey(profile,scope,schema), invalidationPending);}

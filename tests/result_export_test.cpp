@@ -1,3 +1,4 @@
+#include "navidog/bigquery.hpp"
 #include "navidog/result_export.hpp"
 #include "navidog/cql_indexes.hpp"
 #include "navidog/cql_schema_export.hpp"
@@ -77,6 +78,45 @@ QueryResult mockRows(const QVector<QVector<QVariant>>& rows) {
     result.rows = rows;
     return result;
 }
+
+class BigQueryObjectMock final : public Database {
+public:
+    QString selected,lastStatement;
+    QVector<QVariant> lastBindings;
+    QString identity="1740000000123";
+    QueryResult response;
+    void setQuerySchema(const QString& schema,const Cancellation&) override { selected=schema; }
+    QueryResult execute(const QString& sql,QueryLimits limits,const Cancellation& cancel) override {
+        return executeBound(sql,{},limits,cancel);
+    }
+    QueryResult executeBound(const QString& sql,const QVector<QVariant>& parameters,QueryLimits,const Cancellation&) override {
+        lastStatement=sql;
+        lastBindings=parameters;
+        if (sql.startsWith("BEGIN TRANSACTION")) return response;
+        if (sql.startsWith("SELECT ddl")) return mockRows({{"CREATE TABLE `sample-project.ds.entries` (id INT64 NOT NULL, value STRING)"}});
+        return {};
+    }
+    CatalogResult nativeCatalog(const CatalogNode& node,const Cancellation&) override {
+        CatalogResult result;
+        if (node.kind!="bigQueryTableDetails") return result;
+        auto table=node;
+        table.kind="table";
+        table.database="sample-project";
+        table.detail="TABLE";
+        table.key=identity;
+        const QJsonArray fields{QJsonObject{{"name","id"},{"type","INTEGER"},{"mode","REQUIRED"}},
+            QJsonObject{{"name","value"},{"type","STRING"},{"defaultValueExpression","'new'"}}};
+        const QJsonObject properties{
+            {"schema",QJsonObject{{"fields",fields}}},
+            {"tableConstraints",QJsonObject{{"primaryKey",QJsonObject{{"columns",QJsonArray{"id"}}}}}}
+        };
+        table.tableProperties=properties.toVariantMap();
+        result.nodes<<table;
+        return result;
+    }
+    QStringList tables() override { return {"entries"}; }
+    QString serverVersion() override { return "BigQuery REST v2"; }
+};
 
 class AccessFileCatalog final : public Database {
 public:
@@ -1001,6 +1041,106 @@ private slots:
         database.linked=true;
         const auto linked=queryDataSource(database,profile,"SELECT * FROM [Order Items]",cancel,&cache);
         QVERIFY(linked && !linked->editableSnapshot);
+    }
+
+    void bigQueryNativeDefinitionsAndActions() {
+        BigQueryObjectMock database;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::BigQuery;
+        profile.database="sample-project.default_ds";
+        CatalogNode node;
+        node.kind="table";
+        node.schema="ds";
+        node.object=node.name="entries";
+        const auto cancel=cancellation();
+        const auto table=readBigQueryTable(database,profile,node,cancel,true);
+        QCOMPARE(database.selected,QString("ds"));
+        QCOMPARE(table.node.key,database.identity);
+        QCOMPARE(table.columns[0].type,QString("INT64"));
+        QCOMPARE(primaryKeyColumns(table),QVector<int>{0});
+        auto changed=table;
+        TableObject index;
+        index.kind=TableObjectKind::Index;
+        index.name="entry_search";
+        index.method="SEARCH";
+        index.expression="value";
+        changed.objects<<index;
+        changed.columns[1].comment="Owner's description";
+        QCOMPARE(bigQueryTableChanges(profile,table,changed),QStringList({
+            "ALTER TABLE `sample-project.ds.entries` ALTER COLUMN `value` SET OPTIONS(description='Owner\\'s description')",
+            "CREATE SEARCH INDEX `entry_search` ON `sample-project.ds.entries` (`value`)"
+        }));
+        auto view=node;
+        view.kind="view";
+        const auto definition=rewriteSourceTarget("CREATE VIEW `sample-project.ds.entries` AS SELECT 1 AS id",profile,view);
+        QCOMPARE(definition,QString("CREATE VIEW `sample-project.ds.entries` AS SELECT 1 AS id"));
+        NamespaceDraft dataset;
+        dataset.kind=NamespaceKind::Schema;
+        dataset.name="analytics";
+        profile.bigQueryLocation="EU";
+        QCOMPARE(namespaceSql(profile,dataset),QString("CREATE SCHEMA `sample-project.analytics` OPTIONS(location='EU');"));
+        QVERIFY(nodeActions("schema",true,profile.driver).contains(NodeAction::NewSchema));
+        QVERIFY(nodeActions("materializedView",true,profile.driver).contains(NodeAction::EditSource));
+        QVERIFY(nodeActions("function",true,profile.driver).contains(NodeAction::CallSource));
+        QVERIFY(!supportsNamespace(profile.driver,NamespaceKind::Database));
+    }
+
+    void bigQueryNativeDataEditingChecksBoundSnapshot() {
+        BigQueryObjectMock database;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::BigQuery;
+        profile.database="sample-project.ds";
+        CatalogNode node;
+        node.kind="table";
+        node.schema="ds";
+        node.object="entries";
+        const auto cancel=cancellation();
+        const auto schema=readBigQueryTable(database,profile,node,cancel,false);
+        DataPageRequest page;
+        page.node=node;
+        page.pageSize=20;
+        page.offset=40;
+        page.filters={{"value",DataFilter::Contains,"a%b"}};
+        page.order={{"value",true}};
+        QVector<QVariant> bindings;
+        const auto select=bigQueryDataPageSql(profile,schema,page,bindings);
+        QVERIFY(select.contains("STRPOS(CAST(`value` AS STRING), ?) > 0"));
+        QVERIFY(select.endsWith("ORDER BY `value` DESC, `id` ASC LIMIT 21 OFFSET 40"));
+        QCOMPARE(bindings,QVector<QVariant>{"a%b"});
+
+        DataRowChange change;
+        change.state=DataRowState::Modified;
+        change.original={"9007199254740993","original"};
+        change.values={change.original[0],"replacement"};
+        change.touched={1};
+        const auto applied=writeBigQueryRows(database,profile,schema,{change},cancel);
+        QCOMPARE(applied.updated,1);
+        QVERIFY2(bigQueryTransactionScript(database.lastStatement),qPrintable(database.lastStatement));
+        QVERIFY(database.lastStatement.contains("COUNT(*) FROM `sample-project.ds.entries` WHERE `id` = CAST(? AS INT64)"));
+        QVERIFY(database.lastStatement.contains("`value` IS NOT DISTINCT FROM CAST(? AS STRING)"));
+        QCOMPARE(database.lastBindings,QVector<QVariant>({change.original[0],"replacement",change.original[0],"original"}));
+
+        database.response.error="Lost job status";
+        database.response.executionUnknown=true;
+        const auto unknown=writeBigQueryRows(database,profile,schema,{change},cancel);
+        QVERIFY(unknown.commitUnknown);
+        QVERIFY(!unknown.rolledBack);
+        database.response.executionUnknown=false;
+        const auto rejected=writeBigQueryRows(database,profile,schema,{change},cancel);
+        QVERIFY(rejected.rolledBack);
+        database.identity="replacement-table";
+        QVERIFY(!writeBigQueryRows(database,profile,schema,{change},cancel).error.isEmpty());
+
+        QueryResult cached;
+        cached.columns={"id","value"};
+        cached.columnTypes={"INT64","STRING"};
+        cached.rows={{"9007199254740993",""}};
+        const auto source=queryDataSource(database,profile,"SELECT * FROM `sample-project.ds.entries`",cancel,&cached);
+        QVERIFY(source && source->editableSnapshot);
+        QCOMPARE(filterCachedResult(cached,profile.driver,"`value` = '' AND id > 9007199254740992",cancel),QVector<int>{0});
+        const auto sql=exportInsertRows(cached,profile.driver,"ds","entries",cancel,false,"sample-project");
+        QVERIFY(sql.contains("INSERT INTO `sample-project.ds.entries`"));
+        QVERIFY(sql.contains("CAST('9007199254740993' AS INT64)"));
     }
 
     void manticoreNativeCatalogAndStatements() {

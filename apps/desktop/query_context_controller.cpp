@@ -104,7 +104,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   }
   const bool schemaOnDatabase = navidog::usesNativePostgres(p.driver) ||
                                 navidog::usesPostgresDatabaseCatalogJdbc(p.driver) || spark;
-  if (p.http.enabled || navidog::isInterSystems(p.driver) || navidog::isSpanner(p.driver) || p.driver==navidog::DatabaseKind::BigQuery || (!schemaOnDatabase &&
+  if (p.http.enabled || navidog::isInterSystems(p.driver) || navidog::isSpanner(p.driver) || (!schemaOnDatabase &&
                          !navidog::usesSchemaAtConnection(p.driver) && !navidog::isTrinoFamily(p.driver) && p.driver!=navidog::DatabaseKind::DuckDb))
     pane->schema.clear();
   const auto database = schemaOnly ? QString{} : pane->database.isEmpty() ? p.database : pane->database;
@@ -127,7 +127,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                             p.driver != navidog::DatabaseKind::RabbitMq && p.driver != navidog::DatabaseKind::Kafka && p.driver != navidog::DatabaseKind::RocketMq &&
                             p.driver != navidog::DatabaseKind::ZooKeeper && !navidog::isEtcd(p.driver) &&
                             (spark || !navidog::usesSchemaAtConnection(p.driver));
-  const bool schemaSelectable = query && !p.http.enabled && !navidog::isInterSystems(p.driver) && !navidog::isSpanner(p.driver) && p.driver!=navidog::DatabaseKind::BigQuery &&
+  const bool schemaSelectable = query && !p.http.enabled && !navidog::isInterSystems(p.driver) && !navidog::isSpanner(p.driver) &&
                                 (schemaOnDatabase ||
                                  navidog::usesSchemaAtConnection(p.driver) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb);
   pane->setContextEditable(dbSelectable, schemaSelectable);
@@ -141,7 +141,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
     fill(pane->databaseContext, database, databases, spark ? "默认 Catalog" : "默认数据库");
   if (schemaOnDatabase ||
       navidog::usesSchemaAtConnection(p.driver) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb)
-    fill(pane->schemaContext, pane->schema, schemas, "默认 Schema");
+    fill(pane->schemaContext, pane->schema, schemas, p.driver==navidog::DatabaseKind::BigQuery ? "默认数据集" : "默认 Schema");
   else {
     QSignalBlocker block(pane->schemaContext);
     pane->schemaContext->clear();
