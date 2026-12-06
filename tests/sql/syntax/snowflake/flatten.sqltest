@@ -1,0 +1,76 @@
+catalog documents <<SQL
+CREATE TABLE json_documents (id NUMBER(12,0), payload VARIANT, path_column VARCHAR);
+SQL
+case wrapped-flatten valid <<SQL
+SELECT f.seq, f.key, f.path, f.index, f.value, f.this
+FROM TABLE(FLATTEN(INPUT => [1, 'two', [3]], OUTER => FALSE)) AS f;
+SQL
+case wrapped-correlated valid catalog=documents <<SQL
+SELECT d.id, f.value FROM json_documents AS d, TABLE(FLATTEN(INPUT => d.payload)) f;
+SQL
+case lateral-correlated valid catalog=documents <<SQL
+SELECT f.value, d.id
+FROM json_documents d, LATERAL FLATTEN(INPUT => d.payload, PATH => 'items', OUTER => TRUE) AS f;
+SQL
+case chained-lateral valid catalog=documents <<SQL
+SELECT f.value, g.index, g.value:code::VARCHAR AS code
+FROM json_documents d, LATERAL FLATTEN(INPUT => d.payload) f,
+     LATERAL FLATTEN(INPUT => f.value:details, RECURSIVE => TRUE, MODE => 'BOTH') g;
+SQL
+case lateral-cross-join valid catalog=documents <<SQL
+SELECT f.value FROM json_documents d CROSS JOIN LATERAL FLATTEN(INPUT => d.payload) f;
+SQL
+case unqualified-output valid <<SQL
+SELECT value, key, path FROM TABLE(FLATTEN(INPUT => [10, 20]));
+SQL
+case named-options valid <<SQL
+SELECT f.value FROM TABLE(FLATTEN(PATH => '', MODE => 'ARRAY', INPUT => [10], RECURSIVE => FALSE)) f;
+SQL
+case parse-json-argument valid <<SQL
+SELECT x.value FROM TABLE(FLATTEN(INPUT => PARSE_JSON('[1, 2]'))) x;
+SQL
+case missing-required-input syntax-error <<SQL
+SELECT * FROM TABLE(FLATTEN(OUTER => TRUE));
+SQL
+case unknown-option syntax-error <<SQL
+SELECT * FROM TABLE(FLATTEN(INPUT => [1], INVALID => TRUE));
+SQL
+case duplicate-input syntax-error <<SQL
+SELECT * FROM TABLE(FLATTEN(INPUT => [1], INPUT => [2]));
+SQL
+case duplicate-false-option syntax-error <<SQL
+SELECT * FROM TABLE(FLATTEN(INPUT => [1], OUTER => FALSE, OUTER => TRUE));
+SQL
+case trailing-option-comma syntax-error <<SQL
+SELECT * FROM TABLE(FLATTEN(INPUT => [1],));
+SQL
+case invalid-boolean syntax-error <<SQL
+SELECT * FROM TABLE(FLATTEN(INPUT => [1], RECURSIVE => 'yes'));
+SQL
+case invalid-mode syntax-error <<SQL
+SELECT * FROM TABLE(FLATTEN(INPUT => [1], MODE => 'KEYS'));
+SQL
+case scalar-input semantic-error InvalidQueryShape <<SQL
+SELECT * FROM TABLE(FLATTEN(INPUT => 2));
+SQL
+case bound-scalar-input semantic-error InvalidQueryShape catalog=documents <<SQL
+SELECT * FROM json_documents d, LATERAL FLATTEN(INPUT => d.id);
+SQL
+case scalar-path semantic-error InvalidQueryShape <<SQL
+SELECT * FROM TABLE(FLATTEN(INPUT => [1], PATH => 2));
+SQL
+case bind-variable-in-path semantic-error InvalidQueryShape <<SQL
+SELECT * FROM TABLE(FLATTEN(INPUT => [1], PATH => ?));
+SQL
+case unavailable-output-column semantic-error UnknownColumn <<SQL
+SELECT f.missing FROM TABLE(FLATTEN(INPUT => [1])) f;
+SQL
+case join-predicate-rejected unsupported catalog=documents <<SQL
+SELECT * FROM json_documents d JOIN TABLE(FLATTEN(INPUT => d.payload)) f ON TRUE;
+SQL
+case outer-join-rejected unsupported catalog=documents <<SQL
+SELECT * FROM json_documents d LEFT JOIN LATERAL FLATTEN(INPUT => d.payload) f ON TRUE;
+SQL
+case natural-join-rejected unsupported catalog=documents <<SQL
+SELECT * FROM json_documents d NATURAL JOIN TABLE(FLATTEN(INPUT => d.payload)) f;
+SQL

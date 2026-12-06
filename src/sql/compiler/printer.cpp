@@ -2931,6 +2931,8 @@ class Printer {
       }
       return;
     }
+    if (t.snowflakeFlatten)
+      fail("Snowflake FLATTEN SQL generation requires native row-source support");
     if (t.h2RowFunction) {
       if (dialect != Dialect::H2 || program.sourceDialect != dialect)
         fail("H2 row functions require native row-source semantics");

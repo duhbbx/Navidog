@@ -857,6 +857,9 @@ private:
   void selectPrefix(SelectStatement &) override;
   void pagination(SelectStatement &) override;
   ExprId postfix(ExprId) override;
+  bool contextualIdentifier(std::string_view word) const override;
+  bool dialectRowSourceAhead() const override;
+  TableSource dialectRowSource() override;
   std::optional<Statement> dialectStatement() override;
   void dynamicTableOptions(DdlSyntax &, BasicSnowflakeDynamicTable<NamePart> &, bool create);
 };

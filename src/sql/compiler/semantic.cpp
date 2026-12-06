@@ -1490,6 +1490,27 @@ public:
     }
   }
 
+  void snowflakeFlatten(const ModelStatement &q) {
+    for (const auto &table : q.tables) {
+      if (!table.snowflakeFlatten) continue;
+      const auto &flatten = table.snowflakeFlatten->syntax;
+      if (!flatten.path) continue;
+      std::vector<ExprId> pending{flatten.path};
+      while (!pending.empty()) {
+        checkStop(c);
+        const auto id = pending.back();
+        pending.pop_back();
+        const auto &part = expr(q, id);
+        if (part.binding || part.kind == ExprKind::Name || part.kind == ExprKind::Parameter || part.query) {
+          report(part, "Snowflake FLATTEN PATH cannot depend on a row, parameter or query");
+          break;
+        }
+        for (const auto operand : part.operands)
+          if (operand) pending.push_back(operand);
+      }
+    }
+  }
+
   void run() {
     for (const auto &q : c.model.queries) {
       sqlServerCursorColumns(q);
@@ -1498,6 +1519,7 @@ public:
       conditions(q);
       if (c.dialect == Dialect::Oracle || c.options.extension == SqlExtension::EdbAdvancedServer) validateHierarchy(q);
       if (c.dialect == Dialect::H2) h2RowFunctions(q);
+      if (c.dialect == Dialect::Snowflake) snowflakeFlatten(q);
       clickHouseSamples(q);
       validateClickHouseFill(c, q);
       sqlBooleanValues(q);

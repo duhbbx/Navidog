@@ -271,7 +271,8 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
   source.sourceLateralKeyword |= lateralKeyword;
   if (lateralDerived) source.range.begin = lateralBegin;
   if (postgresFunction || pgJson || lateralDerived || source.oracleRowSource || source.trinoUnnest ||
-      source.googleSqlUnnest || source.firebirdProcedure || (source.sparkGenerator && source.sourceLateralKeyword) ||
+      source.googleSqlUnnest || source.firebirdProcedure || source.snowflakeFlatten ||
+      (source.sparkGenerator && source.sourceLateralKeyword) ||
       (source.couchbaseSource && source.couchbaseSource->expression))
     source.lateralOuter = preceding;
   Relation r;
@@ -383,6 +384,11 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
     const bool postgresFunction = rightTable &&
         (genericPostgresFunction || rightTable->postgresFunction != PostgresRowFunction::None);
     const bool unnest = rightTable && (rightTable->trinoUnnest || rightTable->googleSqlUnnest);
+    const bool snowflakeFlatten = rightTable && rightTable->snowflakeFlatten;
+    if (snowflakeFlatten && (natural || (kind != JoinKind::Cross && kind != JoinKind::Inner) ||
+                            at("ON") || at("USING")))
+      fail("Snowflake FLATTEN joins cannot use ON, USING, NATURAL or outer join syntax",
+           DiagnosticCode::UnsupportedSyntax);
     const bool sparkLateral = rightTable && rightTable->sparkGenerator && rightTable->sourceLateralKeyword;
     const bool couchbaseLateral = rightTable && rightTable->couchbaseSource &&
         rightTable->couchbaseSource->kind == CouchbaseSourceKind::Expression &&
@@ -402,8 +408,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
     r.natural = natural;
     const bool forbidsLeftReference = (genericPostgresFunction || unnest) &&
         (kind == JoinKind::Right || kind == JoinKind::Full);
-    r.lateral = !forbidsLeftReference && (lateral || r.implicitLateral || postgresFunction || unnest || sparkLateral);
-    r.explicitLateral = lateralKeyword || sparkLateral;
+    r.lateral = !forbidsLeftReference && (lateral || r.implicitLateral || postgresFunction || unnest || sparkLateral || snowflakeFlatten);
+    r.explicitLateral = lateralKeyword || sparkLateral || (snowflakeFlatten && rightTable->sourceLateralKeyword);
     r.fixedOrder = fixedOrder;
     r.comma = comma;
     beforeJoinCondition(r);
@@ -435,7 +441,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       } while (eat(","));
       expect(")");
     } else if (!sqlite && !apply && !natural && kind != JoinKind::Cross &&
-               !(dmlGrammar().mysql && kind == JoinKind::Inner))
+               !snowflakeFlatten && !(dmlGrammar().mysql && kind == JoinKind::Inner))
       fail("expected ON or USING join condition");
     r.range = {begin, previous().range.end};
     if (s.relations[r.right - 1].left == 0) {
@@ -464,13 +470,13 @@ void Parser::fromClause(Statement &s) {
     r.range = {s.relations[left - 1].range.begin, previous().range.end};
     if (context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::Trino ||
         context_.dialect == Dialect::GoogleSql || context_.dialect == Dialect::SparkSql ||
-        context_.dialect == Dialect::CouchbaseSql)
+        context_.dialect == Dialect::CouchbaseSql || context_.dialect == Dialect::Snowflake)
       r.lateral = std::any_of(s.tables.begin() + firstRightTable, s.tables.end(),
                              [&](const auto &table) { return table.lateralOuter == left; });
     if (!s.relations[r.right - 1].left) {
       auto &leaf = s.tables[s.relations[r.right - 1].table];
       leaf.join = JoinKind::Cross;
-      if (leaf.sparkGenerator && leaf.sourceLateralKeyword)
+      if ((leaf.sparkGenerator || leaf.snowflakeFlatten) && leaf.sourceLateralKeyword)
         r.explicitLateral = true;
       if (leaf.jsonTable) {
         r.lateral = r.implicitLateral = true;

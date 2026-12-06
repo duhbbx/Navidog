@@ -114,6 +114,84 @@ void SnowflakeParser::pagination(SelectStatement &query) {
   query.limit.syntax = LimitSyntax::Fetch;
 }
 
+bool SnowflakeParser::contextualIdentifier(std::string_view word) const {
+  const auto name = asciiUpper(word);
+  return name == "KEY" || name == "VALUE" || name == "INDEX";
+}
+
+bool SnowflakeParser::dialectRowSourceAhead() const {
+  const auto functionAhead = [&](std::size_t distance) {
+    return at("FLATTEN", distance) || (nameCompletionProbe_ && cursor_ + distance < tokens_.size() &&
+        tokens_[cursor_ + distance].range.begin == nameCompletionProbe_->offset);
+  };
+  return (at("TABLE") && at("(", 1) && functionAhead(2)) || (at("LATERAL") && functionAhead(1));
+}
+
+TableSource SnowflakeParser::dialectRowSource() {
+  TableSource source;
+  auto flatten = std::make_shared<SnowflakeFlattenSyntax>();
+  source.range.begin = flatten->origin.begin = current().range.begin;
+  source.sourceLateralKeyword = eat("LATERAL");
+  if (!source.sourceLateralKeyword) {
+    expect("TABLE");
+    expect("(");
+  }
+  noteReferencedName(NameCompletionKind::RowFunction);
+  const auto name = current().range;
+  expect("FLATTEN");
+  source.name.push_back({context_.ast.intern("FLATTEN"), false, name});
+  expect("(");
+  while (!at(")")) {
+    if (completionNameAhead()) {
+      auto &keywords = nameCompletionProbe_->keywords;
+      if (!flatten->input) keywords.emplace_back("INPUT");
+      if (!flatten->path) keywords.emplace_back("PATH");
+      if (!flatten->outer) keywords.emplace_back("OUTER");
+      if (!flatten->recursive) keywords.emplace_back("RECURSIVE");
+      if (!flatten->mode) keywords.emplace_back("MODE");
+    }
+    if (current().kind != TokenKind::Word) fail("expected a named Snowflake FLATTEN argument");
+    const auto option = asciiUpper(take().value);
+    expect("=>");
+    const auto checkDuplicate = [&](bool present) {
+      if (present) fail("duplicate Snowflake FLATTEN argument: " + option);
+    };
+    if (option == "INPUT" || option == "PATH") {
+      auto &argument = option == "INPUT" ? flatten->input : flatten->path;
+      checkDuplicate(argument != 0);
+      argument = expression();
+      requireScalar(argument);
+    } else if (option == "OUTER" || option == "RECURSIVE") {
+      auto &setting = option == "OUTER" ? flatten->outer : flatten->recursive;
+      checkDuplicate(setting.has_value());
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"TRUE", "FALSE"};
+      if (eat("TRUE")) setting = true;
+      else if (eat("FALSE")) setting = false;
+      else fail("Snowflake FLATTEN " + option + " requires TRUE or FALSE");
+    } else if (option == "MODE") {
+      checkDuplicate(flatten->mode.has_value());
+      if (current().kind != TokenKind::String) fail("Snowflake FLATTEN MODE requires a string literal");
+      const auto mode = asciiUpper(take().value);
+      if (mode == "OBJECT") flatten->mode = SnowflakeFlattenMode::Object;
+      else if (mode == "ARRAY") flatten->mode = SnowflakeFlattenMode::Array;
+      else if (mode == "BOTH") flatten->mode = SnowflakeFlattenMode::Both;
+      else fail("Snowflake FLATTEN MODE must be OBJECT, ARRAY or BOTH", DiagnosticCode::InvalidQueryShape);
+    } else {
+      fail("unknown Snowflake FLATTEN argument: " + option);
+    }
+    if (!eat(",")) break;
+    if (at(")")) fail("expected a Snowflake FLATTEN argument after the comma");
+  }
+  if (!flatten->input) fail("Snowflake FLATTEN requires INPUT");
+  expect(")");
+  if (!source.sourceLateralKeyword) expect(")");
+  flatten->origin.end = previous().range.end;
+  source.alias = alias(true);
+  source.range.end = previous().range.end;
+  source.snowflakeFlatten = std::move(flatten);
+  return source;
+}
+
 ExprId SnowflakeParser::postfix(ExprId base) {
   bool path = false;
   for (;;) {

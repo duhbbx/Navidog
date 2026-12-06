@@ -1846,6 +1846,11 @@ class Completer {
             rowSourceArgument = true;
             break;
           }
+          if (table.snowflakeFlatten && coversArgument(table.snowflakeFlatten->syntax.input)) {
+            visibleHere = &table.snowflakeFlatten->argumentTables;
+            rowSourceArgument = true;
+            break;
+          }
           if (table.h2RowFunction &&
               std::any_of(table.h2RowFunction->arguments.begin(),
                           table.h2RowFunction->arguments.end(), coversArgument)) {
@@ -9556,6 +9561,16 @@ class Completer {
         add(name, name + (opened ? "" : "()"), "H2 row function", CompletionKind::Function, 115,
             name.size() + (opened ? 0 : 1));
       }
+    }
+    if (dialect == Dialect::Snowflake && !quotedPrefix && qualifier.empty()) {
+      const auto next = skipHorizontal(result.replacement.end);
+      const bool opened = next < source.size() && source[next] == '(';
+      if (kind == NameCompletionKind::RowFunction)
+        add("FLATTEN", opened ? "FLATTEN" : "FLATTEN(INPUT => )", "Snowflake semi-structured row source",
+            CompletionKind::Function, 115, opened ? 7 : 17);
+      else if (kind == NameCompletionKind::RowSource)
+        add("TABLE", opened ? "TABLE" : "TABLE(FLATTEN(INPUT => ))", "Snowflake semi-structured row source",
+            CompletionKind::Function, 115, opened ? 5 : 23);
     }
     if (dialect == Dialect::Trino && qualifier.empty() && !onlyFunctions) trinoCatalogPrefixes();
     if (dialect == Dialect::Trino && kind == NameCompletionKind::RowSource &&

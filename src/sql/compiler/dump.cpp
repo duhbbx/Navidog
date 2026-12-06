@@ -1105,6 +1105,20 @@ void oracleFlashbackJson(std::ostream &out, const std::optional<OracleFlashback>
   }
   out << '}';
 }
+void snowflakeFlattenJson(std::ostream &out, const SnowflakeFlattenSyntax &flatten) {
+  out << ",\"snowflakeFlatten\":{\"input\":" << flatten.input;
+  if (flatten.path) out << ",\"path\":" << flatten.path;
+  if (flatten.outer) out << ",\"outer\":" << (*flatten.outer ? "true" : "false");
+  if (flatten.recursive) out << ",\"recursive\":" << (*flatten.recursive ? "true" : "false");
+  if (flatten.mode) {
+    const auto mode = *flatten.mode;
+    out << ",\"mode\":" << json(mode == SnowflakeFlattenMode::Object ? "OBJECT" :
+                                  mode == SnowflakeFlattenMode::Array ? "ARRAY" : "BOTH");
+  }
+  out << ",\"range\":";
+  range(out, flatten.origin);
+  out << '}';
+}
 template<class Function, class Name>
 void h2RowFunctionJson(std::ostream &out, const Compilation &c,
                        const std::optional<Function> &function, Name name) {
@@ -4898,6 +4912,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     postgresJsonTableJson(out, c, t.postgresJsonTable,
                           [&](const NamePart &n) { return c.ast.identifier(n.identifier); });
     h2RowFunctionJson(out, c, t.h2RowFunction, [&](const NamePart &name) { return c.ast.identifier(name.identifier); });
+    if (t.snowflakeFlatten) snowflakeFlattenJson(out, *t.snowflakeFlatten);
     sqliteJsonWalkJson(out, t.sqliteJsonWalk);
     if (t.oracleRowSource) oracleRowSourceJson(out, *t.oracleRowSource);
     if (t.trinoUnnest) trinoUnnestJson(out, *t.trinoUnnest);
@@ -5464,6 +5479,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       jsonTableJson(out, c, t.jsonTable, [&](const auto &n) { out << json(n); });
       postgresJsonTableJson(out, c, t.postgresJsonTable, [](const std::string &n) { return n; });
       h2RowFunctionJson(out, c, t.h2RowFunction, [](const std::string &name) { return name; });
+      if (t.snowflakeFlatten) snowflakeFlattenJson(out, t.snowflakeFlatten->syntax);
       sqliteJsonWalkJson(out, t.sqliteJsonWalk);
       if (t.oracleRowSource) oracleRowSourceJson(out, t.oracleRowSource->syntax);
       if (t.trinoUnnest) trinoUnnestJson(out, t.trinoUnnest->syntax);

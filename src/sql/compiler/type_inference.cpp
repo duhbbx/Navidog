@@ -3229,6 +3229,11 @@ class Inference {
       }
       break;
     case ExprKind::ArrayConstructor:
+      if (c.dialect == Dialect::Snowflake) {
+        type = catalogTypeFromText(Dialect::Snowflake, "ARRAY").value_or(SqlType{});
+        type.nullability = Nullability::NotNull;
+        break;
+      }
       if (c.dialect == Dialect::CouchbaseSql) {
         type.flavor = "json-array";
         type.arrayDimensions = 1;
@@ -4619,6 +4624,26 @@ class Inference {
     }
     return changed;
   }
+  void validateSnowflakeFlatten(const ModelStatement &query) {
+    for (const auto &table : query.tables) {
+      tick(0);
+      if (!table.snowflakeFlatten) continue;
+      const auto &flatten = table.snowflakeFlatten->syntax;
+      const auto &input = query.expressions.at(flatten.input);
+      const auto &inputType = c.model.types.get(input.sqlType);
+      if (inputType.family != TypeFamily::Unknown && inputType.family != TypeFamily::Null &&
+          !inputType.structured && !inputType.arrayDimensions)
+        c.report(DiagnosticCode::InvalidQueryShape, input.origin,
+                 "Snowflake FLATTEN INPUT requires a VARIANT, OBJECT or ARRAY value");
+      if (!flatten.path) continue;
+      const auto &path = query.expressions.at(flatten.path);
+      const auto &pathType = c.model.types.get(path.sqlType);
+      if (pathType.family != TypeFamily::Unknown && pathType.family != TypeFamily::String &&
+          pathType.family != TypeFamily::Character && pathType.family != TypeFamily::VarCharacter)
+        c.report(DiagnosticCode::InvalidQueryShape, path.origin,
+                 "Snowflake FLATTEN PATH requires a constant string expression");
+    }
+  }
   void validateSqlServerXmlContextNodes(const ModelSelect &query) {
     const auto contextNode = [&](ExprId id) {
       const auto &expression = query.expressions.at(id);
@@ -4829,6 +4854,8 @@ public:
       for (auto &queryStates : states) std::fill(queryStates.begin(), queryStates.end(), 0);
       inferExpressions();
     }
+    if (c.dialect == Dialect::Snowflake)
+      for (const auto &query : c.model.queries) validateSnowflakeFlatten(query);
     for (auto &q : c.model.queries) {
       if (!q.hasCompositeExpansion) continue;
       auto &projections = q.kind == StatementKind::Select ? q.projections : q.returning;

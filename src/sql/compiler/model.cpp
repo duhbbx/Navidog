@@ -2093,7 +2093,7 @@ public:
         out.ordinalityColumn=identifier(c,*t.ordinalityColumn);
       const bool explicitLateral = t.lateralLeft && !t.jsonTable && !t.postgresTableFunction &&
                                    !t.postgresJsonTable && !t.oracleRowSource && !t.trinoUnnest &&
-                                   !t.googleSqlUnnest && !t.sparkGenerator && !t.firebirdProcedure &&
+                                   !t.googleSqlUnnest && !t.sparkGenerator && !t.firebirdProcedure && !t.snowflakeFlatten &&
                                    !t.couchbaseSource;
       out.join = explicitLateral && t.join == JoinKind::Inner ? JoinKind::Cross : t.join;
       out.condition = explicitLateral ? 0 : ids[t.condition];
@@ -2205,6 +2205,32 @@ public:
         chargeColumns(definition.columns.size());
         out.definition = std::make_shared<const TableDefinition>(std::move(definition));
         out.trinoUnnest = std::move(function);
+      } else if (t.snowflakeFlatten) {
+        auto flatten = std::make_shared<ModelSnowflakeFlatten>();
+        flatten->syntax = *t.snowflakeFlatten;
+        flatten->argumentTables = lateralTableInputs(s, t, m.tables.size() - tableOffset);
+        for (auto &index : flatten->argumentTables) index += tableOffset;
+        const auto shape = shapeForTables(m, flatten->argumentTables);
+        auto &input = flatten->syntax.input;
+        input = ids.at(input);
+        bind(m, input, flatten->argumentTables, false, ctes, outer, pendingQueries, shape);
+        validateRowSourceArgument(m, input, {}, "Snowflake FLATTEN");
+        if (auto &path = flatten->syntax.path; path) {
+          path = ids.at(path);
+          bind(m, path, {}, false, ctes, {}, pendingQueries, shapeForTables(m, {}));
+        }
+        TableDefinition output;
+        output.name = out.alias.empty() ? out.name.back() : out.alias;
+        for (const auto &[name, declaration] : {std::pair{"SEQ", "NUMBER(38,0)"}, {"KEY", "VARCHAR"},
+                                               {"PATH", "VARCHAR"}, {"INDEX", "NUMBER(38,0)"},
+                                               {"VALUE", "VARIANT"}, {"THIS", "VARIANT"}}) {
+          auto type = catalogTypeFromText(Dialect::Snowflake, declaration).value_or(SqlType{});
+          type.nullability = Nullability::Nullable;
+          output.columns.push_back({name, valueCategory(type), std::make_shared<const SqlType>(std::move(type))});
+        }
+        chargeColumns(output.columns.size());
+        out.definition = std::make_shared<const TableDefinition>(std::move(output));
+        out.snowflakeFlatten = std::move(flatten);
       } else if (t.h2RowFunction) {
         const auto &source = *t.h2RowFunction;
         auto &function = out.h2RowFunction.emplace();
@@ -3257,7 +3283,7 @@ public:
       out.implicitLateral = r.implicitLateral;
       out.fixedOrder = r.fixedOrder;
       out.comma = r.comma;
-      if (c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::SparkSql)
+      if (c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::SparkSql || c.dialect == Dialect::Snowflake)
         out.sourceLateralKeyword = r.explicitLateral;
       if(c.dialect==Dialect::PostgreSQL) out.sourceJoinKind=r.join;
       for (const auto &col : r.usingColumns)
@@ -6091,6 +6117,10 @@ private:
         work.insert(work.end(), t.sqliteJsonWalk->arguments.begin(), t.sqliteJsonWalk->arguments.end());
       if (t.trinoUnnest)
         work.insert(work.end(), t.trinoUnnest->arguments.begin(), t.trinoUnnest->arguments.end());
+      if (t.snowflakeFlatten) {
+        work.push_back(t.snowflakeFlatten->input);
+        work.push_back(t.snowflakeFlatten->path);
+      }
       if (t.googleSqlUnnest) work.push_back(t.googleSqlUnnest->expression);
       if (t.couchbaseSource) {
         work.push_back(t.couchbaseSource->expression);
@@ -6308,7 +6338,7 @@ private:
   }
   bool lowerLateralAsApply(const Statement &s, const Relation &r) const {
     if (!r.lateral || r.implicitLateral || c.dialect == Dialect::Trino ||
-        c.dialect == Dialect::GoogleSql || c.dialect == Dialect::SparkSql)
+        c.dialect == Dialect::GoogleSql || c.dialect == Dialect::SparkSql || c.dialect == Dialect::Snowflake)
       return false;
     const auto &right = s.relations.at(r.right - 1);
     return right.left || (!s.tables.at(right.table).postgresTableFunction && !s.tables.at(right.table).postgresJsonTable);

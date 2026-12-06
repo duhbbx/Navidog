@@ -109,6 +109,19 @@ int main() {
              "orders", CompletionKind::Table);
     }
     {
+      constexpr auto snow = Dialect::Snowflake;
+      expect(complete(snow, "SELECT * FROM TAB|"), "TABLE", CompletionKind::Function);
+      expect(complete(snow, "SELECT * FROM (SELECT [1] items) d, LATERAL FLA|"),
+             "FLATTEN", CompletionKind::Function);
+      expect(complete(snow, "SELECT * FROM TABLE(FLA|)"), "FLATTEN", CompletionKind::Function);
+      expect(complete(snow, "SELECT * FROM TABLE(FLATTEN(INPUT => [1], OUT|))"),
+             "OUTER", CompletionKind::Keyword);
+      expect(complete(snow, "SELECT item.VAL| FROM TABLE(FLATTEN(INPUT => [1])) item"),
+             "VALUE", CompletionKind::Column);
+      expect(complete(snow, "SELECT * FROM (SELECT [1] items) d, LATERAL FLATTEN(INPUT => d.IT|) f"),
+             "ITEMS", CompletionKind::Column);
+    }
+    {
       constexpr auto mysql = Dialect::MySQL;
       const std::string header = "CREATE FUNCTION audit_change(seed_value INT) RETURNS INT "
           "DETERMINISTIC BEGIN ";

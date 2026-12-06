@@ -1212,12 +1212,13 @@ ExprId Parser::arrayConstructor(bool named) {
   std::vector<ExprId> elements;
   if (!eat("]")) {
     const bool duckDb = context_.options.extension == SqlExtension::DuckDb;
-    const bool bracketRows = !duckDb && at("[");
+    const bool unrestrictedElements = duckDb || context_.dialect == Dialect::Snowflake;
+    const bool bracketRows = !unrestrictedElements && at("[");
     if (bracketRows && context_.dialect == Dialect::H2)
       fail("H2 nested arrays require ARRAY before each nested array");
     do {
       if (context_.dialect == Dialect::GoogleSql && at("]")) fail("expected an array element after ','");
-      if (!duckDb && at("[") != bracketRows) fail("nested bracket arrays require a list of bracket rows");
+      if (!unrestrictedElements && at("[") != bracketRows) fail("nested bracket arrays require a list of bracket rows");
       elements.push_back(bracketRows?arrayConstructor(false):expression());
     } while (eat(",") && !(duckDb && at("]")));
     expect("]");
@@ -1419,7 +1420,7 @@ ExprId Parser::primary() {
   const bool trino = context_.dialect == Dialect::Trino;
   if ((nativeArray || trino) && at("ARRAY") && at("[",1))
     return arrayConstructor(true);
-  if (trino && at("[")) return arrayConstructor(false);
+  if ((trino || context_.dialect == Dialect::Snowflake) && at("[")) return arrayConstructor(false);
   if (nativeArray && at("ARRAY") && at("(",1)) {
     take();
     expect("(");

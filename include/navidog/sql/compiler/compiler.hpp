@@ -1023,6 +1023,20 @@ template<class Name> struct BasicCouchbaseSource {
   SourceRange origin;
 };
 
+enum class SnowflakeFlattenMode { Object, Array, Both };
+struct SnowflakeFlattenSyntax {
+  ExprId input = 0;
+  ExprId path = 0;
+  std::optional<bool> outer;
+  std::optional<bool> recursive;
+  std::optional<SnowflakeFlattenMode> mode;
+  SourceRange origin;
+};
+struct ModelSnowflakeFlatten {
+  SnowflakeFlattenSyntax syntax;
+  std::vector<std::size_t> argumentTables;
+};
+
 struct TableSource {
   QualifiedName name;
   bool xuguSubpartition = false;
@@ -1058,6 +1072,7 @@ struct TableSource {
   std::shared_ptr<const PostgresTableFunctionSyntax> postgresTableFunction;
   bool sourceLateralKeyword = false;
   std::optional<H2RowFunctionSyntax> h2RowFunction = {};
+  std::shared_ptr<const SnowflakeFlattenSyntax> snowflakeFlatten;
   std::vector<NamePart> partitionSelection;
   SourceRange partitionSelectionRange;
   std::vector<BasicIndexHint<NamePart>> indexHints;
@@ -6070,6 +6085,7 @@ struct ModelTable {
   std::shared_ptr<const ModelPostgresTableFunction> postgresTableFunction;
   bool sourceLateralKeyword = false;
   std::optional<ModelH2RowFunction> h2RowFunction = {};
+  std::shared_ptr<const ModelSnowflakeFlatten> snowflakeFlatten;
   std::optional<DmlRowVersion> rowVersion;
   std::vector<std::string> partitionSelection;
   SourceRange partitionSelectionRange;
