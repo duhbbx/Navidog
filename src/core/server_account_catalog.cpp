@@ -599,7 +599,8 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
             appendRows(details,read(db,"SHOW ROLE GRANT "+specification,cancel),"角色");
         });
         readSection(details.notice,cancel,"Hive 表授权",[&] {
-            appendRows(details,read(db,"SHOW GRANT "+specification+" ON ALL",cancel),"表授权");
+            appendRows(details,read(db,"SHOW GRANT "+specification+
+                (p.driver==DatabaseKind::Inceptor ? QString{} : QString(" ON ALL")),cancel),"表授权");
         });
         if (role) readSection(details.notice,cancel,"Hive 角色成员",[&] {
             appendRows(details,read(db,"SHOW PRINCIPALS "+name,cancel),"成员");
@@ -792,7 +793,7 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
             CatalogNode folder;
             folder.kind=kind;
             folder.schema=schema;
-            const auto result=loadHiveObjectCatalog(db,p,folder,cancel);
+            const auto result=loadCatalog(db,p,folder,cancel);
             if (!result.error.isEmpty() || result.truncated || result.cancelled)
                 fail("Hive 关系目录未完整读取。"+result.error);
             for (const auto& node:result.nodes)

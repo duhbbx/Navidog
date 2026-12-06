@@ -1,5 +1,6 @@
 #include "navidog/view_design.hpp"
 #include "navidog/data_edit.hpp"
+#include "navidog/inceptor_catalog.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/query_data_source.hpp"
@@ -38,7 +39,7 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
     args << value;
     if (k == K::ClickHouse)
         return QString("{ndg_b%1:String}").arg(args.size());
-    if (k == K::SQLServer || k == K::Trino || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
+    if (k == K::SQLServer || k == K::Trino || k==K::Inceptor || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
         return "?";
     return ((usesNativePostgres(k) || k == K::DuckDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
@@ -671,7 +672,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
         const QString type = isMySqlFamily(kind) ? "CHAR" : usesOracleSql(kind) ? "VARCHAR2(4000)"
             : kind == K::SQLServer ? "NVARCHAR(MAX)" : kind == K::Firebird ? "VARCHAR(8191)"
             : kind == K::Db2 ? "VARCHAR(32672)" : kind == K::Dameng ? "VARCHAR(4000)"
-            : (kind==K::DatabricksSql || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala) ? "STRING" : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
+            : (kind==K::DatabricksSql || kind==K::Inceptor || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala) ? "STRING" : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
         return "CAST(" + column + " AS " + type + ") LIKE " + bind(args, pattern, kind) + " ESCAPE '!'";
     }
     default: fail("筛选方式无效");
@@ -895,7 +896,7 @@ QString dataWhereExpression(DatabaseKind kind, const QString& input) {
 }
 
 bool supportsDataEditing(DatabaseKind kind) {
-    return kind == K::SQLite || kind == K::DuckDb || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala || usesNativePostgres(kind) ||
+    return kind == K::SQLite || kind == K::DuckDb || kind==K::Inceptor || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala || usesNativePostgres(kind) ||
         isMySqlFamily(kind) || kind == K::Oracle || kind == K::SQLServer || usesDriverEditTransaction(kind);
 }
 bool supportsDataBrowsing(DatabaseKind kind) {
@@ -1071,6 +1072,9 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 node.database != p.database && node.database != definition.node.database)
                 fail("该表不在当前 DuckDB Catalog 中");
             QString restriction;
+            if (k==K::Inceptor && node.kind=="table" &&
+                (!inceptorTransactionalTable(definition) || definition.node.key.isEmpty()))
+                restriction="Inceptor 数据编辑需要有稳定目录身份的托管事务表。";
             if (k==K::Impala && node.kind=="table" && !impalaWritableTable(definition))
                 restriction="Impala 数据页编辑需要支持行位置与原子 MERGE 的 Iceberg V2 表。";
             if (usesSparkObjectDialect(k) && node.kind=="table" && !sparkWritableTable(definition))
@@ -1180,7 +1184,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                                           request.filter, request.filterValue, args, k);
         }
         const auto sort = resolveOrder(out.schema, request, keys);
-        out.keyset = k!=K::DatabricksSql && k!=K::Hive && !usesSparkObjectDialect(k) && !keys.isEmpty() && !request.afterKey.isEmpty();
+        out.keyset = k!=K::DatabricksSql && k!=K::Hive && k!=K::Inceptor && !usesSparkObjectDialect(k) && !keys.isEmpty() && !request.afterKey.isEmpty();
         if (out.keyset) {
             if (request.afterKey.size() != sort.size())
                 fail("分页游标无效");
@@ -1270,7 +1274,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             else sql="SELECT * FROM ("+sql+") WHERE ROWNUM <= "+upper;
         } else if (k==K::Hive) {
             sql+=QString(" LIMIT %1,%2").arg(request.offset).arg(request.pageSize+1);
-        } else if (k==K::Kylin || k==K::Snowflake || k==K::DatabricksSql || k==K::Impala) {
+        } else if (k==K::Kylin || k==K::Snowflake || k==K::DatabricksSql || k==K::Impala || k==K::Inceptor) {
             if (k==K::Impala && request.offset && order.isEmpty()) fail("请选择可排序字段以继续翻页。");
             sql+=QString(" LIMIT %1").arg(request.pageSize+1);
             if (!out.keyset && request.offset) sql+=QString(" OFFSET %1").arg(request.offset);
@@ -1322,6 +1326,12 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if(p.readOnly || !supportsDataEditing(p.driver) || schema.node.kind!="table" || primaryKeyColumns(schema).isEmpty())fail("当前表不允许数据写入");
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
         auto connection = p;
+        if (p.driver==K::Inceptor) {
+            if (schema.node.key.isEmpty() || !inceptorTransactionalTable(schema))
+                fail("请选择已重新加载的 Inceptor 托管事务表。");
+            connection.database=inceptorSchema(p,schema.node);
+            connection.advanced.initialSql.clear();
+        }
         const auto queryEditIdentity = schema.node.tableProperties.value("queryEditIdentity").toString();
         const bool postgresCached = usesPostgresCatalogDdl(p.driver) && !queryEditIdentity.isEmpty();
         if (p.driver == K::SQLServer || isDistributedPostgres(p.driver) || postgresCached ||
@@ -1375,6 +1385,10 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (!schema.node.tableProperties.value("queryEditIdentity").toString().isEmpty())
                 check(*db,"SELECT TOP (1) 1 FROM " + table + " WITH (TABLOCKX,HOLDLOCK)",{},cancel,{1,4096,512});
             check(*db, "CREATE TABLE #navidog_edit_rows (operation_no INT NOT NULL PRIMARY KEY)", {}, cancel);
+        } else if (p.driver==K::Inceptor) {
+            check(*db,"SET transaction.type=inceptor",{},cancel);
+            check(*db,"BEGIN TRANSACTION",{},cancel);
+            transaction=true;
         } else if (usesDriverEditTransaction(p.driver)) {
             if ((usesPostgresCoordinator(p.driver) || usesGaussWireCatalog(p.driver) || p.driver==K::Snowflake) && queryEditIdentity.isEmpty())
                 fail("缺少表目录身份，请重新加载后提交。");
@@ -1445,6 +1459,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if (p.driver == K::Dolt) scopedNode.database = connection.database;
         const auto currentSchema = databricks ? *databricksStructure : readTableDefinition(*db, p, scopedNode, cancel, false);
         if (currentSchema.columns != schema.columns ||
+            (p.driver==K::Inceptor && (!inceptorTransactionalTable(currentSchema) || currentSchema.node.key!=schema.node.key)) ||
             (p.driver == K::TdSql && (currentSchema.tdSqlShardKey != schema.tdSqlShardKey ||
                                      currentSchema.tdSqlLayout != schema.tdSqlLayout)) ||
             (p.driver == K::GoldenDb && currentSchema.goldenDbPlacement != schema.goldenDbPlacement) ||
@@ -1566,6 +1581,14 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     const auto& value=change.original[field];
                     if (isNull(value)) sql+=" AND "+cols[field]+" IS NULL";
                     else sql+=" AND "+cols[field]+" IS NOT DISTINCT FROM "+bindColumn(args,value,p.driver,schema.columns[field]);
+                }
+            }
+            if (p.driver==K::Inceptor && change.state!=DataRowState::Inserted) {
+                for (int column=0;column<cols.size();++column) {
+                    const auto& original=change.original[column];
+                    sql+=" AND "+cols[column];
+                    if (isNull(original)) sql+=" IS NULL";
+                    else sql+=" = "+bindColumn(args,original,p.driver,schema.columns[column]);
                 }
             }
             if (sqlServer) {

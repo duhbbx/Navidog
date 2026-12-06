@@ -436,7 +436,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
                 editor->addChoices({}, true);
                 return;
             }
-            request.kind = mysql || navidog::usesSchemaAtConnection(profile.driver) || profile.driver == K::DuckDb
+            request.kind = mysql || navidog::usesSchemaAtConnection(profile.driver) || profile.driver == K::DuckDb || profile.driver==K::Inceptor
                 ? "connection" : "database";
             draftChoices << targetScope;
         } else if (column == 3) {
@@ -508,6 +508,17 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             }
             if (type==O::Check) view->setColumnHidden(2,true);
         }
+        if (p.driver==K::Inceptor) {
+            if (type==O::ForeignKey)
+                for (int column:{5,6,7,8,9}) view->setColumnHidden(column,true);
+            if (type==O::Index) {
+                for (int column:{2,3,4,5,6,7,8}) view->setColumnHidden(column,true);
+                auto* hint=new QLabel("Hyperbase 和 Hyperdrive 支持全局索引。字符串索引键可写为 字段名(段长度)。",page);
+                hint->setWordWrap(true);
+                hint->setContentsMargins(12,6,12,6);
+                pageLayout->insertWidget(0,hint);
+            }
+        }
         if (p.driver==K::Snowflake) {
             if (type==O::Index)
                 for (int column:{2,3,5,6}) view->setColumnHidden(column,true);
@@ -570,7 +581,8 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
                           : type == O::Trigger ? Icon::Automation : Icon::Protection;
         const int tab = sections->addTab(page, quickActionIcon(icon, false),
             p.driver==K::Hive && type==O::Index ? QString("唯一约束") : navidog::tableObjectKindName(type));
-        if (p.driver==K::Hive && type==O::Trigger) sections->setTabVisible(tab,false);
+        if ((p.driver==K::Hive || p.driver==K::Inceptor) && type==O::Trigger) sections->setTabVisible(tab,false);
+        if (p.driver==K::Inceptor && type==O::Check) sections->setTabVisible(tab,false);
         if (p.driver==K::Impala) sections->setTabVisible(tab,false);
         if (navidog::usesSparkObjectDialect(p.driver)) {
             if (type!=O::Check) sections->setTabVisible(tab,false);
@@ -699,6 +711,25 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
                 emit draftChanged();
             });
         }
+    } else if (p.driver==K::Inceptor) {
+        auto* form=formStyle::section(settingsColumn,"Inceptor 表存储","database");
+        storageProvider_=new navidog::ui::ContextSelect;
+        storageProvider_->setObjectName("inceptorTableStorage");
+        storageProvider_->addItems({"ORC","TORC","PARQUET","TEXTFILE","CSV"});
+        form->addRow("存储格式",storageProvider_);
+        inceptorBuckets_=new QSpinBox;
+        inceptorBuckets_->setObjectName("inceptorTableBuckets");
+        inceptorBuckets_->setRange(1,4096);
+        inceptorBuckets_->setValue(4);
+        inceptorBuckets_->setToolTip("TORC 使用选中的主键字段作为分桶键。");
+        inceptorBuckets_->setEnabled(false);
+        form->addRow("TORC 分桶数",inceptorBuckets_);
+        connect(storageProvider_,&QComboBox::currentTextChanged,this,[this] {
+            setBusy(workspaceBusy_);
+            updateSql();
+            emit draftChanged();
+        });
+        connect(inceptorBuckets_,&QSpinBox::valueChanged,this,[this] { updateSql(); emit draftChanged(); });
     } else if (p.driver==K::Hive || navidog::usesSparkObjectDialect(p.driver) || p.driver==K::Impala) {
         const bool spark=navidog::usesSparkObjectDialect(p.driver);
         const bool impala=p.driver==K::Impala;
@@ -850,8 +881,12 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
 navidog::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
     if (storageProvider_ && !d.exists) {
         d.engine=storageProvider_->currentText();
-        d.node.tableProperties[navidog::usesSparkObjectDialect(profile.driver) ? "sparkDeltaRowTracking" :
-            profile.driver==K::Impala ? "impalaIcebergV2" : "hiveCreateTransactional"]=storageWriteMode_->isChecked();
+        if (inceptorBuckets_) {
+            if (d.engine=="TORC") d.node.tableProperties["inceptorBuckets"]=inceptorBuckets_->value();
+        } else {
+            d.node.tableProperties[navidog::usesSparkObjectDialect(profile.driver) ? "sparkDeltaRowTracking" :
+                profile.driver==K::Impala ? "impalaIcebergV2" : "hiveCreateTransactional"]=storageWriteMode_->isChecked();
+        }
     }
     if (databricksCatalogCommits_ && !d.exists)
         d.node.tableProperties["databricksCatalogCommits"]=databricksCatalogCommits_->isChecked();
@@ -1020,7 +1055,8 @@ void TablePane::setBusy(bool busy) {
         storageProvider_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
         const bool spark=navidog::usesSparkObjectDialect(profile.driver);
         const bool impala=profile.driver==K::Impala;
-        storageWriteMode_->setEnabled(storageProvider_->isEnabled() &&
+        if (inceptorBuckets_) inceptorBuckets_->setEnabled(storageProvider_->isEnabled() && storageProvider_->currentText()=="TORC");
+        if (storageWriteMode_) storageWriteMode_->setEnabled(storageProvider_->isEnabled() &&
             storageProvider_->currentText()==(spark ? "DELTA" : impala ? "ICEBERG" : "ORC"));
         if (impala) fields->setColumnHidden(3,(baseline.exists ? baseline.engine : storageProvider_->currentText())!="KUDU");
         if (spark) {
@@ -1097,7 +1133,11 @@ void TablePane::acceptDefinition(const navidog::TableDefinition& d){baseline=d;i
         const bool spark=navidog::usesSparkObjectDialect(profile.driver);
         const bool impala=profile.driver==K::Impala;
         storageProvider_->setCurrentText(d.engine.isEmpty() ? QString(spark || impala ? "PARQUET" : "ORC") : d.engine);
-        storageWriteMode_->setChecked(impala ? d.node.tableProperties.value("impalaIcebergV2").toBool() :
+        if (inceptorBuckets_) {
+            const QSignalBlocker bucketBlock(inceptorBuckets_);
+            inceptorBuckets_->setValue(d.node.tableProperties.value("inceptorBuckets",4).toInt());
+        }
+        if (storageWriteMode_) storageWriteMode_->setChecked(impala ? d.node.tableProperties.value("impalaIcebergV2").toBool() :
             spark ? d.node.tableProperties.value("sparkDeltaRowTracking").toBool() : d.exists ? d.node.tableProperties.value("transactional").toString().toLower()=="true" :
             d.node.tableProperties.value("hiveCreateTransactional").toBool());
     }
@@ -1155,15 +1195,19 @@ void TablePane::updateTools() {
     const bool immutableConstraint = profile.driver == K::DuckDb && baseline.exists && object && type != O::Index;
     const bool hybrid=snowflakeTableType_ && snowflakeTableType_->currentIndex()==1;
     const bool unusedIndex=snowflakeTableType_ && object && type==O::Index && !hybrid;
+    const bool inceptorIndex=profile.driver==K::Inceptor && object && type==O::Index;
+    const bool globalIndexTable=baseline.exists && QStringList{"HYPERBASE","HYPERDRIVE"}.contains(baseline.engine);
     const bool existingHybridCheck=hybrid && baseline.exists && object && type==O::Check;
     add->setVisible(column || object);
     remove->setVisible(column || object);
     add->setText("添加" + label);
     remove->setText("删除" + label);
-    add->setEnabled(editable && !immutableConstraint && !unusedIndex && !existingHybridCheck);
+    add->setEnabled(editable && !immutableConstraint && !unusedIndex && !existingHybridCheck &&
+        (!inceptorIndex || globalIndexTable));
     remove->setEnabled(editable && !immutableConstraint && !unusedIndex);
     add->setToolTip(immutableConstraint ? "DuckDB 请在新建表时定义此约束" : QString{});
     const bool ordered = column && (!baseline.exists || profile.driver == K::SQLite || navidog::isMySqlFamily(profile.driver) ||
+        (profile.driver==K::Inceptor && baseline.node.tableProperties.value("hivePartitionColumns").toStringList().isEmpty()) ||
         (navidog::usesSparkObjectDialect(profile.driver) && QStringList{"DELTA","ICEBERG"}.contains(baseline.engine)));
     insert->setVisible(ordered);
     up->setVisible(ordered);

@@ -663,6 +663,7 @@ SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
     if (kind==K::Kylin) return {true,true};
+    if (kind==K::Inceptor) return {false,true};
     if (kind==K::Impala) return {true,false};
     if (kind==K::Kyuubi && !navidog::canUseSparkObjectDialect(profile)) return {};
     if (usesPostgresDatabaseCatalogJdbc(kind) || kind==K::Snowflake || kind==K::DatabricksSql || navidog::usesSparkObjectDialect(kind)) return {true, true};
@@ -771,7 +772,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (scope.database) kinds << "database";
     if (scope.schema || driver == K::SQLite) kinds << "schema";
     if (isMySqlFamily(driver) || driver == K::SQLite || driver == K::DuckDb || driver == K::Firebird ||
-        driver == K::SQLServer || driver==K::Snowflake || usesNativePostgres(driver) || usesSchemaAtConnection(driver) || usesPostgresDatabaseCatalogJdbc(driver))
+        driver == K::SQLServer || driver==K::Snowflake || driver==K::Inceptor || usesNativePostgres(driver) || usesSchemaAtConnection(driver) || usesPostgresDatabaseCatalogJdbc(driver))
         kinds << "index";
     if (driver != K::SQLite && (supportsSourceDesign(driver, "function") || usesJdbcCatalog(driver) ||
         usesExtendedCatalog(driver) || driver == K::SQLServer))
@@ -782,7 +783,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (usesNativePostgres(driver) || usesOracleSql(driver) || driver == K::DuckDb ||
         driver == K::Firebird || driver == K::SQLServer)
         kinds << "sequence" << "type";
-    if (driver == K::MariaDB || driver==K::Snowflake || usesPostgresDatabaseCatalogJdbc(driver)) kinds << "sequence";
+    if (driver == K::MariaDB || driver==K::Snowflake || driver==K::Inceptor || usesPostgresDatabaseCatalogJdbc(driver)) kinds << "sequence";
     if (driver == K::DuckDb || driver == K::Firebird || driver == K::SQLServer) kinds << "constraint";
     if (usesOracleSql(driver)) kinds << "synonym";
     if (supportsPackages(driver)) kinds << "package";
@@ -1285,6 +1286,8 @@ private:
         databaseLabel_->setVisible(hasDatabase);
         schema_->setVisible(hasSchema);
         schemaLabel_->setVisible(hasSchema);
+        if (auto* label=qobject_cast<QLabel*>(schemaLabel_))
+            label->setText(drivers_.value(profileId)==K::Inceptor ? QString("数据库") : QString("Schema"));
         database_->setEnabled(!active && hasDatabase);
         schema_->setEnabled(!active && hasSchema);
         const auto term = term_->text();

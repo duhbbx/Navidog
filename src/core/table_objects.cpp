@@ -3,6 +3,7 @@
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/hive_catalog.hpp"
+#include "navidog/inceptor_catalog.hpp"
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QSet>
@@ -32,7 +33,7 @@ QString storageIdentifier(const QString& name, K kind) {
     return quoteIdentifier(name, kind);
 }
 QString action(const QString& s){auto value=s.trimmed().toUpper();if(!QStringList{"NO ACTION","RESTRICT","CASCADE","SET NULL","SET DEFAULT"}.contains(value))fail("外键操作不支持："+s);return value;}
-QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const TableObject& o){const auto k=p.driver;name(o.name);if(!o.tablespace.isEmpty())fail("唯一约束的索引表空间请通过专用 SQL 指定");if(k==K::Dameng && damengSystemConstraintName(o.name))fail("修改达梦系统命名的约束时，请填写新的约束名称");if(!o.sql.trimmed().isEmpty()){expression(o.sql,k);return o.sql;}QString out="CONSTRAINT "+quoteIdentifier(o.name,k)+" ";
+QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const TableObject& o){const auto k=p.driver;name(o.name);if(k==K::Inceptor && o.kind==TableObjectKind::Check)fail("Inceptor 不支持 CHECK 约束。");if(!o.tablespace.isEmpty())fail("唯一约束的索引表空间请通过专用 SQL 指定");if(k==K::Dameng && damengSystemConstraintName(o.name))fail("修改达梦系统命名的约束时，请填写新的约束名称");if(!o.sql.trimmed().isEmpty()){expression(o.sql,k);return o.sql;}QString out="CONSTRAINT "+quoteIdentifier(o.name,k)+" ";
     if(o.kind==TableObjectKind::ForeignKey){if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())fail("外键本地字段与引用字段数量必须相同");name(o.referenceTable);auto n=CatalogNode{};n.object=o.referenceTable;if(mysql(k))n.database=o.referenceSchema.isEmpty() ? table.database : o.referenceSchema;else if(k!=K::SQLite && k!=K::Firebird)n.schema=o.referenceSchema;
         if (k==K::DatabricksSql) n.database=o.referenceDatabase.isEmpty() ? table.database : o.referenceDatabase;
         if (k==K::Snowflake) {
@@ -42,7 +43,7 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
             if (table.tableProperties.value("snowflakeHybrid").toBool() && n.database!=table.database)
                 fail("混合表外键必须引用同一数据库的表。");
         }
-        if (n.schema.isEmpty() && (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::OceanBaseOracle || k==K::Snowflake || k==K::DatabricksSql || k==K::Hive))
+        if (n.schema.isEmpty() && (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::OceanBaseOracle || k==K::Snowflake || k==K::DatabricksSql || usesHiveFieldDdl(k)))
             n.schema=table.schema;
         if (k==K::DuckDb) {
             if (!n.schema.isEmpty() && n.schema.compare(table.schema, Qt::CaseInsensitive)!=0)
@@ -50,7 +51,7 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
             n.schema=table.schema;
         }out+="FOREIGN KEY ("+formatIdentifierList(o.columns,k)+") REFERENCES "+tableQualifiedName(p,n)+" ("+formatIdentifierList(o.referenceColumns,k)+")";
         auto del=action(o.onDelete),upd=action(o.onUpdate);
-        if (k==K::Hive) {
+        if (usesHiveFieldDdl(k)) {
             if (del!="NO ACTION" || upd!="NO ACTION" || o.deferrable)
                 fail("Hive 外键为信息约束，删除和更新规则固定为 NO ACTION。");
             return out+" DISABLE NOVALIDATE";
@@ -66,8 +67,8 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
             fail("Db2 的更新规则支持 NO ACTION / RESTRICT，删除规则支持 NO ACTION / RESTRICT / CASCADE / SET NULL");
         if(k==K::Firebird && (del=="RESTRICT" || upd=="RESTRICT"))fail("Firebird 请使用 NO ACTION 代替 RESTRICT");
         if(k==K::SQLServer && (del=="RESTRICT" || upd=="RESTRICT"))fail("SQL Server 请使用 NO ACTION 代替 RESTRICT");out+=" ON DELETE "+del+" ON UPDATE "+upd;}
-    }else if(o.kind==TableObjectKind::Check){if(o.expression.trimmed().isEmpty())fail("请填写检查表达式");expression(o.expression,k);out+="CHECK ("+o.expression+")";if(k==K::Hive)out+=o.enabled ? " ENABLE NOVALIDATE" : " DISABLE NOVALIDATE";
-    }else if(o.kind==TableObjectKind::Index && o.constraint){if(o.expression.isEmpty())fail("唯一约束需要字段");expression("("+o.expression+")",k);out+="UNIQUE ("+o.expression+")";if(k==K::Hive)out+=" DISABLE NOVALIDATE";}else fail("无效的约束类型");
+    }else if(o.kind==TableObjectKind::Check){if(o.expression.trimmed().isEmpty())fail("请填写检查表达式");expression(o.expression,k);out+="CHECK ("+o.expression+")";if(usesHiveFieldDdl(k))out+=o.enabled ? " ENABLE NOVALIDATE" : " DISABLE NOVALIDATE";
+    }else if(o.kind==TableObjectKind::Index && o.constraint){if(o.expression.isEmpty())fail("唯一约束需要字段");expression("("+o.expression+")",k);out+="UNIQUE ("+o.expression+")";if(usesHiveFieldDdl(k))out+=" DISABLE NOVALIDATE";}else fail("无效的约束类型");
     if ((k==K::Firebird || k==K::Db2 || k==K::Snowflake || usesPostgresTableDesignJdbc(k)) && !o.enabled)
         fail("请通过 SQL 管理该数据库约束的验证或启用状态");
     if (k==K::H2 && !o.enabled) fail("H2 通过表级引用完整性开关控制外键状态");
@@ -153,6 +154,41 @@ QString snowflakeIndexSql(const ConnectionProfile& p,const TableDefinition& d,co
         (o.referenceColumns.isEmpty() ? QString{} : " INCLUDE ("+formatIdentifierList(o.referenceColumns,kind)+")");
 }
 QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;name(o.name);
+    if (k==K::Inceptor) {
+        if (!QStringList{"HYPERBASE","HYPERDRIVE"}.contains(d.engine))
+            fail("请选择支持全局索引的 Inceptor Hyperbase 或 Hyperdrive 表。");
+        if (o.unique || o.constraint || !o.enabled || !o.predicate.isEmpty() || !o.sql.isEmpty() ||
+            (!o.method.isEmpty() && o.method.compare("GLOBAL",Qt::CaseInsensitive)!=0))
+            fail("此入口使用 Inceptor 原生全局索引。");
+        QStringList fields;
+        for (const auto& part:o.expression.split(',',Qt::SkipEmptyParts)) {
+            static const QRegularExpression fieldWithLength(
+                R"(^\s*(\x60(?:\x60\x60|[^\x60])+\x60|[\p{L}_][\p{L}\p{N}_$]*)\s*(?:\(\s*(\d+)\s*\))?\s*$)");
+            const auto match=fieldWithLength.match(part);
+            if (!match.hasMatch()) fail("请选择索引字段，可使用 字段(长度) 指定段长度。");
+            auto identifier=match.captured(1);
+            const auto marker=QChar(0x60);
+            if (identifier.startsWith(marker))
+                identifier=identifier.mid(1,identifier.size()-2).replace(QString(2,marker),QString(marker));
+            const auto found=std::find_if(d.columns.cbegin(),d.columns.cend(),[&](const auto& column){
+                return column.name.compare(identifier,Qt::CaseInsensitive)==0;
+            });
+            if (found==d.columns.cend() || found==d.columns.cbegin())
+                fail("全局索引需要现有非行键字段。");
+            const auto quoted=quoteIdentifier(found->name,k);
+            const auto length=match.captured(2).toInt();
+            if (d.engine=="HYPERBASE" || found->type.toUpper().startsWith("STRING") || !match.captured(2).isEmpty()) {
+                if (length<1 || length>65535) fail("请为该索引字段指定有效的段长度。");
+            }
+            if (std::any_of(fields.cbegin(),fields.cend(),[&](const auto& present){
+                return present==quoted || present.startsWith(quoted+'(');
+            })) fail("索引字段重复。");
+            fields<<quoted+(length>0 ? '('+QString::number(length)+')' : QString{});
+        }
+        if (fields.isEmpty()) fail("请选择至少一个索引字段。");
+        return "CREATE GLOBAL INDEX "+quoteIdentifier(o.name,k)+" ON "+tableQualifiedName(p,d.node)+
+            " ("+fields.join(", ")+")";
+    }
     if (k==K::Hive) fail("Hive 3 及以上没有独立关系索引。");
     if (k==K::DatabricksSql) fail("Databricks 通过液态聚簇或 ZORDER 组织表数据。");
     if (k==K::Snowflake) return snowflakeIndexSql(p,d,o);
@@ -216,6 +252,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
 QString dropObject(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;auto table=tableQualifiedName(p,d.node);auto n=quoteIdentifier(o.name,k);
     if(o.kind==TableObjectKind::Index && !o.constraint){
         if (k==K::Snowflake) return "DROP INDEX "+table+"."+n;
+        if (k==K::Inceptor) return "DROP INDEX "+n+" ON "+table;
         if (k == K::Dameng && o.method == "FULLTEXT")
             return "DROP CONTEXT INDEX " + qualifiedObject(p,d.node,o.name) + " ON " + table;
         if(k==K::CockroachDb)return "DROP INDEX "+table+"@"+n;
@@ -398,6 +435,7 @@ QStringList tableObjectDrops(const ConnectionProfile& p,const TableDefinition& b
              (stateOnly(object, *current) && !stateSql(p, after, *current).isEmpty()) ||
              commentOnly(object, *current, p.driver) ||
              renamedOceanBaseIndex(object, *current, p.driver) ||
+             (p.driver==K::Inceptor && object.kind==TableObjectKind::Index && !object.constraint && !current->constraint) ||
              (stageDistributed && canStageDistributedObject(object,*current)) ||
              (p.driver==K::Snowflake && object.protectedReason.isEmpty() && snowflakeReplacesObject(object,*current)) ||
              (stageIndexes && (canStageTiDbIndex(object,*current) ||
@@ -460,6 +498,13 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
             continue;
         }
         if(o.kind==TableObjectKind::Index && !o.constraint){
+            if (k==K::Inceptor && old!=before.objects.end()) {
+                if (!old->protectedReason.isEmpty()) fail(old->protectedReason);
+                if (!old->name.compare(o.name,Qt::CaseInsensitive))
+                    fail("编辑 Inceptor 全局索引时请为替代索引指定新名称。");
+                out<<indexSql(p,after,o)<<dropObject(p,before,*old);
+                continue;
+            }
             out<<indexSql(p,after,o);
             if((navidog::usesNativePostgres(k) || usesGaussJdbc(k) || usesPostgresTableDesignJdbc(k) || k==K::Firebird || k==K::Db2) && !o.comment.isEmpty())
                 out<<"COMMENT ON INDEX "+qualifiedIndex(p,after.node,o.name)+" IS "+ddlLiteral(o.comment,k);
@@ -520,6 +565,20 @@ QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QSt
             out+=" TBLPROPERTIES ('delta.enableRowTracking'='true')";
         }
     }
+    if (p.driver==K::Inceptor) {
+        const auto format=d.engine.isEmpty() ? QString("ORC") : d.engine.trimmed().toUpper();
+        if (!QStringList{"ORC","TORC","PARQUET","TEXTFILE","CSV"}.contains(format))
+            fail("请选择 Inceptor 支持的表存储格式。");
+        if (!d.comment.isEmpty()) out+=" COMMENT "+inceptorSqlLiteral(d.comment);
+        if (format=="TORC") {
+            QStringList buckets;
+            for (const auto& field:d.columns) if (field.primaryKey>0) buckets<<quoteIdentifier(field.name,p.driver);
+            if (buckets.isEmpty()) fail("请选择至少一个 TORC 主键字段作为分桶键。");
+            const auto count=d.node.tableProperties.value("inceptorBuckets",4).toInt();
+            if (count<1 || count>4096) fail("请输入有效的 TORC 分桶数。");
+            out+=" CLUSTERED BY ("+buckets.join(", ")+") INTO "+QString::number(count)+" BUCKETS STORED AS ORC_TRANSACTION";
+        } else out+=" STORED AS "+format;
+    }
     if (p.driver==K::Hive) {
         const auto format=d.engine.isEmpty() ? QString("ORC") : d.engine.trimmed().toUpper();
         if (!QStringList{"ORC","PARQUET","TEXTFILE","AVRO"}.contains(format)) fail("请选择 Hive 支持的存储格式。");
@@ -575,7 +634,7 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
         out<<"ALTER TABLE "+table+" SET TBLPROPERTIES ('comment'="+hiveSqlLiteral(after.comment)+")";
     if (usesSparkObjectDialect(k) && before.exists && before.comment!=after.comment)
         out<<"COMMENT ON TABLE "+table+" IS "+hiveSqlLiteral(after.comment);
-    if (k==K::Hive && before.exists && before.comment!=after.comment)
+    if (usesHiveFieldDdl(k) && before.exists && before.comment!=after.comment)
         out<<"ALTER TABLE "+table+" SET TBLPROPERTIES ('comment'="+hiveSqlLiteral(after.comment)+")";
     if (k==K::DatabricksSql && before.exists && before.comment!=after.comment)
         out<<"COMMENT ON TABLE "+table+" IS "+databricksLiteral(after.comment);

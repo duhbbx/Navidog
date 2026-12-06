@@ -1080,7 +1080,7 @@ void db2PackageContext(Database &db, const ConnectionProfile &p,
 bool usesOraclePackages(K k) { return oracle(k); }
 bool supportsPackageCompile(K k) {
     return (oracle(k) && k != K::Db2) ||
-           k == K::XuguDb || usesGaussWireCatalog(k) || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss || k == K::GaussDb || usesRenamedPostgresCatalog(k);
+           k == K::Inceptor || k == K::XuguDb || usesGaussWireCatalog(k) || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss || k == K::GaussDb || usesRenamedPostgresCatalog(k);
 }
 bool supportsPackageBodyDrop(K k) {
     return supportsPackages(k) && k != K::XuguDb && k != K::GBase8c && !transwarp(k);
@@ -1284,6 +1284,8 @@ QString packageDropSql(const ConnectionProfile &p, const CatalogNode &n) {
 }
 QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
+    if (p.driver == K::Inceptor)
+        return "-- 读取并重新应用当前定义以编译 " + packageKeyword(n.kind) + " " + qualified(p,n);
     if (p.driver == K::IvorySql || p.driver == K::UxDb || p.driver == K::GBase8c)
         return "-- 通过事务内验证并回滚 " + packageKeyword(n.kind) + " " + qualified(p,n);
     if (p.driver==K::OpenGauss || p.driver==K::GaussDb || p.driver==K::Kingbase)

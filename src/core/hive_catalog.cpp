@@ -1,4 +1,7 @@
 #include "navidog/hive_catalog.hpp"
+#include "navidog/inceptor_catalog.hpp"
+#include "navidog/package_design.hpp"
+#include "navidog/sequence_design.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/sql.hpp"
@@ -305,8 +308,9 @@ TableDefinition readHiveTable(Database& db,const ConnectionProfile& profile,cons
     if (table.columns.isEmpty()) fail("HiveServer2 未返回字段目录。");
     if (!node.key.isEmpty() && !table.node.key.isEmpty() && node.key!=table.node.key)
         fail("Hive 表已经变化，请刷新目录。");
+    if (node.kind=="table" && (profile.driver==hive || profile.driver==DatabaseKind::Inceptor) &&
+        table.primaryKeyName.isEmpty()) readPrimaryKey(db,table,cancel);
     if (node.kind=="table" && profile.driver==hive) {
-        if (table.primaryKeyName.isEmpty()) readPrimaryKey(db,table,cancel);
         const auto properties=run(db,"SHOW TBLPROPERTIES "+qualified(profile,table.node),cancel);
         for (const auto& row:properties.rows) {
             const auto key=row.value(0).toString().trimmed().toLower();
@@ -511,8 +515,9 @@ QString exportHiveSchema(const ConnectionProfile& profile,const CatalogNode& nod
                          const TaskContext& task) {
     const auto cancel=task.cancel;
     try {
-        if (profile.driver!=hive || node.kind!="schema" || node.schema.isEmpty() || path.isEmpty())
-            fail("请选择 Hive Schema 和导出路径。");
+        const bool inceptor=profile.driver==DatabaseKind::Inceptor;
+        if ((!inceptor && profile.driver!=hive) || node.kind!="schema" || node.schema.isEmpty() || path.isEmpty())
+            fail("请选择数据库命名空间和导出路径。");
         auto scoped=profile;
         scoped.database=node.schema;
         scoped.advanced.initialSql.clear();
@@ -526,7 +531,7 @@ QString exportHiveSchema(const ConnectionProfile& profile,const CatalogNode& nod
         const auto write=[&](QString sql) {
             if (cancel->load()) fail("导出已停止。");
             sql=sql.trimmed();
-            if (!sql.endsWith(';')) sql+=';';
+            if (!sql.endsWith(';') && !sql.endsWith("\n/")) sql+=';';
             const auto bytes=(sql+"\n\n").toUtf8();
             if (file.write(bytes)!=bytes.size()) fail(file.errorString());
         };
@@ -535,20 +540,41 @@ QString exportHiveSchema(const ConnectionProfile& profile,const CatalogNode& nod
         QMap<QString,QString> dependentViews;
         QStringList postTableStatements;
         qint64 completed=0;
-        for (const auto& kind:QStringList{"functions","tables","views","materializedViews"}) {
+        if (inceptor) write("SET plsql.use.slash=true");
+        const auto groups=inceptor ? QStringList{"sequences","tables","functions","procedures","packages","views","materializedViews"}
+            : QStringList{"functions","tables","views","materializedViews"};
+        for (const auto& kind:groups) {
             auto group=node;
             group.kind=kind;
-            const auto objects=loadHiveObjectCatalog(*db,scoped,group,cancel);
+            const auto objects=inceptor ? loadCatalog(*db,scoped,group,cancel) : loadHiveObjectCatalog(*db,scoped,group,cancel);
             if (!objects.error.isEmpty() || objects.truncated || objects.cancelled)
                 fail("Hive 导出对象目录不完整。"+objects.error);
             for (const auto& object:objects.nodes) {
-                if (kind=="functions") {
+                if (inceptor && kind=="sequences") {
+                    const auto sequence=readSequenceDefinition(*db,scoped,object,cancel);
+                    write(sequence.sql);
+                } else if (inceptor && kind=="packages") {
+                    const auto parts=loadPackageCatalog(*db,scoped,object,cancel);
+                    if (!parts.error.isEmpty() || parts.truncated || parts.cancelled)
+                        fail("Inceptor 包目录未完整返回。");
+                    for (const auto& part:parts.nodes) {
+                        auto sql=readPackageDefinition(*db,scoped,part,cancel).sql.trimmed();
+                        if (sql.isEmpty()) fail("Inceptor 程序包源码为空："+part.object);
+                        if (!sql.endsWith("\n/")) sql+="\n/";
+                        write(sql);
+                    }
+                } else if (inceptor && (kind=="functions" || kind=="procedures")) {
+                    auto sql=readSourceDefinition(*db,scoped,object,cancel).sql.trimmed();
+                    if (sql.isEmpty()) fail("Inceptor 例程源码为空："+object.object);
+                    if (!sql.endsWith("\n/")) sql+="\n/";
+                    write(sql);
+                } else if (kind=="functions") {
                     const auto source=readHiveSource(*db,scoped,object,cancel);
                     if (source.creationContext.value("readOnlyDefinition").toBool())
                         fail("无法完整导出 Hive 函数："+object.object);
                     write(source.sql);
                 } else if (kind=="tables") {
-                    auto table=readHiveTable(*db,scoped,object,cancel,true);
+                    auto table=inceptor ? readInceptorTable(*db,scoped,object,cancel,true) : readHiveTable(*db,scoped,object,cancel,true);
                     const auto bytes=table.rawSql.toUtf8();
                     const std::string_view source(bytes.constData(),std::size_t(bytes.size()));
                     for (const auto& span:sql::splitStatements(source,sql::Dialect::SparkSql)) {

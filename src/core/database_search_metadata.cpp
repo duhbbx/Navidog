@@ -5,6 +5,8 @@
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/hive_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
+#include "navidog/sequence_design.hpp"
+#include "navidog/vendor_routines.hpp"
 #include "database_search_internal.hpp"
 #include "table_design_internal.hpp"
 #include <QHash>
@@ -147,6 +149,66 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         extraObjects("SELECT MODULESCHEMA,MODULENAME,'package','','','' FROM SYSCAT.MODULES WHERE MODULETYPE='P'"+(schema.isEmpty()?QString{}:" AND MODULESCHEMA="+lit(schema,p.driver)));
     } else if(p.driver==K::Dameng) {
         extraObjects("SELECT owner,object_name,LOWER(object_type),'','','' FROM all_objects WHERE object_type IN('INDEX','SEQUENCE','TRIGGER','TYPE','SYNONYM','PACKAGE')");
+    }
+    if (p.driver==K::Inceptor) {
+        CatalogNode folder;
+        folder.schema=folder.database=schema.isEmpty() ? p.database : schema;
+        const auto addNode=[&](const CatalogNode& node,const QString& source={}) {
+            auto existing=std::find_if(out.objects.begin(),out.objects.end(),[&](const auto& object) {
+                return object.kind==node.kind && object.schema==node.schema &&
+                    object.name==node.name && object.type==node.key;
+            });
+            if (existing!=out.objects.end()) {
+                if (!source.isEmpty()) existing->definition=source;
+                return;
+            }
+            MetadataObject entry;
+            entry.kind=node.kind;
+            entry.name=node.name;
+            entry.schema=entry.database=node.schema;
+            entry.type=node.key;
+            entry.definition=source;
+            entry.key=metadataObjectFingerprint(entry.kind,entry.schema,entry.name+'\n'+entry.type);
+            out.objects<<std::move(entry);
+        };
+        out.routinesComplete=out.definitionsComplete=true;
+        for (const auto& group:{QString("functions"),QString("procedures"),QString("sequences"),QString("materializedViews")}) {
+            if (cancel->load()) break;
+            folder.kind=group;
+            try {
+                const auto catalog=loadCatalog(db,p,folder,cancel);
+                if (!catalog.error.isEmpty() || catalog.truncated || catalog.cancelled)
+                    throw std::runtime_error(catalog.error.toStdString());
+                const auto routine=group=="functions" || group=="procedures";
+                if (routine) {
+                    const auto kind=group=="functions" ? "function" : "procedure";
+                    out.objects.erase(std::remove_if(out.objects.begin(),out.objects.end(),[&](const auto& entry) {
+                        return entry.kind==kind && (entry.schema==folder.schema || entry.schema.isEmpty());
+                    }),out.objects.end());
+                }
+                for (auto node:catalog.nodes) {
+                    if (out.objects.size()>=20000) throw std::runtime_error("Inceptor 目录达到读取上限");
+                    if (node.kind=="materializedView")
+                        out.objects.erase(std::remove_if(out.objects.begin(),out.objects.end(),[&](const auto& entry) {
+                            return entry.kind=="view" && entry.schema==node.schema && entry.name==node.name;
+                        }),out.objects.end());
+                    if (routine) {
+                        try { addNode(node,readVendorRoutine(db,p,node,cancel).sql); }
+                        catch (const std::exception&) {
+                            addNode(node);
+                            out.definitionsComplete=false;
+                        }
+                    } else addNode(node);
+                }
+            } catch (const std::exception&) {
+                out.objectWarning="Inceptor 原生对象目录未完整返回。";
+                if (group=="functions" || group=="procedures")
+                    out.routinesComplete=out.definitionsComplete=false;
+            }
+        }
+        folder.kind="schema";
+        folder.name=folder.schema;
+        if (!folder.name.isEmpty()) addNode(folder);
     }
     if(p.driver==K::Inceptor || p.driver==K::ArgoDb)
         extraObjects("SELECT database_name,package_name,'package',CONCAT(COALESCE(full_text,''),'\\n',COALESCE(package_body,'')),'','' FROM system.packages_v"+(schema.isEmpty()?QString{}:" WHERE LOWER(database_name)=LOWER("+lit(schema,p.driver)+")"));

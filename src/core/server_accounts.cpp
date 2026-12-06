@@ -32,7 +32,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::Cassandra: case K::ScyllaDb: return E::Cassandra;
     case K::Snowflake: return E::Snowflake;
     case K::DatabricksSql: return E::Databricks;
-    case K::Hive: return E::Hive;
+    case K::Hive: case K::Inceptor: return E::Hive;
     case K::Impala: return E::Impala;
     case K::Nats: case K::Ssh: return E::None;
     case K::SQLite: case K::DuckDb: return E::File;

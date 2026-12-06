@@ -1,4 +1,5 @@
 #include "navidog/hive_catalog.hpp"
+#include "navidog/inceptor_catalog.hpp"
 #include "navidog/spark_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
 #include "navidog/bulk_tables.hpp"
@@ -225,7 +226,7 @@ QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const 
     QVector<BulkReference> out;
     if (noForeignKeys(k) || k == K::TdSql || targets.isEmpty()) return out;
     const auto sql=foreignKeySql(k);
-    if (k==K::Hive) {
+    if (usesHiveFieldDdl(k)) {
         QSet<QString> selectedSchemas,keys;
         for (const auto& node:targets) {
             keys.insert(tableKey(node,k));
@@ -236,7 +237,8 @@ QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const 
             folder.kind="tables";
             folder.schema=name;
             for (const auto& child:inventory(db,p,folder,cancel)) {
-                const auto structure=readHiveTable(db,p,child,cancel,true);
+                const auto structure=k==K::Inceptor ? readInceptorTable(db,p,child,cancel,true)
+                                                    : readHiveTable(db,p,child,cancel,true);
                 for (const auto& constraint:structure.objects) {
                     if (constraint.kind!=TableObjectKind::ForeignKey) continue;
                     if (!constraint.protectedReason.isEmpty()) design::fail(constraint.protectedReason);
@@ -292,7 +294,14 @@ QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const 
 BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const CatalogNode& scope,const Cancellation& cancel) {
     BulkTableInventory out;
     out.tables=inventory(db,profile,scope,cancel);
-    if (profile.driver==K::Hive) {
+    if (profile.driver==K::Inceptor) {
+        for (auto& node:out.tables) {
+            const auto definition=readInceptorTable(db,profile,node,cancel,false);
+            node=definition.node;
+            node.tableProperties["inceptorTransactional"]=inceptorTransactionalTable(definition);
+            if (node.key.isEmpty()) out.blockers<<label(node)+" 缺少可核对的目录身份。";
+        }
+    } else if (profile.driver==K::Hive) {
         for (auto& node:out.tables) node=readHiveTable(db,profile,node,cancel,false).node;
     } else if (usesSparkObjectDialect(profile.driver)) {
         for (auto& node:out.tables) node=readSparkTable(db,profile,node,cancel,false).node;
@@ -331,7 +340,8 @@ bool supportsBulkTables(DatabaseKind k,const QString& node) {
 bool supportsBulkTruncate(DatabaseKind k) {
     return mysql(k) || usesPostgresCompatibleSql(k) || oracle(k) || isCqlFamily(k) ||
         k==K::Db2 || k==K::H2 || k==K::H2Legacy || k==K::SQLServer || k==K::ClickHouse ||
-        k==K::DuckDb || k==K::BigQuery || k==K::Databend || isHiveThrift(k) || k==K::Impala || k==K::Exasol || k==K::Snowflake || k==K::DatabricksSql || k==K::Redshift;
+        k==K::DuckDb || k==K::BigQuery || k==K::Databend || isHiveThrift(k) || k==K::Inceptor ||
+        k==K::Impala || k==K::Exasol || k==K::Snowflake || k==K::DatabricksSql || k==K::Redshift;
 }
 
 BulkTableInventory inspectBulkTables(const ConnectionProfile& p,const CatalogNode& scope,const Cancellation& cancel) {
@@ -387,6 +397,9 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
     QVector<const BulkReference*> internal;
     for (const auto& fk:in.references)
         out.dependencyProof<<QStringList{tableKey(fk.child,k),tableKey(fk.parent,k),fk.name,fk.definition,QString::number(fk.deferrable),QString::number(fk.enabled),QString::number(fk.validated)};
+    if (k==K::Inceptor)
+        for (const auto& node:in.tables)
+            out.dependencyProof<<QStringList{tableKey(node,k),node.key,node.detail};
     for (const auto& fk:in.references) {
         const int parent=positions.value(tableKey(fk.parent,k),-1);
         if (parent<0) continue;
@@ -429,6 +442,10 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
     else if (oracle(k) && action==A::DeleteRows) out.transaction="JDBC_TX";
     else if ((k==K::Dolt || k==K::GoldenDb) && action==A::DeleteRows) out.transaction="START TRANSACTION";
     else if (k==K::TdSql && action==A::DeleteRows) out.transaction="BEGIN";
+    else if (k==K::Inceptor && action==A::DeleteRows) {
+        out.transaction="BEGIN TRANSACTION";
+        out.beforeTransaction<<"SET transaction.type=inceptor";
+    }
     else if (isMySqlFamily(k) && action==A::DeleteRows && k!=K::TiDB) {
         const bool innodb=std::all_of(in.tables.cbegin(),in.tables.cend(),[](const auto& node) {
             return node.tableProperties.value("ENGINE").toString().compare("InnoDB",Qt::CaseInsensitive)==0;
@@ -470,6 +487,14 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
             if (node.detail!="MANAGED_TABLE" || (action==A::DeleteRows && !acid))
                 out.blockers<<label(node)+(action==A::DeleteRows ?
                     " 需要 Hive 托管完整 ACID 表才能使用 DELETE。" : " 需要 Hive 托管表才能使用 TRUNCATE。");
+        }
+    }
+    if (k==K::Inceptor && action!=A::Drop) {
+        for (const auto& node:in.tables) {
+            if (action==A::DeleteRows && !node.tableProperties.value("inceptorTransactional").toBool())
+                out.blockers<<label(node)+" 需要 Inceptor 托管事务表才能使用 DELETE。";
+            if (action==A::Truncate && node.detail.compare("MANAGED_TABLE",Qt::CaseInsensitive)!=0)
+                out.blockers<<label(node)+" 需要 Inceptor 托管表才能使用 TRUNCATE。";
         }
     }
     if (out.transaction.isEmpty() && count>1)

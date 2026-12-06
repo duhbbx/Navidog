@@ -256,7 +256,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
     grantee_=new navidog::ui::TextInput(fields_);grantee_->setObjectName("taskGrantee");granteeHost_=new navidog::ui::TextInput("%",fields_);granteeHost_->setObjectName("taskGranteeHost");revoke_=new navidog::ui::CheckBox("撤销所选权限",fields_);
     if (task.action==A::GrantPrivileges) {
         const bool impala=p.driver==navidog::DatabaseKind::Impala;
-        const bool hive=p.driver==navidog::DatabaseKind::Hive;
+        const bool hive=p.driver==navidog::DatabaseKind::Hive || p.driver==navidog::DatabaseKind::Inceptor;
         form->addRow(hive || impala ? "用户：" : "用户 / 角色：",grantee_);
         if (navidog::isMySqlFamily(p.driver)) form->addRow("账号主机：",granteeHost_);
         else granteeHost_->hide();

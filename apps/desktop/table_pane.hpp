@@ -14,6 +14,7 @@ class SqlEditor;
 class QLabel;
 class QToolButton;
 class QCheckBox;
+class QSpinBox;
 class QFrame;
 class TableColumnModel final : public QAbstractTableModel {
     Q_OBJECT
@@ -92,6 +93,7 @@ private:
     navidog::ui::ContextSelect *snowflakeTableType_ = nullptr;
     QCheckBox *databricksCatalogCommits_ = nullptr, *storageWriteMode_ = nullptr;
     navidog::ui::ContextSelect *storageProvider_ = nullptr;
+    QSpinBox *inceptorBuckets_ = nullptr;
     QLineEdit *goldenDbGroups_ = nullptr, *timescaleInterval_ = nullptr;
     navidog::ui::ContextSelect *timescaleTimeColumn_ = nullptr;
     ReferenceLoader referenceLoader_;

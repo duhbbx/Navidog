@@ -197,7 +197,7 @@ static QString firebirdDatabaseCharset(QString input) {
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
     if (driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) return true;
-    if(kind==NamespaceKind::Schema)return driver==DatabaseKind::Hive || usesSparkObjectDialect(driver) || usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
+    if(kind==NamespaceKind::Schema)return driver==DatabaseKind::Inceptor || driver==DatabaseKind::Hive || usesSparkObjectDialect(driver) || usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
         usesPostgresDatabaseCatalogJdbc(driver) ||
         driver==DatabaseKind::DuckDb || driver==DatabaseKind::SQLServer || usesOracleSql(driver) ||
         supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver);
@@ -246,7 +246,7 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
             name.compare("default",Qt::CaseInsensitive)!=0,"Spark 内置 default Schema 不能删除。");
         return "DROP NAMESPACE "+sparkNamespaceSql(profile,node)+(cascade ? " CASCADE;" : " RESTRICT;");
     }
-    if (profile.driver==DatabaseKind::Hive) {
+    if (profile.driver==DatabaseKind::Hive || profile.driver==DatabaseKind::Inceptor) {
         require(name.compare("default",Qt::CaseInsensitive)!=0,"默认 Schema 由 Hive 管理。");
         return "DROP DATABASE "+quoteIdentifier(name,profile.driver)+(cascade ? " CASCADE;" : " RESTRICT;");
     }
@@ -391,7 +391,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
             administration.database="default";
             administration.advanced.initialSql.clear();
         }
-        if (profile.driver==DatabaseKind::Hive) {
+        if (profile.driver==DatabaseKind::Hive || profile.driver==DatabaseKind::Inceptor) {
             administration.database="default";
             administration.advanced.initialSql.clear();
         }
@@ -551,7 +551,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
         node.schema=d.name;
         return "CREATE NAMESPACE "+sparkNamespaceSql(p,node)+";";
     }
-    if (p.driver==DatabaseKind::Hive) {
+    if (p.driver==DatabaseKind::Hive || p.driver==DatabaseKind::Inceptor) {
         require(d.owner.isEmpty(),"创建者将成为 Hive Schema 的初始所有者。");
         return "CREATE DATABASE "+q(d.name)+";";
     }
@@ -609,7 +609,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
 }
 NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind kind,const Cancellation& cancel, const QString& keyspace) {
     NamespaceOptions options;
-    if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::Hive || usesSparkObjectDialect(p.driver) || p.driver==DatabaseKind::Impala || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql || isMongoFamily(p.driver))return options;
+    if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::Hive || p.driver==DatabaseKind::Inceptor || usesSparkObjectDialect(p.driver) || p.driver==DatabaseKind::Impala || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql || isMongoFamily(p.driver))return options;
     try {
         require(supportsNamespace(p.driver,kind),"此驱动不支持该操作。");
         auto administration = p;

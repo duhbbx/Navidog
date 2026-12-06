@@ -616,6 +616,7 @@ public final class Bridge {
             case 9 -> metadata.getFunctionColumns(null, schemaPattern, objectPattern, null);
             case 10 -> metadata.getProcedureColumns(null, schemaPattern, objectPattern, null);
             case 12 -> metadata.getImportedKeys(connection.getCatalog(), schema, object);
+            case 13 -> metadata.getIndexInfo(connection.getCatalog(), schema, object, false, false);
             default -> throw new SQLException("未知 JDBC 元数据请求");
         }) {
             request.statement = rows.getStatement();

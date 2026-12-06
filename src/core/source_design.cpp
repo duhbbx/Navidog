@@ -1,3 +1,4 @@
+#include "navidog/inceptor_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/hive_catalog.hpp"
 #include "navidog/spark_catalog.hpp"
@@ -443,7 +444,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
-    if (object=="materializedView") return (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive;
+    if (object=="materializedView") return (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || kind==K::Inceptor;
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -466,7 +467,7 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
     if (n.kind == "materializedView" && p.driver == K::GreatSql)
         return "CREATE MATERIALIZED VIEW " + name + "\nBUILD IMMEDIATE REFRESH COMPLETE ON DEMAND\nAS\nSELECT id FROM " +
             quoteIdentifier(n.database.isEmpty() ? p.database : n.database,p.driver) + ".`table_name`;";
-    if (n.kind=="materializedView" && p.driver==K::Hive) {
+    if (n.kind=="materializedView" && (p.driver==K::Hive || p.driver==K::Inceptor)) {
         auto source=n;
         source.kind="table";
         source.object="source_table";
@@ -707,8 +708,16 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         return readImpalaSource(db,original,node,cancel);
     if (usesSparkObjectDialect(original.driver) && (node.kind=="view" || node.kind=="function"))
         return readSparkSource(db,original,node,cancel);
-    if (original.driver==K::Hive && (isSourceRelation(node.kind) || node.kind=="function"))
-        return readHiveSource(db,original,node,cancel);
+    if ((original.driver==K::Hive && (isSourceRelation(node.kind) || node.kind=="function")) ||
+        (original.driver==K::Inceptor && isSourceRelation(node.kind)))
+    {
+        auto definition=readHiveSource(db,original,node,cancel);
+        if (original.driver==K::Inceptor && node.kind=="materializedView") {
+            definition.creationContext["readOnlyDefinition"]=true;
+            definition.creationContext["readOnlyReason"]="请从对象菜单调整 Inceptor 物化视图的更新和查询改写设置。";
+        }
+        return definition;
+    }
     if (original.driver==K::DatabricksSql && (isSourceRelation(node.kind) || isRoutineObject(node.kind)))
         return readDatabricksSource(db,original,node,cancel);
     if (usesGaussCatalog(original.driver) && node.kind=="materializedView")
@@ -1036,9 +1045,9 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             const auto definition=bytes.mid(span.begin,span.end-span.begin);
             const auto found=target(definition,p.driver);
             if(isSourceRelation(node.kind) && found.ifNotExists)fail("保存对象请移除 IF NOT EXISTS，以免误认或跳过已有对象");
-            auto schema=(mysql(p.driver) || isAnalyticalMySql(p.driver) || p.driver==K::ClickHouse || p.driver==K::Databend || p.driver==K::Impala)?(node.database.isEmpty()?p.database:node.database):node.schema;const auto matches=[&](const QString& a,const QString& b){return a==b || ((original.driver==K::DatabricksSql || original.driver==K::Hive || usesSparkObjectDialect(original.driver) || original.driver==K::Impala) && a.compare(b,Qt::CaseInsensitive)==0) || (original.driver==K::IvorySql && a==ivorySqlIdentifierCase(b));};if(found.kind!=node.kind || !matches(found.name,node.object) || (!found.schema.isEmpty() && !matches(found.schema,schema)) || (!found.database.isEmpty() && !matches(found.database,(isTrinoFamily(p.driver) && node.database.isEmpty()?p.database:node.database))))fail("定义中的对象名称 / 类型与当前对象不一致，请在新建对象时填写对应名称");
+            auto schema=(mysql(p.driver) || isAnalyticalMySql(p.driver) || p.driver==K::ClickHouse || p.driver==K::Databend || p.driver==K::Impala)?(node.database.isEmpty()?p.database:node.database):node.schema;const auto matches=[&](const QString& a,const QString& b){return a==b || ((original.driver==K::DatabricksSql || original.driver==K::Hive || original.driver==K::Inceptor || usesSparkObjectDialect(original.driver) || original.driver==K::Impala) && a.compare(b,Qt::CaseInsensitive)==0) || (original.driver==K::IvorySql && a==ivorySqlIdentifierCase(b));};if(found.kind!=node.kind || !matches(found.name,node.object) || (!found.schema.isEmpty() && !matches(found.schema,schema)) || (!found.database.isEmpty() && !matches(found.database,(isTrinoFamily(p.driver) && node.database.isEmpty()?p.database:node.database))))fail("定义中的对象名称 / 类型与当前对象不一致，请在新建对象时填写对应名称");
             const std::string_view view(definition.constData(),definition.size());
-            if(p.driver==K::DatabricksSql || p.driver==K::Hive || usesSparkObjectDialect(p.driver) || p.driver==K::Impala || (!span.compound && !sql::isCompoundDefinition(view,dialect(p.driver)))){std::string error;if(!sql::isSingleStatement(view,dialect(p.driver),error))fail(QString::fromStdString(error));}
+            if(p.driver==K::DatabricksSql || p.driver==K::Hive || p.driver==K::Inceptor || usesSparkObjectDialect(p.driver) || p.driver==K::Impala || (!span.compound && !sql::isCompoundDefinition(view,dialect(p.driver)))){std::string error;if(!sql::isSingleStatement(view,dialect(p.driver),error))fail(QString::fromStdString(error));}
             if (clickHouseMaterializedView && before.exists)
                 statement = clickHouseMaterializedViewAlterSql(p, node, QString::fromUtf8(definition), before.sql);
             else
@@ -1077,7 +1086,9 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                     fail("替换现有 Spark 函数请提供完整资源位置。");
             }
         }
-        if (p.driver==K::Hive) {
+        if (p.driver==K::Hive || p.driver==K::Inceptor) {
+            if (p.driver==K::Inceptor && node.kind=="materializedView" && before.exists && !remove)
+                fail("请从对象菜单调整 Inceptor 物化视图的更新和查询改写设置。");
             if (isSystemCatalogNode(p.driver,node)) fail("系统对象仅供查看。");
             if (replaceExternalFunction && before.creationContext["readOnlyDefinition"].toBool())
                 fail(before.creationContext["readOnlyReason"].toString());

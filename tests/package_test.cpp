@@ -1769,7 +1769,9 @@ class PackageTest : public QObject {
                          .contains("!set"));
             QCOMPARE(packageDropSql(p, n),
                      QString("DROP PLSQL PACKAGE `app`.`api`"));
-            QVERIFY(!supportsPackageCompile(kind));
+            QCOMPARE(supportsPackageCompile(kind),kind==DatabaseKind::Inceptor);
+            if (kind==DatabaseKind::Inceptor)
+                QVERIFY(packageCompileSql(p,n).startsWith("--"));
             QVERIFY(!supportsPackageBodyDrop(kind));
             auto bodyNode = n;
             bodyNode.kind = "packageBody";

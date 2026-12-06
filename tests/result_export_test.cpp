@@ -23,6 +23,7 @@
 #include "navidog/data_edit.hpp"
 #include "navidog/debugger.hpp"
 #include "navidog/bulk_tables.hpp"
+#include "navidog/inceptor_catalog.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/tdsql_table.hpp"
 #include "navidog/goldendb.hpp"
@@ -1319,6 +1320,99 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(kylinActionRequest(finance,view),std::runtime_error);
         QCOMPARE(parseKylinEnvelope(200,R"({"code":"000","data":[1]})").toArray().size(),1);
         QVERIFY_EXCEPTION_THROWN(parseKylinEnvelope(200,R"({"code":"403","msg":"Denied"})"),std::runtime_error);
+    }
+
+    void inceptorRequiresVerifiedStorageForTransactionalWrites() {
+        struct Catalog final : Database {
+            QString storage="ORC_TRANSACTION";
+            QString tableType="MANAGED_TABLE";
+            QString serverVersion() override { return "Inceptor 9.5"; }
+            QStringList tables() override { return {"events"}; }
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                if (sql.startsWith("DESCRIBE FORMATTED ")) return mockRows({
+                    {"id","BIGINT",""}, {"message","STRING",""},
+                    {"# Detailed Table Information","",""},
+                    {"Table Type:",tableType,""}, {"CreateTime:","2026-01-02 03:04:05",""}
+                });
+                if (sql.startsWith("SHOW TBLPROPERTIES ")) return {};
+                if (sql.startsWith("SHOW CREATE TABLE "))
+                    return mockRows({{"CREATE TABLE events (id BIGINT, message STRING) STORED AS "+storage}});
+                QTest::qFail("Unexpected catalog query",__FILE__,__LINE__);
+                return {};
+            }
+            QueryResult jdbcMetadata(JdbcMetadata kind,const QString&,const QString&,QueryLimits,
+                                     const Cancellation&) override {
+                if (kind!=JdbcMetadata::PrimaryKeys)
+                    QTest::qFail("Unexpected JDBC metadata query",__FILE__,__LINE__);
+                return {};
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Inceptor;
+        profile.database="analytics";
+        CatalogNode node;
+        node.kind="table";
+        node.object=node.name="events";
+        auto table=readInceptorTable(db,profile,node,cancellation(),false);
+        QCOMPARE(table.engine,QString("TORC"));
+        QCOMPARE(table.node.key,QString("2026-01-02 03:04:05"));
+        QCOMPARE(inceptorQualifiedName(profile,node),QString("`analytics`.`events`"));
+        QVERIFY(inceptorTransactionalTable(table));
+        table.columns[0].primaryKey=1;
+        table.node.tableProperties["inceptorBuckets"]=12;
+        QVERIFY(createTableSql(profile,table).contains("CLUSTERED BY (`id`) INTO 12 BUCKETS STORED AS ORC_TRANSACTION"));
+        db.tableType="EXTERNAL_TABLE";
+        QVERIFY(!inceptorTransactionalTable(readInceptorTable(db,profile,node,cancellation(),false)));
+        db.tableType="MANAGED_TABLE";
+        db.storage="ORC";
+        QVERIFY(!inceptorTransactionalTable(readInceptorTable(db,profile,node,cancellation(),false)));
+        BulkTableInventory inventory;
+        inventory.tables<<table.node;
+        inventory.tables[0].tableProperties["inceptorTransactional"]=true;
+        const auto plan=planBulkTables(profile,inventory,BulkTableAction::DeleteRows);
+        QVERIFY2(plan.blockers.isEmpty(),qPrintable(plan.blockers.join('\n')));
+        QCOMPARE(plan.transaction,QString("BEGIN TRANSACTION"));
+        QCOMPARE(plan.statements,QStringList{"DELETE FROM `analytics`.`events`"});
+        QCOMPARE(plan.dependencyProof[0][1],table.node.key);
+        inventory.tables[0].tableProperties["inceptorTransactional"]=false;
+        QVERIFY(!planBulkTables(profile,inventory,BulkTableAction::DeleteRows).blockers.isEmpty());
+    }
+
+    void inceptorGlobalIndexReplacementKeepsExistingIndexUntilCreateSucceeds() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Inceptor;
+        profile.database="analytics";
+        TableDefinition table;
+        table.exists=true;
+        table.engine="HYPERBASE";
+        table.node.kind="table";
+        table.node.object="records";
+        table.columns<<TableColumn{"id","id","STRING"}<<TableColumn{"label","label","STRING"};
+        TableObject oldIndex;
+        oldIndex.name=oldIndex.originalName="label_old";
+        oldIndex.expression="label(16)";
+        oldIndex.method="GLOBAL";
+        table.objects<<oldIndex;
+        auto edited=table;
+        edited.objects[0].name="label_new";
+        edited.objects[0].expression="label(24)";
+        QVERIFY(tableObjectDrops(profile,table,edited).isEmpty());
+        const QStringList replacements{
+            "CREATE GLOBAL INDEX `label_new` ON `analytics`.`records` (`label`(24))",
+            "DROP INDEX `label_old` ON `analytics`.`records`"
+        };
+        QCOMPARE(tableObjectCreates(profile,table,edited),replacements);
+        edited.objects[0].name=oldIndex.name;
+        QVERIFY_EXCEPTION_THROWN(tableObjectCreates(profile,table,edited),std::runtime_error);
+        edited.objects[0].name="label_new";
+        edited.objects[0].expression="id(24)";
+        QVERIFY_EXCEPTION_THROWN(tableObjectCreates(profile,table,edited),std::runtime_error);
+        table.engine="HYPERDRIVE";
+        table.objects.clear();
+        edited=table;
+        edited.columns.removeLast();
+        QCOMPARE(tableChangeSql(profile,table,edited),
+                 QStringList{"ALTER TABLE `analytics`.`records` DELETE COLUMNS (`label`)"});
     }
 
     void kylinCatalogReadsOnlySupportedJdbcMetadata() {

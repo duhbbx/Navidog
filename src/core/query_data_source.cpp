@@ -6,6 +6,7 @@
 #include <QIODevice>
 #include "navidog/view_design.hpp"
 #include "navidog/query_data_source.hpp"
+#include "navidog/inceptor_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/database_sql.hpp"
@@ -151,6 +152,19 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
         if (!sparkWritableTable(table)) return {};
         return QueryDataSource{node.database,node.schema,node.object,relation.filter};
     }
+    if (kind==K::Inceptor) {
+        if (relation.names.size()>2) return {};
+        const auto schema=relation.names.size()==2 ? relation.names.front() :
+            database.execute("SELECT current_database()",{1,8192,1024},cancel).rows.value(0).value(0).toString();
+        if (schema.isEmpty()) return {};
+        CatalogNode node;
+        node.kind="table";
+        node.database=node.schema=schema;
+        node.object=relation.names.last();
+        const auto table=readInceptorTable(database,profile,node,cancel,false);
+        if (!inceptorTransactionalTable(table) || table.node.key.isEmpty() || primaryKeyColumns(table).isEmpty()) return {};
+        return QueryDataSource{schema,schema,node.object,relation.filter};
+    }
     if (kind==K::Hive) {
         const auto schema=relation.names.size()==2 ? relation.names.front() :
             database.execute("SELECT current_database()",{1,8192,1024},cancel).rows.value(0).value(0).toString();
@@ -276,7 +290,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
     return isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
-        usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
+        usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || driver==DatabaseKind::Inceptor || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
@@ -291,6 +305,13 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
         profile.driver=driver;
         const auto table=readSparkTable(database,profile,node,cancel,false);
         return sparkWritableTable(table) ? table.node.key : QString{};
+    }
+    if (driver==DatabaseKind::Inceptor) {
+        ConnectionProfile profile;
+        profile.driver=driver;
+        profile.database=node.schema;
+        const auto table=readInceptorTable(database,profile,node,cancel,false);
+        return inceptorTransactionalTable(table) && !primaryKeyColumns(table).isEmpty() ? table.node.key : QString{};
     }
     if (driver==DatabaseKind::Hive) {
         ConnectionProfile profile;

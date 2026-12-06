@@ -979,9 +979,9 @@ static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile&
         const auto scope=database->execute("USE "+quoteIdentifier(p.database,p.driver),{},cancellation());
         if (scope.cancelled || !scope.error.isEmpty()) fail("Spark Catalog 切换失败："+scope.error);
     }
-    if (p.driver==DatabaseKind::Impala && !p.database.isEmpty()) {
+    if ((p.driver==DatabaseKind::Impala || p.driver==DatabaseKind::Inceptor) && !p.database.isEmpty()) {
         const auto scope=database->execute("USE "+quoteIdentifier(p.database,p.driver),{},cancellation());
-        if (scope.cancelled || !scope.error.isEmpty()) fail("Impala 数据库切换失败："+scope.error);
+        if (scope.cancelled || !scope.error.isEmpty()) fail(databaseKindName(p.driver)+" 数据库切换失败："+scope.error);
     }
     if(tunnel)database=std::make_unique<TunnelDatabase>(std::move(tunnel),std::move(database));
     return std::make_unique<LeasedDatabase>(std::move(lease),std::move(database));

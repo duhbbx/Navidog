@@ -1,3 +1,4 @@
+#include "navidog/inceptor_catalog.hpp"
 #include "navidog/kylin_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include <QUrl>
@@ -763,12 +764,13 @@ QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
-  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Impala) ? QString("`") : QString("\"");
+  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver) || driver==DatabaseKind::Inceptor || usesSparkObjectDialect(driver) || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Impala) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
 }
 static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   if (p.driver==DatabaseKind::Kylin && !node.object.isEmpty()) return kylinQualifiedName(node);
+  if (p.driver==DatabaseKind::Inceptor && !node.object.isEmpty()) return inceptorQualifiedName(p,node);
   if (p.driver==DatabaseKind::Snowflake) return snowflakeQualifiedName(p,node);
   if (p.driver==DatabaseKind::DatabricksSql) return databricksQualifiedName(p,node);
   if (p.driver==DatabaseKind::SparkSql || (p.driver==DatabaseKind::Kyuubi &&
@@ -909,7 +911,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
     }
     return "SELECT * FROM "+impalaQualifiedName(p,node)+" WHERE "+predicates.join(" AND ")+" LIMIT 100";
   }
-  if ((p.driver==DatabaseKind::Hive || usesSparkObjectDialect(p.driver)) && node.kind=="hivePartition") {
+  if ((p.driver==DatabaseKind::Hive || p.driver==DatabaseKind::Inceptor || usesSparkObjectDialect(p.driver)) && node.kind=="hivePartition") {
     QStringList predicates;
     QSet<QString> names;
     for (const auto& component:node.name.split('/')) {
@@ -1289,6 +1291,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);
   if (isCqlFamily(p.driver)) return loadCassandraCatalog(db,p.driver,n,cancel);
   if (p.driver==DatabaseKind::Kylin) return loadKylinCatalog(db,p,n,cancel);
+  if (p.driver==DatabaseKind::Inceptor) return loadInceptorCatalog(db,p,n,cancel);
   if (p.driver==DatabaseKind::Hive) return loadHiveObjectCatalog(db,p,n,cancel);
   if (usesSparkObjectDialect(p.driver)) {
     if (kyuubiSparkSession(db,p,cancel)) return loadSparkCatalog(db,p,n,cancel);
