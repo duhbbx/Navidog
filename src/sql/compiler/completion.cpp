@@ -10499,6 +10499,8 @@ class Completer {
         for (auto w : {"TEXT", "JSONB", "JSON", "BOOLEAN", "UUID", "BYTEA",
                        "TIMESTAMPTZ"})
           words.push_back(w);
+      if (options.language.extension == SqlExtension::Redshift)
+        words.insert(words.end(), {"SUPER", "VARBYTE", "VARBINARY", "BINARY VARYING"});
       if (dialect == Dialect::Db2)
         words.insert(words.end(), {"DECFLOAT", "REAL", "DOUBLE", "BOOLEAN", "TIME", "CLOB", "BLOB", "XML"});
       if (dialect == Dialect::Firebird) {

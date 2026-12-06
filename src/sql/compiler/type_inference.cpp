@@ -1023,6 +1023,7 @@ class Inference {
       const bool spanner = c.options.extension == SqlExtension::Spanner;
       const bool auroraDsql = c.options.extension == SqlExtension::AuroraDsql;
       const bool nativeType = spanner || auroraDsql || c.options.extension == SqlExtension::MariaDbOracle ||
+          c.options.extension == SqlExtension::Redshift ||
           c.options.extension == SqlExtension::SpannerPostgres ||
           c.options.extension == SqlExtension::EdbAdvancedServer || c.dialect == Dialect::H2;
       auto column=declaredColumn(syntax, nativeType ? c.model.sourceProfile(q) : DialectProfile{c.dialect});
@@ -1550,7 +1551,8 @@ class Inference {
     } else if (table.query && c.model.queries.at(table.query - 1).googleSqlValueTable) {
       type = googleSqlValueColumn(c.model.queries.at(table.query - 1), binding.column, depth);
     } else if(table.query)type=projected(table.query,binding.column,depth);
-    if(type.family==TypeFamily::Unknown && table.definition && binding.column<table.definition->columns.size()) {
+    const bool typedDynamicValue = type.flavor == "redshift-super" || type.flavor == "snowflake-semi-structured";
+    if(type.family==TypeFamily::Unknown && !typedDynamicValue && table.definition && binding.column<table.definition->columns.size()) {
       const auto &column=table.definition->columns[binding.column];
       type=column.sqlType?*column.sqlType:categoryType(column.type);
       if (table.h2RowFunction) type.nullability = Nullability::Nullable;
@@ -2222,7 +2224,15 @@ class Inference {
     }
     else if (e.oracleCollectionMethod && e.routineType) type = *e.routineType;
     else if (const auto *local = localType(e.localSymbol)) type = *local;
-    else if(e.binding)type=binding(*e.binding,depth+1);
+    else if (e.binding) {
+      type = binding(*e.binding, depth + 1);
+      if (e.redshiftSuperColumnParts) {
+        if (type.family != TypeFamily::Unknown && type.family != TypeFamily::Null)
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                   "Redshift path navigation requires a SUPER column");
+        type.nullability = Nullability::Nullable;
+      }
+    }
     else if(e.kind == ExprKind::Name && e.value == "ORACLE_RETURNING_ROWID")type.opaqueName = {"ROWID"};
     else if(e.oracleVersionColumn)type=oracleVersionColumnType(e.name.back()).value_or(SqlType{});
     else if(e.rowBinding && e.kind != ExprKind::Db2iRelativeRecordNumber) {
@@ -3308,6 +3318,18 @@ class Inference {
     case ExprKind::Subscript: {
       if (c.dialect == Dialect::CouchbaseSql) break;
       type=child(0);
+      if (c.options.extension == SqlExtension::Redshift) {
+        if (type.flavor != "redshift-super" &&
+            ((type.family != TypeFamily::Unknown && type.family != TypeFamily::Null) ||
+             !type.opaqueName.empty() || type.arrayDimensions || type.structured))
+          c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                   "Redshift path navigation requires a SUPER value");
+        type = {};
+        type.opaqueName = {"super"};
+        type.flavor = "redshift-super";
+        type.nullability = Nullability::Nullable;
+        break;
+      }
       if (c.dialect == Dialect::Drill) {
         for (std::size_t i = 1; i < e.operands.size(); ++i) {
           const auto &key = q.expressions.at(e.operands[i]);
@@ -3670,6 +3692,8 @@ class Inference {
           (e.name.size() == 2 || postgresCatalogOperatorsFirst(q.context))) {
         if (c.dialect == Dialect::Snowflake)
           validateSnowflakeSemiStructuredCall(c, q, e, op->name, operands);
+        if (op->nativeProfile == SqlExtension::Redshift)
+          validateRedshiftSuperCall(c, q, e, op->name, operands);
         if (op->nativeParameters) {
           const auto &parameters = *op->nativeParameters;
           for (std::size_t arg = 0; arg < std::min(parameters.size(), operands.size()); ++arg) {

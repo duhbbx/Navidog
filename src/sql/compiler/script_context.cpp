@@ -5101,7 +5101,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
             program.sourceExtension == SqlExtension::Babelfish || program.sourceExtension == SqlExtension::SapIq ||
             program.sourceExtension == SqlExtension::AuroraDsql || program.sourceExtension == SqlExtension::MariaDbOracle ||
             program.sourceExtension == SqlExtension::EdbAdvancedServer || program.sourceExtension == SqlExtension::SpannerPostgres ||
-            program.sourceExtension == SqlExtension::MySqlNdb ||
+            program.sourceExtension == SqlExtension::MySqlNdb || program.sourceExtension == SqlExtension::Redshift ||
             isDb2ForI(program.sourceExtension) || d->dialect == Dialect::H2)
           table.columns.push_back(declaredColumn(col, program.sourceProfile(q)));
         else table.columns.push_back(declaredColumn(col, d->dialect));
@@ -5709,7 +5709,8 @@ std::optional<Diagnostic> applyTableAlterations(
       profile.extension == SqlExtension::Yellowbrick || profile.extension == SqlExtension::Babelfish ||
       profile.extension == SqlExtension::SapIq || profile.extension == SqlExtension::AuroraDsql ||
       profile.extension == SqlExtension::MariaDbOracle || profile.extension == SqlExtension::EdbAdvancedServer ||
-      profile.extension == SqlExtension::MySqlNdb || profile.extension == SqlExtension::SpannerPostgres || dialect == Dialect::H2
+      profile.extension == SqlExtension::MySqlNdb || profile.extension == SqlExtension::SpannerPostgres ||
+      profile.extension == SqlExtension::Redshift || dialect == Dialect::H2
           ? profile : DialectProfile{dialect};
   if (profile.extension == SqlExtension::AuroraDsql) {
     if (auto error = applyAuroraDsqlTableChanges(table, ddl)) return error;

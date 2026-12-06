@@ -5994,6 +5994,7 @@ struct ModelExpression {
   std::shared_ptr<const IntervalSpec> interval = {};
   std::optional<ColumnBinding> binding;
   std::optional<RowBinding> rowBinding;
+  std::uint8_t redshiftSuperColumnParts = 0; // Remaining name parts access attributes of the bound SUPER column.
   std::optional<CouchbaseNameBinding> couchbaseName;
   std::vector<ColumnBinding> coalescedBindings;
   QueryId query = 0;

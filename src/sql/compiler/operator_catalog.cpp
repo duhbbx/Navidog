@@ -390,6 +390,37 @@ const std::unordered_map<std::string, Entries> &registry() {
     constexpr DialectProfile timescale{Dialect::PostgreSQL, SqlExtension::TimescaleDb};
     constexpr DialectProfile turso{Dialect::SQLite, SqlExtension::Turso};
     constexpr DialectProfile manticore{Dialect::MySQL, SqlExtension::ManticoreSearch};
+    constexpr DialectProfile redshift{Dialect::PostgreSQL, SqlExtension::Redshift};
+    SqlType superType;
+    superType.opaqueName = {"super"};
+    superType.flavor = "redshift-super";
+    const auto super = std::make_shared<const SqlType>(std::move(superType));
+    SqlType redshiftText;
+    redshiftText.family = TypeFamily::VarCharacter;
+    const auto varcharResult = std::make_shared<const SqlType>(redshiftText);
+    redshiftText.nullability = Nullability::NotNull;
+    const auto serializedText = std::make_shared<const SqlType>(std::move(redshiftText));
+    SqlType varbyte;
+    varbyte.family = TypeFamily::VarBinary;
+    varbyte.lengthUnit = LengthUnit::Bytes;
+    varbyte.flavor = "redshift-varbyte";
+    SqlType redshiftInteger;
+    redshiftInteger.family = TypeFamily::Integer;
+    redshiftInteger.bits = 32;
+    const auto integerResult = std::make_shared<const SqlType>(std::move(redshiftInteger));
+    constexpr auto pure = FunctionVolatility::Immutable;
+    addProfile(redshift, "JSON_PARSE", scalar, 1, 1, pure, super, true);
+    addProfile(redshift, "CAN_JSON_PARSE", scalar, 1, 1, pure, nativeType(TypeFamily::Boolean), true);
+    addProfile(redshift, "JSON_SERIALIZE", scalar, 1, 1, pure, serializedText, false);
+    addProfile(redshift, "JSON_SERIALIZE_TO_VARBYTE", scalar, 1, 1, pure,
+               std::make_shared<const SqlType>(std::move(varbyte)), false);
+    addProfile(redshift, "JSON_TYPEOF", scalar, 1, 1, pure, varcharResult, false);
+    for (auto name : {"JSON_SIZE", "GET_ARRAY_LENGTH"})
+      addProfile(redshift, name, scalar, 1, 1, pure, integerResult, true);
+    addProfile(redshift, "ARRAY", scalar, 0, many, pure, super, false);
+    addProfile(redshift, "ARRAY_CONCAT", scalar, 2, 2, pure, super, true);
+    addProfile(redshift, "ARRAY_FLATTEN", scalar, 1, 1, pure, super, true);
+    addProfile(redshift, "SPLIT_TO_ARRAY", scalar, 1, 2, pure, super, true);
     SqlType processingTimestamp;
     processingTimestamp.family = TypeFamily::Timestamp;
     processingTimestamp.timeZone = TimeZoneKind::Local;

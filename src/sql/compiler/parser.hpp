@@ -107,6 +107,8 @@ void validateYdbTable(Compilation &, const ModelStatement &, const TableDefiniti
 void validateYdbNumericLiterals(Compilation &);
 void validateSpannerDdl(Compilation &, ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 void validateSpannerGoogleTable(Compilation &, const ModelDdl &, const DdlSyntax &);
+void validateRedshiftSuperCall(Compilation &, const ModelStatement &, const ModelExpression &,
+                               std::string_view, const std::vector<SqlType> &);
 std::optional<Diagnostic> checkSpannerTtl(const TableDefinition &, const BasicSpannerTtl<std::string> &);
 std::optional<Diagnostic> checkSpannerTtlColumnChange(
     const TableDefinition &, const BasicAlterAction<std::string, std::vector<std::string>> &, Dialect);

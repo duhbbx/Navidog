@@ -1708,6 +1708,20 @@ void cloudSqlFrontends() {
   CHECK(indexPlacement.parent == (std::vector<std::string>{"app", "parent"}));
   CHECK(dumpModel(*indexOnChild).find("\"spannerIndexInterleave\":") != std::string::npos);
 
+  options.extension = SqlExtension::Redshift;
+  const auto document = compile(Dialect::PostgreSQL,
+      "WITH documents AS (SELECT JSON_PARSE('{\"items\":[]}') AS payload) "
+      "SELECT d.payload.items, d.payload.items[0].name, JSON_SERIALIZE(d.payload) FROM documents d;", options);
+  success(*document);
+  const auto &field = projection(*document);
+  CHECK(field.binding && field.redshiftSuperColumnParts == 2);
+  CHECK(field.name == (std::vector<std::string>{"d", "payload", "items"}));
+  CHECK(document->model.types.get(field.sqlType).flavor == "redshift-super");
+  CHECK(document->model.types.get(field.sqlType).nullability == Nullability::Nullable);
+  CHECK(document->model.types.get(projection(*document, 1).sqlType).flavor == "redshift-super");
+  CHECK(document->model.types.get(projection(*document, 2).sqlType).nullability == Nullability::NotNull);
+  CHECK(dumpModel(*document).find("\"redshiftSuperColumnParts\":2") != std::string::npos);
+
   const auto path = compile(snowflake->dialect,
       "SELECT e.payload:Metrics.\"daily total\"[0] AS Amount, $$a;\\d+$$ AS message, "
       "CAST(1 AS NUMBER(18,2)) AS n FROM events AS e;");

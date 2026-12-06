@@ -136,6 +136,19 @@ int main() {
             "PostgreSQL suggested a Snowflake semi-structured function");
     }
     {
+      CompletionOptions options;
+      options.language.extension = SqlExtension::Redshift;
+      const auto completeRedshift = [&](std::string input) {
+        lastCompletionInput = input;
+        return completeSql(Dialect::PostgreSQL, input, input.size(), nullptr, {}, options);
+      };
+      expect(completeRedshift("SELECT JSON_PAR"), "JSON_PARSE", CompletionKind::Function);
+      expect(completeRedshift("CREATE TABLE events (document SUP"), "SUPER", CompletionKind::Type);
+      expect(completeRedshift("CREATE TABLE events (serialized VARB"), "VARBYTE", CompletionKind::Type);
+      check(!find(complete(Dialect::PostgreSQL, "SELECT JSON_SERI|"), "JSON_SERIALIZE", CompletionKind::Function),
+            "PostgreSQL suggested the Redshift SUPER serializer");
+    }
+    {
       const auto bulk = "BULK INSERT dbo.target FROM 'file.csv' WITH (";
       expect(complete(Dialect::SQLServer, bulk + std::string("FORM|)")), "FORMAT", CompletionKind::Keyword);
       expect(complete(Dialect::SQLServer, bulk + std::string("KEEPID|)")), "KEEPIDENTITY", CompletionKind::Keyword);

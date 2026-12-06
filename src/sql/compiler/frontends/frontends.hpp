@@ -509,6 +509,7 @@ private:
   void validateDialectStatement(const Statement &) override;
   void selectBeforeQuantifier(SelectStatement &) override;
   void queryTail(SelectStatement &) override;
+  ExprId postfix(ExprId) override;
   bool customTableOption(DdlSyntax &) override;
 };
 class OpenTenBaseParser final : public PostgreSQLParser {

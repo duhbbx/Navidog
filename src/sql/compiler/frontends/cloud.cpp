@@ -10,6 +10,59 @@ Parser::DmlGrammar RedshiftParser::dmlGrammar() const {
   return grammar;
 }
 
+ExprId RedshiftParser::postfix(ExprId base) {
+  for (;;) {
+    const auto begin = context_.ast.expression(base).range.begin;
+    if (eat("::")) {
+      base = castType(base, begin);
+    } else if (eat("[")) {
+      const auto index = expression();
+      requireScalar(index);
+      expect("]");
+      base = node({ExprKind::Subscript, {begin, previous().range.end}, "[]", {}, {base, index}});
+    } else if (eat(".")) {
+      auto field = namePart(true);
+      const auto name = context_.ast.identifier(field.identifier);
+      const auto key = node({ExprKind::String, field.range, canonicalIdentifier(context_.dialect, name, false), {}, {}});
+      base = node({ExprKind::Subscript, {begin, field.range.end}, ".", {}, {base, key}});
+    } else {
+      return base;
+    }
+  }
+}
+
+void validateRedshiftSuperCall(Compilation &c, const ModelStatement &query, const ModelExpression &call,
+                               std::string_view function, const std::vector<SqlType> &types) {
+  if (call.distinct)
+    c.report(DiagnosticCode::InvalidQueryShape, call.origin,
+             std::string(function) + " does not accept DISTINCT");
+  for (std::size_t i = 0; i < types.size(); ++i) {
+    checkStop(c);
+    const auto &argument = query.expressions.at(call.operands.at(i));
+    const auto &type = types[i];
+    const auto family = type.family;
+    if (argument.kind == ExprKind::Star) {
+      c.report(DiagnosticCode::InvalidQueryShape, argument.origin,
+               std::string(function) + " does not accept a wildcard");
+      continue;
+    }
+    if (family == TypeFamily::Unknown || family == TypeFamily::Null) continue;
+    if (function == "ARRAY") {
+      if (family == TypeFamily::Date || family == TypeFamily::Time || family == TypeFamily::Timestamp)
+        c.report(DiagnosticCode::InvalidQueryShape, argument.origin,
+                 "Redshift ARRAY elements cannot have date or time types");
+    } else if (function == "JSON_PARSE" || function == "CAN_JSON_PARSE") {
+      const bool text = family == TypeFamily::String || family == TypeFamily::Character ||
+                        family == TypeFamily::VarCharacter;
+      const bool binary = family == TypeFamily::Bytes || family == TypeFamily::Binary ||
+                          family == TypeFamily::VarBinary;
+      if (type.arrayDimensions || (!text && !binary))
+        c.report(DiagnosticCode::InvalidQueryShape, argument.origin,
+                 std::string(function) + " expects VARCHAR or VARBYTE input");
+    }
+  }
+}
+
 void RedshiftParser::selectBeforeQuantifier(SelectStatement &query) {
   if (!eat("TOP")) return;
   if (current().kind != TokenKind::Number || current().value.find_first_not_of('0') == std::string::npos)

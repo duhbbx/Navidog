@@ -1,0 +1,76 @@
+catalog documents <<SQL
+CREATE TABLE documents (id bigint, payload SUPER, raw VARBYTE(512), label varchar(64));
+CREATE TABLE archives (id bigint, payload SUPER);
+SQL
+case native-super-and-varbyte-aliases valid <<SQL
+CREATE TABLE documents (payload SUPER, raw VARBYTE, bytes VARBINARY(512), more BINARY VARYING(64));
+SQL
+case super-does-not-have-length semantic-error InvalidQueryShape <<SQL
+CREATE TABLE documents (payload SUPER(128));
+SQL
+case varbyte-length-overflow semantic-error InvalidQueryShape <<SQL
+CREATE TABLE documents (raw VARBYTE(16777217));
+SQL
+case varbyte-length-zero semantic-error InvalidQueryShape <<SQL
+CREATE TABLE documents (raw BINARY VARYING(0));
+SQL
+case qualified-object-path valid catalog=documents <<SQL
+SELECT d.payload.customer.country FROM documents AS d;
+SQL
+case unqualified-object-path valid catalog=documents <<SQL
+SELECT payload.customer.country FROM documents;
+SQL
+case mixed-array-and-object-path valid catalog=documents <<SQL
+SELECT d.payload.data.events[0]."eventType"::varchar FROM documents AS d;
+SQL
+case paths-on-derived-data valid <<SQL
+WITH entries AS (SELECT JSON_PARSE('{"data":[{"ok":true}]}') AS payload)
+SELECT entries.payload.data[0].ok FROM entries;
+SQL
+case nested-arrays-and-calls valid <<SQL
+SELECT ARRAY(ARRAY(1, NULL), ARRAY(true, 'two'))[0][1];
+SQL
+case local-field-ambiguity semantic-error AmbiguousColumn catalog=documents <<SQL
+SELECT payload.customer FROM documents AS d CROSS JOIN archives AS a;
+SQL
+case missing-attribute-is-a-runtime-value valid catalog=documents <<SQL
+SELECT d.payload.missing FROM documents AS d;
+SQL
+case missing-receiver-semantic-error semantic-error UnknownColumn catalog=documents <<SQL
+SELECT d.missing.value FROM documents AS d;
+SQL
+case numeric-column-cannot-be-a-super-path semantic-error InvalidQueryShape catalog=documents <<SQL
+SELECT d.id.value FROM documents AS d;
+SQL
+case numeric-column-cannot-be-a-super-array semantic-error InvalidQueryShape catalog=documents <<SQL
+SELECT d.id[0] FROM documents AS d;
+SQL
+case nested-scalar-cte-cannot-be-a-super-path semantic-error InvalidQueryShape <<SQL
+WITH entries AS (SELECT CAST(1 AS integer) AS id) SELECT entries.id.name FROM entries;
+SQL
+case parse-json-text-and-bytes valid catalog=documents <<SQL
+SELECT JSON_PARSE(raw), JSON_PARSE(label), CAN_JSON_PARSE(label), CAN_JSON_PARSE(raw) FROM documents;
+SQL
+case json-serialize-and-inspect-super valid catalog=documents <<SQL
+SELECT JSON_SERIALIZE(payload), JSON_SERIALIZE_TO_VARBYTE(payload), JSON_SIZE(payload),
+       JSON_TYPEOF(payload), GET_ARRAY_LENGTH(payload.events)
+FROM documents;
+SQL
+case json-call-arity semantic-error RoutineArgumentCount <<SQL
+SELECT JSON_PARSE('{}', false);
+SQL
+case json-parse-needs-a-text-or-binary-document semantic-error InvalidQueryShape <<SQL
+SELECT JSON_PARSE(CAST(TRUE AS boolean));
+SQL
+case array-accepts-mixed-elements valid <<SQL
+SELECT ARRAY(1, 'abc', true, NULL, ARRAY());
+SQL
+case array-rejects-date-elements semantic-error InvalidQueryShape <<SQL
+SELECT ARRAY(DATE '2025-01-01');
+SQL
+case array-functions valid <<SQL
+SELECT ARRAY_FLATTEN(ARRAY(1, ARRAY(2))), ARRAY_CONCAT(ARRAY(1), SPLIT_TO_ARRAY('b,c'));
+SQL
+case pg-array-literal-is-unavailable syntax-error <<SQL
+SELECT ARRAY[1, 2];
+SQL

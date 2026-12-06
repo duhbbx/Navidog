@@ -6464,6 +6464,7 @@ private:
     if (value.kind == ExprKind::NamedArgument) return earlyRowSourceType(query, value.operands.front(), depth + 1);
     const bool google = c.dialect == Dialect::GoogleSql;
     const bool spark = c.dialect == Dialect::SparkSql;
+    const bool redshift = c.options.extension == SqlExtension::Redshift;
     if (google && value.query && c.model.queries.at(value.query - 1).googleSqlValueTable &&
         (value.kind == ExprKind::Subquery || value.kind == ExprKind::ArrayConstructor)) {
       auto type = googleSqlEarlyValueType(c.model.queries.at(value.query - 1), depth + 1);
@@ -6472,18 +6473,30 @@ private:
     }
     if (value.castType) {
       const auto type = resolveDeclaredType(*value.castType,
-          (google || spark || c.options.extension == SqlExtension::SapAse ||
+          (google || spark || redshift || c.options.extension == SqlExtension::SapAse ||
            c.options.extension == SqlExtension::Yellowbrick) ?
               activeProfile() : DialectProfile{Dialect::Trino}, TypeUse::Cast);
       if (type.error.empty()) return type.type;
       return {};
+    }
+    if (redshift && value.kind == ExprKind::Call && !value.routineResolved) {
+      const auto op = builtinOperator(activeProfile(), value.name, value.nameQuoted, value.argumentCount());
+      if (op && op->nativeProfile == SqlExtension::Redshift && op->nativeResult) return *op->nativeResult;
+    }
+    if (redshift && value.kind == ExprKind::Subscript && !value.operands.empty()) {
+      auto type = earlyRowSourceType(query, value.operands.front(), depth + 1);
+      if (type.flavor != "redshift-super") return {};
+      type.nullability = Nullability::Nullable;
+      return type;
     }
     if (value.binding && value.binding->scope == query.id) {
       const auto &binding = *value.binding;
       const auto &definition = query.tables.at(binding.table).definition;
       if (definition && binding.column < definition->columns.size()) {
         const auto &column = definition->columns[binding.column];
-        return column.sqlType ? *column.sqlType : categoryType(column.type);
+        auto type = column.sqlType ? *column.sqlType : categoryType(column.type);
+        if (value.redshiftSuperColumnParts) type.nullability = Nullability::Nullable;
+        return type;
       }
     }
     if (value.kind == ExprKind::Row) {
@@ -9670,11 +9683,13 @@ private:
           sqlType = std::make_shared<const SqlType>(std::move(type));
         }
         if (!sqlType && (c.dialect == Dialect::Trino || c.dialect == Dialect::GoogleSql ||
+                         c.options.extension == SqlExtension::Redshift ||
                          c.dialect == Dialect::SparkSql || c.options.extension == SqlExtension::SapAse ||
                          c.options.extension == SqlExtension::Yellowbrick)) {
           auto type = earlyRowSourceType(m, p.expression);
           if (type.arrayDimensions || type.structured ||
               ((c.options.extension == SqlExtension::Athena || c.options.extension == SqlExtension::SapAse ||
+                c.options.extension == SqlExtension::Redshift ||
                 c.options.extension == SqlExtension::Yellowbrick) &&
                (type.family != TypeFamily::Unknown || !type.opaqueName.empty())))
             sqlType = std::make_shared<const SqlType>(std::move(type));
@@ -9902,6 +9917,41 @@ private:
              "Couchbase SQL++ field requires an unambiguous document source: " + e.name.front());
   }
 
+  bool bindRedshiftSuperPath(const Frame &frame, ModelExpression &expression) {
+    ModelExpression receiver;
+    // Redshift relations can be qualified through database, schema and table.
+    // Only that prefix and the receiving column participate in catalog lookup.
+    const auto count = std::min<std::size_t>(4, expression.name.size() - 1);
+    receiver.name.assign(expression.name.begin(), expression.name.begin() + count);
+    for (; !receiver.name.empty(); receiver.name.pop_back()) {
+      const auto candidate = lookup(frame, receiver);
+      if (!candidate.complete) return true;
+      if (candidate.bindings.empty()) {
+        if (candidate.qualifier) return false;
+        continue;
+      }
+      if (candidate.bindings.size() != 1) {
+        c.report(DiagnosticCode::AmbiguousColumn, expression.origin,
+                 "ambiguous Redshift SUPER path receiver: " + receiver.name.back());
+        return true;
+      }
+      const auto binding = candidate.bindings.front();
+      const auto &column = frame.query->tables[binding.table].definition->columns[binding.column];
+      const auto &type = column.sqlType;
+      const bool unknown = type ? type->family == TypeFamily::Unknown && type->opaqueName.empty()
+                                : column.type == ValueType::Unknown;
+      if ((!type || type->flavor != "redshift-super") && !unknown) {
+        c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                 "Redshift path navigation requires a SUPER column");
+        return true;
+      }
+      expression.binding = binding;
+      expression.redshiftSuperColumnParts = static_cast<std::uint8_t>(receiver.name.size());
+      return true;
+    }
+    return false;
+  }
+
   void bindName(ModelSelect &m, ModelExpression &e, const Visible &visible,
                 const Frames &outer, std::shared_ptr<const Shape> shape, bool returningColumn = false) {
     if (c.dialect == Dialect::CouchbaseSql) {
@@ -10020,6 +10070,9 @@ private:
         }
       }
       auto found = lookup(*it, e);
+      if (c.options.extension == SqlExtension::Redshift && !local && !star && qualified && found.bindings.empty() &&
+          (!found.qualifier || e.name.size() > 2) && bindRedshiftSuperPath(*it, e))
+        return;
       if (qualified && !found.qualifier)
         continue;
       if (returningRowid && found.bindings.empty()) {

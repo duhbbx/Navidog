@@ -188,7 +188,8 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
   if (ddlGrammar().sqlserver && base=="DOUBLE") {
     expect("PRECISION");type.modifiers.push_back("PRECISION");
   } else if ((base == "DOUBLE" && eat("PRECISION")) ||
-      ((base == "CHARACTER" || base == "CHAR" || base == "BIT") &&
+      ((base == "CHARACTER" || base == "CHAR" || base == "BIT" ||
+        (base == "BINARY" && context_.options.extension == SqlExtension::Redshift)) &&
        eat("VARYING")))
     type.modifiers.push_back(asciiUpper(previous().value));
   if (ddlGrammar().h2 && base == "LONG" && eat("RAW")) type.modifiers.push_back("RAW");

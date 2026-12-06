@@ -5353,6 +5353,8 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         out << ",\"outputColumn\":" << *e.outputColumn;
       if (e.expandedOutputField)
         out << ",\"expandedOutputField\":" << e.expandedOutputField;
+      if (e.redshiftSuperColumnParts)
+        out << ",\"redshiftSuperColumnParts\":" << unsigned(e.redshiftSuperColumnParts);
       if (e.couchbaseName) {
         const auto &binding = *e.couchbaseName;
         if (binding.kind == CouchbaseNameBinding::Kind::Document)

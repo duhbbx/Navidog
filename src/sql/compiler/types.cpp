@@ -1297,6 +1297,33 @@ std::optional<TypeResolution> edbType(const BasicTypeSpec<std::vector<std::strin
 
 TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>> &syntax,
                                    DialectProfile profile, TypeUse use) {
+  if (profile.extension == SqlExtension::Redshift && syntax.name.size() == 1 &&
+      (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
+    const auto name = upper(syntax.name.front());
+    if (name == "SUPER") {
+      SqlType type;
+      type.opaqueName = {"super"};
+      type.flavor = "redshift-super";
+      return {std::move(type), !syntax.arguments.empty() || !syntax.modifiers.empty() || syntax.arrayDimensions
+          ? "Redshift SUPER does not accept type modifiers" : ""};
+    }
+    const bool binaryVarying = name == "BINARY" && syntax.modifiers == std::vector<std::string>{"VARYING"};
+    if (name == "VARBYTE" || name == "VARBINARY" || binaryVarying) {
+      SqlType type;
+      type.family = TypeFamily::VarBinary;
+      type.lengthUnit = LengthUnit::Bytes;
+      type.flavor = "redshift-varbyte";
+      if (syntax.arguments.size() > 1 || syntax.arrayDimensions ||
+          (!syntax.modifiers.empty() && !binaryVarying))
+        return {std::move(type), "Redshift VARBYTE accepts only one length modifier"};
+      const auto length = syntax.arguments.empty() ? std::optional<int>(64000)
+          : syntax.arguments.front().kind == TokenKind::Number ? integer(syntax.arguments.front().value) : std::nullopt;
+      if (!length || *length < 1 || *length > 16777216)
+        return {std::move(type), "Redshift VARBYTE length must be between 1 and 16777216 bytes"};
+      type.length = static_cast<std::uint64_t>(*length);
+      return {std::move(type), {}};
+    }
+  }
   if (profile.extension == SqlExtension::SpannerPostgres && syntax.name.size() == 2 &&
       canonicalIdentifier(profile.dialect, syntax.name[0], !syntax.nameQuoted.empty() && syntax.nameQuoted[0]) == "spanner" &&
       canonicalIdentifier(profile.dialect, syntax.name[1], syntax.nameQuoted.size() > 1 && syntax.nameQuoted[1]) == "commit_timestamp") {

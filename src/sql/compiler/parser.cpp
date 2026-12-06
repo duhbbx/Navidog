@@ -1416,7 +1416,9 @@ ExprId Parser::primary() {
       fail("MERGE_ACTION() requires the RETURNING list of a PostgreSQL MERGE", DiagnosticCode::InvalidQueryShape);
     return node({ExprKind::MergeAction,{token.range.begin,previous().range.end},"MERGE_ACTION",{}, {}});
   }
-  const bool nativeArray = context_.dialect == Dialect::PostgreSQL || context_.dialect == Dialect::H2;
+  const bool redshift = context_.options.extension == SqlExtension::Redshift;
+  const bool nativeArray = (context_.dialect == Dialect::PostgreSQL && !redshift) ||
+                           context_.dialect == Dialect::H2;
   const bool trino = context_.dialect == Dialect::Trino;
   if ((nativeArray || trino) && at("ARRAY") && at("[",1))
     return arrayConstructor(true);
@@ -1633,10 +1635,14 @@ ExprId Parser::primary() {
     return mySqlFullTextSearch();
   }
   const bool mysqlKeywordCall=dmlGrammar().mysql && (at("TIME") || at("INSERT")) && at("(",1);
-  const bool postgresFunction=context_.dialect==Dialect::PostgreSQL && functionNameToken() && at("(",1);
+  const auto redshiftFunction = redshift && current().kind == TokenKind::Word && at("(", 1)
+      ? builtinOperator(context_.model.sourceProfile(), {asciiUpper(current().value)}, {}, 0) : std::nullopt;
+  const bool redshiftNativeCall = redshiftFunction && redshiftFunction->nativeProfile == SqlExtension::Redshift;
+  const bool postgresFunction=context_.dialect==Dialect::PostgreSQL &&
+      (functionNameToken() || redshiftNativeCall) && at("(",1);
   const bool sqlServerKeywordFunction=context_.dialect==Dialect::SQLServer && current().kind==TokenKind::Word &&
       !nameToken() && functionNameToken() && at("(",1);
-  const bool postgresSpecial=context_.dialect==Dialect::PostgreSQL && nameToken() &&
+  const bool postgresSpecial=context_.dialect==Dialect::PostgreSQL && !redshiftNativeCall && nameToken() &&
       !functionNameToken() && at("(",1) && current().kind==TokenKind::Word;
   const bool oracleMod = context_.dialect == Dialect::Oracle && at("MOD") && at("(", 1);
   if (nameToken() || mysqlKeywordCall || postgresFunction || sqlServerKeywordFunction || oracleMod) {
