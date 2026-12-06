@@ -415,6 +415,11 @@ const std::unordered_map<std::string, Entries> &registry() {
     addProfile(mariaOracle, "DECODE", scalar, 3, many, FunctionVolatility::Immutable, {}, false);
 
     addProfile({Dialect::H2}, "ROWNUM", scalar, 0, 0, FunctionVolatility::Volatile, integer, false);
+    SqlType h2Double;
+    h2Double.family = TypeFamily::Floating;
+    h2Double.bits = 64;
+    addProfile({Dialect::H2}, "LOG", scalar, 1, 2, FunctionVolatility::Immutable, std::make_shared<const SqlType>(std::move(h2Double)), false);
+    addProfile({Dialect::H2}, "ARRAY_SLICE", scalar, 3, 3, FunctionVolatility::Immutable, {}, false);
     constexpr DialectProfile h2Oracle{Dialect::H2, SqlExtension::H2Oracle};
     addProfile(h2Oracle, "SYSDATE", scalar, 0, 0, FunctionVolatility::Stable, {}, false);
     addProfile(h2Oracle, "SYSTIMESTAMP", scalar, 0, 1, FunctionVolatility::Stable, {}, false);

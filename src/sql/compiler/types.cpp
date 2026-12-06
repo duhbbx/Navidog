@@ -1098,7 +1098,30 @@ std::optional<TypeResolution> h2Type(const BasicTypeSpec<std::vector<std::string
                                      DialectProfile profile, TypeUse use) {
   if (syntax.name.size() != 1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted.front())) return {};
   const bool oracle = profile.extension == SqlExtension::H2Oracle;
+  const bool postgres = profile.extension == SqlExtension::H2Postgres;
   const auto original = upper(syntax.name.front());
+  if (postgres) {
+    if (original == "NUMBER" || original == "TINYINT" || original == "BLOB" ||
+        original == "VARCHAR_IGNORECASE" || original == "IDENTITY")
+      return TypeResolution{{}, "type is unavailable in H2 PostgreSQL mode: " + original};
+    if ((original == "NUMERIC" || original == "DECIMAL" || original == "DEC") &&
+        syntax.arguments.empty()) {
+      auto canonical = syntax;
+      canonical.name.front() = "DECFLOAT";
+      canonical.arguments = {{TokenKind::Number, "100000"}};
+      return h2Type(canonical, profile, use);
+    }
+    if (original == "MONEY" || original == "OID" || original == "JSONB") {
+      if (!syntax.arguments.empty())
+        return TypeResolution{{}, original + " does not accept type arguments in H2 PostgreSQL mode"};
+      auto canonical = syntax;
+      if (original == "MONEY") {
+        canonical.name.front() = "NUMERIC";
+        canonical.arguments = {{TokenKind::Number, "19"}, {TokenKind::Number, "2"}};
+      } else canonical.name.front() = original == "OID" ? "INTEGER" : "JSON";
+      return resolveDeclaredType(canonical, Dialect::H2, use);
+    }
+  }
   if (restrictedH2Mode(profile.extension) && (original == "SERIAL" || original == "BIGSERIAL" || original == "IDENTITY"))
     return TypeResolution{{}, "legacy identity types are unavailable in this H2 mode"};
   if (original == "DATE") {

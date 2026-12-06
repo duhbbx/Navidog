@@ -1720,6 +1720,11 @@ int main() {
       expect(h2("MERGE INTO READINGS KE|"), "KEY", CompletionKind::Keyword);
       expect(h2("MERGE INTO READINGS KEY (i|"), "ID", CompletionKind::Column);
       expect(h2("MERGE INTO READINGS KEY (ID) VAL|"), "VALUES", CompletionKind::Keyword);
+      expect(h2("SET MODE POSTG|"), "POSTGRESQL", CompletionKind::Keyword);
+      expect(h2("SET MODE PostgreSQL; INSERT INTO reports VALUES (1) ON CONFLICT DO N|"),
+             "NOTHING", CompletionKind::Keyword);
+      check(!find(h2("SET MODE PostgreSQL; INSERT INTO reports VALUES (1) ON CONFLICT DO U|"),
+                  "UPDATE SET", CompletionKind::Keyword), "H2 suggested unsupported conflict updates");
       expect(h2("SELECT H2VER|"), "H2VERSION", CompletionKind::Function);
       expect(h2("SELECT id FROM readings FOR UPDATE W|"), "WAIT", CompletionKind::Keyword);
       expect(h2("SELECT id FROM readings QUA|"), "QUALIFY", CompletionKind::Keyword);

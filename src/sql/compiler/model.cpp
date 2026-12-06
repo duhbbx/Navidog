@@ -4353,11 +4353,14 @@ public:
     }
     if (m.mySqlQueryGroup && m.tables.front().definition && m.tables.front().definition->arityKnown)
       outputWidth = m.tables.front().definition->columns.size();
-    auto ordinal = [&](ExprId id, bool positions, const char *clause) {
+    const bool h2GroupByPosition = m.h2ActiveMode == SqlExtension::H2Postgres;
+    auto ordinal = [&](ExprId id, bool positions, const char *clause, bool h2Group = false) {
       auto &e = m.expressions[id];
+      const auto &literal = h2Group && e.kind == ExprKind::Unary && (e.value == "+" || e.value == "-") &&
+          e.operands.size() == 1 ? m.expressions.at(e.operands.front()) : e;
       const bool integer =
-          e.kind == ExprKind::Number && !e.value.empty() &&
-          e.value.find_first_not_of("0123456789") == std::string::npos;
+          literal.kind == ExprKind::Number && !literal.value.empty() &&
+          literal.value.find_first_not_of("0123456789") == std::string::npos;
       if (c.dialect == Dialect::PostgreSQL) {
         if ((e.kind == ExprKind::Number && !integer) ||
             e.kind == ExprKind::String || e.kind == ExprKind::Boolean ||
@@ -4378,8 +4381,8 @@ public:
       if (!positions || !integer)
         return;
       try {
-        auto number = std::stoull(e.value);
-        if (!number || (!starOutput && number > m.projections.size()) ||
+        auto number = std::stoull(literal.value);
+        if (!number || (h2Group && e.kind == ExprKind::Unary && e.value == "-") || (!starOutput && number > m.projections.size()) ||
             (outputWidth && number > *outputWidth)) {
           c.report(DiagnosticCode::InvalidQueryShape, e.origin,
                    std::string(clause) +
@@ -4399,7 +4402,7 @@ public:
       for (auto id : m.groupBy) {
         if (!oracleGroupingPositions) {
           ordinal(id, mysqlAliases || c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::SQLite ||
-                       isDataFusionSql(c.dialect), "GROUP BY");
+                       isDataFusionSql(c.dialect) || h2GroupByPosition, "GROUP BY", h2GroupByPosition);
           continue;
         }
         if (const auto position = oracleGroupingPosition(m, id)) {

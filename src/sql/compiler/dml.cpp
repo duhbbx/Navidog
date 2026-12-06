@@ -920,6 +920,25 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
     returning(s);
 }
 void Parser::conflict(Statement &s) {
+  if (context_.options.extension == SqlExtension::H2Postgres) {
+    const auto offer = [&](std::string_view keyword) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back(keyword);
+    };
+    offer("ON CONFLICT DO NOTHING");
+    if (!eat("ON")) return;
+    const auto begin = previous().range.begin;
+    offer("CONFLICT DO NOTHING");
+    expect("CONFLICT");
+    offer("DO NOTHING");
+    expect("DO");
+    offer("NOTHING");
+    expect("NOTHING");
+    syntaxNode();
+    auto &arm = s.conflicts.emplace_back();
+    arm.action = ConflictClause::Action::Nothing;
+    arm.origin = {begin, previous().range.end};
+    return;
+  }
   if (!at("ON")) return;
   const bool sqlite = context_.dialect == Dialect::SQLite;
   if (sqlite && s.insertSource == InsertSource::DefaultValues)
@@ -1334,6 +1353,8 @@ Statement Parser::update() {
       fail("UPDATE FROM requires Oracle Database 23ai or later", DiagnosticCode::UnsupportedVersion);
     take();
     fromClause(s);
+    if (context_.options.extension == SqlExtension::H2Postgres && s.tables.size() != 1)
+      fail("H2 PostgreSQL mode UPDATE FROM supports only one source", DiagnosticCode::UnsupportedSyntax);
   }
   dmlTail(s, s.tables.size() <= 1);
   return s;

@@ -263,6 +263,8 @@ void validateH2TypedTables(Compilation &c) {
 Parser::DmlGrammar H2Parser::dmlGrammar() const {
   DmlGrammar grammar;
   grammar.leadingWith = false;
+  grammar.updateFrom = context_.options.extension == SqlExtension::H2Postgres;
+  grammar.qualifiedAssignment = grammar.updateFrom;
   return grammar;
 }
 
@@ -303,6 +305,7 @@ std::optional<SqlExtension> h2ModeExtension(std::string_view name) {
   if (mode == "REGULAR") return SqlExtension::None;
   if (mode == "ORACLE") return SqlExtension::H2Oracle;
   if (mode == "STRICT") return SqlExtension::H2Strict;
+  if (mode == "POSTGRESQL") return SqlExtension::H2Postgres;
   return {};
 }
 
@@ -311,6 +314,7 @@ std::string_view h2ModeName(SqlExtension extension) {
   case SqlExtension::None: return "REGULAR";
   case SqlExtension::H2Oracle: return "ORACLE";
   case SqlExtension::H2Strict: return "STRICT";
+  case SqlExtension::H2Postgres: return "POSTGRESQL";
   default: return {};
   }
 }
@@ -322,14 +326,14 @@ std::optional<Statement> H2Parser::dialectStatement() {
     take();
     if (!eat("=")) eat("TO");
     if (completionNameAhead()) {
-      nameCompletionProbe_->keywords = {"REGULAR", "ORACLE", "STRICT"};
+      nameCompletionProbe_->keywords = {"REGULAR", "ORACLE", "STRICT", "POSTGRESQL"};
     }
     const auto name = namePart();
     const auto mode = asciiUpper(context_.ast.identifier(name.identifier));
     const auto extension = h2ModeExtension(mode);
     if (!extension) {
       const bool known = mode == "LEGACY" || mode == "DB2" || mode == "DERBY" || mode == "HSQLDB" ||
-          mode == "MSSQLSERVER" || mode == "MYSQL" || mode == "POSTGRESQL";
+          mode == "MSSQLSERVER" || mode == "MYSQL" || mode == "MARIADB";
       context_.report(known ? DiagnosticCode::UnsupportedSyntax : DiagnosticCode::InvalidQueryShape,
                       name.range, known ? "H2 mode is recognized but has no local profile: " + mode
                                         : "unknown H2 compatibility mode: " + mode);
@@ -428,7 +432,7 @@ bool H2Parser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NameP
 void H2Parser::selectPrefix(SelectStatement &statement) {
   distinctOnClause(statement);
   if (!at("TOP")) return;
-  if (restrictedH2Mode(context_.options.extension))
+  if (restrictedH2Mode(context_.options.extension) || context_.options.extension == SqlExtension::H2Postgres)
     fail("TOP is unavailable in this H2 compatibility mode; use FETCH", DiagnosticCode::UnsupportedSyntax);
   take();
   statement.limit.count = limitValue();

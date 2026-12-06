@@ -57,6 +57,16 @@ bool validExtractField(std::string_view field,Dialect d) {
   static const std::set<std::string> oracle={"YEAR","MONTH","DAY","HOUR","MINUTE","SECOND","TIMEZONE_HOUR","TIMEZONE_MINUTE","TIMEZONE_REGION","TIMEZONE_ABBR"};
   if(d==Dialect::PostgreSQL)return pg.count(spelling);
   if(d==Dialect::Oracle)return oracle.count(spelling);
+  if (d == Dialect::H2) {
+    static constexpr std::string_view h2Fields[]{
+        "YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND",
+        "TIMEZONE_HOUR", "TIMEZONE_MINUTE", "TIMEZONE_SECOND",
+        "MILLENNIUM", "CENTURY", "DECADE", "QUARTER", "MILLISECOND",
+        "MICROSECOND", "NANOSECOND", "DAY_OF_YEAR", "ISO_DAY_OF_WEEK",
+        "ISO_WEEK", "ISO_WEEK_YEAR", "DAY_OF_WEEK", "WEEK", "WEEK_YEAR",
+        "EPOCH", "DOW", "DOY", "ISODOW", "ISOYEAR"};
+    return std::find(std::begin(h2Fields), std::end(h2Fields), field) != std::end(h2Fields);
+  }
   if (d == Dialect::MonetDb)
     return field == "CENTURY" || field == "DECADE" || field == "YEAR" ||
            field == "QUARTER" || field == "MONTH" || field == "WEEK" ||
@@ -248,7 +258,7 @@ ExprId Parser::extractExpression() {
   if(part.kind!=TokenKind::Word && part.kind!=TokenKind::String)fail("expected EXTRACT field");
   const auto spelling=asciiUpper(part.value);
   const bool valid=validExtractField(spelling,context_.dialect);
-  if(!valid || (part.kind==TokenKind::String && !ddlGrammar().postgres))fail("invalid EXTRACT field for this dialect");
+  if(!valid || (part.kind==TokenKind::String && !ddlGrammar().postgres && context_.dialect != Dialect::H2))fail("invalid EXTRACT field for this dialect");
   if (context_.dialect == Dialect::Firebird &&
       (spelling == "TIMEZONE_HOUR" || spelling == "TIMEZONE_MINUTE") &&
       featureStatus(context_.dialect, context_.options, SqlFeature::AtTimeZone) != FeatureStatus::Available)

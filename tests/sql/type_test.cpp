@@ -20,6 +20,37 @@ SqlType declared(Dialect d,const std::string &text) {
 const SqlType &projected(const Compilation &c,std::size_t column=0) {
   const auto &q=c.model.front();return c.model.types.get(q.expressions.at(q.projections.at(column).expression).sqlType);
 }
+void h2PostgresTypeAndCatalogModes() {
+  const auto compiled = parse(Dialect::H2,
+      "SET MODE PostgreSQL; CREATE TABLE ledger (value_num NUMERIC); "
+      "SELECT value_num, CAST(1 AS MONEY), CAST(1 AS OID), GREATEST(NULL, 12), "
+      "LOG(100), EXTRACT(DOW FROM DATE '2026-12-06'), ARRAY_SLICE(ARRAY[1,2,3], 0, 5) FROM ledger; "
+      "SET MODE REGULAR; SELECT value_num, CAST(1 AS NUMERIC) FROM ledger;");
+  const auto &model = compiled->model;
+  const auto type = [&](const ModelStatement &query, std::size_t projection) -> const SqlType & {
+    return model.types.get(query.expressions.at(query.projections.at(projection).expression).sqlType);
+  };
+  const auto &pg = model.at(model.roots.at(2) - 1);
+  const auto &regular = model.at(model.roots.at(4) - 1);
+  check(pg.h2ActiveMode == SqlExtension::H2Postgres && regular.h2ActiveMode == SqlExtension::None,
+        "H2 IR lost the effective per-statement mode");
+  check(type(pg, 0).flavor == "decfloat" && type(pg, 0).precision == 100000,
+        "H2 PostgreSQL unsized NUMERIC must be a 100000-digit decimal float");
+  check(type(pg, 1).family == TypeFamily::Decimal && type(pg, 1).precision == 19 && type(pg, 1).scale == 2,
+        "H2 PostgreSQL MONEY lost its fixed decimal domain");
+  check(type(pg, 2).family == TypeFamily::Integer && type(pg, 2).bits == 32,
+        "H2 PostgreSQL OID lost its integer representation");
+  check(type(pg, 3).family == TypeFamily::Integer && type(pg, 3).nullability == Nullability::NotNull,
+        "H2 PostgreSQL GREATEST must ignore a NULL alongside a known non-NULL value");
+  check(type(pg, 4).family == TypeFamily::Floating && type(pg, 4).bits == 64,
+        "H2 LOG lost its double result");
+  check(type(pg, 5).family == TypeFamily::Integer && type(pg, 5).bits == 32,
+        "H2 EXTRACT except EPOCH must produce INTEGER");
+  check(type(pg, 6).arrayDimensions == 1 && type(pg, 6).family == TypeFamily::Integer,
+        "H2 ARRAY_SLICE lost its input's array type");
+  check(type(regular, 0) == type(pg, 0) && type(regular, 1).flavor != "decfloat",
+        "H2 SET MODE reinterpreted an existing field or failed to change a new cast");
+}
 void firebirdExtendedTypes() {
   constexpr auto fb = Dialect::Firebird;
   const auto wide = declared(fb, "INT128");
@@ -1044,6 +1075,7 @@ void mysqlNumericArithmetic() {
 
 }
 int main(){try{
+  h2PostgresTypeAndCatalogModes();
   firebirdExtendedTypes();
   firebirdDecimalSessionContext();
   firebirdTimeZoneExpressions();

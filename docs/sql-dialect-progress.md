@@ -81,6 +81,7 @@
 | 60 | EDB Postgres Advanced Server | 独立 edb-postgres-advanced 配置，覆盖 Oracle 兼容类型、DUAL、SYSDATE、NVL、NVL2、DECODE、MINUS、带 # 的标识符、指数、RETURN 签名、同义词、数据库链接和版本化层级查询。脚本分析记录三项 Redwood 设置及其事务作用域。 | 补类型与过程的同义词绑定、SPL、ROWID 及实库验收。 |
 | 61 | MySQL NDB Cluster | 独立 mysql-ndb 配置。分析显式 NDB 表的表／列注释选项、分区键、索引、缺省值、自动增长和外键操作。 | 已补表空间、磁盘列和 Disk Data 生命周期。补原生集群元数据、磁盘容量和多表重命名。 |
 | 62 | H2 2.x Oracle / STRICT | 独立 h2-oracle 和 h2-strict 编译配置。覆盖 H2 原生字面量、Oracle 兼容类型和空字符串语义、序列、当前 schema、DDL 隐式提交、MERGE 分支、ALTER COLUMN 与生成列 VALUES 写入验证。 | H2 Legacy JDBC URL 与脚本可选择 Regular、Oracle 和 STRICT。补其他兼容模式、读取普通 H2 连接的实际模式和运行时约束验证。 |
+| 63 | H2 2.x PostgreSQL 模式 | 独立 h2-postgresql 配置，支持模式切换、ON CONFLICT DO NOTHING、UPDATE FROM、分组序号和 H2 兼容类型。 | 补基于实际模式和标识符大小写的系统列绑定，其余 PostgreSQL 扩展逐项核对。 |
 
 ## 待接入的 SQL 前端
 
@@ -255,6 +256,7 @@
 | H2 Regular | 130 | 查询、行函数、类型化表、二进制和 Unicode 字面量、空 IN、序列和 `SET SCHEMA` |
 | H2 Oracle 模式 | 138 | 字面量、兼容类型、时间函数、序列、schema 与事务上下文、MERGE 的更新／删除条件、列变更及类型化行函数 |
 | H2 STRICT 模式 | 29 | 禁用兼容式分页、MINUS、空 IN 和旧自增语法，保留 FETCH、标准序列、事务上下文和列类型变更 |
+| H2 PostgreSQL 模式 | 37 | 模式切换、兼容类型、EXTRACT、数值推导、分组序号与有限的 upsert、UPDATE FROM |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
 | Db2 for i | 151 | 系统命名字符、库路径、物理名称、记录格式、VOLATILE、脚本绑定和替换、RRN、SET SCHEMA DEFAULT、库列表、对象和列标签 |
 | Db2 for z/OS | 285 | 数据库、缓冲池、CCSID、存储组、卷集合、加密标签、UTS 分区、页号、工作文件、表位置、删除保护、表选项与物理脚本依赖 |
@@ -661,3 +663,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · H2 使用独立的分句词法。分号只在引号和注释之外结束语句，识别双美元字符串、反引号标识符、嵌套块注释与 `//` 行注释。执行参数识别 `?N`、`$N` 和匿名参数，重复编号在同一个语句中共用输入值。11 条新增用例与 H2 2.5.252 的 prepare 行为一致。全库 12,314 条。 [H2 词法实现](https://github.com/h2database/h2database/blob/version-2.5.252/h2/src/main/org/h2/command/Tokenizer.java)
 
 - 2026-12-06 · MySQL NDB 新增日志文件组、表空间、撤销文件和数据文件的语法与 IR，并跟踪脚本内名称、所属关系和删除顺序。显式磁盘列不能建索引，继承表存储的列仍可建索引。28 条本地用例涵盖大小后缀和 8.0／8.4 的 `DROP TABLESPACE` 差异，其中 25 条通过 8.4.11 临时集群对照。 [Disk Data 对象](https://dev.mysql.com/doc/refman/8.4/en/mysql-cluster-disk-data-objects.html) · [8.4 DROP TABLESPACE](https://dev.mysql.com/doc/refman/8.4/en/drop-tablespace.html)
+
+- 2026-12-06 · H2 新增 PostgreSQL 兼容模式。AST 保留类型原文和模式切换，IR 按 H2 实际语义推导 MONEY、JSONB、OID、无精度 NUMERIC 及部分函数。37 条用例通过 H2 2.5.252 原生对照。全库 12,379 条。 [兼容模式](https://h2database.com/html/features.html#compatibility) · [模式定义](https://github.com/h2database/h2database/blob/version-2.5.252/h2/src/main/org/h2/engine/Mode.java)

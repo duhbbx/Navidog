@@ -1,0 +1,133 @@
+case h2pg-insert-conflict-do-nothing script-valid <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+INSERT INTO target VALUES (1, 10);
+INSERT INTO target VALUES (1, 20) ON CONFLICT DO NOTHING;
+SQL
+case h2pg-insert-select-conflict-do-nothing script-valid <<SQL
+CREATE TABLE source(id INT, v INT);
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+INSERT INTO source VALUES (1,10),(2,20);
+INSERT INTO target VALUES (2,25);
+INSERT INTO target SELECT id, v FROM source ON CONFLICT DO NOTHING;
+SQL
+case h2pg-conflict-target-unavailable syntax-error ExpectedToken <<SQL
+INSERT INTO target VALUES (1,2) ON CONFLICT (id) DO NOTHING;
+SQL
+case h2pg-conflict-constraint-unavailable syntax-error ExpectedToken <<SQL
+INSERT INTO target VALUES (1,2) ON CONFLICT ON CONSTRAINT pk_target DO NOTHING;
+SQL
+case h2pg-conflict-update-unavailable syntax-error ExpectedToken <<SQL
+INSERT INTO target VALUES (1,2) ON CONFLICT DO UPDATE SET v=3;
+SQL
+case h2pg-returning-is-unavailable unsupported <<SQL
+INSERT INTO target VALUES (1,2) RETURNING id;
+SQL
+case h2pg-update-from-binds-target-and-source script-valid <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+CREATE TABLE source(id INT PRIMARY KEY, score INT);
+UPDATE target t SET t.v = s.score FROM source s WHERE t.id = s.id;
+SQL
+case h2pg-update-from-binds-source-query script-valid <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+UPDATE target t SET v = s.score FROM (SELECT 1 AS id, 100 AS score) s WHERE t.id=s.id;
+SQL
+case h2pg-update-from-rejects-extra-source unsupported <<SQL
+UPDATE target t SET v = s.score FROM source s, dimension d WHERE t.id=s.id;
+SQL
+case h2pg-update-from-rejects-join-source unsupported <<SQL
+UPDATE target t SET v = s.score FROM source s JOIN dimension d ON s.id=d.id WHERE t.id=s.id;
+SQL
+case h2pg-update-from-missing-column script-error UnknownColumn <<SQL
+CREATE TABLE target(id INT PRIMARY KEY, v INT);
+CREATE TABLE source(id INT PRIMARY KEY, score INT);
+UPDATE target t SET v = s.missing_score FROM source s WHERE t.id=s.id;
+SQL
+case h2pg-delete-using-unavailable unsupported <<SQL
+DELETE FROM target t USING source s WHERE t.id=s.id;
+SQL
+case h2pg-group-by-column-ordinal script-valid <<SQL
+CREATE TABLE t(id INT, score INT);
+INSERT INTO t VALUES (1,10),(1,20),(2,30);
+SELECT id, COUNT(*) FROM t GROUP BY 1;
+SQL
+case h2pg-group-by-positive-signed-ordinal script-valid <<SQL
+CREATE TABLE t(id INT, score INT);
+SELECT id, COUNT(*) FROM t GROUP BY +1;
+SQL
+case h2pg-group-by-negative-ordinal semantic-error InvalidQueryShape <<SQL
+SELECT 1, COUNT(*) GROUP BY -1;
+SQL
+case h2pg-group-by-zero-ordinal semantic-error InvalidQueryShape <<SQL
+SELECT 1, COUNT(*) GROUP BY 0;
+SQL
+case h2pg-group-by-overflow-ordinal semantic-error InvalidQueryShape <<SQL
+SELECT 1, COUNT(*) GROUP BY 3;
+SQL
+case h2pg-mapped-type-names script-valid <<SQL
+CREATE TABLE types(m MONEY, n NUMERIC, d DECIMAL, c DEC, e SERIAL, f BIGSERIAL, o OID, j JSONB);
+SELECT m, n, d, c, e, f, o, j FROM types;
+SQL
+case h2pg-decimal-shape-is-allowed valid <<SQL
+SELECT CAST(1.25 AS NUMERIC(6,2)), CAST(1.25 AS DECIMAL(4));
+SQL
+case h2pg-money-arguments-not-accepted semantic-error InvalidQueryShape <<SQL
+CREATE TABLE types(id MONEY(9,4));
+SQL
+case h2pg-number-type-unavailable semantic-error InvalidQueryShape <<SQL
+CREATE TABLE types(id NUMBER(6,2));
+SQL
+case h2pg-tinyint-type-unavailable semantic-error InvalidQueryShape <<SQL
+CREATE TABLE types(id TINYINT);
+SQL
+case h2pg-blob-type-unavailable semantic-error InvalidQueryShape <<SQL
+CREATE TABLE types(id BLOB);
+SQL
+case h2pg-case-insensitive-varchar-type-unavailable semantic-error InvalidQueryShape <<SQL
+CREATE TABLE types(id VARCHAR_IGNORECASE(10));
+SQL
+case h2pg-identity-alias-unavailable semantic-error InvalidQueryShape <<SQL
+CREATE TABLE types(id IDENTITY);
+SQL
+case h2pg-identity-keyword-unavailable unsupported <<SQL
+CREATE TABLE types(id INT AUTO_INCREMENT PRIMARY KEY);
+SQL
+case h2pg-standard-identity-available valid <<SQL
+CREATE TABLE types(id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY);
+SQL
+case h2pg-top-unavailable unsupported <<SQL
+SELECT TOP 1 2;
+SQL
+case h2pg-minus-unavailable unsupported <<SQL
+SELECT 1 MINUS SELECT 2;
+SQL
+case h2pg-except-available valid <<SQL
+SELECT 1 EXCEPT SELECT 2;
+SQL
+case h2pg-limit-comma-available valid <<SQL
+SELECT x FROM SYSTEM_RANGE(1,3) LIMIT 1,1;
+SQL
+case h2pg-postgresql-function-result-shapes valid <<SQL
+SELECT GREATEST(NULL,8), LEAST(2,NULL), LOG(100), EXTRACT(DOW FROM DATE '2026-12-06'), ARRAY_SLICE(ARRAY[1,2,3], 0, 5);
+SQL
+case h2pg-extract-string-field valid <<SQL
+SELECT EXTRACT('YEAR' FROM DATE '2026-12-06'), EXTRACT(EPOCH FROM TIMESTAMP '2026-12-06 11:30:23.125');
+SQL
+case h2pg-extract-quoted-identifier-field syntax-error ExpectedToken <<SQL
+SELECT EXTRACT("YEAR" FROM DATE '2026-12-06');
+SQL
+case h2pg-extract-numeric-input-unavailable semantic-error InvalidQueryShape <<SQL
+SELECT EXTRACT(YEAR FROM 2026);
+SQL
+case h2pg-script-follows-mode-change script-valid <<SQL
+SET MODE REGULAR;
+CREATE TABLE target(id INT PRIMARY KEY);
+SET MODE PostgreSQL;
+INSERT INTO target VALUES (1) ON CONFLICT DO NOTHING;
+SET MODE REGULAR;
+SELECT TOP 1 id FROM target;
+SQL
+case h2pg-mode-change-restores-regular-conflict-gate script-error UnsupportedSyntax <<SQL
+SET MODE REGULAR;
+CREATE TABLE target(id INT PRIMARY KEY);
+INSERT INTO target VALUES (1) ON CONFLICT DO NOTHING;
+SQL

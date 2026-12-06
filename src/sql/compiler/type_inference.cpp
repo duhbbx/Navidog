@@ -2580,6 +2580,20 @@ class Inference {
       if(type.family==TypeFamily::Integer)type.bits=64;
       if(c.dialect==Dialect::Oracle && (e.value=="TIMEZONE_REGION" || e.value=="TIMEZONE_ABBR"))type.family=TypeFamily::String;
       type.nullability=child(0).nullability;
+      if (c.dialect == Dialect::H2) {
+        if (e.value == "EPOCH") type.family = TypeFamily::Numeric;
+        else {
+          type.family = TypeFamily::Integer;
+          type.bits = 32;
+          type.unsignedInteger = false;
+        }
+        const auto argument = child(0);
+        if (argument.arrayDimensions || argument.family == TypeFamily::Integer ||
+            argument.family == TypeFamily::Numeric || argument.family == TypeFamily::Decimal ||
+            argument.family == TypeFamily::Floating)
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.front()).origin,
+                   "H2 EXTRACT expects a date, time or interval argument");
+      }
       if (c.dialect == Dialect::Firebird) {
         const auto &input = child(0);
         const bool dateField = e.value == "YEAR" || e.value == "MONTH" || e.value == "DAY" ||
@@ -3580,6 +3594,16 @@ class Inference {
         break;
       }
       const auto op=builtinOperator(c.model.sourceProfile(q),e.name,e.nameQuoted,e.argumentCount());
+      if (c.dialect == Dialect::H2 && op && !e.routineResolved && op->name == "ARRAY_SLICE" &&
+          operands.size() == 3) {
+        type = operands.front();
+        if (!type.arrayDimensions && type.family != TypeFamily::Unknown && type.family != TypeFamily::Null)
+          c.report(DiagnosticCode::InvalidQueryShape, q.expressions.at(e.operands.front()).origin,
+                   "H2 ARRAY_SLICE requires an array");
+        type.nullability = Nullability::Nullable;
+        e.routineVolatility = op->volatility;
+        break;
+      }
       if (c.dialect == Dialect::H2 && op && op->name == "ROWNUM" && !e.routineResolved && op->nativeResult) {
         type = *op->nativeResult;
         type.nullability = Nullability::NotNull;
@@ -4166,7 +4190,7 @@ class Inference {
         else results.push_back(categoryType(ValueType::Null, Nullability::Nullable));
         type = commonResult(results, e.origin);
         if (q.context.edbCompatibility) e.type = valueCategory(type);
-      } else if (pg && (name=="GREATEST" || name=="LEAST")) {
+      } else if ((pg || q.h2ActiveMode == SqlExtension::H2Postgres) && (name=="GREATEST" || name=="LEAST")) {
         type = commonResult(operands, e.origin);
         if (q.context.edbCompatibility && q.context.edbCompatibility->greatestLeastPropagateNull) {
           type.nullability = combined(operands);

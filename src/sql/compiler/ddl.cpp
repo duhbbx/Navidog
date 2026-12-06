@@ -855,7 +855,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       }
       random.origin.end = previous().range.end;
     } else if (eat("AUTO_INCREMENT")) {
-      if (restrictedH2Mode(context_.options.extension))
+      if (restrictedH2Mode(context_.options.extension) || context_.options.extension == SqlExtension::H2Postgres)
         fail("AUTO_INCREMENT is unavailable in this H2 mode; use GENERATED AS IDENTITY", DiagnosticCode::UnsupportedSyntax);
       if (!ddlGrammar().mysql && !ddlGrammar().h2 && !damengIdentity)
         fail("AUTO_INCREMENT requires a dialect with automatic increment support");
