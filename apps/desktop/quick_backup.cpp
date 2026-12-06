@@ -1,3 +1,4 @@
+#include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/hana.hpp"
 #include "navidog/neo4j.hpp"
@@ -418,6 +419,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
                     return navidog::exportDoltDatabaseSql(profile,node,destination,withData,task);
                 if (profile.driver == DatabaseKind::ClickHouse)
                     return navidog::exportClickHouseDatabaseSql(profile, node, destination, task);
+                if (navidog::hasOlapWorkbench(profile.driver)) return navidog::exportOlapDatabase(profile,node,destination,task);
                 if (profile.driver == DatabaseKind::Snowflake)
                     return navidog::exportSnowflakeNamespace(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::DatabricksSql)

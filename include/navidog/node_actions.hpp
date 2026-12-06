@@ -1,3 +1,4 @@
+#include "navidog/olap_workbench.hpp"
 #include "navidog/package_design.hpp"
 #include "trigger_design.hpp"
 #pragma once
@@ -199,6 +200,19 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
                                     A::EditCqlView, A::DropSource, A::Refresh, A::CopyName};
         if (kind == "indexes") return {A::NewCqlIndex, A::Refresh, A::CopyName};
         if (kind == "index") return {A::ObjectProperties, A::DropCqlIndex, A::Refresh, A::CopyName};
+    }
+    if (hasOlapWorkbench(driver)) {
+        if (kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,
+            A::DatabaseConsole,A::NewDatabase,A::DropNamespace,A::DropCascade,A::NewTable,A::NewSourceList,A::DumpDatabaseSql,
+            A::SearchDatabase,A::TableModel,A::Refresh,A::CopyName};
+        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="views" || kind=="materializedViews") return {A::NewSource,A::Refresh,A::CopyName};
+        if (kind=="view") return {A::Preview,A::Definition,A::ObjectProperties,A::EditSource,A::DropSource,A::Refresh,A::CopyName};
+        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,A::RenameTable,
+            A::DropTable,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::Dictionary,A::MaintainTable,
+            A::GenerateTableData,A::TablePermissions,A::TableModel,A::Refresh,A::CopyName};
+        if (kind=="columns" || kind=="indexes" || (kind=="foreignKeys" && driver==DatabaseKind::Doris)) return {A::NewTableChild,A::Refresh,A::CopyName};
+        if (kind=="column" || kind=="index" || (kind=="foreignKey" && driver==DatabaseKind::Doris)) return details({A::EditTableChild,A::DeleteTableChild,A::Definition,A::Refresh,A::CopyName});
     }
     if (driver==DatabaseKind::Databend) {
         if (kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,A::DatabaseConsole,

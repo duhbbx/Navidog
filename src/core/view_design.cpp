@@ -1,3 +1,4 @@
+#include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/transwarp_catalog.hpp"
@@ -251,7 +252,7 @@ bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel
 }
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
-    if (k==K::BigQuery || k==K::Databend || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k)) return true;
+    if (hasOlapWorkbench(k) || k==K::BigQuery || k==K::Databend || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k)) return true;
     return (usesNativePostgres(k) && k!=K::Doltgres) || usesOracleSql(k) ||
         k==K::Trino || k==K::OpenGauss || k==K::GaussDb || usesRenamedPostgresCatalog(k) || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
         k==K::PolarDbMySql || k==K::PolarDbX || k==K::GoldenDb;
@@ -335,6 +336,11 @@ QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode&
         auto target=viewQualifiedName(p,n);
         target.replace("\\","\\\\").replace("'","''");
         return "CALL refresh_continuous_aggregate(E'" + target + "'::regclass, NULL, NULL)";
+    }
+    if (hasOlapWorkbench(p.driver)) {
+        if (p.readOnly || isSystemCatalogNode(p.driver,n) || n.database.isEmpty())
+            fail("请选择可写数据库中的物化视图。");
+        return "REFRESH MATERIALIZED VIEW "+olapName(p,n)+(p.driver==K::StarRocks ? "":" COMPLETE");
     }
     if (p.driver==K::Databend) {
         if (p.readOnly || isSystemCatalogNode(p.driver,n) || n.object.isEmpty() || n.database.isEmpty())

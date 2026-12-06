@@ -1,3 +1,4 @@
+#include "navidog/olap_workbench.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/transwarp_catalog.hpp"
@@ -68,7 +69,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    return kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
+    return hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
 
@@ -802,7 +803,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
-    if (driver==K::ClickHouse || driver==K::Databend) return kind=="database";
+    if (driver==K::ClickHouse || driver==K::Databend || hasOlapWorkbench(driver)) return kind=="database";
     if (driver==K::SapHana) return kind=="schema" || kind=="table";
     if (driver==K::Neo4j) return kind=="database";
     if (driver==K::BigQuery) return kind=="schema";
@@ -851,6 +852,7 @@ bool supportsObjectRename(K driver, const CatalogNode& node) {
 }
 
 QVector<CatalogObjectChange> materializedViewSettings(K driver, const CatalogNode& node) {
+    if (hasOlapWorkbench(driver)) return {Change::SetMaterializedViewRefreshMode};
     if (driver==K::ArgoDb && node.tableProperties.value("argoMaterializedV2").toBool())
         return {Change::SetMaterializedViewRefreshMode};
     if (usesTranswarpWarehouse(driver)) return {Change::SetMaterializedViewRewrite, Change::SetMaterializedViewRefreshMode};
@@ -1026,6 +1028,11 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         const auto prefix = (kind==K::ArgoDb && node.tableProperties.value("argoMaterializedV2").toBool()
             ? QString("ALTER VIEW ") : QString("ALTER MATERIALIZED VIEW ")) + name;
         const auto value = newName.trimmed();
+        if (hasOlapWorkbench(kind) && change==Change::SetMaterializedViewRefreshMode) {
+            if (value!="ON DEMAND" && value!="ON COMMIT") fail("请选择手动刷新或提交时刷新。");
+            if (kind==K::StarRocks) return prefix+(value=="ON COMMIT"?" REFRESH ASYNC":" REFRESH MANUAL");
+            return prefix+(value=="ON COMMIT"?" REFRESH AUTO ON COMMIT":" REFRESH AUTO ON MANUAL");
+        }
         if (change == Change::SetContinuousAggregateMode) {
             if (value!="true" && value!="false") fail("请选择连续聚合的数据模式。");
             return prefix + " SET (timescaledb.materialized_only = " + value + ")";

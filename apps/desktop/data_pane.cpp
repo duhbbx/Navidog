@@ -1,3 +1,4 @@
+#include "navidog/olap_workbench.hpp"
 #include "data_pane.hpp"
 #include "components.hpp"
 #include "navidog/node_actions.hpp"
@@ -726,7 +727,7 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     };
     QMenu* dataMenu = nullptr;
     QToolButton* resultTools = nullptr;
-    const bool toolsInResult = driver_==navidog::DatabaseKind::SQLite || driver_==navidog::DatabaseKind::Kylin ||
+    const bool toolsInResult = navidog::hasOlapWorkbench(driver_) || driver_==navidog::DatabaseKind::SQLite || driver_==navidog::DatabaseKind::Kylin ||
         driver_==navidog::DatabaseKind::Db2 || driver_==navidog::DatabaseKind::Access || driver_==navidog::DatabaseKind::ManticoreSearch ||
         driver_==navidog::DatabaseKind::ClickHouse || driver_==navidog::DatabaseKind::DuckDb || driver_==navidog::DatabaseKind::Databend ||
         navidog::isCqlFamily(driver_) || usesTranswarpWarehouse(driver_) ||

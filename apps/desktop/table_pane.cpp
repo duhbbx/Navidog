@@ -1,3 +1,4 @@
+#include "navidog/olap_workbench.hpp"
 #include "navidog/tablespaces.hpp"
 #include "table_pane.hpp"
 #include "navidog/database_sql.hpp"
@@ -52,6 +53,7 @@ public:
         using K=navidog::DatabaseKind;QStringList options;
         if(kind==K::SQLite)options=QStringList{"INTEGER","TEXT","REAL","BLOB","NUMERIC"};
         else if(kind==K::Access)options=QStringList{"TEXT(255)","MEMO","LONG","SHORT","BYTE","COUNTER","YESNO","CURRENCY","DECIMAL(18,2)","SINGLE","DOUBLE","DATETIME","GUID","OLE"};
+        else if(navidog::hasOlapWorkbench(kind))options={"BIGINT","INT","LARGEINT","VARCHAR(255)","STRING","BOOLEAN","DOUBLE","DECIMAL(18,2)","DATE","DATETIME"};
         else if(kind==K::Databend)options={"BIGINT","STRING","INT","BOOLEAN","DOUBLE","DECIMAL(18,2)","DATE","TIMESTAMP","VARIANT","BINARY"};
         else if(kind==K::ClickHouse)options={"UInt64","Int64","String","Float64","Date","DateTime","Bool","UUID","Decimal(18,2)","Array(String)"};
         else if(kind==K::SapHana)options={"INTEGER","BIGINT","NVARCHAR(255)","DECIMAL(18,2)","DOUBLE","BOOLEAN","DATE","TIME","TIMESTAMP","VARBINARY(255)","CLOB","NCLOB","BLOB"};
@@ -494,7 +496,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
 
         const auto& object = objectModel->objects[index.row()];
         auto request = baseline.node;
-        const bool mysql = navidog::isMySqlFamily(profile.driver);
+        const bool mysql = navidog::isMySqlFamily(profile.driver) || navidog::hasOlapWorkbench(profile.driver);
         const bool sqlite = profile.driver == K::SQLite;
         const auto localScope = mysql ? request.database : request.schema;
         const bool catalogScoped=profile.driver==K::Snowflake || profile.driver==K::DatabricksSql;
@@ -676,6 +678,13 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         if (p.driver==K::Impala || (p.driver==K::BigQuery && (type==O::Check || type==O::Trigger)) ||
             ((p.driver==K::Spanner || p.driver==K::SapHana) && type==O::Trigger))
             sections->setTabVisible(tab,false);
+        if (navidog::hasOlapWorkbench(p.driver)) {
+            if (type==O::Index) for (const auto column:{2,4,6}) view->setColumnHidden(column,true);
+            else if (type==O::ForeignKey && p.driver==K::Doris) {
+                for (const auto column:{5,6,7,8}) view->setColumnHidden(column,true);
+                page->setToolTip("此约束供优化器使用，数据库不会检查外键数据。");
+            } else sections->setTabVisible(tab,false);
+        }
         if (p.driver==K::Databend) {
             if (type!=O::Index) sections->setTabVisible(tab,false);
             else for (const auto column:{2,3,4,5,6}) view->setColumnHidden(column,true);
@@ -1347,7 +1356,8 @@ void TablePane::updateTools() {
 void TablePane::addItem(bool insertAtCurrent){
     if (!add->isEnabled()) return;
     if(sections->currentWidget()==fieldPage_){int r=insertAtCurrent?qMax(0,fields->currentIndex().row()):model->rowCount();model->insertColumn(r,profile.driver);fields->setCurrentIndex(model->index(r,0));fields->edit(model->index(r,0));return;}auto v=sections->currentWidget()->property("objectKind");if(!v.isValid())return;auto type=O(v.toInt());auto* m=objectModels[int(type)];navidog::TableObject o;o.kind=type;auto base=navidog::tableObjectKindKey(type)+"_";int n=m->rowCount()+1;do{o.name=base+QString::number(n++);}while(std::any_of(m->objects.begin(),m->objects.end(),[&](auto a){return a.name==o.name;}));if (type == O::ForeignKey && profile.driver != K::SQLite)
-    o.referenceSchema = navidog::isMySqlFamily(profile.driver) ? baseline.node.database : baseline.node.schema;
+    o.referenceSchema = (navidog::isMySqlFamily(profile.driver) || navidog::hasOlapWorkbench(profile.driver))
+        ? baseline.node.database : baseline.node.schema;
     if (type==O::Index && profile.driver==K::BigQuery) o.method="SEARCH";
     if (type==O::Index && profile.driver==K::Hive) { o.constraint=true; o.unique=true; }
     if(type==O::Trigger){auto d=definition();if(profile.driver==K::Dameng && !baseline.exists)d.node.schema.clear();auto table=navidog::tableQualifiedName(profile,d.node);auto trigger=d.node;trigger.object=o.name;auto id=navidog::tableQualifiedName(profile,trigger);if(profile.driver==K::SQLite)o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+navidog::quoteIdentifier(d.node.object,profile.driver)+" BEGIN\n    SELECT 1;\nEND";else if(navidog::usesNativePostgres(profile.driver))o.sql="CREATE TRIGGER "+navidog::quoteIdentifier(o.name,profile.driver)+" AFTER INSERT ON "+table+" FOR EACH ROW EXECUTE FUNCTION "+navidog::quoteIdentifier(d.node.schema,profile.driver)+".trigger_function()";else if(profile.driver==K::SQLServer)o.sql="CREATE TRIGGER "+id+" ON "+table+" AFTER INSERT AS\nBEGIN\n    SET NOCOUNT ON;\nEND";else if(profile.driver==K::Firebird)o.sql="CREATE TRIGGER "+id+" FOR "+table+" ACTIVE AFTER INSERT POSITION 0 AS\nBEGIN\nEND";else if(navidog::usesOracleSql(profile.driver) || navidog::usesSchemaOnlyJdbc(profile.driver))o.sql="CREATE OR REPLACE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    NULL;\nEND;";else o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    SET @navidog_trigger_seen = 1;\nEND";}

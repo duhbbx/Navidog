@@ -1,3 +1,4 @@
+#include "olap_routines.hpp"
 #include "navidog/databend_routines.hpp"
 #include "navidog/vendor_routines.hpp"
 #include "navidog/standard_routines.hpp"
@@ -238,6 +239,7 @@ CatalogResult loadRoutineCatalog(Database& db,const ConnectionProfile& p,const C
     if(p.driver==K::Iris)return loadIrisSources(db,p,folder,c);
     if(p.driver==K::Redshift)return loadRedshiftRoutines(db,p,folder,c);
     if(usesVendorRoutines(p.driver))return loadVendorRoutines(db,p,folder,c);
+    if(usesOlapRoutines(p.driver))return loadOlapRoutines(db,p,folder,c);
     if(usesExpressionRoutines(p.driver))return loadExpressionRoutines(db,p,folder,c);
     CatalogResult out;
     if(isRoutineObject(folder.kind)) {
@@ -277,6 +279,7 @@ QString routineTemplate(const ConnectionProfile& p,const CatalogNode& n) {
     if(p.driver==K::Iris)return irisSourceTemplate(p,n);
     if(p.driver==K::Redshift)return redshiftRoutineTemplate(p,n);
     if(usesVendorRoutines(p.driver))return vendorRoutineTemplate(p,n);
+    if(usesOlapRoutines(p.driver))return olapRoutineTemplate(p,n);
     if(usesExpressionRoutines(p.driver))return expressionRoutineTemplate(p,n);
     const auto name=qualified(p,n);
     if(h2(p.driver))
@@ -293,6 +296,7 @@ QString routineDropSql(const ConnectionProfile& p,const CatalogNode& n) {
     if(p.driver==K::Iris)return irisSourceDropSql(p,n);
     if(p.driver==K::Redshift)return redshiftRoutineDropSql(p,n);
     if(usesVendorRoutines(p.driver))return vendorRoutineDropSql(p,n);
+    if(usesOlapRoutines(p.driver))return olapRoutineDrop(p,n);
     if(usesExpressionRoutines(p.driver))return expressionRoutineDropSql(p,n);
     if(p.driver==K::Db2) {
         if(n.key.isEmpty())fail("删除 Db2 例程需要精确 SPECIFIC NAME，请刷新目录");
@@ -305,6 +309,7 @@ QString rewriteRoutineTarget(const QString& input,const ConnectionProfile& p,con
     if(usesStandardRoutines(p.driver))return rewriteStandardRoutine(input,p,n);
     if(p.driver==K::Redshift)return rewriteRedshiftRoutine(input,p,n);
     if(usesVendorRoutines(p.driver))return rewriteVendorRoutine(input,p,n);
+    if(usesOlapRoutines(p.driver))return rewriteOlapRoutine(input,p,n);
     if(usesExpressionRoutines(p.driver))return rewriteExpressionRoutine(input,p,n);
     const auto found=header(input,p.driver);auto bytes=input.toUtf8();
     bytes.replace(found.begin,found.end-found.begin,qualified(p,n).toUtf8());return QString::fromUtf8(bytes);
@@ -315,6 +320,7 @@ SourceDefinition readRoutineDefinition(Database& db,const ConnectionProfile& p,c
     if(p.driver==K::Iris)return readIrisSource(db,p,n,c);
     if(p.driver==K::Redshift)return readRedshiftRoutine(db,p,n,c);
     if(usesVendorRoutines(p.driver))return readVendorRoutine(db,p,n,c);
+    if(usesOlapRoutines(p.driver))return readOlapRoutine(db,p,n,c);
     if(usesExpressionRoutines(p.driver))return readExpressionRoutine(db,p,n,c);
     SourceDefinition d;d.node=n;d.exists=true;
     if(h2(p.driver)) {
@@ -405,6 +411,7 @@ SourceDesignResult applyRoutineChanges(const ConnectionProfile& p,const SourceDe
     if(p.driver==K::Iris)return applyIrisSource(p,before,requested,input,remove,c);
     if(p.driver==K::Redshift)return applyRedshiftRoutine(p,before,requested,input,remove,c);
     if(usesVendorRoutines(p.driver))return applyVendorRoutine(p,before,requested,input,remove,c);
+    if(usesOlapRoutines(p.driver))return applyOlapRoutine(p,before,requested,input,remove,c);
     if(usesExpressionRoutines(p.driver))return applyExpressionRoutine(p,before,requested,input,remove,c);
     SourceDesignResult out;out.definition=before;
     std::unique_ptr<Database> db;

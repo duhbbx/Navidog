@@ -1,3 +1,4 @@
+#include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
 #include "databend_table.hpp"
 #include "navidog/hana.hpp"
@@ -717,6 +718,11 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
     case DataFilter::IsNotNull: return column + " IS NOT NULL";
     case DataFilter::Contains:
     case DataFilter::StartsWith: {
+        if (hasOlapWorkbench(kind)) {
+            const auto text=olapString(value.toString());
+            return "INSTR(CAST("+column+" AS STRING), "+text+")"+
+                (condition==DataFilter::Contains?" > 0":" = 1");
+        }
         if (kind==K::Databend) {
             const auto text=databendString(value.toString());
             return condition==DataFilter::Contains ? "POSITION("+text+" IN CAST("+column+" AS STRING)) > 0" :
@@ -759,6 +765,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
         args<<value;
         return column+comparison+bigQueryDataValue(info);
     }
+    if (hasOlapWorkbench(kind)) return column+comparison+olapValue(value,info.type);
     if (kind==K::Databend) return column+comparison+databendScalar(value,info.type);
     return column + comparison + bindColumn(args, value, kind, info);
 }
@@ -1451,7 +1458,7 @@ DataCommitResult writeManticoreRows(Database& db,const TableDefinition& schema,c
     }
 }
 bool supportsDataBrowsing(DatabaseKind kind) {
-    return supportsDataEditing(kind) || kind==K::Databend || kind==K::Kylin || kind==K::Hive || kind == K::ClickHouse || kind == K::Trino || isCqlFamily(kind);
+    return supportsDataEditing(kind) || hasOlapWorkbench(kind) || kind==K::Databend || kind==K::Kylin || kind==K::Hive || kind == K::ClickHouse || kind == K::Trino || isCqlFamily(kind);
 }
 QString bindDataColumn(QVector<QVariant>& bindings, const QVariant& value, DatabaseKind driver, const TableColumn& column) {
     return bindColumn(bindings, value, driver, column);
@@ -1686,7 +1693,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 cached.database.reset();
         });
         const auto k = p.driver;
-        const bool analytical = k == K::ClickHouse || k == K::Trino || k==K::Databend;
+        const bool analytical = k == K::ClickHouse || k == K::Trino || k==K::Databend || hasOlapWorkbench(k);
         const auto &node = request.node;
         const auto &old = cached.requestedNode;
         const auto cqlIdentity = isCqlFamily(k) ? cqlDataIdentity(*db, node, cancel) : QString{};
@@ -1959,7 +1966,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             if (k == K::Trino && request.offset)
                 sql += QString(" OFFSET %1 ROWS").arg(request.offset);
             sql += QString(" LIMIT %1").arg(request.pageSize + 1);
-            if ((k == K::ClickHouse || k==K::Databend) && request.offset)
+            if ((k == K::ClickHouse || k==K::Databend || hasOlapWorkbench(k)) && request.offset)
                 sql += QString(" OFFSET %1").arg(request.offset);
         } else if (k == K::YashanDb) {
             if (!out.keyset && request.offset)

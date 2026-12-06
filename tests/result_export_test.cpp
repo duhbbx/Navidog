@@ -905,6 +905,35 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void dorisNativeTableAndDeclaredForeignKey() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Doris;
+        TableDefinition table;
+        table.node.kind="table";
+        table.node.database="reporting";
+        table.node.object="events";
+        TableColumn id;
+        id.name="id";
+        id.type="BIGINT";
+        id.primaryKey=1;
+        id.nullable=false;
+        table.columns<<id;
+        TableObject key;
+        key.kind=TableObjectKind::ForeignKey;
+        key.name="fk_parent";
+        key.columns={"id"};
+        key.referenceTable="parent";
+        key.referenceColumns={"id"};
+        table.objects<<key;
+        const auto statements=tableChangeSql(profile,{},table);
+        QCOMPARE(statements.size(),2);
+        QVERIFY(statements.front().contains("UNIQUE KEY (`id`)"));
+        QCOMPARE(statements.back(),QString("ALTER TABLE `reporting`.`events` ADD CONSTRAINT `fk_parent` "
+            "FOREIGN KEY (`id`) REFERENCES `reporting`.`parent` (`id`)"));
+        table.objects.front().onDelete="CASCADE";
+        QVERIFY_EXCEPTION_THROWN(tableChangeSql(profile,{},table),std::exception);
+    }
+
     void databendTableDesignerUsesFuseAndInvertedIndex() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Databend;

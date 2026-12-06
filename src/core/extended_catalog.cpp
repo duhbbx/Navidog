@@ -1,3 +1,6 @@
+#include "olap_routines.hpp"
+#include "navidog/olap_workbench.hpp"
+#include "navidog/data_edit.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/trigger_design.hpp"
@@ -350,11 +353,24 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         add("tables", "表");
         add("views", "视图");
         if(supportsCrossDatabaseTriggers(kind))add("triggers","触发器");
-        if (kind == DatabaseKind::ClickHouse || isDistributedPostgres(kind))
+        if (kind == DatabaseKind::ClickHouse || isDistributedPostgres(kind) || hasOlapWorkbench(kind))
             add("materializedViews", "物化视图");
+        if (usesOlapRoutines(kind))
+            add("functions","函数");
         if (isDistributedPostgres(kind)) {
             add("functions","函数");
             add("procedures","存储过程");
+        }
+    } else if (node=="functions" && usesOlapRoutines(kind)) {
+        return loadOlapRoutines(db,profile,parent,cancel);
+    } else if (node=="materializedViews" && hasOlapWorkbench(kind)) {
+        if (kind==DatabaseKind::StarRocks) {
+            for (const auto& row:rows("SELECT TABLE_NAME FROM information_schema.materialized_views WHERE TABLE_SCHEMA="+
+                                         olapString(parent.database)+" ORDER BY TABLE_NAME"))
+                add("materializedView",row.value(0).toString());
+        } else {
+            for (const auto& row:rows("SELECT Name FROM mv_infos('database'="+olapString(parent.database)+") ORDER BY Name"))
+                add("materializedView",row.value(0).toString());
         }
     } else if (node == "materializedViews" && kind == DatabaseKind::ClickHouse) {
         const auto database = literal(scopeName(profile, parent), kind);
@@ -412,9 +428,18 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         }
     } else if (node == "tables" || node == "views") {
         const auto scope = scopeName(profile, parent);
+        QSet<QString> materialized;
+        if (node=="tables" && hasOlapWorkbench(kind)) {
+            const auto query=kind==DatabaseKind::StarRocks ?
+                "SELECT TABLE_NAME FROM information_schema.materialized_views WHERE TABLE_SCHEMA="+olapString(scope)+" AND REFRESH_TYPE='ASYNC'" :
+                "SELECT Name FROM mv_infos('database'="+olapString(scope)+")";
+            const auto objects=db.execute(query,{10000,8*1024*1024,8192},cancel);
+            if (objects.cancelled || cancel->load()) {result.cancelled=true;return result;}
+            for (const auto& row:objects.rows) materialized.insert(row.value(0).toString());
+        }
         for (const auto& row : rows(tableListSql(kind, scope, true), tableListSql(kind, scope))) {
             const auto view = row.value(1).toString().contains("VIEW", Qt::CaseInsensitive);
-            if (view == (node == "views"))
+            if (view == (node == "views") && !materialized.contains(row.value(0).toString()))
                 add(view ? "view" : "table", row.value(0).toString(), row.value(2).toString(), true, row.value(3).toString());
         }
     } else if (node == "table" || node == "view" || node == "materializedView") {
@@ -425,6 +450,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             if (kind == DatabaseKind::DuckDb || usesPostgresCompatibleSql(kind))
                 add("constraints", "约束");
             if (kind==DatabaseKind::ClickHouse) add("checks", "检查");
+            if (kind==DatabaseKind::Doris) add("foreignKeys","外键");
             if (kind==DatabaseKind::DuckDb || isDistributedPostgres(kind)) {
                 add("foreignKeys", "外键");
                 add("checks", "检查");
@@ -452,6 +478,16 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         }
         for (const auto& object : definition.objects)
             if (object.kind==category) add(tableObjectKindKey(category),object.name,object.expression,false);
+    } else if (hasOlapWorkbench(kind) && (node=="indexes" || node=="foreignKeys")) {
+        auto table=parent;
+        table.kind="table";
+        const auto metadata=readOlapTable(db,profile,table,cancel,true);
+        if (node=="indexes" && !primaryKeyColumns(metadata).isEmpty())
+            add("primaryKey","PRIMARY KEY",metadata.node.tableProperties["olapKeyModel"].toString(),false);
+        for (const auto& object:metadata.objects) {
+            if (node=="indexes" && object.kind==TableObjectKind::Index) add("index",object.name,object.method,false);
+            if (node=="foreignKeys" && object.kind==TableObjectKind::ForeignKey) add("foreignKey",object.name,object.expression,false);
+        }
     } else if (node == "indexes") {
         QSet<QString> names;
         for (const auto& row : rows(indexSql(profile,parent,false))) {
@@ -524,6 +560,7 @@ QString extendedDefinition(const ConnectionProfile& p, const CatalogNode& node) 
     if (p.driver == DatabaseKind::OpenGauss && (node.kind == "function" || node.kind == "procedure"))
         return "SELECT routine_name, routine_type, routine_definition AS definition "
                "FROM information_schema.routines WHERE routine_schema=" + scope + " AND routine_name=" + name;
+    if (hasOlapWorkbench(p.driver) && node.kind=="materializedView") return "SHOW CREATE MATERIALIZED VIEW "+olapName(p,node);
     if (p.driver == DatabaseKind::ClickHouse && node.kind == "materializedView")
         return "SHOW CREATE TABLE " + viewQualifiedName(p, node);
     if (p.driver == DatabaseKind::ClickHouse || p.driver == DatabaseKind::CockroachDb || isAnalyticalMySql(p.driver))

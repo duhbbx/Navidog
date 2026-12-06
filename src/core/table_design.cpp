@@ -1,3 +1,4 @@
+#include "navidog/olap_workbench.hpp"
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
 #include "navidog/spanner.hpp"
@@ -179,6 +180,7 @@ void executeTableDdl(Database& db, const ConnectionProfile& profile, const Catal
 }
 }
 QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
+    if (hasOlapWorkbench(p.driver)) return olapName(p,n);
     if (p.driver==K::Databend) return databendTableName(p,n);
     if (p.driver==K::ClickHouse) return clickHouseTableName(p,n);
     if (p.driver==K::BigQuery) return bigQueryRelationName(p,n);
@@ -201,6 +203,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     parts<<n.object;for(auto& part:parts)part=quoteIdentifier(part,p.driver);return parts.join('.');
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
+    if (hasOlapWorkbench(p.driver)) return readOlapTable(db,p,node,cancel,details);
     if (p.driver==K::Databend) return readDatabendTable(db,p,node,cancel,details);
     if (p.driver==K::ClickHouse) return readClickHouseTable(db,p,node,cancel,details);
     if (p.driver==K::SapHana) return readHanaTable(db,p,node,cancel,details);
@@ -387,6 +390,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     return out;
 }
 QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) {
+    if (hasOlapWorkbench(p.driver)) return olapTableChanges(p,{},after).value(0);
     if (p.driver==K::Databend) return databendTableChanges(p,{},after).value(0);
     if (p.driver==K::ClickHouse) return clickHouseTableChanges(p,{},after).value(0);
     if (p.driver==K::BigQuery) return bigQueryTableChanges(p,{},after).value(0);
@@ -428,6 +432,7 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
         accessMethod+tableOptionsSql(p,after)+suffix;
 }
 QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& input) {
+    if (hasOlapWorkbench(p.driver)) return olapTableChanges(p,before,input);
     if (p.driver==K::Databend) return databendTableChanges(p,before,input);
     if (p.driver==K::ClickHouse) return clickHouseTableChanges(p,before,input);
     if (p.driver==K::BigQuery) return bigQueryTableChanges(p,before,input);

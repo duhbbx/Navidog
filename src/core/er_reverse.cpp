@@ -1,3 +1,4 @@
+#include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/hana.hpp"
 #include "navidog/bigquery.hpp"
@@ -418,10 +419,10 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     project.database = profile.database;
     const auto kind = project.driver;
     if (!supportsReverse(kind)) design::fail("当前数据库没有 ER 逆向读取器");
-    if (kind==K::ClickHouse || kind==K::Databend || kind==K::DuckDb) {
+    if (kind==K::ClickHouse || kind==K::Databend || kind==K::DuckDb || hasOlapWorkbench(kind)) {
         const bool duckdb=kind==K::DuckDb;
         const auto context=duckdb ? design::read(db,"SELECT current_database(), current_schema()",cancel).rows.value(0)
-            : profile.database.isEmpty() ? design::read(db,kind==K::Databend?"SELECT current_database()":"SELECT currentDatabase()",cancel).rows.value(0)
+            : profile.database.isEmpty() ? design::read(db,hasOlapWorkbench(kind)?"SELECT DATABASE()":kind==K::Databend?"SELECT current_database()":"SELECT currentDatabase()",cancel).rows.value(0)
                                          : QVector<QVariant>{profile.database};
         const auto database=context.value(0).toString();
         const auto schema=duckdb ? (options.schema.isEmpty()?context.value(1).toString():options.schema) : QString{};

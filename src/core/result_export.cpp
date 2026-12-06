@@ -1,3 +1,4 @@
+#include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/hana.hpp"
 #include "navidog/bigquery.hpp"
@@ -420,10 +421,11 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const bool spanner=kind==DatabaseKind::Spanner;
         const bool clickhouse=kind==DatabaseKind::ClickHouse;
         const bool databend=kind==DatabaseKind::Databend;
+        const bool olap=hasOlapWorkbench(kind);
         const bool typed=kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
             kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
-            usesPostgresResultValues(kind) || manticore || access || bigquery || spanner || clickhouse || databend || kind==DatabaseKind::SapHana;
+            usesPostgresResultValues(kind) || manticore || access || bigquery || spanner || clickhouse || databend || olap || kind==DatabaseKind::SapHana;
         if (typed && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
@@ -546,6 +548,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields << sqliteInsertValue(value);
                 else if (kind==DatabaseKind::DuckDb)
                     fields << duckDbInsertValue(value,result.columnTypes.value(column));
+                else if (hasOlapWorkbench(kind))
+                    fields << olapValue(value,result.columnTypes.value(column));
                 else if (kind==DatabaseKind::Databend)
                     fields << databendScalar(value,result.columnTypes.value(column));
                 else if (kind==DatabaseKind::ClickHouse)

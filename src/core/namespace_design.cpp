@@ -1,3 +1,4 @@
+#include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/neo4j.hpp"
 #include "navidog/bigquery.hpp"
@@ -385,7 +386,7 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         require(!cascade || supportsObjectCascade(profile.driver, "schema"), "此数据库不支持级联删除 Schema。");
         return "DROP SCHEMA " + quoteIdentifier(name, profile.driver) + (cascade ? " CASCADE;" : " RESTRICT;");
     }
-    if ((profile.driver==DatabaseKind::ClickHouse || profile.driver==DatabaseKind::Databend) && kind==NamespaceKind::Database) {
+    if ((profile.driver==DatabaseKind::ClickHouse || profile.driver==DatabaseKind::Databend || hasOlapWorkbench(profile.driver)) && kind==NamespaceKind::Database) {
         CatalogNode node;
         node.kind="database";
         node.database=name;

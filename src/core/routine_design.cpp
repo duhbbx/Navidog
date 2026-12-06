@@ -1,3 +1,4 @@
+#include "olap_routines.hpp"
 #include "navidog/vendor_routines.hpp"
 #include "navidog/standard_routines.hpp"
 #include "navidog/expression_routines.hpp"
@@ -35,10 +36,11 @@ DatabaseKind routineSqlKind(DatabaseKind k) {
     }
 }
 bool hasSpecializedRoutineDesign(DatabaseKind k) {
-    return k==DatabaseKind::Databend || usesStandardRoutines(k) || k==DatabaseKind::Iris || k==DatabaseKind::Redshift || usesVendorRoutines(k) || usesExpressionRoutines(k) || k==DatabaseKind::H2 || k==DatabaseKind::H2Legacy || k==DatabaseKind::Db2 || k==DatabaseKind::Firebird;
+    return k==DatabaseKind::Databend || usesOlapRoutines(k) || usesStandardRoutines(k) || k==DatabaseKind::Iris || k==DatabaseKind::Redshift || usesVendorRoutines(k) || usesExpressionRoutines(k) || k==DatabaseKind::H2 || k==DatabaseKind::H2Legacy || k==DatabaseKind::Db2 || k==DatabaseKind::Firebird;
 }
 bool supportsRoutineDesign(DatabaseKind driver, const QString& kind) {
     if (!isRoutineObject(kind)) return false;
+    if (usesOlapRoutines(driver)) return kind=="function";
     if (driver==DatabaseKind::Hive || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) return kind=="function";
     // TDSQL distributed MySQL has no routine support; Dolt implements procedures only.
     if(driver==DatabaseKind::TdSql || (driver==DatabaseKind::Dolt && kind=="function"))return false;

@@ -1,3 +1,4 @@
+#include "navidog/olap_workbench.hpp"
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
 #include "table_design_internal.hpp"
@@ -619,6 +620,7 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if (hasOlapWorkbench(k)) return a!=A::Check && a!=A::Optimize && a!=A::Repair && a!=A::BuildBI && a!=A::ReverseModel;
     if (k==K::Databend)
         return a!=A::Analyze && a!=A::Check && a!=A::Repair && a!=A::BuildBI && a!=A::ReverseModel;
     if (k==K::ClickHouse)
@@ -696,6 +698,34 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     if (k==K::DuckDb) {
         if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)) fail("系统表仅供查看。");
         if (task.action==A::Analyze) return "ANALYZE";
+    }
+    if (hasOlapWorkbench(k)) {
+        if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)) fail("系统表仅供查看。");
+        switch (task.action) {
+        case A::Rename:
+            validName(task.targetName,k);
+            if (task.targetName==task.node.object) fail("请输入不同的表名。");
+            return "ALTER TABLE "+table+" RENAME "+quoteIdentifier(task.targetName,k);
+        case A::Drop:
+            if (task.cascade) fail("此引擎使用普通 DROP TABLE。");
+            return "DROP TABLE "+table;
+        case A::Truncate: case A::DeleteRows: return "TRUNCATE TABLE "+table;
+        case A::Analyze: return "ANALYZE TABLE "+table;
+        case A::TablePrivileges:
+            return "SELECT GRANTEE,PRIVILEGE_TYPE,IS_GRANTABLE FROM information_schema.table_privileges WHERE "
+                "TABLE_SCHEMA="+olapString(task.node.database)+" AND TABLE_NAME="+olapString(task.node.object);
+        case A::GrantPrivileges: {
+            const QStringList allowed=k==K::StarRocks?QStringList{"SELECT","INSERT","UPDATE","DELETE","ALTER","DROP"}:
+                QStringList{"SELECT_PRIV","LOAD_PRIV","ALTER_PRIV","DROP_PRIV"};
+            if (task.privileges.isEmpty()) fail("请选择要变更的表权限。");
+            for (const auto& privilege:task.privileges)
+                if (!allowed.contains(privilege)) fail("该引擎不支持所选权限。");
+            validName(task.grantee,k);
+            return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+" ON "+
+                (k==K::StarRocks?"TABLE ":"")+table+(task.revoke?" FROM ROLE ":" TO ROLE ")+quoteIdentifier(task.grantee,k);
+        }
+        default: break;
+        }
     }
     if (k==K::Databend) {
         if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)) fail("系统表仅供查看。");
@@ -1038,7 +1068,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         }
         if (a == A::ExportSql && navidog::usesNativePostgres(p.driver)) return postgresDump(p,task,cancel,backgroundProgress);
         auto connection = p.driver==K::Db2 ? scopeDatabase(p,task.node) : p;
-        if (p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::ClickHouse || p.driver==K::Databend) connection.advanced.initialSql.clear();
+        if (p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::ClickHouse || p.driver==K::Databend || hasOlapWorkbench(p.driver)) connection.advanced.initialSql.clear();
         if (p.driver==K::BigQuery) {
             connection=scopeDatabase(p,task.node);
             connection.advanced.initialSql.clear();
@@ -1123,11 +1153,12 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 queryEditTableIdentity(*db,current,cancel,p.driver).isEmpty()) fail("请选择当前 DuckDB 文件中的普通表。");
         }
         const bool databend=p.driver==K::Databend;
-        const bool singleRequestTransport=p.driver==K::ClickHouse || databend;
+        const bool olap=hasOlapWorkbench(p.driver);
+        const bool singleRequestTransport=p.driver==K::ClickHouse || databend || olap;
         if (singleRequestTransport && tableActionWrites(a) && !(a==A::GenerateData && task.generation.preview)) {
             const auto current=readTableDefinition(*db,connection,task.node,cancel,false);
             if ((!task.node.key.isEmpty() && task.node.key!=current.node.key) ||
-                current.engine.contains("View",Qt::CaseInsensitive) || (databend && current.engine!="FUSE"))
+                current.engine.contains("View",Qt::CaseInsensitive) || (databend && current.engine!="FUSE") || (olap && current.engine!="OLAP"))
                 fail("目标表已变化，请刷新目录。");
         }
         if (singleRequestTransport && (a==A::CopyStructure || a==A::CopyData || a==A::ImportCsv || a==A::ExportCsv || a==A::ExportSql)) {
@@ -1135,7 +1166,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             auto target=source.node;
             target.object=task.targetName;
             const auto relation=tableQualifiedName(connection,source.node);
-            const bool local=databend ? source.engine=="FUSE" :
+            const bool local=olap ? source.engine=="OLAP" : databend ? source.engine=="FUSE" :
                 source.engine=="Memory" || (source.engine.endsWith("MergeTree") &&
                     !source.engine.startsWith("Replicated") && !source.engine.startsWith("Shared"));
             if (source.rawSql.startsWith("CREATE VIEW",Qt::CaseInsensitive) ||
@@ -1152,11 +1183,12 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 }
                 QStringList fields;
                 for (const auto& field:source.columns)
-                    if (clickHouseStoredField(field)) fields << quoteIdentifier(field.name,p.driver);
+                    if (clickHouseStoredField(field) && !(olap && field.attributes.contains("GENERATED",Qt::CaseInsensitive)))
+                        fields << quoteIdentifier(field.name,p.driver);
                 if (fields.isEmpty()) fail("没有可复制的存储字段。");
                 const auto name=tableQualifiedName(connection,target);
                 irreversibleStarted=true;
-                checked(*db,"CREATE TABLE "+name+" AS "+relation,cancel);
+                checked(*db,"CREATE TABLE "+name+(olap?" LIKE ":" AS ")+relation,cancel);
                 if (a==A::CopyData) {
                     const auto columns=fields.join(", ");
                     checked(*db,"INSERT INTO "+name+" ("+columns+") SELECT "+columns+" FROM "+relation,cancel);
@@ -1182,7 +1214,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                         return candidate.name==name;
                     });
                     if (field==source.columns.cend() || !clickHouseStoredField(*field) ||
-                        (databend ? !field->protectedReason.isEmpty() : !clickHouseCachedScalar(field->type)) || names.contains(name))
+                        (olap ? field->attributes.contains("GENERATED",Qt::CaseInsensitive) : databend ? !field->protectedReason.isEmpty() : !clickHouseCachedScalar(field->type)) || names.contains(name))
                         fail("CSV 表头包含未知、重复或不可无损导入的字段："+name);
                     fields<<*field;
                     names<<name;
@@ -1205,7 +1237,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                                 value=raw;
                             } else value=decode(cell.value);
                         }
-                        values << (databend?databendScalar(value,fields[i].type):clickHouseCachedValue(value,fields[i].type));
+                        values << (olap?olapValue(value,fields[i].type):databend?databendScalar(value,fields[i].type):clickHouseCachedValue(value,fields[i].type));
                     }
                     selections << "SELECT "+values.join(", ");
                     bytes+=selections.back().toUtf8().size()+11;
@@ -1233,8 +1265,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (a==A::ExportCsv || task.withData) {
                 QStringList fields;
                 for (const auto& field:source.columns) {
-                    if (a==A::ExportSql && (!clickHouseStoredField(field) || (databend && !field.protectedReason.isEmpty()))) continue;
-                    if (!databend && !clickHouseCachedScalar(field.type))
+                    if (a==A::ExportSql && (!clickHouseStoredField(field) || (databend && !field.protectedReason.isEmpty()) || (olap && field.attributes.contains("GENERATED",Qt::CaseInsensitive)))) continue;
+                    if (!databend && !olap && !clickHouseCachedScalar(field.type))
                         fail("此字段需要使用 ClickHouse 原生导出格式："+field.name);
                     fields<<quoteIdentifier(field.name,p.driver);
                 }
