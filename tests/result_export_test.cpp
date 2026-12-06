@@ -708,6 +708,27 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void easysearchIndexDraftsUseNativeEndpoints() {
+        constexpr auto driver=DatabaseKind::Easysearch;
+        QJsonObject draft{{"operation","createIndex"},{"index","article-index"},
+                          {"body",QJsonObject{{"settings",QJsonObject{{"number_of_shards",3}}}}}};
+        auto request=searchIndexChange(driver,false,draft);
+        QCOMPARE(request.method,QByteArray("PUT"));
+        QCOMPARE(request.path,QByteArray("/article-index"));
+        QCOMPARE(QJsonDocument::fromJson(request.body).object(),draft.value("body").toObject());
+        draft["operation"]="updateIndexSettings";
+        draft["uuid"]="article9z7C";
+        draft["body"]=QJsonObject{{"index.refresh_interval","30s"}};
+        request=searchIndexChange(driver,false,draft);
+        QCOMPARE(request.path,QByteArray("/article-index/_settings"));
+        const auto identity=QJsonDocument::fromJson(R"({"article-index":{"settings":{"index.uuid":"article9z7C"}}})").object();
+        QCOMPARE(searchIndexUuid("article-index",identity),request.expectedUuid);
+        QVERIFY(searchIndexUuid("articles-alias",identity).isEmpty());
+        CatalogNode folder;
+        folder.kind="searchIndexes";
+        QVERIFY(nodeActions(folder,true,driver).contains(NodeAction::ManageSearchIndex));
+    }
+
     void openSearchSupportsBasicApiKeyAndIndexSettings() {
         QCOMPARE(searchServiceAuthorization("reader","sample"),QByteArray("Basic cmVhZGVyOnNhbXBsZQ=="));
         QCOMPARE(searchServiceAuthorization({},"os_sample"),QByteArray("ApiKey os_sample"));

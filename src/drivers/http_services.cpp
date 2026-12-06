@@ -38,7 +38,7 @@ const QVector<HttpServiceInfo> services{
     {K::Meilisearch,"meilisearch","Meilisearch",7700,Auth::Bearer,"https://www.meilisearch.com/docs/reference/api/version"},
     {K::Elasticsearch,"elasticsearch","Elasticsearch",9200,Auth::Basic,"https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-info"},
     {K::OpenSearch,"opensearch","OpenSearch",9200,Auth::Basic,"https://docs.opensearch.org/latest/api-reference/"},
-    {K::Easysearch,"easysearch","Easysearch",9200,Auth::Basic,"https://docs.easysearch.cc/"},
+    {K::Easysearch,"easysearch","Easysearch",9200,Auth::Basic,"https://docs.infinilabs.com/easysearch/"},
     {K::Solr,"solr","Apache Solr",8983,Auth::Basic,"https://solr.apache.org/guide/solr/latest/deployment-guide/system-info-handler.html"},
     {K::HBase,"hbase","Apache HBase REST",8080,Auth::Basic,"https://hbase.apache.org/book.html#_rest"},
     {K::Milvus,"milvus","Milvus",19530,Auth::Bearer,"https://milvus.io/api-reference/restful/","数据库："},
@@ -431,7 +431,7 @@ class HttpServiceDatabase final : public Database {
         if (response.status < 200 || response.status >= 300) {
             const auto error = payload.value("error");
             auto reason = error.isObject() ? error.toObject().value("reason").toString() : error.toString();
-            if (reason.isEmpty()) reason = QString("Elasticsearch 返回 HTTP %1。").arg(response.status);
+            if (reason.isEmpty()) reason = QString("%1 返回 HTTP %2。").arg(info_.name).arg(response.status);
             fail(reason);
         }
         if (!payload.value("acknowledged").toBool())
