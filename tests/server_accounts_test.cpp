@@ -35,6 +35,31 @@ private slots:
         QVERIFY(!accountActionAvailable(E::Db2,A::Drop,{"sample",{},P::User,{},false}));
     }
 
+    void spannerOnlyManagesDatabaseRoles() {
+        ConnectionProfile profile;
+        profile.driver=K::Spanner;
+        profile.database="projects/test/instances/test/databases/test";
+        QCOMPARE(accountEngine(profile.driver),E::Spanner);
+        ServerAccountChange change;
+        change.principal={"reader",{},P::Role,{},false};
+        QCOMPARE(previewServerAccountChange(profile,change),QString("CREATE ROLE `reader`"));
+        change.action=A::Grant;
+        change.scope=S::Membership;
+        change.object="reviewer";
+        QCOMPARE(previewServerAccountChange(profile,change),QString("GRANT ROLE `reviewer` TO ROLE `reader`"));
+        change.scope=S::Schema;
+        change.privilege="USAGE";
+        QCOMPARE(previewServerAccountChange(profile,change),QString("GRANT USAGE ON SCHEMA DEFAULT TO ROLE `reader`"));
+        change.scope=S::Relation;
+        change.schema="inventory";
+        change.object="orders";
+        change.privilege="SELECT";
+        change.action=A::Revoke;
+        QCOMPARE(previewServerAccountChange(profile,change),QString("REVOKE SELECT ON TABLE `inventory`.`orders` FROM ROLE `reader`"));
+        change.principal.name="spanner_info_reader";
+        QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(profile,change),std::runtime_error);
+    }
+
     void previewsUseNativeScopesAndHidePasswords() {
         ConnectionProfile p;
         p.database="owned";

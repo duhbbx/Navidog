@@ -1,4 +1,5 @@
 #include "navidog/hive_catalog.hpp"
+#include "navidog/bigquery.hpp"
 #include "navidog/impala_catalog.hpp"
 #include "navidog/manticore.hpp"
 #include "postgres_catalog_names.hpp"
@@ -386,7 +387,7 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
     switch (accountEngine(p.driver)) {
     case E::Mongo: return p.database.isEmpty() ? QString("admin") : p.database;
     case E::Redis: case E::Cassandra: case E::Manticore: return {};
-    case E::Oracle: return p.database;
+    case E::Oracle: case E::Spanner: return p.database;
     case E::Databricks: return firstColumn(read(db,"SELECT current_catalog()",cancel)).value(0);
     case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
     case E::H2: return firstColumn(read(db, "SELECT CURRENT_CATALOG", cancel)).value(0);
@@ -408,6 +409,12 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
     case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
+    case E::Spanner:
+        for (const auto& row : read(db,"SELECT ROLE_NAME,IS_SYSTEM FROM INFORMATION_SCHEMA.ROLES ORDER BY ROLE_NAME",cancel).rows)
+            if (!row.value(0).toString().isEmpty())
+                out.principals<<ServerPrincipal{row[0].toString(),{},P::Role,
+                    row.value(1).toBool()?"系统角色":"数据库角色",row.value(1).toBool()};
+        break;
     case E::Manticore:
         for (const auto& name : firstColumn(read(db,"SHOW USERS",cancel)))
             if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::User,"用户",name==p.user};
@@ -588,6 +595,13 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     ServerAccountDetails details;
     switch (engine) {
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
+    case E::Spanner: {
+        const auto grantee=bigQueryString(principal.name);
+        appendRows(details,read(db,"SELECT ROLE_NAME FROM INFORMATION_SCHEMA.ROLE_GRANTEES WHERE GRANTEE="+grantee,cancel),"所属角色");
+        appendRows(details,read(db,"SELECT GRANTEE FROM INFORMATION_SCHEMA.ROLE_GRANTEES WHERE ROLE_NAME="+grantee,cancel),"成员");
+        appendRows(details,read(db,"SELECT PRIVILEGE_TYPE,TABLE_SCHEMA,TABLE_NAME FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES WHERE GRANTEE="+grantee,cancel),"表权限");
+        break;
+    }
     case E::Manticore:
         appendRows(details,read(db,"SHOW PERMISSIONS FOR "+manticoreText(principal.name),cancel));
         break;
@@ -743,6 +757,17 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
 
 QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
+    case E::Spanner: {
+        QStringList names;
+        const auto result=read(db,"SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA ORDER BY SCHEMA_NAME",cancel);
+        for (const auto& row : result.rows) {
+            CatalogNode node;
+            node.kind="schema";
+            node.schema=row.value(0).toString();
+            if (!node.schema.isEmpty() && !isSystemCatalogNode(p.driver,node)) names<<node.schema;
+        }
+        return names;
+    }
     case E::Hive: case E::Impala: return firstColumn(read(db,"SHOW DATABASES",cancel));
     case E::Databricks: case E::Snowflake: {
         CatalogNode root;
@@ -778,6 +803,11 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::Spanner)
+        return firstColumn(read(db,scope==S::Sequence ?
+            "SELECT SEQUENCE_NAME FROM INFORMATION_SCHEMA.SEQUENCES WHERE SEQUENCE_SCHEMA="+bigQueryString(schema)+" ORDER BY SEQUENCE_NAME" :
+            "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE='BASE TABLE' AND TABLE_SCHEMA="+
+                bigQueryString(schema)+" ORDER BY TABLE_NAME",cancel));
     if (engine==E::Manticore) {
         QStringList names;
         for (const auto& name : firstColumn(read(db,"SHOW TABLES",cancel)))

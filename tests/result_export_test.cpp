@@ -1152,6 +1152,17 @@ private slots:
             "CREATE TABLE inventory.orders (id INT64) PRIMARY KEY (id)",
             "CREATE INDEX inventory.recent ON inventory.orders (modified DESC)"};
         QCOMPARE(spannerTableDdl(database,profile,node,cancel),expected);
+        auto destination=node;
+        destination.object="copied_orders";
+        const auto copy=spannerTableCopySql(profile,node,destination,expected);
+        QCOMPARE(copy.size(),2);
+        QVERIFY(copy[0].startsWith("CREATE TABLE `inventory`.`copied_orders`"));
+        QVERIFY(copy[1].contains(" ON `inventory`.`copied_orders` (modified DESC)"));
+        QVERIFY(!copy[1].startsWith("CREATE INDEX inventory.recent"));
+        QVERIFY_EXCEPTION_THROWN(spannerTableCopySql(profile,node,destination,
+            QStringList{"CREATE TABLE IF NOT EXISTS inventory.orders (id INT64) PRIMARY KEY(id)"}),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(spannerTableCopySql(profile,node,node,expected),std::runtime_error);
+
     }
 
     void bigQueryNativeDefinitionsAndActions() {

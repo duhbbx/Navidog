@@ -550,7 +550,7 @@ void ServerAccountsPane::scopeChanged() {
 void ServerAccountsPane::loadObjects() {
     const auto choice=S(scope_->currentData().toInt());
     const auto schema=schema_->currentText();
-    if (!accountScopeUsesObject(choice) || (schema.isEmpty() && engine_!=E::Mongo))
+    if (!accountScopeUsesObject(choice) || (schema.isEmpty() && engine_!=E::Mongo && engine_!=E::Spanner))
         return;
     const auto directory=QString::number(int(choice))+QChar(0)+schema;
     if (objectDirectory_==directory) return;

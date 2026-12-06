@@ -1,6 +1,7 @@
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
 #include "navidog/manticore.hpp"
+#include "navidog/spanner.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
@@ -392,6 +393,36 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
     if (engine==E::Databricks) return databricksChange(p,change);
     if (engine==E::Hive) return hiveChange(p,change);
     if (engine==E::Impala) return impalaChange(p,change);
+    if (engine==E::Spanner) {
+        CatalogNode target;
+        target.object=change.principal.name;
+        const auto role=spannerObjectName(p,target);
+        if (target.object.compare("public",Qt::CaseInsensitive)==0 ||
+            target.object.startsWith("spanner_",Qt::CaseInsensitive))
+            fail("请选择用户定义的 Spanner 数据库角色。");
+        if (change.action==A::Create) return "CREATE ROLE "+role;
+        if (change.action==A::Drop) return "DROP ROLE "+role;
+        const bool revoke=change.action==A::Revoke;
+        const auto verb=QString(revoke?"REVOKE ":"GRANT ");
+        const auto recipient=(revoke?" FROM ROLE ":" TO ROLE ")+role;
+        if (change.scope==S::Membership) {
+            target.object=change.object;
+            if (target.object.compare(change.principal.name,Qt::CaseInsensitive)==0)
+                fail("角色不能加入自身。");
+            return verb+"ROLE "+spannerObjectName(p,target)+recipient;
+        }
+        target.kind="schema";
+        target.schema=change.schema;
+        if (isSystemCatalogNode(p.driver,target)) fail("请选择 Spanner 用户 Schema。");
+        if (change.scope==S::Schema) {
+            target.object=change.schema;
+            target.schema.clear();
+            return verb+"USAGE ON SCHEMA "+(target.object.isEmpty()?"DEFAULT":spannerObjectName(p,target))+recipient;
+        }
+        target.object=change.object;
+        return verb+change.privilege+(change.scope==S::Sequence?" ON SEQUENCE ":" ON TABLE ")+
+            spannerObjectName(p,target)+recipient;
+    }
     if (engine==E::Manticore) {
         checkName(change.principal.name,128,false);
         const auto user=manticoreText(change.principal.name);

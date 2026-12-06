@@ -65,7 +65,7 @@ bool copiesCatalogTable(K kind) { return kind == K::OceanBaseOracle || kind == K
 bool verifiesCopyIdentity(K kind) {
     return copiesCatalogTable(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX ||
         kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::Dolt || kind==K::TdSql ||
-        kind==K::GoldenDb || kind==K::CustomMySql || kind==K::YugabyteDb || kind==K::Snowflake || kind==K::DatabricksSql;
+        kind==K::GoldenDb || kind==K::CustomMySql || kind==K::YugabyteDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Spanner;
 }
 bool usesTableTransaction(K kind) { return kind==K::Access || kind==K::Spanner || kind == K::Firebird || kind==K::Snowflake || kind==K::DatabricksSql ||
     usesPostgresJdbcBindings(kind) || copiesCatalogTable(kind); }
@@ -553,7 +553,7 @@ bool tableActionRunsInBackground(A action) {
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
     if (k==K::Spanner)
-        return a==A::Rename || a==A::Drop || a==A::DeleteRows || a==A::CountRows ||
+        return a==A::Rename || a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::CopyStructure || a==A::CopyData ||
             a==A::Check || a==A::ImportCsv || a==A::ExportCsv || a==A::ExportSql || a==A::Dictionary || a==A::TablePrivileges || a==A::GrantPrivileges || a==A::GenerateData;
     if (k==K::BigQuery)
         return a!=A::Analyze && a!=A::Optimize && a!=A::Repair;
@@ -611,7 +611,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     if((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) && p.http.enabled)
         fail("此数据库的表工具需要直连或 SSH 会话。");
     if ((copiesCatalogTable(p.driver) || typedMySqlTableFiles(p.driver) || usesTypedPgwireValues(p.driver) ||
-         hasGaussDatabaseNode(p.driver) || usesRenamedPostgresCatalog(p.driver) || p.driver==K::Snowflake || p.driver==K::DatabricksSql || usesHiveFieldDdl(p.driver) || usesSparkObjectDialect(p.driver) || p.driver==K::Impala) &&
+         hasGaussDatabaseNode(p.driver) || usesRenamedPostgresCatalog(p.driver) || p.driver==K::Snowflake || p.driver==K::DatabricksSql || p.driver==K::Spanner || usesHiveFieldDdl(p.driver) || usesSparkObjectDialect(p.driver) || p.driver==K::Impala) &&
         tableActionWrites(task.action) && !preview &&
         isSystemCatalogNode(p.driver, task.node))
         fail("不能通过此菜单修改系统表。");
@@ -1487,6 +1487,30 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 out.applied = true;
                 out.report = QString("已生成 %1 行，整批写入已提交。").arg(out.rows);
             }
+        } else if (p.driver==K::Spanner && (a==A::CopyStructure || a==A::CopyData)) {
+            const auto originals=spannerTableDdl(*db,p,task.node,cancel);
+            const auto ddl=spannerTableCopySql(p,task.node,destination,originals);
+            QStringList fields;
+            if (a==A::CopyData) {
+                const auto definition=readSpannerTable(*db,p,task.node,cancel,false);
+                for (const auto& column : definition.columns)
+                    if (column.generatedExpression.isEmpty()) fields<<quoteIdentifier(column.name,p.driver);
+                if (fields.isEmpty()) fail("没有可复制的 Spanner 表字段。");
+            }
+            irreversibleStarted=true;
+            for (const auto& statement : ddl) {
+                run(statement);
+                created=true;
+            }
+            if (a==A::CopyData) {
+                const auto columns=fields.join(", ");
+                begin();
+                out.rows=run("INSERT INTO "+spannerObjectName(p,destination)+" ("+columns+") SELECT "+
+                    columns+" FROM "+spannerObjectName(p,task.node)).affectedRows;
+                commit();
+            }
+            out.applied=true;
+            out.report="已复制为 "+task.targetName+QString("，复制 %1 行。").arg(out.rows);
         }else if(a==A::CopyStructure || a==A::CopyData) {
             if (p.driver==K::Db2) {
                 begin();

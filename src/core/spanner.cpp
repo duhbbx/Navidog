@@ -2,6 +2,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/metadata_cache.hpp"
 
+#include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
@@ -105,35 +106,66 @@ QString indexDdl(const ConnectionProfile& profile,const CatalogNode& table,const
         "INDEX "+spannerObjectName(profile,index)+" ON "+spannerObjectName(profile,table)+" ("+columns(keys)+")"+
         (item.referenceColumns.isEmpty()?QString{}:" STORING ("+columns(item.referenceColumns)+")");
 }
-QStringList ddlIdentity(const QString& statement, const QString& kind) {
-    const auto bytes=statement.toUtf8();
+struct DdlName {
+    QStringList parts;
+    qsizetype begin=0,end=0;
+    int next=0;
+};
+using Tokens=QVector<sql::Token>;
+QString tokenText(const QByteArray& bytes,const Tokens& tokens,int index) {
+    if (index<0 || index>=tokens.size()) return {};
+    const auto& token=tokens[index];
+    return QString::fromUtf8(bytes.mid(token.begin,token.end-token.begin));
+}
+Tokens ddlTokens(const QByteArray& bytes) {
     const auto parsed=sql::lex(bytes.toStdString(),sql::Dialect::GoogleSql);
-    if (!parsed.diagnostics.empty()) return {};
-    QVector<sql::Token> tokens;
-    for (const auto& token : parsed.tokens) if (token.kind!=sql::TokenKind::Comment) tokens<<token;
-    const auto word=[&](int index) {
-        const auto token=tokens.value(index);
-        return QString::fromUtf8(bytes.mid(token.begin,token.end-token.begin));
-    };
-    if (word(0).compare("CREATE",Qt::CaseInsensitive)!=0) return {};
-    int at=1;
-    if (kind=="INDEX")
-        while (QStringList{"UNIQUE","NULL_FILTERED","SEARCH","VECTOR"}.contains(word(at).toUpper())) ++at;
-    if (word(at).compare("OR",Qt::CaseInsensitive)==0 && word(at+1).compare("REPLACE",Qt::CaseInsensitive)==0) at+=2;
-    if (word(at++).compare(kind,Qt::CaseInsensitive)!=0) return {};
-    if (word(at).compare("IF",Qt::CaseInsensitive)==0 && word(at+1).compare("NOT",Qt::CaseInsensitive)==0 &&
-        word(at+2).compare("EXISTS",Qt::CaseInsensitive)==0) at+=3;
-    if (at>=tokens.size()) return {};
-    QStringList result;
-    do {
-        auto value=word(at);
+    Tokens tokens;
+    if (parsed.diagnostics.empty())
+        for (const auto& token : parsed.tokens)
+            if (token.kind!=sql::TokenKind::Comment) tokens<<token;
+    return tokens;
+}
+DdlName nameAt(const QByteArray& bytes,const Tokens& tokens,int at) {
+    if (at<0 || at>=tokens.size()) return {};
+    DdlName result;
+    result.begin=tokens[at].begin;
+    for (;;) {
+        auto value=tokenText(bytes,tokens,at);
         if (tokens[at].kind==sql::TokenKind::Identifier) value=value.mid(1,value.size()-2);
         else if (tokens[at].kind!=sql::TokenKind::Word) return {};
-        result<<value.split('.');
-        if (word(at+1)!=".") break;
+        const auto parts=value.split('.');
+        if (parts.contains(QString{})) return {};
+        result.parts<<parts;
+        result.end=tokens[at].end;
+        if (tokenText(bytes,tokens,at+1)!=".") break;
         at+=2;
-    } while (at<tokens.size());
+        if (at>=tokens.size()) return {};
+    }
+    result.next=at+1;
     return result;
+}
+DdlName createName(const QByteArray& bytes,const Tokens& tokens,const QString& kind) {
+    const auto word=[&](int index) { return tokenText(bytes,tokens,index).toUpper(); };
+    if (word(0)!="CREATE") return {};
+    int at=1;
+    if (word(at)=="OR" && word(at+1)=="REPLACE") at+=2;
+    if (kind=="INDEX")
+        while (QStringList{"UNIQUE","NULL_FILTERED","SEARCH","VECTOR"}.contains(word(at))) ++at;
+    if (word(at++)!=kind.toUpper()) return {};
+    if (word(at)=="IF" && word(at+1)=="NOT" && word(at+2)=="EXISTS") at+=3;
+    return nameAt(bytes,tokens,at);
+}
+QStringList ddlIdentity(const QString& statement,const QString& kind) {
+    const auto bytes=statement.toUtf8();
+    return createName(bytes,ddlTokens(bytes),kind).parts;
+}
+QStringList identity(const CatalogNode& node) {
+    return node.schema.isEmpty() ? QStringList{node.object} : QStringList{node.schema,node.object};
+}
+QString copyObjectName(const CatalogNode& destination,const QString& object,const QByteArray& kind) {
+    const auto key=(identity(destination).join('.')+"."+object).toUtf8()+kind;
+    const auto hash=QCryptographicHash::hash(key,QCryptographicHash::Sha256).toHex().left(12);
+    return destination.object.left(100)+"_"+QString::fromLatin1(kind)+"_"+QString::fromLatin1(hash);
 }
 }
 
@@ -363,6 +395,65 @@ QStringList spannerTableDdl(Database& db,const ConnectionProfile& profile,const 
     }
     if (!indexes.isEmpty()) fail("Spanner 未返回完整的用户索引定义。");
     return result;
+}
+
+QStringList spannerTableCopySql(const ConnectionProfile& profile,const CatalogNode& source,
+                               const CatalogNode& destination,const QStringList& definitions) {
+    if (source.kind!="table" || source.schema!=destination.schema || definitions.isEmpty() ||
+        source.object.compare(destination.object,Qt::CaseInsensitive)==0 || isSystemCatalogNode(K::Spanner,source))
+        fail("请选择源 Schema 中不同的 Spanner 用户表名。");
+    spannerObjectName(profile,source);
+    const auto target=spannerObjectName(profile,destination);
+    const auto sourceIdentity=identity(source);
+    QStringList commands;
+    for (const auto& definition : definitions) {
+        auto bytes=definition.toUtf8();
+        std::string error;
+        if (!sql::isSingleStatement(bytes.toStdString(),sql::Dialect::GoogleSql,error))
+            fail("Spanner 原生结构包含多个语句。");
+        const auto tokens=ddlTokens(bytes);
+        const auto word=[&](int i) { return tokenText(bytes,tokens,i).toUpper(); };
+        const bool table=commands.isEmpty();
+        const auto created=createName(bytes,tokens,table?"TABLE":"INDEX");
+        if (created.parts.isEmpty() || word(1)=="OR" || (table && word(2)=="IF"))
+            fail("Spanner 返回了不适合安全复制的结构。");
+        struct Edit { qsizetype begin,end; QByteArray value; };
+        QVector<Edit> edits;
+        const auto replace=[&](const DdlName& name,const QString& value) {
+            if (name.parts.isEmpty()) fail("Spanner 原生结构中的对象名无法识别。");
+            edits<<Edit{name.begin,name.end,value.toUtf8()};
+        };
+        if (table) {
+            if (created.parts!=sourceIdentity || word(created.next)!="(")
+                fail("Spanner 原生结构与源表不一致。");
+            replace(created,target);
+            for (int i=created.next;i<tokens.size();++i) {
+                if (tokens[i].kind!=sql::TokenKind::Word) continue;
+                if (word(i)=="SYNONYM") fail("请先在 SQL 草稿中选择新的表同义词。");
+                if (word(i)=="CONSTRAINT") {
+                    const auto name=nameAt(bytes,tokens,i+1);
+                    replace(name,identifier(copyObjectName(destination,name.parts.value(0),"constraint")));
+                    i=name.next-1;
+                } else if (word(i)=="REFERENCES") {
+                    const auto name=nameAt(bytes,tokens,i+1);
+                    if (name.parts==sourceIdentity) replace(name,target);
+                }
+            }
+        } else {
+            const auto indexed=nameAt(bytes,tokens,created.next+1);
+            if (word(created.next)!="ON" || indexed.parts!=sourceIdentity ||
+                created.parts.size()!=sourceIdentity.size())
+                fail("Spanner 索引与源表不一致。");
+            auto index=destination;
+            index.object=copyObjectName(destination,created.parts.last(),"index");
+            replace(created,spannerObjectName(profile,index));
+            replace(indexed,target);
+        }
+        std::sort(edits.begin(),edits.end(),[](const Edit& left,const Edit& right) { return left.begin>right.begin; });
+        for (const auto& edit : edits) bytes.replace(edit.begin,edit.end-edit.begin,edit.value);
+        commands<<QString::fromUtf8(bytes);
+    }
+    return commands;
 }
 
 QString exportSpannerSchema(const ConnectionProfile& profile,const CatalogNode& node,const QString& path,

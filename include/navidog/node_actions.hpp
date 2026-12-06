@@ -400,7 +400,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             A::DropNamespace,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::NewTable,A::NewSourceList,
             A::SearchDatabase,A::DumpDatabaseSql,A::Refresh,A::CopyName};
         if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,
-            A::RenameTable,A::DropTable,A::DeleteRows,A::ImportTable,A::ExportTable,A::DumpTable,A::Dictionary,A::TablePermissions,A::TableModel,A::GenerateTableData,A::MaintainTable,A::Refresh,A::CopyName};
+            A::RenameTable,A::DropTable,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::Dictionary,A::TablePermissions,A::TableModel,A::GenerateTableData,A::MaintainTable,A::Refresh,A::CopyName};
         if (kind=="view") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::EditSource,A::DropSource,A::Refresh};
         if (kind=="tables") return {A::NewTable,A::Refresh};
         if (kind=="views") return {A::NewSource,A::Refresh};

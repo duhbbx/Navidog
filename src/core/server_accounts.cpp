@@ -35,6 +35,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::Hive: case K::Inceptor: case K::ArgoDb: return E::Hive;
     case K::Impala: return E::Impala;
     case K::ManticoreSearch: return E::Manticore;
+    case K::Spanner: return E::Spanner;
     case K::Nats: case K::Ssh: return E::None;
     case K::SQLite: case K::DuckDb: return E::File;
     default: return E::None;
@@ -61,6 +62,8 @@ QString accountEngineDescription(E engine) {
         return "CQL 使用角色管理登录和继承权限。表单支持配置登录、密码、所属角色及键空间和表权限。";
     case E::Impala:
         return "通过 Ranger 管理 Impala 角色、用户和角色的授权，以及外部组的角色成员资格。";
+    case E::Spanner:
+        return "管理当前 Spanner 数据库内的角色、成员关系及对象权限。云账号由 IAM 管理。";
     case E::Manticore:
         return "在启用认证的 Manticore 服务上管理用户及服务器和搜索表权限。";
     case E::Hive:
@@ -93,7 +96,7 @@ QString accountScopeLabel(E engine, S scope) {
     case S::Server: return engine == E::Cassandra ? "全部键空间" : engine == E::Oracle ? "系统权限" : engine == E::SqlServerInstance ? "实例权限" : "全局";
     case S::Database: return engine==E::Databricks ? "Catalog" : "数据库";
     case S::Schema: return engine == E::Cassandra ? "键空间" : engine == E::Doris || engine == E::StarRocks ? "数据库" : "架构";
-    case S::Relation: return engine == E::Mongo ? "集合" : "表 / 视图";
+    case S::Relation: return engine == E::Mongo ? "集合" : engine==E::Spanner ? "表" : "表 / 视图";
     case S::Sequence: return "序列";
     case S::Routine: return engine == E::Firebird ? "存储过程" : "例程";
     case S::RedisCommand: return "命令 / 命令类别";
@@ -113,6 +116,9 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
         return false;
     if (engine == E::None || engine == E::File)
         return false;
+    if (engine==E::Spanner)
+        return !principal.fixed && principal.kind==P::Role &&
+            (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke);
     if (engine==E::Manticore)
         return !principal.fixed && principal.kind==P::User && (action==A::Create || action==A::Drop ||
             action==A::Password || action==A::Grant || action==A::Revoke || action==A::Deny);
@@ -165,6 +171,7 @@ QVector<S> accountScopes(E engine, P kind) {
                                : QVector<S>{S::Membership};
     case E::Databricks: return {S::Membership,S::Database,S::Schema,S::Relation};
     case E::Hive: return {S::Membership,S::Relation};
+    case E::Spanner: return kind==P::Role ? QVector<S>{S::Membership,S::Schema,S::Relation,S::Sequence} : QVector<S>{};
     case E::Manticore: return kind==P::User ? QVector<S>{S::Server,S::Relation} : QVector<S>{};
     case E::Impala:
         return kind==P::Role ? QVector<S>{S::Membership,S::Server,S::Database,S::Relation} :
@@ -181,6 +188,11 @@ QStringList accountPrivileges(E engine, S scope) {
     if (scope == S::Membership)
         return {};
     if (engine==E::Hive) return {"SELECT","INSERT","UPDATE","DELETE","ALL"};
+    if (engine==E::Spanner) {
+        if (scope==S::Schema) return {"USAGE"};
+        if (scope==S::Sequence) return {"SELECT","UPDATE"};
+        return {"SELECT","INSERT","UPDATE","DELETE"};
+    }
     if (engine==E::Manticore) return scope==S::Server ? QStringList{"read","write","schema","admin","backup","replication"} :
         scope==S::Relation ? QStringList{"read","write","schema"} : QStringList{};
     if (engine==E::Impala) return scope==S::Relation ? QStringList{"SELECT","INSERT","REFRESH","ALTER","DROP","ALL"} :
@@ -257,7 +269,7 @@ QStringList accountPrivileges(E engine, S scope) {
 }
 
 bool accountDelegationAvailable(E engine, S scope) {
-    if (engine==E::Manticore) return false;
+    if (engine==E::Manticore || engine==E::Spanner) return false;
     if (engine==E::Databricks) return false;
     if (engine==E::Impala) return scope!=S::Membership;
     if (engine==E::Snowflake) return scope!=S::Membership;
