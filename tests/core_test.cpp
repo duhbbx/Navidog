@@ -3101,6 +3101,30 @@ private slots:
         QVERIFY(result.statements.front().state != SqlAnalysisState::Parsed);
         QVERIFY(result.statements.front().detail.contains("LIMIT"));
     }
+    void h2ScriptLexingAndParameterBindingAgree() {
+        using namespace navidog;
+        const std::string source = "SELECT $$ignore ; ?9$$, 1 AS `a;b`; "
+            "// ignore ; $9\r SELECT ?2, $2, CAST(?5 AS INTEGER) /* /* ; */ ; */;";
+        for (auto kind : {DatabaseKind::H2, DatabaseKind::H2Legacy}) {
+            QCOMPARE(scriptDialect(kind), sql::Dialect::H2);
+            const auto spans = sql::splitStatements(source, scriptDialect(kind));
+            QCOMPARE(spans.size(), std::size_t(2));
+            const auto plan = inspectQueryParameters(kind, QString::fromStdString(source), {}, {});
+            QCOMPARE(plan.parameters.size(), 2);
+            QCOMPARE(plan.statements.size(), 1);
+            QCOMPARE(plan.parameters[0].name, QString("?2"));
+            QCOMPARE(plan.parameters[0].locations.size(), 2);
+            QCOMPARE(plan.parameters[1].name, QString("?5"));
+            QCOMPARE(plan.parameters[1].type, QueryParameterType::Integer);
+            QCOMPARE(plan.statements.front().parameters, (QVector<int>{0, 0, 1}));
+            QVERIFY(plan.statements.front().sql.contains("SELECT ?, ?, CAST(? AS INTEGER)"));
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, inspectQueryParameters(kind, "SELECT ?, $2", {}, {}));
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, inspectQueryParameters(kind, "SELECT ?0", {}, {}));
+            const auto separate = inspectQueryParameters(kind, "SELECT ?; SELECT $2;", {}, {});
+            QCOMPARE(separate.parameters.size(), 2);
+            QCOMPARE(separate.statements.size(), 2);
+        }
+    }
     void queryAnalysisUsesTheKyuubiFlinkFrontend() {
         using namespace navidog;
         ConnectionProfile profile;

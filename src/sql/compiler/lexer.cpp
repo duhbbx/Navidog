@@ -119,6 +119,7 @@ public:
     const bool cql = c.dialect == Dialect::Cassandra;
     const bool monetDb = c.dialect == Dialect::MonetDb;
     const bool h2 = c.dialect == Dialect::H2;
+    std::optional<bool> h2IndexedParameters;
     const bool ydb = c.dialect == Dialect::Ydb;
     const bool crate = c.options.extension == SqlExtension::CrateDb;
     const bool firebolt = isFireboltFamily(c.options.extension);
@@ -280,6 +281,27 @@ public:
         emit(TokenKind::Parameter, start);
         continue;
       }
+      if (h2 && s[i] == ';') h2IndexedParameters.reset();
+      if (h2 && (s[i] == '?' || (s[i] == '$' && s.compare(i, 2, "$$") != 0))) {
+        ++i;
+        const auto begin = i;
+        unsigned index = 0;
+        while (i < s.size() && digit(s[i])) {
+          if ((i & 4095u) == 0) checkStop(c);
+          if (index <= 100000) index = index * 10 + unsigned(s[i] - '0');
+          ++i;
+        }
+        const bool indexed = i != begin;
+        if (indexed && (index == 0 || index > 100000))
+          error(start, "H2 parameter index must be between 1 and 100000");
+        else if (h2IndexedParameters && *h2IndexedParameters != indexed)
+          error(start, "H2 cannot mix indexed and anonymous parameters in one statement");
+        else {
+          h2IndexedParameters = indexed;
+          emit(TokenKind::Parameter, start);
+        }
+        continue;
+      }
       if (s[i] == '$' && (pg || ((h2 || snowflake || databend) && s.compare(i, 2, "$$") == 0))) {
         if (i + 1 < s.size() && digit(s[i + 1])) {
           i += 2;
@@ -423,6 +445,12 @@ public:
                identifier ? TokenKind::Identifier : TokenKind::String,
                (ydb && !identifier) || (cubrid && !identifier && c.options.cubridBackslashEscapes) ||
                (mysql && !identifier && !c.options.mysqlNoBackslashEscapes));
+        continue;
+      }
+      if (h2 && s[i] == '`') {
+        const auto count = c.tokens.size();
+        quoted(start, '`', TokenKind::Identifier, false);
+        if (c.tokens.size() != count) c.tokens.back().value = asciiUpper(c.tokens.back().value);
         continue;
       }
       if (s[i] == '`' && (mysql || sqlite || flink || ydb || cubrid || (sqlAnywhere && !sapIq) || ksql || c.dialect == Dialect::IoTDbTree)) {

@@ -15,6 +15,9 @@ LexResult lex(std::string_view s, Dialect dialect) {
     const bool google = dialect == Dialect::GoogleSql;
     const bool snowflake = dialect == Dialect::Snowflake;
     const bool databend = dialect == Dialect::Databend;
+    const bool h2 = dialect == Dialect::H2;
+    const bool nestedComments = dialect == Dialect::PostgreSQL || dialect == Dialect::SQLServer ||
+        dialect == Dialect::SparkSql || h2;
     const bool impala = dialect == Dialect::Impala;
     const bool warehouse = google || dialect == Dialect::SparkSql || impala;
     while (i < s.size()) {
@@ -31,20 +34,20 @@ LexResult lex(std::string_view s, Dialect dialect) {
         if ((s[i] == '-' && i + 1 < s.size() && s[i + 1] == '-' &&
              (dialect != Dialect::MySQL || i + 2 == s.size() ||
               std::isspace(static_cast<unsigned char>(s[i + 2])))) ||
-            ((dialect == Dialect::MySQL || google) && s[i] == '#')) {
-            while (i < s.size() && s[i] != '\n' && (!google || s[i] != '\r')) ++i;
+            ((dialect == Dialect::MySQL || google) && s[i] == '#') || (h2 && s.substr(i, 2) == "//")) {
+            while (i < s.size() && s[i] != '\n' && (!(google || h2) || s[i] != '\r')) ++i;
             emit(TokenKind::Comment, start);
         } else if (s[i] == '/' && i + 1 < s.size() && s[i + 1] == '*') {
             i += 2; int depth = 1;
             while (i < s.size() && depth) {
-                if ((dialect == Dialect::PostgreSQL || dialect == Dialect::SQLServer || dialect == Dialect::SparkSql) && s.substr(i, 2) == "/*") { ++depth; i += 2; }
+                if (nestedComments && s.substr(i, 2) == "/*") { ++depth; i += 2; }
                 else if (s.substr(i, 2) == "*/") { --depth; i += 2; }
                 else ++i;
             }
             if (depth) out.diagnostics.push_back({start, "注释缺少结束符 */"});
             emit(TokenKind::Comment, start);
         } else if (s[i] == '$' && (dialect == Dialect::PostgreSQL || dialect == Dialect::Trino ||
-                   ((snowflake || databend) && s.substr(i, 2) == "$$"))) {
+                   ((snowflake || databend || h2) && s.substr(i, 2) == "$$"))) {
             auto end = i + 1;
             while (end < s.size() && (wordStart(s[end]) || (end > i + 1 && std::isdigit(static_cast<unsigned char>(s[end]))))) ++end;
             if (end < s.size() && s[end] == '$') {
@@ -54,9 +57,9 @@ LexResult lex(std::string_view s, Dialect dialect) {
                 else i = close + tag.size();
                 emit(TokenKind::String, start);
             } else { ++i; emit(TokenKind::Symbol, start); }
-        } else if ((dialect == Dialect::PostgreSQL && (s.substr(i, 3) == "U&\"" || s.substr(i, 3) == "u&\"")) ||
+        } else if (((dialect == Dialect::PostgreSQL || h2) && (s.substr(i, 3) == "U&\"" || s.substr(i, 3) == "u&\"")) ||
                    s[i] == '\'' || s[i] == '"' ||
-                   ((dialect == Dialect::SQLite || dialect == Dialect::MySQL || databend || dialect == Dialect::IoTDbTree) && s[i] == '`') ||
+                   ((dialect == Dialect::SQLite || dialect == Dialect::MySQL || databend || h2 || dialect == Dialect::IoTDbTree) && s[i] == '`') ||
                    ((dialect == Dialect::SQLite || dialect == Dialect::SQLServer || dialect == Dialect::Access) && s[i] == '[') ||
                    (dialect == Dialect::Access && s[i] == '#')) {
             if (s[i] == 'U' || s[i] == 'u') i += 2;

@@ -252,7 +252,7 @@
 | HighGo PG | 6 | PostgreSQL 查询、RETURNING、冲突更新、会话设置和方言边界 |
 | HighGo MySQL | 18 | USE schema、标识符、建表与索引版本、写入及目录绑定 |
 | PrestoSQL | 34 | 旧版查询、`UNNEST`、二进制字面量、DDL、预编译、会话语句和物化视图差异 |
-| H2 Regular | 119 | 查询、行函数、类型化表、二进制和 Unicode 字面量、空 IN、序列和 `SET SCHEMA` |
+| H2 Regular | 130 | 查询、行函数、类型化表、二进制和 Unicode 字面量、空 IN、序列和 `SET SCHEMA` |
 | H2 Oracle 模式 | 138 | 字面量、兼容类型、时间函数、序列、schema 与事务上下文、MERGE 的更新／删除条件、列变更及类型化行函数 |
 | H2 STRICT 模式 | 29 | 禁用兼容式分页、MINUS、空 IN 和旧自增语法，保留 FETCH、标准序列、事务上下文和列类型变更 |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
@@ -657,3 +657,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · H2 Regular、Oracle 和 STRICT 的 `ROWNUM` 与 `ROWNUM()` 均绑定为 BIGINT 行号表达式。5 条用例通过 H2 2.5.252 原生对照，涵盖非法参数、筛选及加引号的同名列。全库 12,287 条。 [ROWNUM](https://h2database.com/html/functions.html#rownum)
 
 - 2026-12-06 · H2 的 Regular、Oracle、STRICT 模式接入脚本上下文。AST 和 IR 记录模式及源码范围，切换后解析和推导使用新的模式，已声明的列保留原有类型。H2 Legacy JDBC URL 的 `MODE` 与编辑器和执行分析共用方言选择。16 条用例经 H2 2.5.252 逐条执行对照，验证了 `SET MODE` 的隐式提交。全库 12,303 条。 [H2 模式选项](https://h2database.com/html/features.html#compatibility) · [SET MODE](https://h2database.com/html/commands.html#set_mode)
+
+- 2026-12-06 · H2 使用独立的分句词法。分号只在引号和注释之外结束语句，识别双美元字符串、反引号标识符、嵌套块注释与 `//` 行注释。执行参数识别 `?N`、`$N` 和匿名参数，重复编号在同一个语句中共用输入值。11 条新增用例与 H2 2.5.252 的 prepare 行为一致。全库 12,314 条。 [H2 词法实现](https://github.com/h2database/h2database/blob/version-2.5.252/h2/src/main/org/h2/command/Tokenizer.java)

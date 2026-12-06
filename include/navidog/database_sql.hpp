@@ -24,6 +24,7 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
     if (kind == DatabaseKind::CnosDb) return sql::Dialect::CnosDb;
     if (kind == DatabaseKind::Tdengine) return sql::Dialect::Tdengine;
     if (kind == DatabaseKind::Access) return sql::Dialect::Access;
+    if (kind == DatabaseKind::H2 || kind == DatabaseKind::H2Legacy) return sql::Dialect::H2;
     if (isInterSystems(kind)) return sql::Dialect::InterSystems;
     if (kind == DatabaseKind::IoTDb) return iotdbTable ? sql::Dialect::IoTDbTable : sql::Dialect::IoTDbTree;
     if (kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb) return sql::Dialect::SparkSql;
@@ -47,8 +48,8 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
         return sql::Dialect::MySQL;
     if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::CustomPostgres || isStreamingSql(kind) ||
         kind == DatabaseKind::SpannerPostgres || kind == DatabaseKind::Hologres || isCqlFamily(kind) ||
-        kind == DatabaseKind::Ignite2 || kind == DatabaseKind::Ignite3 || kind == DatabaseKind::H2 ||
-        kind == DatabaseKind::H2Legacy || kind == DatabaseKind::Redshift || kind == DatabaseKind::DuckDb)
+        kind == DatabaseKind::Ignite2 || kind == DatabaseKind::Ignite3 ||
+        kind == DatabaseKind::Redshift || kind == DatabaseKind::DuckDb)
         return sql::Dialect::PostgreSQL;
     if (usesOracleSql(kind) || kind == DatabaseKind::Dameng || kind == DatabaseKind::SunDb || kind == DatabaseKind::Oscar || kind == DatabaseKind::Db2 || kind == DatabaseKind::XuguDb || kind == DatabaseKind::YashanDb)
         return sql::Dialect::Oracle;

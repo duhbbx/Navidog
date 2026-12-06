@@ -36,11 +36,14 @@ bool questionMarkers(DatabaseKind kind) {
         kind == DatabaseKind::SQLServer || isMySqlFamily(kind) || isAnalyticalMySql(kind) ||
         (usesJdbcDriver(kind) && !usesPostgresCompatibleSql(kind));
 }
+bool h2Markers(DatabaseKind kind) {
+    return kind == DatabaseKind::H2 || kind == DatabaseKind::H2Legacy;
+}
 bool colonMarkers(DatabaseKind kind) {
     return kind == DatabaseKind::SQLite || usesOracleSql(kind) || kind == DatabaseKind::Dameng;
 }
 bool dollarMarkers(DatabaseKind kind) {
-    return usesPostgresCompatibleSql(kind) || kind == DatabaseKind::SQLite || kind == DatabaseKind::DuckDb;
+    return usesPostgresCompatibleSql(kind) || h2Markers(kind) || kind == DatabaseKind::SQLite || kind == DatabaseKind::DuckDb;
 }
 
 std::optional<Marker> markerAt(DatabaseKind kind, std::string_view source, const sql::Token& token) {
@@ -57,6 +60,10 @@ std::optional<Marker> markerAt(DatabaseKind kind, std::string_view source, const
     const auto marker = spelling.front();
     if (spelling.size() != 1) return {};
     auto end = token.end;
+    if (h2Markers(kind) && (marker == '?' || marker == '$')) {
+        while (end < source.size() && digit(source[end])) ++end;
+        return Marker{token.begin, end, fromSql(source.substr(token.begin, end - token.begin))};
+    }
     if (marker == '?' && questionMarkers(kind)) {
         if (kind == DatabaseKind::SQLite || isMySqlFamily(kind))
             while (end < source.size() && digit(source[end])) ++end;
@@ -369,6 +376,7 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
         QHash<QString,int> namedSlots;
         QHash<int,int> numberedSlots;
         int lastSlot = 0, anonymous = 0;
+        std::optional<bool> h2Indexed;
         QVector<Marker> markers;
         std::size_t previous = 0;
         for (std::size_t i = 0; i < tokens.size(); ++i) {
@@ -393,17 +401,23 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
             const bool sqlite = kind == DatabaseKind::SQLite;
             const bool pg = usesPostgresCompatibleSql(kind);
             const auto sigil = marker.spelling[0];
-            const bool bare = marker.spelling == "?";
-            const bool indexed = (sigil == '?' && !bare) || (sigil == '$' && (pg ||
+            const bool bare = marker.spelling == "?" || (h2Markers(kind) && marker.spelling == "$");
+            const bool indexed = !bare && (sigil == '?' || (sigil == '$' && (pg || h2Markers(kind) ||
                 (kind == DatabaseKind::DuckDb && marker.spelling.size() > 1 &&
-                 digit(marker.spelling[1].toLatin1()))));
+                 digit(marker.spelling[1].toLatin1())))));
+            if (h2Markers(kind)) {
+                if (h2Indexed && *h2Indexed != indexed)
+                    fail(QString("第 %1 条 H2 语句不能混用编号参数与匿名参数").arg(index + 1));
+                h2Indexed = indexed;
+            }
             const auto key = usesOracleSql(kind) || kind == DatabaseKind::Dameng ?
                 marker.spelling.toUpper() : marker.spelling;
             int slot = 0;
             if (indexed) {
                 bool ok = false;
                 slot = marker.spelling.mid(1).toInt(&ok);
-                if (!ok || slot < 1 || slot > 65535 || (pg && marker.spelling[1] == '0'))
+                if (!ok || slot < 1 || slot > (h2Markers(kind) ? 100000 : 65535) ||
+                    (pg && marker.spelling[1] == '0'))
                     fail(QString("第 %1 条语句的参数编号无效（%2）").arg(index + 1).arg(marker.spelling));
                 if (sqlite) lastSlot = qMax(slot, lastSlot);
             } else if (sqlite) {

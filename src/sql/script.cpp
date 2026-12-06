@@ -86,6 +86,7 @@ template<class Word> bool firebirdModulePrefix(Word word) {
 std::vector<std::string> prefix(std::string_view source,Dialect dialect){auto parsed=lex(source,dialect);std::vector<std::string> words;for(auto token:parsed.tokens){if(token.kind==TokenKind::Comment)continue;words.push_back(upper(source.substr(token.begin,token.end-token.begin)));if(words.size()==12)break;}return words;}
 }
 bool isCompoundDefinition(std::string_view source,Dialect dialect) {
+    if (dialect == Dialect::H2) return false;
     const auto words = prefix(source, dialect);
     if (words.empty()) return false;
     const auto& operation = words.front();

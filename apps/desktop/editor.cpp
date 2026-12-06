@@ -58,7 +58,7 @@ navidog::sql::Dialect displayDialect(navidog::sql::compiler::Dialect dialect) {
   case sc::Dialect::Tdengine: return View::Tdengine;
   case sc::Dialect::IoTDbTable: return View::IoTDbTable;
   case sc::Dialect::IoTDbTree: return View::IoTDbTree;
-  case sc::Dialect::H2:
+  case sc::Dialect::H2: return View::H2;
   case sc::Dialect::PostgreSQL: return View::PostgreSQL;
   }
   return View::PostgreSQL;

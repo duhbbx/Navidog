@@ -1,0 +1,35 @@
+case h2-double-dollar-body-is-one-text-token valid <<SQL
+SELECT $$a; -- /* ?3 $9$$;
+SQL
+case h2-backtick-identifier-is-folded valid <<SQL
+SELECT q.c_name FROM (SELECT 1 AS `c_name`) q;
+SQL
+case h2-backtick-punctuation-is-identifier valid <<SQL
+SELECT 1 AS `c;name`;
+SQL
+case h2-question-and-dollar-parameters-share-explicit-index valid <<SQL
+SELECT CAST(?1 AS INTEGER) + CAST($1 AS INTEGER);
+SQL
+case h2-dollar-unnumbered-is-parameter valid <<SQL
+SELECT CAST($ AS INTEGER) + CAST(? AS INTEGER);
+SQL
+case h2-numbered-parameter-index-can-start-at-two valid <<SQL
+SELECT CAST(?2 AS INTEGER);
+SQL
+case h2-zero-parameter-index-rejected syntax-error LexicalError <<SQL
+SELECT ?0;
+SQL
+case h2-parameter-index-above-limit-rejected syntax-error LexicalError <<SQL
+SELECT $100001;
+SQL
+case h2-numbered-and-unnumbered-parameters-cannot-mix syntax-error LexicalError <<SQL
+SELECT ?, $1;
+SQL
+case h2-marker-numbering-restarts-at-statement-boundary valid <<SQL
+SELECT CAST(? AS INTEGER);
+SELECT CAST($1 AS INTEGER);
+SQL
+case h2-sql-line-comment-does-not-create-a-bind valid <<SQL
+SELECT // ; ?1
+  CAST(? AS INTEGER);
+SQL
