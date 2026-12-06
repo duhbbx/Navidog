@@ -685,6 +685,7 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
     case DatabaseKind::IvorySql:
     case DatabaseKind::HighGo:
     case DatabaseKind::Vastbase:
+    case DatabaseKind::OpenTenBase:
     case DatabaseKind::OpenGauss:
     case DatabaseKind::MogDb:
     case DatabaseKind::GaussDb:
@@ -757,7 +758,8 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
             result << Action::Offline << (node.tableProperties.value("readOnly").toBool() ? Action::ReadWrite : Action::ReadOnly);
         }
         if (profile.driver==DatabaseKind::PolarDbPostgres || profile.driver==DatabaseKind::IvorySql ||
-            profile.driver==DatabaseKind::HighGo || profile.driver==DatabaseKind::Vastbase || usesPostgresJdbcBindings(profile.driver)) result << Action::SetPlannerCost;
+            profile.driver==DatabaseKind::HighGo || profile.driver==DatabaseKind::Vastbase ||
+            profile.driver==DatabaseKind::OpenTenBase || usesPostgresJdbcBindings(profile.driver)) result << Action::SetPlannerCost;
         if (hasGaussDatabaseNode(profile.driver) || profile.driver==DatabaseKind::Vastbase || profile.driver==DatabaseKind::UxDb ||
             (profile.driver==DatabaseKind::Kingbase && !node.tableProperties.value("quotaSchema").toString().isEmpty()))
             result << Action::ResizeMaxSize;
@@ -827,7 +829,7 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
 QStringList tablespacePlannerOptions(DatabaseKind driver) {
     QStringList options{"seq_page_cost", "random_page_cost"};
     if (!hasGaussDatabaseNode(driver) && driver!=DatabaseKind::Vastbase) options << "effective_io_concurrency";
-    if (!hasGaussDatabaseNode(driver) && !usesRenamedPostgresCatalog(driver) && driver!=DatabaseKind::HighGo && driver!=DatabaseKind::Vastbase) options << "maintenance_io_concurrency";
+    if (!hasGaussDatabaseNode(driver) && !usesRenamedPostgresCatalog(driver) && driver!=DatabaseKind::HighGo && driver!=DatabaseKind::Vastbase && driver!=DatabaseKind::OpenTenBase) options << "maintenance_io_concurrency";
     return options;
 }
 
@@ -1684,7 +1686,8 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         result.cancelled = outcome.cancelled || cancel->load();
         result.error = outcome.error;
         result.applied = !outcome.cancelled && outcome.error.isEmpty();
-        if (moveDatabase && (target.driver==DatabaseKind::PolarDbPostgres || target.driver==DatabaseKind::HighGo || target.driver==DatabaseKind::Vastbase) && result.applied) {
+        if (moveDatabase && (target.driver==DatabaseKind::PolarDbPostgres || target.driver==DatabaseKind::HighGo || target.driver==DatabaseKind::Vastbase ||
+            target.driver==DatabaseKind::OpenTenBase) && result.applied) {
             const auto verified=postgresDatabaseStorage(*db,node,cancel);
             if (verified.value("databaseIdentity").toString()!=request.expectedDatabase ||
                 verified.value("databaseDefault").toString()!=request.name)

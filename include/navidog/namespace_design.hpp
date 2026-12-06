@@ -14,6 +14,7 @@ struct KeyspaceSettings {
 struct NamespaceDraft {
     NamespaceKind kind=NamespaceKind::Database;
     QString name, owner, charset, collation, filePath;
+    QString openTenBaseSqlMode;
     // Runtime only. Never serialize this draft or include the password in previews.
     QString password, defaultTablespace, temporaryTablespace;
     int quotaMiB=0;

@@ -250,7 +250,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
             "pg_get_expr(d.adbin,d.adrelid),"
             "COALESCE(array_position(i.indkey::smallint[],a.attnum)-array_lower(i.indkey::smallint[],1)+1,0),"
             "a.attidentity::text,"+
-            QString(k==K::PolarDbPostgres || k==K::YugabyteDb ?
+            QString(k==K::PolarDbPostgres || k==K::YugabyteDb || k==K::OpenTenBase ?
                 "COALESCE(pg_catalog.to_jsonb(a)->>'attgenerated','') " : "a.attgenerated::text ")+
             "FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid JOIN pg_namespace s ON s.oid=t.relnamespace "
             "LEFT JOIN pg_attrdef d ON d.adrelid=t.oid AND d.adnum=a.attnum "
@@ -666,14 +666,15 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
                 connection.advanced.initialSql.clear();
             if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
-                (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::Vastbase ||
+                (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::Vastbase || p.driver==K::OpenTenBase ||
                  hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))) {
                 if (!after.node.database.isEmpty()) connection.database = after.node.database;
                 connection.advanced.initialSql.clear();
             }
             db = connectDatabase(connection);
             if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
-            if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) || p.driver==K::HighGo || p.driver==K::Vastbase) {
+            if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) || p.driver==K::HighGo || p.driver==K::Vastbase ||
+                p.driver==K::OpenTenBase) {
                 after.node.database=requirePostgresJdbcDatabase(*db,after.node.database,cancel,p.driver);
                 if (before.exists && before.node.database!=after.node.database)
                     fail("当前 JDBC 表设计需要原始数据库身份，请重新读取。");
@@ -762,7 +763,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             executeTableDdl(*db,p,after.node,sql,cancel);
             ++result.appliedStatements;
         }
-        if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::Vastbase ||
+        if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::Vastbase || p.driver==K::OpenTenBase ||
                  hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver)) &&
             after.tablespace!=before.tablespace && !after.tablespace.isEmpty()) {
             const PostgresCatalogNames names(p.driver);

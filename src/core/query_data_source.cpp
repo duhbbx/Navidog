@@ -245,7 +245,7 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
                 ? "AND c.parttype='n' AND NOT c.relisshared "
                   "AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(c.reloptions) AS setting(value) "
                   "WHERE setting.value LIKE 'orientation=%' AND setting.value<>'orientation=row') "
-                : (usesPostgresDatabaseCatalogJdbc(driver) || driver==DatabaseKind::HighGo) ? "AND NOT c.relisshared AND NOT c.relispartition " : "") +
+                : (usesPostgresDatabaseCatalogJdbc(driver) || driver==DatabaseKind::HighGo || driver==DatabaseKind::OpenTenBase) ? "AND NOT c.relisshared AND NOT c.relispartition " : "") +
             "AND (NOT EXISTS (SELECT 1 FROM "+names.object("inherits")+" i WHERE i.inhparent=c.oid OR i.inhrelid=c.oid)" +
             QString(driver == DatabaseKind::TimescaleDb ? " OR EXISTS (SELECT 1 FROM timescaledb_information.hypertables h "
                 "WHERE h.hypertable_schema=n.nspname AND h.hypertable_name=c.relname)" : "") + ")",

@@ -1106,6 +1106,39 @@ private slots:
         QVERIFY(catalog.statements.join('\n').contains("p.propackageid=0"));
     }
 
+    void openTenBaseEnablesCatalogWorkflowsOnLibpq() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::OpenTenBase;
+        profile.database="sample";
+        QVERIFY(!usesPostgresJdbcBindings(profile.driver));
+        QVERIFY(supportsCachedQueryEditing(profile.driver));
+        QVERIFY(supportsBulkTables(profile.driver,"tables"));
+        QCOMPARE(accountEngine(profile.driver),AccountEngine::Postgres);
+        QCOMPARE(debugCapabilities(profile.driver).backend,DebugBackend::Postgres);
+        NamespaceDraft draft;
+        draft.name="ora_app";
+        draft.openTenBaseSqlMode="opentenbase_ora";
+        QCOMPARE(namespaceSql(profile,draft),QString(R"(CREATE DATABASE "ora_app" SQL MODE opentenbase_ora;)"));
+        draft.openTenBaseSqlMode="invalid";
+        QVERIFY_EXCEPTION_THROWN(namespaceSql(profile,draft),std::runtime_error);
+        CatalogNode node;
+        node.kind="database";
+        node.name=node.database="sample";
+        QVERIFY(nodeActions(node,true,profile.driver).contains(NodeAction::DropNamespace));
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Database,"postgres"),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Database,"sample",true),std::runtime_error);
+        QVERIFY(definitionSql(profile,node).contains("datsqlmode"));
+        node.schema="public";
+        node.object=node.name="ledger";
+        node.kind="table";
+        QVERIFY(definitionSql(profile,node).contains("pg_catalog.pg_get_tabledef"));
+        QCOMPARE(pgwireDumpArguments(profile.driver,node,false),
+                 QStringList({"--strict-names","--table",R"("public"."ledger")","--schema-only"}));
+        node.kind="materializedView";
+        QVERIFY(supportsMaterializedViewRefresh(profile.driver));
+        QCOMPARE(materializedViewRefreshSql(profile,node),QString(R"(REFRESH MATERIALIZED VIEW "public"."ledger")"));
+    }
+
     void polarPostgresUsesNativeStorageAndResults() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::PolarDbPostgres;

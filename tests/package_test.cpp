@@ -994,7 +994,7 @@ class PackageTest : public QObject {
     }
     void openTenBaseCatalogPreservesSourcesAndCreationContext() {
         auto p = profile(DatabaseKind::OpenTenBase);
-        QVERIFY(!supportsPackageBodyDrop(p.driver));
+        QVERIFY(supportsPackageBodyDrop(p.driver));
         auto n = node("packageSpec");
         bool definer = false, system = false, postgresMode = false;
         QString config, init = "BEGIN state := 11; END",
@@ -1090,6 +1090,80 @@ class PackageTest : public QObject {
                      readPackageDefinition(db, p, b, cancellation()).sql, p, b,
                      true)
                      .isEmpty());
+    }
+    void openTenBasePackageBodyRemovalPreservesSpecificationAndAcl() {
+        const auto p=profile(DatabaseKind::OpenTenBase);
+        const auto target=node("packageBody");
+        const QString header="PROCEDURE run(p IN INT); END;";
+        const QString implementation="PROCEDURE run(p IN INT) AS BEGIN NULL; END; END;";
+        bool bodyPresent=true;
+        QString acl="{APP=X/APP}";
+        Fixture db;
+        db.reader=[&](const QString& query) {
+            if (query=="SHOW sql_mode") return rows({},{{"opentenbase_ora"}});
+            if (query.startsWith("SELECT p.pkgacl")) return rows({},{{acl}});
+            if (query.startsWith("SELECT CASE WHEN")) return rows({},{{int(bodyPresent)}});
+            return rows({"oid","pkgowner","pkgsecdef","pkgeditionable","pkgseriallyreuseable",
+                         "pkgcollation","pkgaccesstype","pkgaccessobject","pkgissystem","pkgconfig",
+                         "pkgcost","pkgrows","pkgheadersrc","pkgbodysrc","pkginitsrc"},
+                        {{11,7,false,true,false,"",0,0,false,"",-1,-1,header,
+                          bodyPresent ? QVariant(implementation) : QVariant{},QString{}}});
+        };
+        db.writer=[&](const QString& statement) {
+            if (statement.startsWith("CREATE OR REPLACE") && statement.contains(header)) bodyPresent=false;
+            return QueryResult{};
+        };
+        const auto before=readPackageDefinition(db,p,target,cancellation());
+        auto result=applyPackageChanges(db,p,before,target,{},true,cancellation());
+        QVERIFY2(result.applied && result.deleted,qPrintable(result.error));
+        QVERIFY(!bodyPresent);
+        QCOMPARE(db.actions,QVector<TransactionAction>({TransactionAction::Begin,TransactionAction::Commit}));
+        QVERIFY(!db.definitions.join('\n').contains("DROP PACKAGE BODY"));
+        bodyPresent=true;
+        db.actions.clear();
+        db.writer=[&](const QString&) {
+            bodyPresent=false;
+            acl="{APP=X/APP,other=X/APP}";
+            return QueryResult{};
+        };
+        result=applyPackageChanges(db,p,before,target,{},true,cancellation());
+        QVERIFY(!result.applied);
+        QCOMPARE(db.actions,QVector<TransactionAction>({TransactionAction::Begin,TransactionAction::Rollback}));
+    }
+    void openTenBasePublicPackageMembersUseLogicalSchemaAndOid() {
+        const auto p=profile(DatabaseKind::OpenTenBase);
+        Fixture db;
+        db.reader=[](const QString& query) {
+            if (query=="SHOW sql_mode") return rows({},{{"opentenbase_ora"}});
+            return rows({"oid","pkgowner","pkgsecdef","pkgeditionable","pkgseriallyreuseable",
+                         "pkgcollation","pkgaccesstype","pkgaccessobject","pkgissystem","pkgconfig",
+                         "pkgcost","pkgrows","pkgheadersrc","pkgbodysrc","pkginitsrc"},
+                        {{11,7,false,true,false,"",0,0,false,"",-1,-1,
+                          "PROCEDURE run(p IN INT); END;",
+                          "PROCEDURE run(p IN INT) AS BEGIN NULL; END; END;",""}});
+        };
+        QStringList boundSql;
+        QString packageOid="11";
+        db.boundReader=[&](const QString& sql,const QVector<QVariant>& args) {
+            boundSql << sql;
+            if (sql.contains("p.oid=ANY(k.pkgfunc)") && args==QVector<QVariant>{"APP","API"})
+                return rows({},{{"67","run","p","p integer","app",packageOid}});
+            if (sql.contains("COALESCE(owner.nspname,n.nspname)") && args==QVector<QVariant>{"67"})
+                return rows({},{{"app","APP","run","p","plpgsql",0,false,"BEGIN NULL; END"}});
+            if (sql.contains("WITH ORDINALITY") && args==QVector<QVariant>{"67"})
+                return rows({},{{1,"p","i","integer","pg_catalog","int4",false,"b",1}});
+            return QueryResult{};
+        };
+        const auto members=loadPackageMembers(db,p,node(),cancellation());
+        QVERIFY2(members.error.isEmpty(),qPrintable(members.error));
+        QCOMPARE(members.nodes.size(),1);
+        const auto definition=readPackageMember(db,p,members.nodes.front(),cancellation());
+        QCOMPARE(definition.parameters.size(),1);
+        QVERIFY(boundSql.join('\n').contains("n.nspname=$1 AND k.pkgname=$2"));
+        QCOMPARE(postgresRoutineCallSql(definition,{{0,{JdbcRoutineArgumentMode::Value,"12"}}}),
+                 QString(R"(CALL "APP"."API"."run"(E'12'::"pg_catalog"."int4");)"));
+        packageOid="12";
+        QVERIFY_EXCEPTION_THROWN(readPackageMember(db,p,members.nodes.front(),cancellation()),std::runtime_error);
     }
     void gaussCatalogWrappersPreserveInitializationAndRights() {
         for (const auto kind :
@@ -1228,7 +1302,9 @@ class PackageTest : public QObject {
     }
     void folderPlacement() {
         Fixture db;
-        db.reader = [](const QString &query) {
+        bool oracleMode=true;
+        db.reader = [&](const QString &query) {
+            if (query=="SHOW sql_mode") return rows({},{{oracleMode ? "opentenbase_ora" : "postgresql"}});
             return query.contains("to_regclass") ? rows({"available"}, {{1}})
                                                  : QueryResult{};
         };
@@ -1257,6 +1333,14 @@ class PackageTest : public QObject {
                          [](const auto &n) { return n.kind == "packages"; }),
                      1);
         }
+        oracleMode=false;
+        auto parent=node();
+        parent.kind="schema";
+        const auto result=loadCatalog(db,profile(DatabaseKind::OpenTenBase),parent,cancellation());
+        QVERIFY(result.error.isEmpty());
+        QVERIFY(std::none_of(result.nodes.cbegin(),result.nodes.cend(),[](const auto& item) {
+            return item.kind=="packages";
+        }));
     }
     void exactReadAndPartIdentity() {
         Fixture db;
@@ -2247,7 +2331,7 @@ class PackageTest : public QObject {
             QVERIFY2(found != snapshot.objects.cend(),qPrintable(databaseKindName(kind)));
             QCOMPARE(found->definition, source);
             QCOMPARE(snapshot.driver, kind);
-            if (kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase)
+            if (kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::OpenTenBase)
                 QVERIFY(snapshot.tablesComplete);
             else if (kind != DatabaseKind::GBase8s &&
                 kind != DatabaseKind::Inceptor &&

@@ -2,6 +2,7 @@
 #include "navidog/database_tools.hpp"
 #include "jdbc_catalog.hpp"
 #include "postgres_catalog_names.hpp"
+#include "table_design_internal.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/table_actions.hpp"
 #include "navidog/sqlserver_dependency_drop.hpp"
@@ -137,6 +138,27 @@ QString rewriteCreate(const QString& ddl,const QString& newName,K k,bool index=f
     auto suffix=QString::fromUtf8(bytes.mid(tokens[onEnd].end));
     return QString::fromUtf8(bytes.left(begin))+quoteIdentifier(newName,k)+" ON "+quoteIdentifier(newTable,k)+suffix;
 }
+QString openTenBaseTablePlacement(const QString& ddl) {
+    const auto tokens=design::tokens(ddl,K::OpenTenBase);
+    int depth=0;
+    for (qsizetype i=0;i+2<tokens.size();++i) {
+        const auto& token=tokens[i];
+        if (token.text=="(") { ++depth; continue; }
+        if (token.text==")") { --depth; continue; }
+        if (depth || token.text.compare("DISTRIBUTE",Qt::CaseInsensitive)!=0 ||
+            tokens[i+1].text.compare("BY",Qt::CaseInsensitive)!=0)
+            continue;
+        const auto method=tokens[i+2].text.toUpper();
+        if (!QStringList{"REPLICATION","ROUNDROBIN","SHARD","HASH","MODULO"}.contains(method))
+            fail("此表使用高级分区方式，请使用 OpenTenBase 原生 SQL 转储。");
+        for (qsizetype end=i+3;end<tokens.size();++end)
+            if (tokens[end].text==";")
+                return design::slice(ddl,token.begin,tokens[end].begin).trimmed();
+        fail("未能完整读取 OpenTenBase 表的分布和节点组。");
+    }
+    fail("未能读取 OpenTenBase 表的分布方式。");
+}
+
 QStringList pgwireCopyDefinition(Database& db,const ConnectionProfile& profile,const CatalogNode& source,
                                  const CatalogNode& target,const Cancellation& cancel,QStringList& foreignKeys) {
     const auto kind=profile.driver;
@@ -163,7 +185,7 @@ QStringList pgwireCopyDefinition(Database& db,const ConnectionProfile& profile,c
     }
     QString ddl=(persistence=="u" ? QString("CREATE UNLOGGED TABLE ") : "CREATE TABLE ")+copy+
         " (LIKE "+table+" INCLUDING ALL)";
-    if (!ysql && !row.value(6).toString().isEmpty())
+    if (!ysql && kind!=K::OpenTenBase && !row.value(6).toString().isEmpty())
         ddl+=" USING "+quoteIdentifier(row.value(6).toString(),kind);
     if (layout.value(2).toBool() && !layout.value(3).toBool())
         fail("显式共置组中的表请使用 ysql_dump，以保留组成员关系。");
@@ -181,6 +203,12 @@ QStringList pgwireCopyDefinition(Database& db,const ConnectionProfile& profile,c
             if (!split.startsWith("SPLIT AT VALUES",Qt::CaseInsensitive)) fail("无法读取完整的范围分片边界，请使用 ysql_dump。");
             ddl+=' '+split;
         }
+    }
+    if (kind==K::OpenTenBase) {
+        const auto native=checked(db,"SELECT pg_catalog.pg_get_tabledef("+relation+")",cancel);
+        if (native.rows.size()!=1 || native.truncated || native.cellTruncated)
+            fail("未能完整读取 OpenTenBase 建表定义。");
+        ddl+=' '+openTenBaseTablePlacement(native.rows.front().value(0).toString());
     }
     QStringList statements{ddl};
     const auto sequences=checked(db,names.qualifyCatalogSql("SELECT a.attname,s.seqstart,s.seqincrement,s.seqmin,s.seqmax,s.seqcache,s.seqcycle,"
@@ -469,7 +497,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.report="已保存 CockroachDB 表 SQL 脚本。";
             return out;
         }
-        if (a==A::ExportSql && (p.driver==K::YugabyteDb || p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::Vastbase || usesPostgresJdbcBindings(p.driver))) {
+        if (a==A::ExportSql && (p.driver==K::YugabyteDb || p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::Vastbase ||
+            p.driver==K::OpenTenBase || usesPostgresJdbcBindings(p.driver))) {
             const auto error=exportPgwireSql(p,task.node,task.path,{cancel,backgroundProgress},task.withData);
             if (!error.isEmpty()) fail(error);
             out.applied=true;
@@ -481,7 +510,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         // Generation opens an isolated session. Profile startup SQL must not
         // run outside its transaction or introduce writes while estimating.
         const bool csv = a == A::ImportCsv || a == A::ExportCsv || a == A::Dictionary;
-        if (usesGaussCatalog(p.driver)) {
+        if (usesGaussCatalog(p.driver) || p.driver==K::OpenTenBase) {
             connection=scopeDatabase(p,task.node);
             connection.advanced.initialSql.clear();
         }
@@ -519,7 +548,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         db = connectDatabase(connection);
-        if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) || p.driver==K::Vastbase)
+        if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) ||
+            p.driver==K::Vastbase || p.driver==K::OpenTenBase)
             requirePostgresJdbcDatabase(*db,task.node.database,cancel,p.driver);
         if (p.driver==K::CockroachDb && (a==A::CopyData || a==A::CopyStructure)) {
             out.rows=copyCockroachTable(*db,task.node,task.targetName,{cancel,backgroundProgress},a==A::CopyData);
@@ -651,10 +681,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     fail("仅复制独立的普通用户表。分区或继承结构请使用原生 SQL 转储。");
             }
             QStringList foreignKeys;
-            if (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo)
+            if (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::OpenTenBase)
                 run("LOCK TABLE ONLY "+tableQualifiedName(p,task.node)+" IN ACCESS SHARE MODE");
             const auto scripts=(p.driver==K::YugabyteDb || p.driver==K::PolarDbPostgres ||
-                p.driver==K::IvorySql || p.driver==K::HighGo || usesRenamedPostgresCatalog(p.driver))
+                p.driver==K::IvorySql || p.driver==K::HighGo || p.driver==K::OpenTenBase || usesRenamedPostgresCatalog(p.driver))
                 ? pgwireCopyDefinition(*db,p,task.node,destination,cancel,foreignKeys)
                 : definition(*db,p,task.node,cancel,task.targetName);
             if (usesGaussCatalog(p.driver)) {

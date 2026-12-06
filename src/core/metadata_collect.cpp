@@ -208,8 +208,9 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     }
     const QString filter=QString("n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%' AND "
         "has_schema_privilege(n.oid,'USAGE')")+
-        (p.driver==DatabaseKind::PolarDbPostgres ? " AND COALESCE(pg_catalog.to_jsonb(n)->>'nsppkgns','0')='0'" : "");
-    const QString generated=p.driver==DatabaseKind::PolarDbPostgres
+        (p.driver==DatabaseKind::PolarDbPostgres ? " AND COALESCE(pg_catalog.to_jsonb(n)->>'nsppkgns','0')='0'" :
+         p.driver==DatabaseKind::OpenTenBase ? " AND NOT EXISTS(SELECT 1 FROM pg_catalog.pg_package k WHERE k.pkgcrrspndingns=n.oid)" : "");
+    const QString generated=p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::OpenTenBase
         ? "COALESCE(pg_catalog.to_jsonb(a)->>'attgenerated','')" : "a.attgenerated";
     tables = "SELECT n.nspname,c.relname,CASE WHEN c.relkind='m' THEN 'materializedView' WHEN c.relkind='v' THEN "
              "'view' ELSE 'table' END,c.oid::text,"
@@ -1021,8 +1022,10 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "HAVING pg_catalog.count(*)=i.indnkeyatts ORDER BY n.nspname,c.relname,i.indexrelid";
     try {
       auto proofSql=QString::fromLatin1(uniqueIndexes);
-      if (p.driver==DatabaseKind::PolarDbPostgres)
+      if (p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::OpenTenBase)
         proofSql.replace("a.attgenerated","COALESCE(pg_catalog.to_jsonb(a)->>'attgenerated','')");
+      if (p.driver==DatabaseKind::OpenTenBase)
+        proofSql.replace("i.indnkeyatts","i.indnatts");
       const auto proofs=query(proofSql,20000);
       for (const auto &row:proofs.rows) {
         if (row.size()!=3) continue;

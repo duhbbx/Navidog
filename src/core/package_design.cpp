@@ -709,7 +709,7 @@ void openTenBasePackageSource(const QueryResult &r, const ConnectionProfile &p,
         truth(value(r, row, "pkgsecdef"));
     d.creationContext["readOnlyDefinition"] =
         truth(value(r, row, "pkgissystem"));
-    auto payload = row[sourceColumn].toString().toUtf8();
+    auto payload = row[sourceColumn].toString().trimmed().toUtf8();
     if (payload.contains('\0'))
         fail("服务器返回了无效的包源码编码");
     const auto lexed =
@@ -1083,10 +1083,7 @@ bool supportsPackageCompile(K k) {
            k == K::XuguDb || k == K::Vastbase || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss || k == K::GaussDb || usesRenamedPostgresCatalog(k);
 }
 bool supportsPackageBodyDrop(K k) {
-    // OpenTenBase 5.21's DROP PACKAGE BODY corrupts package collation metadata.
-    // Retain safe whole-package deletion until that server behavior is fixed.
-    return supportsPackages(k) && k != K::XuguDb && k != K::GBase8c &&
-           k != K::OpenTenBase && !transwarp(k);
+    return supportsPackages(k) && k != K::XuguDb && k != K::GBase8c && !transwarp(k);
 }
 bool supportsPackages(K k) {
     return oracle(k) || k == K::MariaDB || k == K::Firebird || gauss(k) ||
@@ -1279,6 +1276,9 @@ QString packageDropSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
     if (n.kind == "packageBody" && !supportsPackageBodyDrop(p.driver))
         fail("此数据库仅支持删除整个包，不能单独删除包体");
+    if (n.kind=="packageBody" && p.driver==K::OpenTenBase)
+        return "-- 在事务中用现有包规范重新创建 " + qualified(p,n) +
+               "\n-- 核对包 OID、所有者、授权与包规范，再提交包体移除。";
     return (transwarp(p.driver) ? QString("DROP PLSQL ") : QString("DROP ")) +
            packageKeyword(n.kind) + " " + qualified(p, n);
 }
@@ -1988,7 +1988,7 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
              before.node.database != n.database ||
              (before.node.kind == "packageBody") != (n.kind == "packageBody")))
             fail("已有包的名称或类型不能更改，请新建对象");
-        const auto statement =
+        auto statement =
             remove ? packageDropSql(p, n)
                    : preparePackageSql(source, p, n, before.exists);
         if (p.driver == K::Firebird || p.driver == K::Db2 ||
@@ -2073,14 +2073,31 @@ SourceDesignResult applyPackageChanges(Database &db, const ConnectionProfile &p,
         }
         if (p.driver == K::GBase8s)
             execute(db, "SET ENVIRONMENT SQLMODE 'ORACLE'", cancel);
-        const bool polarBodyDrop=p.driver==K::PolarDbPostgres && remove && n.kind=="packageBody";
-        const auto specification=polarBodyDrop ? readPackageDefinition(db,p,part(n,false),cancel) : SourceDefinition{};
+        const bool tenBaseBodyDrop=p.driver==K::OpenTenBase && remove && n.kind=="packageBody";
+        const bool guardedBodyDrop=(p.driver==K::PolarDbPostgres || tenBaseBodyDrop) && remove && n.kind=="packageBody";
+        const auto specification=guardedBodyDrop ? readPackageDefinition(db,p,part(n,false),cancel) : SourceDefinition{};
+        const auto readAcl=[&] {
+            const auto sql="SELECT p.pkgacl::text FROM pg_catalog.pg_package p JOIN pg_catalog.pg_namespace n "
+                "ON n.oid=p.pkgnamespace WHERE n.nspname="+lit(n.schema,p.driver)+" AND p.pkgname="+lit(n.object,p.driver);
+            const auto result=read(db,sql,cancel,{2,65536,32768});
+            if (result.rows.size()!=1 || result.truncated || result.cellTruncated)
+                fail("无法核对 OpenTenBase 包授权。");
+            return result.rows.front().value(0);
+        };
+        QVariant beforeAcl;
+        if (tenBaseBodyDrop) {
+            // DROP PACKAGE BODY in OpenTenBase 5.21 passes an invalid collation name to its catalog writer.
+            // Replacing the specification clears the implementation while preserving the package row.
+            beforeAcl=readAcl();
+            statement=preparePackageSql(specification.sql,p,specification.node,true);
+        }
         attempted = true;
         execute(db, statement, cancel);
-        if (polarBodyDrop) {
+        if (guardedBodyDrop) {
             const auto current=readPackageDefinition(db,p,specification.node,cancel);
             if (!current.exists || current.sql!=specification.sql ||
-                current.creationContext!=specification.creationContext)
+                current.creationContext!=specification.creationContext ||
+                (tenBaseBodyDrop && readAcl()!=beforeAcl))
                 fail("服务器修改了包规范，已取消删除包体。");
             auto root=n;
             root.kind="package";

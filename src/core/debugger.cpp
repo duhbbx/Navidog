@@ -191,6 +191,8 @@ DebugCapabilities debugCapabilities(K k, const QString &version) {
             ? "根据例程语言使用 UXDB 随附的 pldbgapi 或 plsqlpldbgapi。"
             : k==K::Kingbase
             ? "根据例程语言使用 pldbgapi 或 plsql_pldbgapi，需安装对应扩展。"
+            : k==K::OpenTenBase
+            ? "调试 PL/pgSQL 需要在同一协调节点部署与 OpenTenBase 匹配的 pldbgapi 和 plugin_debugger。"
             : "需安装 pldbgapi 并加载 plugin_debugger；环境检查通过后启用 L1。";
     } else if (usesOracleSql(k)) {
         c.level = DebugLevel::Limited;

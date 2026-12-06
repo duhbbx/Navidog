@@ -142,6 +142,7 @@ void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, Sou
                              const Cancellation& cancel) {
     const bool openGauss=usesGaussCatalog(profile.driver);
     const bool kingbase=profile.driver==DatabaseKind::Kingbase;
+    const bool openTenBase=profile.driver==DatabaseKind::OpenTenBase;
     const bool jdbc=usesPostgresJdbcBindings(profile.driver);
     if (!usesTypedPgwireValues(profile.driver) && !jdbc) return;
     const PostgresCatalogNames names(profile.driver);
@@ -152,17 +153,23 @@ void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, Sou
         return read(db,names.qualifyCatalogSql(sql),cancel,{id},maxRows);
     };
     const auto package=isPackageMember(node);
-    const auto memberPredicate = kingbase ?
+    const auto memberPredicate = openTenBase ?
+        QString(package ? " AND k.oid IS NOT NULL AND p.oid=ANY(k.pkgfunc)" : " AND k.oid IS NULL") : kingbase ?
         QString(package ? " AND EXISTS" : " AND NOT EXISTS")+
             "(SELECT 1 FROM sys_catalog.sys_package k WHERE k.pkgnamespace=p.pronamespace AND (p.oid=ANY(k.pkgspecfuncs)"+
             QString(package ? "" : " OR p.oid=ANY(k.pkgbodyfuncs)") + "))"
         : openGauss ? QString(package ? " AND p.propackageid<>0 AND NOT p.proisprivate" : " AND p.propackageid=0") : QString{};
-    const auto identity = readBound("SELECT pg_catalog.current_database(),n.nspname,p.proname,p.prokind,"
+    const auto schemaName=openTenBase ? "COALESCE(owner.nspname,n.nspname)" : "n.nspname";
+    const auto identity = readBound("SELECT pg_catalog.current_database(),"+QString(schemaName)+",p.proname,p.prokind,"
         "l.lanname,p.pronargdefaults,EXISTS(SELECT 1 FROM pg_catalog.pg_proc q WHERE q.pronamespace=p.pronamespace "
         "AND q.proname=p.proname AND q.oid<>p.oid" +
         QString(openGauss ? " AND q.propackageid=p.propackageid AND NOT q.proisprivate" : "") +
         "),p.prosrc FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
-        "JOIN pg_catalog.pg_language l ON l.oid=p.prolang WHERE p.oid=CAST($1 AS oid)" +
+        "JOIN pg_catalog.pg_language l ON l.oid=p.prolang " +
+        QString(openTenBase ?
+            "LEFT JOIN pg_catalog.pg_package k ON k.pkgcrrspndingns=p.pronamespace "
+            "LEFT JOIN pg_catalog.pg_namespace owner ON owner.oid=k.pkgnamespace " : "") +
+        "WHERE p.oid=CAST($1 AS oid)" +
         memberPredicate);
     const auto row = identity.rows.value(0);
     const QString kind = node.kind == "procedure" ? "p" : "f";
@@ -175,7 +182,8 @@ void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, Sou
     definition.creationContext["pgCallOverloaded"] = overloaded;
     if (profile.driver == DatabaseKind::IvorySql) definition.creationContext["ivoryCallIdentifiers"] = true;
     if (usesGaussJdbc(profile.driver)) definition.creationContext["openGaussCall"]=true;
-    if (usesRenamedPostgresCatalog(profile.driver)) definition.creationContext["pgCallDriver"]=int(profile.driver);
+    if (usesRenamedPostgresCatalog(profile.driver) || openTenBase)
+        definition.creationContext["pgCallDriver"]=int(profile.driver);
     definition.creationContext["pgRoutineLanguage"] = row.value(4).toString();
     definition.debugSql = row.value(7).toString();
     const QString position=openGauss ? "p.i" : "a.ordinality::integer";

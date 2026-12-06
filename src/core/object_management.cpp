@@ -763,7 +763,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if (driver == K::Dameng) return kind == "schema" || kind == "view" || kind == "table";
     if (driver == K::SQLServer) return kind == "database" || kind == "table" || kind == "schema";
     if (usesPostgresJdbcBindings(driver)) return QStringList{"schema","table","view","materializedView","function","procedure"}.contains(kind);
-    if (usesTypedPgwireValues(driver) && kind == "database") return driver!=K::HighGo && driver!=K::Vastbase;
+    if (usesTypedPgwireValues(driver) && kind == "database") return driver!=K::HighGo && driver!=K::Vastbase && driver!=K::OpenTenBase;
     if (driver == K::H2 || driver == K::DuckDb || driver == K::Db2) return kind == "schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
@@ -862,6 +862,7 @@ QString materializedViewSettingKey(Change option) {
 }
 
 bool supportsObjectBatchDrop(K driver, const QString& kind) {
+    if (driver==K::OpenTenBase && kind=="packageBody") return false;
     if(kind=="packageBody" && !supportsPackageBodyDrop(driver))return false;
     return supportsSourceDesign(driver,kind) || (kind=="table" &&
         (tableMetadataSupported(driver) || isAnalyticalMySql(driver)));
@@ -1617,12 +1618,14 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         if ((profile.driver == K::SQLServer && (change == Change::Compile || change == Change::DropCascade)) ||
             ((usesPostgresCatalogDdl(profile.driver) || profile.driver==K::YugabyteDb) && change == Change::Compile) ||
             (profile.driver == K::TimescaleDb && node.kind == "materializedView") ||
-            profile.driver==K::PolarDbPostgres || profile.driver==K::IvorySql || profile.driver==K::Vastbase || usesPostgresJdbcBindings(profile.driver) || isDistributedPostgres(profile.driver)) {
+            profile.driver==K::PolarDbPostgres || profile.driver==K::IvorySql || profile.driver==K::Vastbase ||
+            profile.driver==K::OpenTenBase || usesPostgresJdbcBindings(profile.driver) || isDistributedPostgres(profile.driver)) {
             targetProfile.advanced.initialSql.clear();
             if (!node.database.isEmpty()) targetProfile.database = node.database;
         }
         auto db = connectDatabase(targetProfile);
-        if (hasGaussDatabaseNode(profile.driver) || usesPostgresDatabaseCatalogJdbc(profile.driver) || profile.driver==K::Vastbase)
+        if (hasGaussDatabaseNode(profile.driver) || usesPostgresDatabaseCatalogJdbc(profile.driver) ||
+            profile.driver==K::Vastbase || profile.driver==K::OpenTenBase)
             requirePostgresJdbcDatabase(*db,node.database,cancel,profile.driver);
         if (profile.driver==K::CockroachDb && node.kind=="materializedView")
             readCockroachMaterializedView(*db,targetProfile,node,cancel);
@@ -1639,6 +1642,15 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
                 sql="CALL " + quoteIdentifier(schema,profile.driver) + ".refresh_continuous_aggregate(" +
                     literal(viewQualifiedName(profile,node),profile.driver) + "::regclass, NULL, NULL)";
             }
+        }
+        if (profile.driver==K::OpenTenBase && node.kind=="packageBody" && change==Change::Drop) {
+            const auto before=readPackageDefinition(*db,targetProfile,node,cancel);
+            const auto removed=applyPackageChanges(*db,targetProfile,before,node,{},true,cancel);
+            result.applied=removed.applied;
+            result.cancelled=removed.cancelled;
+            result.error=removed.error;
+            result.diagnostics=removed.warning;
+            return result;
         }
         if (profile.driver == K::SQLServer && change == Change::DropCascade) {
             executeSqlServerCascade(*db,targetProfile,node,cancel);
@@ -1657,7 +1669,8 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             result.applied=true;
             return result;
         }
-        if ((profile.driver==K::Kingbase || profile.driver==K::HighGo || profile.driver==K::Vastbase) && change==Change::Compile &&
+        if ((profile.driver==K::Kingbase || profile.driver==K::HighGo || profile.driver==K::Vastbase ||
+             profile.driver==K::OpenTenBase) && change==Change::Compile &&
             (isPackageObject(node.kind) || isPackageMember(node))) {
             const auto target=isPackageMember(node) ? packageMemberBody(node) : node;
             verifyPackageWriteScope(*db,targetProfile,target,cancel);
@@ -1750,11 +1763,6 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         if(isPackageObject(node.kind) && profile.driver==K::GBase8s){
             verifyPackageWriteScope(*db,profile,node,cancel);
             read(*db,"SET ENVIRONMENT SQLMODE 'ORACLE'",cancel);
-        }
-        if(isPackageObject(node.kind) && (profile.driver==K::Vastbase || profile.driver==K::OpenTenBase) && change==Change::Compile){
-            readPackageDefinition(*db,profile,node,cancel);
-            read(*db,sql,cancel);result.applied=true;
-            return result;
         }
         if(isPackageObject(node.kind) && profile.driver==K::XuguDb){
             readPackageDefinition(*db,profile,node,cancel);
@@ -1971,11 +1979,13 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
         const bool sqlServerCascade=driver==K::SQLServer && cascade;
         if (damengCascade || greatSqlViews || sqlServerCascade) target.advanced.initialSql.clear();
         if (sqlServerCascade && !nodes.front().database.isEmpty()) target.database=nodes.front().database;
-        if (driver==K::PolarDbPostgres || driver==K::IvorySql) {
+        if (driver==K::PolarDbPostgres || driver==K::IvorySql || driver==K::OpenTenBase) {
             target.advanced.initialSql.clear();
             if (!nodes.front().database.isEmpty()) target.database=nodes.front().database;
         }
         db = connectDatabase(target);
+        if (driver==K::OpenTenBase)
+            requirePostgresJdbcDatabase(*db,nodes.front().database,context.cancel,driver);
         if (damengCascade) prepareDamengCascade(*db, context.cancel);
         if (greatSqlViews) read(*db,"SET SESSION sql_mode='ORACLE'",context.cancel,1);
         if (nodes.front().kind=="sequence") verifySequenceSessionScope(*db,profile,nodes.front(),context.cancel);

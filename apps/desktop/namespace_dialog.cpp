@@ -114,6 +114,15 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
     fields->addRow("排序规则", collation_);
   else
     collation_->hide();
+  if (!schema && p.driver==navidog::DatabaseKind::OpenTenBase) {
+    openTenBaseMode_=new navidog::ui::Select(form_);
+    openTenBaseMode_->setObjectName("openTenBaseSqlMode");
+    openTenBaseMode_->addItem("服务器默认",QString{});
+    openTenBaseMode_->addItem("PostgreSQL","postgresql");
+    openTenBaseMode_->addItem("Oracle 兼容","opentenbase_ora");
+    fields->addRow("SQL 兼容模式",openTenBaseMode_);
+    connect(openTenBaseMode_,&QComboBox::currentIndexChanged,this,[this] { updatePreview(); });
+  }
   password_ = textInput("namespacePassword");
   password_->setEchoMode(QLineEdit::Password);
   confirmPassword_ = textInput("namespaceConfirmPassword");
@@ -299,6 +308,7 @@ navidog::NamespaceDraft NamespaceDialog::draft() const {
   d.owner = owner_->currentText();
   d.charset = charset_->currentText();
   d.collation = collation_->currentText();
+  if (openTenBaseMode_) d.openTenBaseSqlMode=openTenBaseMode_->currentData().toString();
   d.filePath = path_->text().trimmed();
   d.password = password_->text();
   d.defaultTablespace = tablespace_->currentText();

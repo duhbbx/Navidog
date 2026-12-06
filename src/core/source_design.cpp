@@ -940,7 +940,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !postgresMaterializedView && !cockroachView && !replaceTdSqlView && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")),heatWaveView);
         }
         if(node.kind=="view" && before.exists && !remove)statement=viewAlterStatement(original,statement,before.sql);
-        if ((original.driver==K::YugabyteDb || usesPostgresDatabaseCatalogJdbc(original.driver) || hasGaussDatabaseNode(original.driver) || original.driver==K::Vastbase) && before.exists &&
+        if ((original.driver==K::YugabyteDb || usesPostgresDatabaseCatalogJdbc(original.driver) || hasGaussDatabaseNode(original.driver) || original.driver==K::Vastbase || original.driver==K::OpenTenBase) && before.exists &&
             !remove && isRoutineObject(node.kind) && pgParameterDeclarations(statement)!=pgParameterDeclarations(before.sql))
             fail("已有例程须保留参数名称、类型和模式。请新建重载后再迁移调用。");
         if (polarView || polarXView || greatSqlView || original.driver==K::CustomMySql || (greatSqlRoutine && before.exists))
@@ -950,7 +950,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if (!node.database.isEmpty()) connection.database = node.database;
             connection.advanced.initialSql.clear();
         }
-        if ((original.driver==K::IvorySql || usesPostgresJdbcBindings(original.driver)) && !node.database.isEmpty())
+        if ((original.driver==K::IvorySql || original.driver==K::OpenTenBase || usesPostgresJdbcBindings(original.driver)) && !node.database.isEmpty())
             connection.database=node.database;
         if ((postgresMaterializedView || isDistributedPostgres(p.driver)) && !node.database.isEmpty())
             connection.database = node.database;
@@ -958,12 +958,12 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if (isSystemCatalogNode(p.driver,node)) fail("此菜单只操作用户对象。");
             connection.advanced.initialSql.clear();
         }
-        if (hasGaussDatabaseNode(original.driver) || usesPostgresDatabaseCatalogJdbc(original.driver) || original.driver==K::Vastbase) {
+        if (hasGaussDatabaseNode(original.driver) || usesPostgresDatabaseCatalogJdbc(original.driver) || original.driver==K::Vastbase || original.driver==K::OpenTenBase) {
             if (isSystemCatalogNode(original.driver,node)) fail("此菜单只操作用户对象。");
             connection.advanced.initialSql.clear();
         }
         db=connectDatabase(connection);
-        if (hasGaussDatabaseNode(original.driver) || usesPostgresDatabaseCatalogJdbc(original.driver) || original.driver==K::Vastbase)
+        if (hasGaussDatabaseNode(original.driver) || usesPostgresDatabaseCatalogJdbc(original.driver) || original.driver==K::Vastbase || original.driver==K::OpenTenBase)
             requirePostgresJdbcDatabase(*db,node.database,cancel,original.driver);
         if (cockroachView && before.exists && !remove)
             return replaceCockroachMaterializedView(*db,connection,before,statement,cancel);

@@ -896,6 +896,8 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if(n.kind=="view" && viewSqlKind(p.driver)!=p.driver){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return definitionSql(sqlProfile,n);}
   if(isPackageObject(n.kind))return packageDefinitionSql(p,n);
+  if (p.driver==DatabaseKind::OpenTenBase && n.kind=="table")
+    return "SELECT pg_catalog.pg_get_tabledef("+sqlLiteral(qualified(p,n),p)+"::regclass) AS definition";
   if (p.driver == DatabaseKind::OceanBase && n.kind == "materializedView")
     return "SHOW CREATE TABLE " + viewQualifiedName(p,n);
   if (p.driver == DatabaseKind::PolarDbMySql && n.kind == "materializedView")
@@ -991,7 +993,9 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
       const PostgresCatalogNames names(p.driver);
       return "SELECT datname, " + names.object("get_userbyid") + "(datdba) AS owner, " +
              names.object("encoding_to_char") + "(encoding) AS encoding, datcollate, datctype, "
-             "datconnlimit FROM " + names.object("database") + " WHERE datname = " + name + ";";
+             "datconnlimit" + QString(p.driver==DatabaseKind::OpenTenBase
+                 ? ", CASE datsqlmode WHEN 'o' THEN 'Oracle' WHEN 'p' THEN 'PostgreSQL' END AS \"SQL 模式\"" : "") +
+             " FROM " + names.object("database") + " WHERE datname = " + name + ";";
     }
     if (p.driver == DatabaseKind::SQLServer)
       return "SELECT name, state_desc, collation_name, recovery_model_desc, "
@@ -1329,7 +1333,8 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT schema_name FROM information_schema.schemata ORDER BY "
             "schema_name",
             "database");
-    else if (p.driver==DatabaseKind::HighGo || p.driver==DatabaseKind::Vastbase)
+    else if (p.driver==DatabaseKind::HighGo || p.driver==DatabaseKind::Vastbase ||
+             p.driver==DatabaseKind::OpenTenBase)
       query("SELECT datname, '' AS detail, oid::text FROM pg_catalog.pg_database WHERE datallowconn "
             "AND NOT datistemplate AND pg_catalog.has_database_privilege(datname,'CONNECT') ORDER BY datname", "database");
     else if (usesNativePostgres(p.driver))
@@ -1369,6 +1374,10 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT s.schema_name FROM information_schema.schemata s JOIN pg_catalog.pg_namespace n "
             "ON n.nspname=s.schema_name WHERE COALESCE(pg_catalog.to_jsonb(n)->>'nsppkgns','0')='0' "
             "ORDER BY s.schema_name","schema");
+    else if (p.driver==DatabaseKind::OpenTenBase)
+      query("SELECT s.schema_name FROM information_schema.schemata s JOIN pg_catalog.pg_namespace n "
+            "ON n.nspname=s.schema_name WHERE NOT EXISTS(SELECT 1 FROM pg_catalog.pg_package k "
+            "WHERE k.pkgcrrspndingns=n.oid) ORDER BY s.schema_name","schema");
     else if (usesNativePostgres(p.driver))
       query("SELECT schema_name FROM information_schema.schemata ORDER BY "
             "schema_name",
@@ -1866,6 +1875,10 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
     packageFolder=ivorySqlPackageMode(db,cancel);
   } else if(packageFolder && p.driver==DatabaseKind::MogDb) {
     packageFolder=mogDbPackageMode(db,cancel);
+  } else if(packageFolder && p.driver==DatabaseKind::OpenTenBase) {
+    const auto mode=db.execute("SHOW sql_mode",{1,8192,1024},cancel);
+    packageFolder=mode.error.isEmpty() && !mode.cancelled &&
+      mode.rows.value(0).value(0).toString().compare("opentenbase_ora",Qt::CaseInsensitive)==0;
   } else if(packageFolder && p.driver==DatabaseKind::GoldenDb) {
     try {
       const auto available=db.execute("SELECT owner FROM all_source WHERE 1=0",{1,8192,1024},cancel);

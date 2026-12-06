@@ -354,7 +354,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="database" && supportsDatabaseTablespaceMove(driver))a<<A::SetDatabaseTablespace;
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
         if(supportsNamespace(driver,NamespaceKind::Schema))a<<A::NewSchema;
-        if(supportsNamespaceDrop(driver,target) && (kind!="database" || (driver!=DatabaseKind::SQLServer && (!usesTypedPgwireValues(driver) || driver==DatabaseKind::HighGo || driver==DatabaseKind::Vastbase))))
+        if(supportsNamespaceDrop(driver,target) && (kind!="database" || (driver!=DatabaseKind::SQLServer && (!usesTypedPgwireValues(driver) || driver==DatabaseKind::HighGo || driver==DatabaseKind::Vastbase || driver==DatabaseKind::OpenTenBase))))
             a<<A::DropNamespace;
         if(supportsObjectCascade(driver,kind))a<<A::DropCascade;
         a<<A::NamespaceProperties;
@@ -550,7 +550,8 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
             actions.removeAll(action);
         if (driver == DatabaseKind::MogDb) actions.removeAll(NodeAction::CompileObject);
     }
-    if (n.kind=="database" && (((driver==DatabaseKind::GaussDb || driver==DatabaseKind::Vastbase) && n.database=="postgres") ||
+    if (n.kind=="database" && (((driver==DatabaseKind::GaussDb || driver==DatabaseKind::Vastbase ||
+        driver==DatabaseKind::OpenTenBase) && n.database=="postgres") ||
         (driver==DatabaseKind::HighGo && n.database.compare("highgo",Qt::CaseInsensitive)==0)))
         actions.removeAll(NodeAction::DropNamespace);
     if (!supportsObjectRename(driver, n)) actions.removeAll(NodeAction::RenameObject);

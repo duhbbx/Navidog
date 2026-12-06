@@ -652,7 +652,9 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
     }else if(navidog::usesNativePostgres(k) || usesGaussJdbc(k) || usesPostgresTableDesignJdbc(k)){
         if (k==K::CockroachDb)
             d.rawSql=q("SHOW CREATE TABLE "+table).rows.value(0).value(1).toString();
-        if (usesGaussCatalog(k)) {
+        if (k==K::OpenTenBase) {
+            d.rawSql=q(definitionSql(p,d.node)).rows.value(0).value(0).toString();
+        } else if (usesGaussCatalog(k)) {
             try {
                 d.rawSql=q("SELECT pg_get_tabledef("+l(table)+")").rows.value(0).value(0).toString();
             } catch (const std::runtime_error&) {
@@ -667,7 +669,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         const auto descriptions = catalog("description");
         const auto constraints = catalog("constraint");
         const auto attributes = catalog("attribute");
-        const bool useDatabaseDefault = hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k) || k==K::HighGo || k==K::Vastbase;
+        const bool useDatabaseDefault = hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k) || k==K::HighGo || k==K::Vastbase || k==K::OpenTenBase;
         const auto defaultTablespace = useDatabaseDefault ? QString(",default_space.spcname") : QString{};
         const auto defaultJoin = useDatabaseDefault ?
             " LEFT JOIN "+catalog("database")+" database_entry ON database_entry.datname="+names.builtin("current_database")+"() "

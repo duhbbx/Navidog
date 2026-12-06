@@ -61,6 +61,7 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     const bool uxdb=p.driver==DatabaseKind::UxDb;
     const bool highgo=p.driver==DatabaseKind::HighGo;
     const bool vastbase=p.driver==DatabaseKind::Vastbase;
+    const bool openTenBase=p.driver==DatabaseKind::OpenTenBase;
     const auto tool=yugabyte ? QString("ysql_dump") : openGauss ? QString("gs_dump") :
         kingbase ? QString("sys_dump") : uxdb ? QString("ux_dump") : vastbase ? QString("vb_dump") : QString("pg_dump");
     const auto rawVersion=read(db,"SELECT current_setting('server_version_num')::int",task,{},1).rows.value(0).value(0).toInt();
@@ -88,8 +89,9 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
             executable=configured;
         }
     }
-    if (highgo || vastbase) {
-        const auto variable=highgo ? "NAVIDOG_HIGHGO_PG_DUMP" : "NAVIDOG_VASTBASE_VB_DUMP";
+    if (highgo || vastbase || openTenBase) {
+        const auto variable=highgo ? "NAVIDOG_HIGHGO_PG_DUMP" :
+            openTenBase ? "NAVIDOG_OPENTENBASE_PG_DUMP" : "NAVIDOG_VASTBASE_VB_DUMP";
         const auto configured=qEnvironmentVariable(variable);
         if (configured.isEmpty() || !QFileInfo(configured).isAbsolute() || !QFileInfo(configured).isFile() ||
             !QFileInfo(configured).isExecutable())
@@ -117,7 +119,7 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
     }
 #ifdef Q_OS_MACOS
     const auto installed=QString("/opt/homebrew/opt/postgresql@%1/bin/pg_dump").arg(rawVersion/10000);
-    if (!yugabyte && !polar && !ivory && !openGauss && !kingbase && !uxdb && !highgo && !vastbase && QFileInfo(installed).isExecutable()) executable=installed;
+    if (!yugabyte && !polar && !ivory && !openGauss && !kingbase && !uxdb && !highgo && !vastbase && !openTenBase && QFileInfo(installed).isExecutable()) executable=installed;
 #endif
     if (executable.isEmpty()) fail("请在 PATH 中提供与服务器版本兼容的 "+tool+"。");
     auto environment=QProcessEnvironment::systemEnvironment();
@@ -404,15 +406,16 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
         const bool openGauss=usesGaussJdbc(profile.driver);
         const bool renamedCatalog=usesRenamedPostgresCatalog(profile.driver);
         const bool vastbase=profile.driver==DatabaseKind::Vastbase;
-        if ((!ysql && !ivory && !openGauss && !renamedCatalog && !vastbase && profile.driver!=DatabaseKind::HighGo && profile.driver!=DatabaseKind::PolarDbPostgres) ||
+        const bool openTenBase=profile.driver==DatabaseKind::OpenTenBase;
+        if ((!ysql && !ivory && !openGauss && !renamedCatalog && !vastbase && !openTenBase && profile.driver!=DatabaseKind::HighGo && profile.driver!=DatabaseKind::PolarDbPostgres) ||
             destination.isEmpty() || QFileInfo::exists(destination))
             fail("请选择用户对象及尚未存在的输出文件。");
         auto args=pgwireDumpArguments(profile.driver,scope,withData);
         if (!ysql && profile.driver!=DatabaseKind::GaussDb) args << "--column-inserts";
         auto target=scopeDatabase(profile,scope);
-        if (hasGaussDatabaseNode(target.driver) || renamedCatalog || vastbase) target.advanced.initialSql.clear();
+        if (hasGaussDatabaseNode(target.driver) || renamedCatalog || vastbase || openTenBase) target.advanced.initialSql.clear();
         auto db=connectDatabase(target);
-        if (hasGaussDatabaseNode(target.driver) || renamedCatalog || vastbase)
+        if (hasGaussDatabaseNode(target.driver) || renamedCatalog || vastbase || openTenBase)
             target.database=requirePostgresJdbcDatabase(*db,scope.database,task.cancel,target.driver);
         if (usesGaussCatalog(profile.driver) && scope.kind!="database") {
             const QString schemaFilter=vastbase ? "$1" : "?";
@@ -435,7 +438,7 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
             if (file.write(data)!=data.size()) fail(file.errorString());
             if (task.report) task.report({file.pos(),0,TaskUnit::Bytes,"正在读取原生 SQL 转储"});
         };
-        if (renamedCatalog || profile.driver==DatabaseKind::HighGo || vastbase) {
+        if (renamedCatalog || profile.driver==DatabaseKind::HighGo || vastbase || openTenBase) {
             const auto client=profile.driver==DatabaseKind::Kingbase ? QString("ksql") :
                 profile.driver==DatabaseKind::UxDb ? QString("uxsql") : vastbase ? QString("vsql") : QString("psql");
             write(("-- Navidog "+databaseKindName(profile.driver)+" logical export. Restore with the matching "+client+
