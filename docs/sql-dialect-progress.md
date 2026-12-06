@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 · 0.57.74 新增 70 条方言用例，涵盖 Redshift SUPER 会话设置及 Spanner 两种方言的本地视图依赖。当前累计 13,311 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 · 0.57.75 新增 75 条方言用例，涵盖 Derby 触发器与 Exasol Skyline 偏好查询。当前累计 13,386 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -19,13 +19,13 @@
 | 7 | Spanner PostgreSQL、Redshift、Snowflake | Spanner PostgreSQL 支持交错表和索引、TTL、UPSERT、生成列、变更流和视图安全模式。Redshift 支持分布和排序键、窗口过滤、SUPER 路径、JSON 函数和 PartiQL 行源。Snowflake 支持标识符大小写、半结构化路径和函数、窗口过滤、动态表、显式事务、FLATTEN、链式 LATERAL、Time Travel 和表／模式／库克隆。 | Spanner PostgreSQL 补服务器目录中的 TTL、生成列与变更流元数据，以及读取变更流的系统函数。Spanner 本地脚本已检查跨视图依赖，现有远程视图还需目录同步。Redshift 补列级编码和云端 SUPER 会话行为的对照。Snowflake 补结构化 ARRAY／MAP 的类型、对象通配符过滤、CHANGES 与 STREAM、其他对象的克隆、Stage、脚本语言和动态表增量定义。三种方言仍需云端对照。 |
 | 8 | Impala、Dremio、Databend | 三个本地前端已接入。Impala 支持分区列、排序键、存储子句和 CTAS 分区顺序。Dremio 支持 Iceberg 分区变换及本地排序。Databend 支持两种聚簇策略、限定标识符、美元引号及 `QUALIFY`。 | Impala 补 Kudu、外部表和复杂行源。Dremio 补 Nessie 版本引用、`UNNEST` 及嵌套类型。Databend 补按版本与目录类型识别分区能力、半结构化取值及 Stage。 |
 | 9 | Kylin、SAP HANA、Phoenix | 三个前端已接入。Kylin 支持只读查询、分组和窗口。SAP HANA 支持行列存储表、装载粒度及 UPSERT。Phoenix 支持原子 UPSERT、预分区和无符号整型。 | Kylin 待验证 Kylin 服务端及 Kylin 特有函数。HANA 待验证 SQLScript、临时表和实际目录。Phoenix 待验证 HBase 集群的列族和原子写入。 |
-| 10 | Informix、Vertica、Teradata、Exasol | 已接入本地前端。Informix 支持前置分页与无日志临时表。Vertica 支持分区限行和表分段。Teradata 支持 QUALIFY、TOP 和主分布索引。Exasol 支持表分布和分区键。 | 补 Informix SPL 和分布式限定名、Vertica 投影对象、Teradata SAMPLE 与 CTAS、Exasol PREFERRING。四种数据库的服务端验收待做。 |
+| 10 | Informix、Vertica、Teradata、Exasol | 已接入本地前端。Informix 支持前置分页与无日志临时表。Vertica 支持分区限行和表分段。Teradata 支持 QUALIFY、TOP 和主分布索引。Exasol 支持表分布、分区键和 Skyline 偏好查询。 | 补 Informix SPL 和分布式限定名、Vertica 投影对象、Teradata SAMPLE 与 CTAS、Exasol LOCAL 别名和层次查询。四种数据库的服务端验收待做。 |
 | 11 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 已接入前端并对照执行。QuestDB 支持指定时间列与采样。InfluxDB 支持 SQL 查询、选择器与补点。CnosDB 支持隐式时间列、标签及字段编码。 | 补 QuestDB 的时间序列 JOIN、动态时间列和显式采样边界，InfluxDB 补点条件推导，以及 CnosDB 的数据库选项和 ALTER。 |
 | 12 | TDengine、IoTDB 表模型 | 已接入前端并对照执行。覆盖 TDengine 超级表和间隔窗口、IoTDB 列角色、隐式时间和 TTL。 | 补 TDengine 会话和状态窗口、IoTDB 表模型设备管理。树模型见第 20 项。 |
 | 13 | Cloudberry、RisingWave、Materialize | 已接入 PostgreSQL 家族的独立前端。覆盖表分布策略、水位线与视图发出条件、物化视图集群与输出约束。 | 补 Cloudberry 传统分区、RisingWave 窗口表函数与连接器 DDL、Materialize 历史保留和 SUBSCRIBE。 |
 | 14 | Apache Ignite 2／3 | 两个独立前端。按产品版本校验缓存选项、主键、亲和或共置键及分页；Ignite 3 分布区支持创建、修改、重命名、设默认与删除。两代的二级索引均已对照 2.17.0 和 3.1.0。 | 补复杂写入语句、Ignite 3 后续版本的 TREE 索引，以及分布区目录依赖和默认状态。 |
 | 15 | Access、InterSystems IRIS／Caché | Access 支持方括号、日期、货币、DISTINCTROW 与 TOP。IRIS 和 Caché 共享 DISTINCT BY、TOP、前缀和包含匹配，IRIS 另外支持现代分页。 | 补 Access TRANSFORM、PARAMETERS 和 ACE 服务端验收，IRIS 箭头连接、隐含行标识和完整类映射，Caché 旧版本服务端验收。 |
-| 16 | HSQLDB、Apache Derby | 两个独立前端已对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。Derby 支持会话临时表、同名永久表遮蔽、生成列写入检查、SET SCHEMA、锁定读及定位更新。 | 补 HSQLDB 文件源、时态表和 SQL/PSM，Derby SESSION 对象在视图和触发器中的限制，以及 JDBC 游标的运行时状态。 |
+| 16 | HSQLDB、Apache Derby | 两个独立前端已对照原生嵌入式数据库。保留表存储、分页、自动编号和 CTAS 输出类型。Derby 支持会话临时表、同名永久表遮蔽、生成列写入检查、SET SCHEMA、锁定读、定位更新、触发器行和表作用域及 SESSION 引用限制。 | 补 HSQLDB 文件源、时态表和 SQL/PSM，Derby 触发器目录依赖与 JDBC 游标的运行时状态。 |
 | 17 | 崖山 YashanDB、KWDB | 崖山 Oracle 兼容语法支持 HEAP/TAC/LSC、排序和维护选项，已在 23.4 实测。KWDB 支持时序库、标签、主标签及生命周期和哈希设置。 | KWDB 服务端验收待做。补崖山 MySQL 模式和分区表布局，KWDB 补列压缩选项和时序函数。 |
 | 18 | TDSQL MySQL、OpenTenBase、PolarDB-X | 已接入 TDSQL SHARDKEY、OpenTenBase SHARD 和存储组、PolarDB-X AUTO 与 DRDS 两类分布语法、库模式和全局索引。 | 补 TDSQL 一级 Range/List、OpenTenBase 版本化分区、PolarDB-X 新版分区算法与实际库模式识别。三者服务端验收待做。 |
 | 19 | GBase 8a、GBase 8s | 独立前端保留 8a 分布键与复制表，以及 8s 日志、表类型、锁和分片谓词。8s 已对照 8.8 实库。 | 对照 8a 实库，补 8s ALTER FRAGMENT、区间分片和 SPL 过程。 |
@@ -214,7 +214,7 @@
 | Informix | 12 | 前置 SKIP/FIRST/LIMIT、尾部 LIMIT、绑定参数、SERIAL8、引用限定名、临时表 WITH NO LOG |
 | Vertica | 14 | 大小写不敏感的名称查找、类型转换、LIMIT OVER 的分组与排序、表排序和分段／复制 |
 | Teradata | 11 | 大小写不敏感的名称查找、QUALIFY、TOP WITH TIES、SET／MULTISET 与主索引名称及字段校验 |
-| Exasol | 9 | 模式与字段名称绑定、分页、分布键、分区键及分区类型验证 |
+| Exasol | 47 | 模式与字段绑定、分页、分布键、分区键、Skyline 组合偏好及分区 |
 | QuestDB | 18 | TIMESTAMP／TIMESTAMP_NS、PARTITION BY、LATEST ON、SAMPLE BY、FILL、时间列绑定和负数行数／边界式 LIMIT |
 | InfluxDB 3 Core SQL | 14 | API 具名参数、DataFusion 转换和分桶、补点缺少时间边界、选择器结构及字段绑定 |
 | CnosDB | 14 | 隐式 time、TAGS、字段类型和压缩编码、CTE 以外的普通目录绑定、INSERT 值及分桶查询 |
@@ -231,7 +231,7 @@
 | InterSystems IRIS | 22 | DISTINCT BY 输入列绑定、TOP、LIMIT/FETCH、%NOLOCK、%STARTSWITH 和包含谓词 |
 | InterSystems Caché | 7 | DISTINCT BY、TOP、%NOLOCK、前缀和包含谓词，保留独立连接与编译身份 |
 | HSQLDB | 24 | MEMORY/CACHED/TEXT、IDENTITY、SELECT LIMIT/TOP、ANSI 分页、EXPLAIN 以及带数据和空表 CTAS |
-| Apache Derby | 97 | ANSI 分页、WITH NO DATA、列名重映射、IDENTITY、生成列、FOR BIT DATA、会话临时表、schema 切换、可更新游标及查询隔离 |
+| Apache Derby | 134 | ANSI 分页、WITH NO DATA、列名重映射、IDENTITY、生成列、FOR BIT DATA、会话临时表、schema 切换、可更新游标、查询隔离、触发器及其过渡行和表 |
 | 崖山 YashanDB | 17 | Oracle 兼容查询、HEAP/TAC/LSC、LSC 排序、MCOL 和维护操作 |
 | KWDB | 24 | 时序库、分区间隔、标签、主标签、表保留期、哈希设置及跨语句字段绑定 |
 | TDSQL MySQL | 13 | SHARDKEY、广播表、分片字段类型及主键和唯一键覆盖检查 |
@@ -725,3 +725,6 @@ ctest --test-dir build/compiler --output-on-failure
 
 - 2026-12-06 · Redshift 新增 23 条 SUPER 会话设置用例。编译会话保留标识符和半结构化属性的大小写选项，以及三项解析、转换和访问配置。目录解析结合有效会话状态，覆盖事务、保存点和 SET LOCAL 的作用域。按 AWS 官方文档覆盖，云端执行待对照。 [会话设置](https://docs.aws.amazon.com/redshift/latest/dg/r_SET.html) · [SUPER 配置](https://docs.aws.amazon.com/redshift/latest/dg/super-configurations.html)
 - 2026-12-06 · Spanner GoogleSQL 与 PostgreSQL 新增 47 条视图依赖用例。脚本目录保留读取关系、引用列、直接投影列和源码位置。检查删除、重命名、直接投影列类型变更及循环依赖，允许移除未使用的输出列。两种方言的代表场景均与官方模拟器 1.5.59 对照。远程视图依赖目录及复杂计算列的类型传播待扩展。 [GoogleSQL DDL](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/data-definition-language#view-statements) · [PostgreSQL DDL](https://docs.cloud.google.com/spanner/docs/reference/postgresql/data-definition-language#view_statements)
+
+- 2026-12-06 · Derby 新增 37 条触发器用例。支持事件与受影响列、行级 OLD／NEW、语句级 OLD_TABLE／NEW_TABLE 和 WHEN。AST 和 IR 保留原始位置与行版本，编辑器补全相关字段。SESSION 关系限制、BEFORE 触发器、别名优先级等行为对照 Derby 10.17.1.0。 [Derby CREATE TRIGGER](https://db.apache.org/derby/docs/10.17/ref/rrefsqlj43125.html)
+- 2026-12-06 · Exasol 新增 38 条 Skyline 用例。SELECT、UPDATE 和 DELETE 保留 PREFERRING 的优先级、括号和分区表达式，校验列解析和已知类型。编辑器提供关键字和列提示，原方言输出保留筛选语义。根据 Exasol 官方语法及发布说明实现，服务端执行待对照。 [Skyline](https://docs.exasol.com/db/latest/advanced_analytics/skyline.htm) · [无 FROM 查询版本](https://docs.exasol.com/db/latest/changelogs/16196.htm)
