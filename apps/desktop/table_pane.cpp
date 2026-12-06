@@ -28,6 +28,46 @@
 #include <QItemSelectionModel>
 #include <algorithm>
 namespace {
+QString draftTriggerTarget(const navidog::ConnectionProfile& profile, navidog::CatalogNode node, bool existing) {
+    if (node.object.isEmpty()) node.object = "new_table";
+    if (profile.driver == navidog::DatabaseKind::SQLite)
+        return navidog::quoteIdentifier(node.object, profile.driver);
+    if (profile.driver == navidog::DatabaseKind::Dameng && !existing)
+        node.schema.clear();
+    return navidog::tableQualifiedName(profile, node);
+}
+
+QString moveTriggerTarget(const QString& text, const QString& from, const QString& to,
+                          navidog::DatabaseKind driver) {
+    const auto bytes = text.toUtf8();
+    const auto previous = from.toUtf8();
+    if (bytes.size() > 256 * 1024 || previous.isEmpty()) return text;
+    const auto tokens = navidog::sql::lex(bytes.toStdString(), navidog::scriptDialect(driver)).tokens;
+    bool trigger = false;
+    const auto clause = driver == navidog::DatabaseKind::Firebird ? "FOR" : "ON";
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        const auto token = tokens[i];
+        if (token.kind != navidog::sql::TokenKind::Word) continue;
+        const auto word = bytes.mid(token.begin, token.end - token.begin).toUpper();
+        if (word == "TRIGGER") trigger = true;
+        if (!trigger || word != clause) continue;
+        while (++i < tokens.size() && tokens[i].kind == navidog::sql::TokenKind::Comment) {}
+        if (i == tokens.size()) break;
+        const auto begin = qsizetype(tokens[i].begin);
+        const auto end = begin + previous.size();
+        auto next = i;
+        while (next < tokens.size() && qsizetype(tokens[next].end) < end) ++next;
+        if (next == tokens.size() || qsizetype(tokens[next].end) != end ||
+            bytes.mid(begin, previous.size()) != previous ||
+            (next + 1 < tokens.size() && bytes.at(tokens[next + 1].begin) == '.'))
+            break;
+        auto updated = bytes;
+        updated.replace(begin, previous.size(), to.toUtf8());
+        return QString::fromUtf8(updated);
+    }
+    return text;
+}
+
 class FieldDelegate final : public QStyledItemDelegate {
 public:
     navidog::DatabaseKind kind;
@@ -89,6 +129,8 @@ public:
 }
 QVariant TableColumnModel::data(const QModelIndex& i,int role)const {
     if(!i.isValid() || i.row()>=columns.size())return {};const auto& c=columns[i.row()];
+    if (role == Qt::DecorationRole && i.column() == 0 && c.primaryKey > 0)
+        return navidog::ui::quickActionIcon(navidog::ui::QuickActionIcon::Key, false);
     if(role==Qt::ToolTipRole){
         if(!c.protectedReason.isEmpty())return c.protectedReason;
         if(i.column()==3)return c.primaryKey>0 ? QString("主键字段，顺序 %1。右键可调整顺序。").arg(c.primaryKey)
@@ -346,8 +388,10 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         QWidget#tableOptionsPage QLineEdit:focus { border-color:#2277ad; }
         QFrame#tableDesignFeedback { background:#edf4fa; border:1px solid #d6e3ee; border-radius:7px; }
         QLabel#tableDesignMessage { color:#3e5c76; }
-        QFrame#tableDesignFeedback[alert="true"] { background:#fff2f0; border-color:#ebc2be; }
-        QLabel#tableDesignMessage[alert="true"] { color:#a33231; }
+        QFrame#tableDesignFeedback[level="warning"] { background:#fff8e5; border-color:#ecd79a; }
+        QLabel#tableDesignMessage[level="warning"] { color:#815803; }
+        QFrame#tableDesignFeedback[level="error"] { background:#fff2f0; border-color:#ebc2be; }
+        QLabel#tableDesignMessage[level="error"] { color:#a33231; }
     )");
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);auto* toolbar=new QWidget;toolbar->setObjectName("tableToolbar");auto* tools=new QHBoxLayout(toolbar);navidog::ui::compactToolbarRow(tools,4,4);
     save=new navidog::ui::Button("保存","saveTable");save->setProperty("primary",true);navidog::ui::setButtonIcon(save,navidog::ui::QuickActionIcon::Save,Qt::white);tools->addWidget(save);add=new navidog::ui::Button("添加字段","addColumn", navidog::ui::QuickActionIcon::Add);insert=new navidog::ui::Button("插入字段","insertColumn", navidog::ui::QuickActionIcon::Add);remove=new navidog::ui::Button("删除字段","removeColumn", navidog::ui::QuickActionIcon::Remove);up=new navidog::ui::Button("上移","moveColumnUp",navidog::ui::QuickActionIcon::Up);down=new navidog::ui::Button("下移","moveColumnDown",navidog::ui::QuickActionIcon::Down);for(auto* b:{add,insert,remove,up,down})tools->addWidget(b);
@@ -1126,10 +1170,10 @@ void TablePane::setConnectionProfile(const navidog::ConnectionProfile &value) {
 }
 
 void TablePane::setFeedback(const QString& text, Feedback level) {
-    const bool alert = level != Feedback::Info;
-    if (!feedbackBar_->property("alert").isValid() || feedbackBar_->property("alert").toBool() != alert) {
+    const auto state = level == Feedback::Error ? "error" : level == Feedback::Warning ? "warning" : "info";
+    if (feedbackBar_->property("level").toString() != state) {
         for (auto* widget : {static_cast<QWidget*>(feedbackBar_), static_cast<QWidget*>(message)}) {
-            widget->setProperty("alert", alert);
+            widget->setProperty("level", state);
             widget->style()->unpolish(widget);
             widget->style()->polish(widget);
         }
@@ -1137,7 +1181,7 @@ void TablePane::setFeedback(const QString& text, Feedback level) {
     using Icon = navidog::ui::QuickActionIcon;
     const auto icon = level == Feedback::Error ? Icon::Close : Icon::Info;
     feedbackIcon_->setPixmap(navidog::ui::quickActionIcon(icon, false,
-                              QColor(alert ? "#a33231" : "#416681")).pixmap(16, 16));
+                              QColor(level == Feedback::Error ? "#a33231" : level == Feedback::Warning ? "#815803" : "#416681")).pixmap(16, 16));
     message->setText(text);
 }
 
@@ -1165,8 +1209,51 @@ void TablePane::invalidateConnection() {
     setFeedback("连接配置已修改，请重新读取表结构。", Feedback::Warning);
 }
 
+void TablePane::updateDraftTriggerContext(const navidog::TableDefinition& draft) {
+    if (!triggerSql) return;
+    const auto target = draftTriggerTarget(profile, draft.node, baseline.exists);
+    if (!target.isEmpty() && target != draftTriggerTarget_) {
+        auto* model = objectModels[int(O::Trigger)];
+        bool updated = false;
+        for (auto& trigger : model->objects) {
+            if (!trigger.originalName.isEmpty() || !trigger.protectedReason.isEmpty()) continue;
+            const auto sql = moveTriggerTarget(trigger.sql, draftTriggerTarget_, target, profile.driver);
+            if (sql == trigger.sql) continue;
+            trigger.sql = sql;
+            updated = true;
+        }
+        draftTriggerTarget_ = target;
+        if (updated) syncTriggerEditor();
+    }
+    auto metadata = std::make_shared<navidog::MetadataSnapshot>();
+    metadata->driver = profile.driver;
+    metadata->database = navidog::metadataDatabase(profile, draft.node.database);
+    metadata->schema = draft.node.schema;
+    metadata->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+    metadata->verified = true;
+    metadata->columnsComplete = true;
+    if (!metadata->schema.isEmpty()) metadata->searchPath << metadata->schema;
+    if (!draft.node.object.isEmpty()) {
+        navidog::MetadataObject table;
+        table.kind = "table";
+        table.database = metadata->database;
+        table.schema = metadata->schema;
+        table.name = draft.node.object;
+        table.key = navidog::metadataObjectFingerprint(table.kind, table.schema, table.name);
+        for (const auto& column : draft.columns) {
+            navidog::MetadataColumn field;
+            field.name = column.name;
+            field.type = column.type;
+            table.columns << field;
+        }
+        metadata->objects << table;
+    }
+    triggerSql->setMetadataSnapshot(metadata);
+}
+
 void TablePane::updateSql() {
     try {
+        updateDraftTriggerContext(definition());
         const auto changes = navidog::tableChangeSql(profile, baseline, definition());
         sql->setSourceSql(changes.join(";\n\n") + (changes.isEmpty() ? "" : ";"));
         if (!designInProgress_) {
@@ -1180,7 +1267,7 @@ void TablePane::updateSql() {
             else
                 setFeedback(QString("%1 条待执行 SQL%2").arg(changes.size())
                                 .arg(autoCommit ? "；此数据库的 DDL 会自动提交" : ""),
-                            autoCommit ? Feedback::Warning : Feedback::Info);
+                            Feedback::Warning);
         }
         save->setEnabled(!workspaceBusy_ && !designInProgress_ && loaded &&
                          !needsReload && !profile.readOnly && !profile.http.enabled &&
@@ -1388,7 +1475,7 @@ void TablePane::addItem(bool insertAtCurrent){
     if (type==O::Index && profile.driver==K::GBase8a) o.method="HASH";
     if (type==O::Index && profile.driver==K::Phoenix) o.method="GLOBAL";
     if (type==O::Index && profile.driver==K::Hive) { o.constraint=true; o.unique=true; }
-    if(type==O::Trigger){auto d=definition();if(profile.driver==K::Dameng && !baseline.exists)d.node.schema.clear();auto table=navidog::tableQualifiedName(profile,d.node);auto trigger=d.node;trigger.object=o.name;auto id=navidog::tableQualifiedName(profile,trigger);if(profile.driver==K::SQLite)o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+navidog::quoteIdentifier(d.node.object,profile.driver)+" BEGIN\n    SELECT 1;\nEND";else if(navidog::usesNativePostgres(profile.driver))o.sql="CREATE TRIGGER "+navidog::quoteIdentifier(o.name,profile.driver)+" AFTER INSERT ON "+table+" FOR EACH ROW EXECUTE FUNCTION "+navidog::quoteIdentifier(d.node.schema,profile.driver)+".trigger_function()";else if(profile.driver==K::SQLServer)o.sql="CREATE TRIGGER "+id+" ON "+table+" AFTER INSERT AS\nBEGIN\n    SET NOCOUNT ON;\nEND";else if(profile.driver==K::Firebird)o.sql="CREATE TRIGGER "+id+" FOR "+table+" ACTIVE AFTER INSERT POSITION 0 AS\nBEGIN\nEND";else if(navidog::usesOracleSql(profile.driver) || navidog::usesSchemaOnlyJdbc(profile.driver))o.sql="CREATE OR REPLACE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    NULL;\nEND;";else o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    SET @navidog_trigger_seen = 1;\nEND";}
+    if(type==O::Trigger){auto d=definition();if(profile.driver==K::Dameng && !baseline.exists)d.node.schema.clear();auto table=draftTriggerTarget(profile,d.node,baseline.exists);auto trigger=d.node;trigger.object=o.name;auto id=navidog::tableQualifiedName(profile,trigger);if(profile.driver==K::SQLite)o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+table+" BEGIN\n    SELECT 1;\nEND";else if(navidog::usesNativePostgres(profile.driver))o.sql="CREATE TRIGGER "+navidog::quoteIdentifier(o.name,profile.driver)+" AFTER INSERT ON "+table+" FOR EACH ROW EXECUTE FUNCTION "+navidog::quoteIdentifier(d.node.schema,profile.driver)+".trigger_function()";else if(profile.driver==K::SQLServer)o.sql="CREATE TRIGGER "+id+" ON "+table+" AFTER INSERT AS\nBEGIN\n    SET NOCOUNT ON;\nEND";else if(profile.driver==K::Firebird)o.sql="CREATE TRIGGER "+id+" FOR "+table+" ACTIVE AFTER INSERT POSITION 0 AS\nBEGIN\nEND";else if(navidog::usesOracleSql(profile.driver) || navidog::usesSchemaOnlyJdbc(profile.driver))o.sql="CREATE OR REPLACE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    NULL;\nEND;";else o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    SET @navidog_trigger_seen = 1;\nEND";}
     m->append(o);auto* view=objectViews[int(type)];view->setCurrentIndex(m->index(m->rowCount()-1,0));view->edit(view->currentIndex());}
 void TablePane::removeItem(){
     if (!remove->isEnabled()) return;

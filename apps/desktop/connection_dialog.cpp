@@ -22,6 +22,8 @@
 #include "navidog/secret_store.hpp"
 #include "navidog/ssh_tunnel.hpp"
 #include <QVBoxLayout>
+#include <QCompleter>
+#include <QStringListModel>
 #include <functional>
 #include <utility>
 
@@ -33,6 +35,12 @@ public:
         setTextInteractionFlags(Qt::TextSelectableByMouse);
         setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         setFixedHeight(20);
+    }
+
+    void setMessageColor(const QString& color) {
+        auto colors = palette();
+        colors.setColor(QPalette::WindowText, color.isEmpty() ? QColor("#3e5c76") : QColor(color));
+        if (colors != palette()) setPalette(colors);
     }
 
     void setMessage(const QString& message) {
@@ -58,6 +66,14 @@ private:
 
 namespace {
 using K=navidog::DatabaseKind;
+bool initialDatabaseOnOwnTab(K kind) {
+    return navidog::isMySqlFamily(kind) || navidog::isAnalyticalMySql(kind) || kind == K::SQLServer;
+}
+bool listsInitialDatabases(K kind) {
+    return initialDatabaseOnOwnTab(kind) || navidog::usesNativePostgres(kind) ||
+        navidog::usesPostgresDatabaseCatalogJdbc(kind) || navidog::isMongoFamily(kind) ||
+        kind == K::ClickHouse || kind == K::Databend;
+}
 using namespace navidog::ui::connectionForm;
 enum class ConnectionCategory {
     All, Relational, Analytics, Domestic, Lightweight, Document, Graph,
@@ -662,6 +678,8 @@ void ConnectionDialog::buildSettings() {
     browse_->setObjectName("browseDatabase");
     buttonIcon(browse_, "folder-open");
     pathLayout->addWidget(browse_);
+    generalDatabases_ = new Button("获取数据库列表", "loadGeneralDatabases", QuickActionIcon::Refresh);
+    pathLayout->addWidget(generalDatabases_);
     databaseLabel_ = new QLabel;
     databaseLabel_->setBuddy(database_);
 
@@ -767,7 +785,60 @@ void ConnectionDialog::buildSettings() {
     initialDatabase_ = new TextInput;
     initialDatabase_->setObjectName("initialDatabase");
     initialDatabase_->setPlaceholderText("可留空，连接后浏览数据库");
-    databaseForm->addRow("初始数据库", initialDatabase_);
+    auto* initialDatabaseRow = new QWidget;
+    auto* initialDatabaseLayout = inlineRow(initialDatabaseRow);
+    initialDatabaseLayout->addWidget(initialDatabase_, 1);
+    initialDatabases_ = new Button("获取数据库列表", "loadInitialDatabases", QuickActionIcon::Refresh);
+    initialDatabaseLayout->addWidget(initialDatabases_);
+    databaseForm->addRow("初始数据库", initialDatabaseRow);
+    const auto clearDatabaseNames = [this] {
+        for (auto* edit : {initialDatabase_, database_})
+            static_cast<QStringListModel*>(edit->completer()->model())->setStringList({});
+    };
+    for (auto* edit : {initialDatabase_, database_}) {
+        auto* completer = new QCompleter(edit);
+        completer->setModel(new QStringListModel(completer));
+        completer->setCaseSensitivity(Qt::CaseInsensitive);
+        completer->setCompletionMode(QCompleter::UnfilteredPopupCompletion);
+        edit->setCompleter(completer);
+    }
+    for (auto* endpoint : {host_, user_, password_})
+        connect(endpoint, &QLineEdit::textChanged, this, clearDatabaseNames);
+    connect(port_, QOverload<int>::of(&QSpinBox::valueChanged), this, clearDatabaseNames);
+    for (auto* refresh : {generalDatabases_, initialDatabases_})
+        connect(refresh, &QToolButton::clicked, this, [this] { loadInitialDatabases(); });
+    connect(&service_, &navidog::QueryService::catalogCompleted, this,
+            [this](const QString& id, const navidog::CatalogResult& outcome) {
+        if (id != databaseListId_ || !databaseListProfile_) return;
+        databaseListId_.clear();
+        const auto requested = std::exchange(databaseListProfile_, std::nullopt);
+        setTesting(false);
+        if (*requested != profile()) {
+            setResult("连接设置已修改，请刷新数据库列表。");
+            return;
+        }
+        if (outcome.cancelled || !outcome.error.isEmpty()) {
+            setResult(outcome.cancelled ? "已停止读取数据库列表" : "读取数据库列表失败：" + outcome.error,
+                      outcome.cancelled ? QString{} : QString("#a63d32"));
+            return;
+        }
+        QStringList databases;
+        for (const auto& node : outcome.nodes)
+            if (node.kind == "database" && !node.name.isEmpty())
+                databases << node.name;
+        databases.removeDuplicates();
+        databases.sort(Qt::CaseInsensitive);
+        auto* field = initialDatabaseOnOwnTab(kind_) ? initialDatabase_ : database_;
+        auto* completer = field->completer();
+        static_cast<QStringListModel*>(completer->model())->setStringList(databases);
+        setResult(databases.isEmpty() ? "服务器没有返回可用的数据库"
+                                      : QString("已读取 %1 个数据库%2").arg(databases.size()).arg(outcome.truncated ? "（列表已截断）" : ""));
+        if (!databases.isEmpty()) {
+            field->setFocus();
+            completer->setCompletionPrefix({});
+            completer->complete();
+        }
+    });
 
     auto* actions = new QWidget;
     actions->setObjectName("connectionFooter");
@@ -993,8 +1064,10 @@ void ConnectionDialog::updateDriver() {
     name_->setPlaceholderText(standaloneSsh ? "例如：开发服务器" : "例如：本地开发库");
     alignLabels(extra_->sshPage);
     const bool h2=kind_==K::H2, h2File=h2 && h2Mode_->currentIndex()==1;
-    const bool local=navidog::isFileDatabase(kind_),dbTab=navidog::isMySqlFamily(kind_) ||
-        navidog::isAnalyticalMySql(kind_) || kind_==K::SQLServer;
+    const bool local=navidog::isFileDatabase(kind_), dbTab=initialDatabaseOnOwnTab(kind_);
+    generalDatabases_->setVisible(!dbTab && listsInitialDatabases(kind_));
+    for (auto* field : {initialDatabase_, database_})
+        static_cast<QStringListModel*>(field->completer()->model())->setStringList({});
     mongoAuthDatabase_->setVisible(navidog::isMongoFamily(kind_));
     extra_->advancedForm->labelForField(mongoAuthDatabase_)->setVisible(navidog::isMongoFamily(kind_));
     {
@@ -1236,9 +1309,29 @@ bool ConnectionDialog::validate(bool requireName) {
     if(error.isEmpty()){try{navidog::validateConnectionOptions(p);return true;}catch(const std::exception& e){error=QString::fromUtf8(e.what());}}tabs_->setCurrentWidget(p.driver==K::Ssh?extra_->sshPage:p.driver==K::Dameng && error.contains(".keystore")?sslPage_:navidog::usesJdbcDriver(p.driver) && (navidog::isManualJdbc(p.driver) || error.contains("JDBC JAR"))?advancedPage_:generalPage_);setResult(error, "#a63d32");if(focus)focus->setFocus();return false;
 }
 void ConnectionDialog::setResult(const QString& text, const QString& color) {
-    const auto style = color.isEmpty() ? QString{} : QString("color:%1").arg(color);
-    if (result_->styleSheet() != style) result_->setStyleSheet(style);
+    result_->setMessageColor(color);
     result_->setMessage(text);
+}
+
+void ConnectionDialog::loadInitialDatabases() {
+    if (testing_ || !listsInitialDatabases(kind_) || !validate(false)) return;
+    const auto requested = profile();
+    auto discovery = requested;
+    discovery.database = navidog::usesNativePostgres(kind_) ? "postgres" : QString{};
+    if (navidog::usesPostgresDatabaseCatalogJdbc(kind_))
+        discovery.database = requested.database;
+    discovery.advanced.initialSql.clear();
+    navidog::CatalogNode root;
+    root.kind = "connection";
+    const auto id = QUuid::createUuid().toString();
+    if (!service_.catalog(discovery, root, id, true)) {
+        setResult("正在处理其他数据库操作，请稍后刷新。");
+        return;
+    }
+    databaseListId_ = id;
+    databaseListProfile_ = requested;
+    setTesting(true);
+    setResult("正在读取数据库列表…");
 }
 
 void ConnectionDialog::setTesting(bool value) {
@@ -1247,5 +1340,7 @@ void ConnectionDialog::setTesting(bool value) {
     drivers_->setEnabled(!value);
     save_->setEnabled(!value);
     test_->setEnabled(!value && driverReady_);
+    generalDatabases_->setEnabled(!value && driverReady_);
+    initialDatabases_->setEnabled(!value && driverReady_);
 }
 void ConnectionDialog::reject(){if(testing_)service_.cancel();Dialog::reject();}

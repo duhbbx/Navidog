@@ -85,6 +85,8 @@ public:
     void restoreState(const QJsonObject&);
 private:
     enum class Feedback { Info, Warning, Error };
+    void updateDraftTriggerContext(const navidog::TableDefinition&);
+    QString draftTriggerTarget_;
     QFrame* feedbackBar_;
     QLabel* feedbackIcon_;
     void setFeedback(const QString&, Feedback = Feedback::Info);

@@ -323,7 +323,8 @@ void ObjectsPane::setContext(const navidog::ConnectionProfile &p,
   updateSelection();
 }
 void ObjectsPane::setContextChoices(const QVector<navidog::ConnectionProfile>& connections,
-                                    const QVector<navidog::CatalogNode>& scopes, bool available) {
+                                    const QVector<navidog::CatalogNode>& scopes, bool available,
+                                    bool showCurrent) {
   contextAvailable_ = available;
   const QSignalBlocker connectionUpdates(connection_);
   const QSignalBlocker scopeUpdates(scope_);
@@ -338,6 +339,7 @@ void ObjectsPane::setContextChoices(const QVector<navidog::ConnectionProfile>& c
   scope_->setAccessibleName(scopeLabel);
   scope_->setSearchPlaceholder("搜索" + scopeLabel);
   scope_->clear();
+  scope_->setPlaceholderText({});
   int selection = -1;
   if (!available && folder.database.isEmpty() && folder.schema.isEmpty())
     scope_->addItem("选择" + scopeLabel);
@@ -350,14 +352,18 @@ void ObjectsPane::setContextChoices(const QVector<navidog::ConnectionProfile>& c
     scope_->addItem(navidog::ui::objectIcon(node.kind, true), label, QVariant::fromValue(node));
   }
   if (selection < 0 && (!folder.database.isEmpty() || !folder.schema.isEmpty())) {
-    selection = scope_->count();
-    auto label = folder.schema.isEmpty() ? folder.database : folder.schema;
-    scope_->addItem(label);
+    const auto label = folder.schema.isEmpty() ? folder.database : folder.schema;
+    if (showCurrent) {
+      selection = scope_->count();
+      scope_->addItem(label);
+    } else {
+      scope_->setPlaceholderText(label);
+    }
   }
-  scope_->setCurrentIndex(selection < 0 ? 0 : selection);
+  scope_->setCurrentIndex(selection < 0 && showCurrent ? 0 : selection);
   scope_->setVisible(!scopes.isEmpty() || !folder.database.isEmpty() || !folder.schema.isEmpty()
                      || schemaOnly || !available);
-  scope_->setToolTip(scope_->currentText().toHtmlEscaped());
+  scope_->setToolTip((showCurrent ? scope_->currentText() : scope_->placeholderText()).toHtmlEscaped());
   connection_->refreshDisplay();
   scope_->refreshDisplay();
   updateCount();

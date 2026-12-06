@@ -190,7 +190,10 @@ void MainWindow::refreshObjectBrowser(ObjectsPane *pane, bool load) {
         (entry.driver != navidog::DatabaseKind::Ssh && !navidog::isCommandDatabase(entry.driver)))
       entries << entry;
   pane->setNodes(nodes, loaded, truncated);
-  pane->setContextChoices(entries, scopes, item != nullptr);
+  const bool showCurrent = profile == profiles_.end() || showNamespaceChoice(
+      profile->driver, {pane->folder.schema.isEmpty() ? "database" : "schema", {},
+                        pane->folder.database, pane->folder.schema});
+  pane->setContextChoices(entries, scopes, item != nullptr, showCurrent);
   pane->setBusy(service_.busy());
   if (profile != profiles_.end()) {
     QStringList tooltip{profile->name, pane->folder.database, pane->folder.schema, pane->folder.name};
@@ -231,15 +234,18 @@ void MainWindow::handleNavigationCatalog(const QString &profileId,
                                          const navidog::CatalogNode &loadedNode,
                                          const navidog::CatalogResult &result) {
   cacheQueryCatalog(profileId, loadedNode, result);
-  if (loadedNode.kind == "connection") {
+  const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                    [&](const auto &entry) { return entry.id == profileId; });
+  if (loadedNode.kind == "connection" && profile != profiles_.cend() &&
+      result.error.isEmpty() && !result.cancelled) {
     for (int i = 0; i < tabs_->count(); ++i)
       if (auto *p = dynamic_cast<QueryPane *>(tabs_->widget(i));
           p && p->profileId == profileId &&
           p->databaseContext->property("databaseSelectable").toBool()) {
         QSignalBlocker blocker(p->databaseContext);
         auto current = p->databaseContext->currentText();
-        for (auto node : result.nodes)
-          if (node.kind == "database" &&
+        for (const auto &node : result.nodes)
+          if (node.kind == "database" && showNamespaceChoice(profile->driver, node) &&
               p->databaseContext->findText(node.database) < 0)
             p->databaseContext->addItem(node.database);
         p->databaseContext->setCurrentText(current);

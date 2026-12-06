@@ -31,16 +31,22 @@ QString selectedName(const QComboBox& combo) {
     return combo.currentText().trimmed();
 }
 
-void fillNames(Select& combo, const QString& placeholder, QStringList names, const QString& selected) {
+void fillNames(Select& combo, const QString& placeholder, QStringList names, const QString& selected,
+               bool showSelected) {
     const QSignalBlocker block(&combo);
     combo.clear();
     combo.addItem(placeholder, QString{});
-    if (!selected.isEmpty()) names << selected;
+    if (showSelected) names << selected;
     names.removeAll(QString{});
     names.removeDuplicates();
     names.sort(Qt::CaseInsensitive);
     for (const auto& name : names) combo.addItem(name, name);
-    combo.setCurrentIndex(qMax(0, combo.findData(selected)));
+    if (!showSelected && !selected.isEmpty()) {
+        combo.setCurrentIndex(-1);
+        combo.setEditText(selected);
+    } else {
+        combo.setCurrentIndex(qMax(0, combo.findData(selected)));
+    }
 }
 
 bool canSelectDatabase(DatabaseKind driver) {
@@ -275,7 +281,8 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const navidog::CatalogNod
             for (const auto& catalog : navigation_->namespaces(profile->id))
                 if (catalog.kind == "schema" && (catalog.database == targetDb || schemasBelongToConnection))
                     names << catalog.schema;
-            fillNames(*schema, "默认 Schema", names, preferred);
+            fillNames(*schema, "默认 Schema", names, preferred, showNamespaceChoice(
+                profile->driver, {"schema", preferred, schemasBelongToConnection ? QString{} : targetDb, preferred}));
         }
         const bool needsQualifier = !enabled && !preferred.isEmpty() && profile->driver != DatabaseKind::SQLite &&
                                     !isMySqlFamily(profile->driver);
@@ -294,7 +301,12 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const navidog::CatalogNod
             for (const auto& catalog : navigation_->namespaces(profile->id))
                 if (catalog.kind == "database") names << catalog.database;
             const auto suggested = initial.database.isEmpty() ? profile->database : initial.database;
-            fillNames(*database, "连接默认数据库", names, suggested);
+            const auto showDatabase = [&](const QString& name) {
+                return showNamespaceChoice(profile->driver, {"database", name, name});
+            };
+            names.erase(std::remove_if(names.begin(), names.end(),
+                                       [&](const auto& name) { return !showDatabase(name); }), names.end());
+            fillNames(*database, "连接默认数据库", names, suggested, showDatabase(suggested));
         }
         const auto preferredSchema = isMySqlFamily(profile->driver) || profile->driver == DatabaseKind::SQLite ? QString{} : initial.schema;
         loadSchemas(preferredSchema);

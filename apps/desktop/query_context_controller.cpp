@@ -31,10 +31,13 @@ QString selectedValue(QComboBox *combo) {
              : combo->currentText().trimmed();
 }
 void fill(QComboBox *combo, const QString &current, QStringList values,
-          const QString &defaultLabel) {
+          const QString &defaultLabel, bool showCurrent) {
   QSignalBlocker block(combo);
   combo->clear();
+  combo->setPlaceholderText({});
   combo->addItem(defaultLabel, QString{});
+  if (showCurrent)
+    values << current;
   values.removeAll(QString{});
   values.removeDuplicates();
   values.sort(Qt::CaseInsensitive);
@@ -42,9 +45,15 @@ void fill(QComboBox *combo, const QString &current, QStringList values,
     combo->addItem(value, value);
     combo->setItemData(combo->count() - 1, "<qt>" + value.toHtmlEscaped() + "</qt>", Qt::ToolTipRole);
   }
-  if (!current.isEmpty() && combo->findData(current) < 0) {
-    combo->addItem(current, current);
-    combo->setItemData(combo->count() - 1, "<qt>" + current.toHtmlEscaped() + "</qt>", Qt::ToolTipRole);
+  if (!showCurrent && !current.isEmpty()) {
+    combo->setCurrentIndex(-1);
+    if (auto *edit = combo->lineEdit()) {
+      combo->setEditText(current);
+      edit->setModified(false);
+    } else {
+      combo->setPlaceholderText(current);
+    }
+    return;
   }
   combo->setCurrentIndex(qMax(0, combo->findData(current)));
 }
@@ -53,6 +62,10 @@ void setContextHelp(QComboBox *combo, const QString &help) {
                        .arg(combo->currentText().toHtmlEscaped(), help.toHtmlEscaped()));
 }
 } // namespace
+
+bool MainWindow::showNamespaceChoice(navidog::DatabaseKind driver, const navidog::CatalogNode &node) const {
+  return preferences_.objectNavigation.showSystemObjects || !navidog::isSystemCatalogNode(driver, node);
+}
 
 void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   const bool pendingDatabase = preserveInput &&
@@ -124,6 +137,16 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                                     navidog::hasAnalyticalJdbcWorkbench(p.driver) || n.database == database))
       schemas << n.schema;
   }
+  const auto showDatabase = [&](const QString &name) {
+    return showNamespaceChoice(p.driver, {"database", name, name});
+  };
+  const auto showSchema = [&](const QString &name) {
+    return showNamespaceChoice(p.driver, {"schema", name, database, name});
+  };
+  databases.erase(std::remove_if(databases.begin(), databases.end(),
+                                 [&](const auto &name) { return !showDatabase(name); }), databases.end());
+  schemas.erase(std::remove_if(schemas.begin(), schemas.end(),
+                               [&](const auto &name) { return !showSchema(name); }), schemas.end());
   const bool query = pane->kind == navidog::WorkspaceTabKind::Query;
   const bool dbSelectable = query && !navidog::usesRemoteSqliteDialect(p.driver) && (spark || p.driver==navidog::DatabaseKind::Impala || p.driver==navidog::DatabaseKind::Kylin || navidog::analyticalJdbcDatabaseScope(p.driver) || !navidog::isManualJdbc(p.driver)) && !navidog::isFileDatabase(p.driver) && !navidog::isRedisFamily(p.driver) &&
                             p.driver != navidog::DatabaseKind::RabbitMq && p.driver != navidog::DatabaseKind::Kafka && p.driver != navidog::DatabaseKind::RocketMq &&
@@ -140,10 +163,12 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
     pane->databaseContext->addItem(QFileInfo(p.database).fileName(),
                                    p.database);
   } else
-    fill(pane->databaseContext, database, databases, spark ? "默认 Catalog" : "默认数据库");
+    fill(pane->databaseContext, database, databases, spark ? "默认 Catalog" : "默认数据库",
+         showDatabase(database));
   if (schemaOnDatabase ||
       navidog::usesSchemaAtConnection(p.driver) || (navidog::hasAnalyticalJdbcWorkbench(p.driver) && !navidog::analyticalJdbcDatabaseScope(p.driver)) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb)
-    fill(pane->schemaContext, pane->schema, schemas, p.driver==navidog::DatabaseKind::BigQuery ? "默认数据集" : "默认 Schema");
+    fill(pane->schemaContext, pane->schema, schemas, p.driver==navidog::DatabaseKind::BigQuery ? "默认数据集" : "默认 Schema",
+         showSchema(pane->schema));
   else {
     QSignalBlocker block(pane->schemaContext);
     pane->schemaContext->clear();

@@ -275,6 +275,12 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         return "DROP KEYSPACE " + quoteIdentifier(name, profile.driver) + ";";
     }
     identifier(name,profile.driver);
+    CatalogNode target;
+    target.kind = kind == NamespaceKind::Database ? "database" : "schema";
+    target.name = name;
+    const bool oceanBaseDatabase = profile.driver == DatabaseKind::OceanBase && kind == NamespaceKind::Database;
+    require(oceanBaseDatabase || !isSystemCatalogNode(profile.driver, target),
+            "系统数据库与 Schema 不能通过此入口删除。");
     if (profile.driver==DatabaseKind::Impala) {
         require(name.compare("default",Qt::CaseInsensitive)!=0 && !name.startsWith("_impala",Qt::CaseInsensitive),
             "Impala 系统数据库不能删除。");
@@ -377,10 +383,6 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
          profile.driver == DatabaseKind::PolarDbX || profile.driver == DatabaseKind::PolarDbXStandard ||
          profile.driver == DatabaseKind::GreatSql || profile.driver == DatabaseKind::TdSql ||
          profile.driver == DatabaseKind::GoldenDb || profile.driver == DatabaseKind::CustomMySql)) {
-        CatalogNode scope;
-        scope.kind = "database";
-        scope.database = name;
-        require(!isSystemCatalogNode(profile.driver,scope), "此入口只删除用户数据库。");
         require(!QStringList{"mysql","sys","information_schema","performance_schema","oceanbase","__recyclebin","__cdc__","__meta_db__","sysdb","__tencentdb__"}
                  .contains(name,Qt::CaseInsensitive), "此入口只删除用户数据库。");
         return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + ";";

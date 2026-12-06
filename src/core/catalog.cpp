@@ -21,6 +21,7 @@
 #include "navidog/catalog.hpp"
 #include "databend_table.hpp"
 #include "navidog/tablespaces.hpp"
+#include "navidog/server_accounts.hpp"
 #include "navidog/goldendb.hpp"
 #include "navidog/native_wire_profiles.hpp"
 #include "navidog/manticore.hpp"
@@ -2088,7 +2089,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
 }
 static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
                                       const CatalogNode& n, const Cancellation& cancel,
-                                      std::optional<TableDefinition>& definition) {
+                                      std::optional<TableDefinition>& definition, bool includeColumnKeys = true) {
   if(isPackageMember(n) || (n.kind=="parameters" && n.tableProperties.contains("packageName")))return loadPackageMembers(db,p,n,cancel);
   if (n.kind == "packages" || isPackageObject(n.kind)) {
     auto result=loadPackageCatalog(db,p,n,cancel);
@@ -2108,7 +2109,20 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   if (n.kind == "sequence") return {};
   if (n.kind == "tablespaces") {
     auto scoped=p;
-    if (p.driver==DatabaseKind::GBase8a) scoped.database=n.database;
+    if (p.driver == DatabaseKind::GBase8a) {
+      if (n.database.isEmpty()) {
+        auto root = n;
+        root.kind = "connection";
+        auto result = loadBaseCatalog(db, p, root, cancel, definition);
+        QVector<CatalogNode> scopes;
+        for (const auto& database : result.nodes)
+          if (database.kind == "database" && !isSystemCatalogNode(p.driver, database))
+            scopes << child(database, "tablespaces", database.name);
+        result.nodes = std::move(scopes);
+        return result;
+      }
+      scoped.database=n.database;
+    }
     return loadTablespaces(db,scoped,cancel);
   }
   if (n.kind == "tablespace") return {};
@@ -2139,17 +2153,42 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   }
   if(cancel->load()){result.cancelled=true;return result;}
   if(packageFolder){auto folder=child(n,"packages","包");folder.object.clear();folder.key.clear();result.nodes<<folder;}
+  if (includeColumnKeys && n.kind == "columns" && !n.object.isEmpty() && !result.nodes.isEmpty()) {
+    QSet<QString> primary;
+    try {
+      auto table = n;
+      table.kind = "table";
+      const auto columns = definition ? *definition : readTableDefinition(db, p, table, cancel, false);
+      for (const auto& field : columns.columns)
+        if (field.primaryKey > 0) primary.insert(field.name);
+    } catch (const std::exception&) {
+      // Catalog-only and read-only drivers can still list columns.
+    }
+    for (auto& field : result.nodes)
+      if (field.kind == "column" && (primary.contains(field.name) ||
+          field.detail.contains("PRIMARY KEY", Qt::CaseInsensitive)))
+        field.tableProperties["primaryKeyColumn"] = true;
+  }
   const auto appendFolder = [&](const QString& kind,const QString& title) {
     if(std::none_of(result.nodes.cbegin(),result.nodes.cend(),[&](const auto& item){return item.kind==kind;}))
       result.nodes<<child(n,kind,title);
   };
+  if (n.kind == "connection") {
+    const auto accounts = accountEngine(p.driver);
+    if (accounts != AccountEngine::None && accounts != AccountEngine::File)
+      result.nodes << child(n, "serverAccounts", "用户与权限", false);
+  }
   const bool routineScope=(n.kind=="schema" || (n.kind=="database" &&
       (isMySqlFamily(p.driver) || routineSqlKind(p.driver)==DatabaseKind::MySQL || p.driver==DatabaseKind::Firebird)));
-  if (n.kind == "connection" && p.driver!=DatabaseKind::GBase8a && tablespaceFamily(p.driver) != TablespaceFamily::Unsupported &&
+  if (n.kind == "connection" && tablespaceFamily(p.driver) != TablespaceFamily::Unsupported &&
       (p.driver != DatabaseKind::GoldenDb || goldenDbTablespacesAvailable(db,cancel))) {
     auto folder = child(n, "tablespaces", "表空间");
     folder.database.clear();
     folder.schema.clear();
+    if (p.driver == DatabaseKind::OceanBase && oceanBaseCommunityTablespaceDdlUnavailable(db, cancel)) {
+      folder.tableProperties["tablespaceDdlUnavailable"] = true;
+      folder.detail = "OceanBase 社区版未开放表空间 DDL";
+    }
     result.nodes << folder;
   }
   if(p.driver==DatabaseKind::Databend && n.kind=="connection"){appendFolder("functions","函数（租户）");appendFolder("procedures","存储过程（租户）");}
@@ -2200,8 +2239,9 @@ QVector<CatalogChildCount> countCatalogChildren(Database &db, const ConnectionPr
     const bool sameObject = folder.database == first.database && folder.schema == first.schema &&
                             folder.object == first.object;
     try {
-      const auto result = sameObject ? loadCatalogNodes(db, profile, folder, readToken, definition)
-                                    : loadCatalog(db, profile, folder, readToken);
+      std::optional<TableDefinition> otherDefinition;
+      const auto result = loadCatalogNodes(db, profile, folder, readToken,
+                                           sameObject ? definition : otherDefinition, false);
       if (result.cancelled || !result.error.isEmpty())
         continue;
       const auto count = std::count_if(result.nodes.cbegin(), result.nodes.cend(), [&](const CatalogNode &node) {

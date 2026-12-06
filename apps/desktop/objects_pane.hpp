@@ -55,7 +55,7 @@ public:
   void setContext(const navidog::ConnectionProfile &,
                   const navidog::CatalogNode &);
   void setContextChoices(const QVector<navidog::ConnectionProfile>&,
-                         const QVector<navidog::CatalogNode>&, bool available);
+                         const QVector<navidog::CatalogNode>&, bool available, bool showCurrent);
   void setNodes(const QVector<navidog::CatalogNode> &, bool loaded,
                 bool truncated = false);
   void setBusy(bool) override;

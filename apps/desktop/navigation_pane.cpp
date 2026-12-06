@@ -115,7 +115,8 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
             const QIcon icon(":/navigation-icons/" + asset + ".png");
             for (const auto* value : kinds) result.insert(QString::fromLatin1(value), icon);
         };
-        add("database", {"database", "redisDatabase", "tablespaces", "tablespace"});
+        add("database", {"database", "redisDatabase"});
+        add("folder", {"tablespaces"});
         add("database-inactive", {"inactiveDatabase"});
         add("schema", {"schema"});
         add("folder", {"redisQuery", "connectionGroup", "tableGroup", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory"});
@@ -126,11 +127,11 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
         add("function", {"function", "functions"});
         add("trigger", {"trigger", "triggers"});
         add("event", {"event", "events", "job", "jobs"});
-        add("users", {"user", "users", "kafkaGroup", "kafkaGroups", "rocketGroup", "rocketGroups",
+        add("users", {"user", "users", "serverAccounts", "kafkaGroup", "kafkaGroups", "rocketGroup", "rocketGroups",
             "kylinProjectAccess", "kylinAccess", "kylinUser", "kylinUsers", "kylinGroup", "kylinGroups"});
         add("column", {"column", "parameter", "parameters"});
         add("columns", {"columns"});
-        add("key", {"index", "indexes", "keys", "primaryKey", "uniqueKey", "constraints", "check", "checks",
+        add("key", {"index", "indexes", "keys", "primaryKey", "uniqueKey", "constraints",
                     "redisKey", "redisKeys", "neoIndex", "neoIndexes", "neoConstraint", "neoConstraints"});
         add("link", {"foreignKey", "foreignKeys", "synonym", "synonyms", "nebulaEdge", "nebulaEdges",
                      "neoType", "neoTypes", "rabbitBindings"});
@@ -140,18 +141,34 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
         add("query", {"querySnippet"});
         return result;
     }();
+    using Icon = navidog::ui::QuickActionIcon;
+    if (kind == "tablespace") return navidog::ui::quickActionIcon(Icon::Backup, false);
+    if (kind == "check" || kind == "checks") return navidog::ui::quickActionIcon(Icon::Check, false);
     const auto icon = icons.constFind(kind);
     return icon != icons.cend() ? *icon : navidog::ui::objectIcon(kind, expandable);
 }
 
-// Local snippets stay after catalog rows, including rows added by a refresh.
-int catalogInsertionRow(const QTreeWidgetItem *parent) {
-    const int count = parent->childCount();
-    if (count) {
-        const auto kind = parent->child(count - 1)->data(0, CatalogRole).value<navidog::CatalogNode>().kind;
-        if (kind == "querySnippets" || kind == "queryLibrary") return count - 1;
+// Keep local snippets and connection tools below catalog rows added by a refresh.
+int catalogInsertionRow(const QTreeWidgetItem *parent, const navidog::CatalogNode& node = {}) {
+    const bool connection = parent->data(0, CatalogRole).value<navidog::CatalogNode>().kind == "connection";
+    const auto priority = [connection](const QString& kind) {
+        if (kind == "querySnippets" || kind == "queryLibrary") return 1;
+        if (connection && kind == "serverAccounts") return 2;
+        if (connection && kind == "tablespaces") return 3;
+        return 0;
+    };
+    const int rank = priority(node.kind);
+    int row = parent->childCount();
+    for (; row > 0; --row) {
+        const auto previous = parent->child(row - 1)->data(0, CatalogRole).value<navidog::CatalogNode>();
+        if (priority(previous.kind) > rank)
+            continue;
+        if (node.kind == "redisDatabase" &&
+            (previous.kind != "redisDatabase" || previous.database.toInt() > node.database.toInt()))
+            continue;
+        break;
     }
-    return count;
+    return row;
 }
 
 
@@ -195,14 +212,17 @@ class NavigationTree final : public navidog::ui::ObjectTree {
   protected:
     void drawBranches(QPainter* painter, const QRect& rect, const QModelIndex& index) const override {
         ObjectTree::drawBranches(painter, rect, index);
-        if (index.data(CatalogRole).value<navidog::CatalogNode>().kind != "column") return;
+        const auto node = index.data(CatalogRole).value<navidog::CatalogNode>();
+        if (node.kind != "column") return;
         const int side = qMin(indentation() - 4, rect.height() - 2);
         if (side <= 0) return;
         // Column rows already have an unused branch slot. Keep the label aligned.
         const int inset = (indentation() - side) / 2;
         const int x = layoutDirection() == Qt::RightToLeft ? rect.left() + inset
                                                           : rect.right() + 1 - inset - side;
-        static const QIcon icon = navigationObjectIcon("column");
+        static const QIcon columnIcon = navigationObjectIcon("column");
+        static const QIcon primaryKeyIcon = navigationObjectIcon("primaryKey");
+        const auto& icon = node.tableProperties.value("primaryKeyColumn").toBool() ? primaryKeyIcon : columnIcon;
         icon.paint(painter, QRect(x, rect.y() + (rect.height() - side) / 2, side, side));
     }
 
@@ -655,6 +675,10 @@ NavigationPane::NavigationPane(navidog::QueryService &service,
                                           profile->name, {}};
             auto& rows = content.rows;
             rows.push_back({"类型", navidog::databaseKindName(profile->driver)});
+            if (profile->driver == navidog::DatabaseKind::OceanBase ||
+                profile->driver == navidog::DatabaseKind::OceanBaseOracle)
+                rows.push_back({"租户兼容模式", profile->driver == navidog::DatabaseKind::OceanBaseOracle
+                    ? "Oracle 兼容" : "MySQL 兼容"});
             rows.push_back({"状态", service_.isConnected(id) ? "已打开" : "已关闭"});
             const bool file = navidog::isFileDatabase(profile->driver) || profile->h2File;
             if (!file && !profile->host.isEmpty()) {
@@ -809,6 +833,10 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         emit objectsRequested(item);
         return;
     }
+    if (node.kind == "serverAccounts") {
+        emit serverAccountsRequested(item->data(0, ProfileRole).toString());
+        return;
+    }
     if (node.kind == "querySnippet") { emit snippetRequested(node.key); return; }
     if (node.kind == "querySnippets" || node.kind == "queryLibrary" || node.kind == "snippetGroup") {
         emit queryLibraryRequested(item->data(0, ProfileRole).toString(), node.database, node.schema, node.key);
@@ -871,7 +899,7 @@ void NavigationPane::showContextMenu(QTreeWidgetItem *item,
     }
     if (menu.isEmpty()) emit populateContextMenu(&menu, item);
     if (!menu.isEmpty())
-        menu.execAt(global, tree_);
+        menu.execAt(global, tree_, true);
 }
 
 void NavigationPane::appendGroupAction(QMenu &menu, navidog::NodeAction action,
@@ -1305,6 +1333,8 @@ NavigationPane::namespaces(const QString &id) const {
         return result;
     for (int i = 0; i < connection->childCount(); ++i) {
         const auto *child = connection->child(i);
+        if (child->isHidden())
+            continue;
         const auto node =
             child->data(0, CatalogRole).value<navidog::CatalogNode>();
         if (node.kind == "schema" || node.kind == "nebulaSpace") {
@@ -1312,9 +1342,10 @@ NavigationPane::namespaces(const QString &id) const {
         } else if (node.kind == "database") {
             result << node;
             for (int j = 0; j < child->childCount(); ++j) {
-                const auto schema = child->child(j)
-                                        ->data(0, CatalogRole)
-                                        .value<navidog::CatalogNode>();
+                const auto *schemaItem = child->child(j);
+                if (schemaItem->isHidden())
+                    continue;
+                const auto schema = schemaItem->data(0, CatalogRole).value<navidog::CatalogNode>();
                 if (schema.kind == "schema")
                     result << schema;
             }
@@ -1545,11 +1576,10 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
     auto *item = node.kind == "connection"
                      ? (parent ? new NavigationOrderItem(parent, {node.name})
                                : new NavigationOrderItem(tree_, {node.name}))
-                     : node.kind == "redisDatabase" ? new NavigationOrderItem({node.name})
                      : (parent ? new QTreeWidgetItem({node.name})
                                : new QTreeWidgetItem(tree_, {node.name}));
     if (parent && node.kind != "connection")
-        parent->insertChild(catalogInsertionRow(parent), item);
+        parent->insertChild(catalogInsertionRow(parent, node), item);
     if (node.kind != "connection")
         item->setFlags(item->flags() & ~Qt::ItemIsDragEnabled);
     item->setData(0, ProfileRole, id);
@@ -1569,7 +1599,6 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
         return item;
     item->setIcon(0, navigationObjectIcon(node.kind, node.expandable));
     if (node.kind == "redisDatabase") {
-        item->setData(0, NavigationOrderRole, node.database.toInt());
         item->setData(0, LoadedRole, true);
         navidog::CatalogNode query;
         query.kind = "redisQuery";
@@ -2226,8 +2255,6 @@ void NavigationPane::applyCatalogResult(const QString &request,
             renderTableFolder(item, result.nodes, result.truncated);
         else
             reconcileCatalogChildren(item, result.nodes, result.truncated);
-        if (!result.nodes.isEmpty() && result.nodes.first().kind == "redisDatabase")
-            item->sortChildren(0, Qt::AscendingOrder);
         if (result.truncated) {
             auto *more =
                 new QTreeWidgetItem({"已达到对象读取上限，列表可能不完整"});
@@ -2350,7 +2377,7 @@ void NavigationPane::updateTreePresentation() {
                 return;
             const bool connectionGroup = item->data(0, GroupRole).isValid();
             const bool countChildren = objectNavigation_.showCounts && node.kind != "redisDatabase" &&
-                (connectionGroup || item->data(0, LoadedRole).toBool());
+                (connectionGroup || (node.kind != "connection" && item->data(0, LoadedRole).toBool()));
             bool showChildCount = countChildren && (connectionGroup || isCatalogObjectCollection(node.kind));
             int count = 0;
             for (int i = 0; i < item->childCount(); ++i) {

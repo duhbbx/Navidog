@@ -483,13 +483,13 @@ NamespaceDropDialog::NamespaceDropDialog(navidog::DatabaseKind driver,
   confirmation->addWidget(confirmation_);
 
   auto *footer = new QHBoxLayout;
-  auto *feedback = appearance::message({}, "databaseActionHint");
+  auto *feedback = feedback_ = appearance::message({}, "databaseActionHint");
   footer->addWidget(feedback, 1);
   auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
-  auto *cancel = buttons->button(QDialogButtonBox::Cancel);
+  auto *cancel = cancel_ = buttons->button(QDialogButtonBox::Cancel);
   cancel->setText("取消");
   cancel->setDefault(true);
-  auto *drop = buttons->addButton(command, QDialogButtonBox::AcceptRole);
+  auto *drop = drop_ = buttons->addButton(command, QDialogButtonBox::AcceptRole);
   drop->setObjectName("executeNamespaceDrop");
   drop->setAutoDefault(false);
   drop->setEnabled(false);
@@ -505,7 +505,38 @@ NamespaceDropDialog::NamespaceDropDialog(navidog::DatabaseKind driver,
   confirmation_->setFocus();
 }
 
+void NamespaceDropDialog::setSubmit(std::function<bool()> submit) {
+  submit_ = std::move(submit);
+}
+
+void NamespaceDropDialog::setApplying(bool value) {
+  applying_ = value;
+  confirmation_->setEnabled(!value);
+  cancel_->setEnabled(!value);
+  drop_->setEnabled(!value && confirmation_->text() == name_);
+}
+
 void NamespaceDropDialog::done(int result) {
-  if (result != QDialog::Accepted || confirmation_->text() == name_)
+  if (applying_) return;
+  if (result != QDialog::Accepted) {
     Dialog::done(result);
+    return;
+  }
+  if (confirmation_->text() != name_) return;
+  if (!submit_) {
+    Dialog::done(result);
+    return;
+  }
+  setApplying(true);
+  feedback_->setText("正在删除，等待数据库返回结果…");
+  if (!submit_()) {
+    setApplying(false);
+    feedback_->setText("删除未启动，请检查连接状态后重试。");
+  }
+}
+
+void NamespaceDropDialog::finish(const navidog::NamespaceResult& result) {
+  setApplying(false);
+  if (result.applied) Dialog::done(QDialog::Accepted);
+  else feedback_->setText(result.cancelled ? "删除已停止，请刷新目录核对结果" : result.error);
 }

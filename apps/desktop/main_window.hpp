@@ -24,6 +24,7 @@ class EditorSqlTools;
 class MetadataController;
 class QuerySessionController;
 class NavigationPane;
+class NamespaceDropDialog;
 class QuerySnippetController;
 class QTreeWidgetItem;
 class QComboBox;
@@ -97,6 +98,7 @@ class MainWindow final : public QMainWindow {
         bool started = false;
         bool cascade = false;
         QString expectedIdentity;
+        QPointer<NamespaceDropDialog> dialog;
     };
     std::optional<NamespaceDeletion> namespaceDeletion_;
     void dropNamespaceDialog(QTreeWidgetItem *, bool cascade = false);
@@ -127,6 +129,7 @@ class MainWindow final : public QMainWindow {
     };
     QHash<QString, QueryCatalogRequest> queryCatalogRequests_;
     QHash<QString, QStringList> queryDatabases_, querySchemas_;
+    bool showNamespaceChoice(navidog::DatabaseKind, const navidog::CatalogNode &) const;
     void configureQueryContext(QueryPane *, bool preserveInput = false);
     void requestQueryCatalog(QueryPane *, bool schema);
     bool changeQueryContext(QueryPane *, QueryContextPart part);

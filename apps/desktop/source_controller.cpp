@@ -599,73 +599,80 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
             const auto chosen = navidog::ui::chooseObjectName(this,previewProfile,node);
             if (!chosen) return;
             newName = *chosen;
-        } else {
-            const auto preview = navidog::catalogObjectChangeSql(previewProfile, node, change);
-            if (change!=Change::Compile && change!=Change::RefreshMaterializedView && change!=Change::EnableTrigger && change!=Change::DisableTrigger && !navidog::ui::confirmObjectDrop(this, previewProfile, node, change, preview))
-                return;
         }
-        const auto target = databaseToolProfile(id, node);
-        if (!target || service_.busy() || workspaceCloseFlow_ || target->driver != previewProfile.driver ||
-            (change != Change::Compile && change != Change::RefreshMaterializedView && hasDirtyDraft()))
-            return;
-        const auto request = QUuid::createUuid().toString(QUuid::Id128);
-        if (!service_.changeObject(*target, node, change, request, newName)) return;
-        auto completion = std::make_shared<QMetaObject::Connection>();
-        *completion = connect(&service_, &navidog::QueryService::objectChangeCompleted, this,
-            [this, request, completion, change, id, node, matches, newName, driver = target->driver](const QString& done, const navidog::CatalogObjectChangeResult& result) {
-                if (done != request) return;
-                disconnect(*completion);
-                if (result.applied || result.cancelled) navigation_->queueRefresh(id);
-                if(change==Change::RefreshMaterializedView && (result.applied || result.cancelled))
-                    for(int i=0;i<tabs_->count();++i)if(auto* data=qobject_cast<DataPane*>(tabs_->widget(i));data && data->matchesTable(id,node))data->invalidateTable();
-                if (result.cancelled) status_->setText("操作已停止，正在刷新目录核对");
-                else if (!result.error.isEmpty()) {
-                    status_->setText(change==Change::RefreshMaterializedView ? "刷新数据失败" : change==Change::Compile ? "编译失败" : change==Change::Rename ? "重命名失败" : change==Change::EnableTrigger || change==Change::DisableTrigger ? "触发器状态修改失败" : "删除失败");
-                    showError(status_->text(), result.error +
-                              (result.diagnostics.isEmpty() ? QString{} : "\n" + result.diagnostics));
-                } else if (change == Change::Compile) {
-                    status_->setText(driver==navidog::DatabaseKind::SQLServer
-                        ? "已标记，下次运行时重新编译" :
-                        driver==navidog::DatabaseKind::Db2 ? (node.kind=="packageBody" ? "Db2 包体已重新编译" : "Db2 对象已通过重验证") :
-                        (navidog::usesUpstreamPostgres(driver) || driver==navidog::DatabaseKind::YugabyteDb) ?
-                            "服务器已验证例程定义" :
-                        (driver==navidog::DatabaseKind::IvorySql || driver==navidog::DatabaseKind::OpenGauss) ? "服务器已验证定义" :
-                        driver==navidog::DatabaseKind::PolarDbPostgres && !navidog::isPackageObject(node.kind) &&
-                            !navidog::isPackageMember(node) ? "服务器已处理例程定义" : "服务器已编译对象");
-                    if (!result.diagnostics.isEmpty()) showError("服务器编译信息", result.diagnostics);
-                } else if(result.applied && (change==Change::EnableTrigger || change==Change::DisableTrigger)){status_->setText(change==Change::EnableTrigger?"触发器已启用":"触发器已禁用");
-                } else if(result.applied && change==Change::RefreshMaterializedView){
-                    status_->setText("物化视图数据已刷新，数据页请重新读取");
-                } else if (result.applied) {
-                    for (int i = tabs_->count() - 1; i >= 0; --i) {
-                        auto* pane = tabs_->widget(i);
-                        const auto sources = sourceEditors(pane);
-                        const bool sourceMatches = std::any_of(sources.cbegin(), sources.cend(),
-                            [&](auto *source) { return matches(*source); });
-                        const bool matchingDraft = std::any_of(sources.cbegin(), sources.cend(),
-                            [&](auto *source) { return matches(*source) && source->dirty(); });
-                        auto* data = qobject_cast<DataPane*>(pane);
-                        auto *split = dynamic_cast<PackageSplitPane *>(pane);
-                        if (split && node.kind == "packageBody" && sourceMatches && !matchingDraft) {
-                            split->clearDeletedBody();
-                        } else if ((sourceMatches && !matchingDraft) ||
-                            (data && navidog::isSourceRelation(node.kind) && data->matchesTable(id, node) && !data->dirty())) {
-                            tabs_->removeTab(i);
-                            pane->deleteLater();
-                        } else if (change==Change::Rename) {
-                            if (data && data->matchesTable(id,node)) data->invalidateTable();
-                            if (auto* table = qobject_cast<TablePane*>(pane); table && table->matchesTable(id,node))
-                                table->invalidateTable();
+        const auto submit = [&](navidog::ui::ObjectDropFinished finished) -> bool {
+            const auto target = databaseToolProfile(id, node);
+            if (!target || service_.busy() || workspaceCloseFlow_ || target->driver != previewProfile.driver ||
+                (change != Change::Compile && change != Change::RefreshMaterializedView && hasDirtyDraft()))
+                return false;
+            const auto request = QUuid::createUuid().toString(QUuid::Id128);
+            if (!service_.changeObject(*target, node, change, request, newName)) return false;
+            auto completion = std::make_shared<QMetaObject::Connection>();
+            *completion = connect(&service_, &navidog::QueryService::objectChangeCompleted, this,
+                [this, request, completion, change, id, node, matches, newName, finished = std::move(finished), driver = target->driver](const QString& done, const navidog::CatalogObjectChangeResult& result) {
+                    if (done != request) return;
+                    disconnect(*completion);
+                    if (result.applied || result.cancelled) navigation_->queueRefresh(id);
+                    if(change==Change::RefreshMaterializedView && (result.applied || result.cancelled))
+                        for(int i=0;i<tabs_->count();++i)if(auto* data=qobject_cast<DataPane*>(tabs_->widget(i));data && data->matchesTable(id,node))data->invalidateTable();
+                    if (result.cancelled) status_->setText("操作已停止，正在刷新目录核对");
+                    else if (!result.error.isEmpty()) {
+                        status_->setText(change==Change::RefreshMaterializedView ? "刷新数据失败" : change==Change::Compile ? "编译失败" : change==Change::Rename ? "重命名失败" : change==Change::EnableTrigger || change==Change::DisableTrigger ? "触发器状态修改失败" : "删除失败");
+                        if (!finished) showError(status_->text(), result.error +
+                                  (result.diagnostics.isEmpty() ? QString{} : "\n" + result.diagnostics));
+                    } else if (change == Change::Compile) {
+                        status_->setText(driver==navidog::DatabaseKind::SQLServer
+                            ? "已标记，下次运行时重新编译" :
+                            driver==navidog::DatabaseKind::Db2 ? (node.kind=="packageBody" ? "Db2 包体已重新编译" : "Db2 对象已通过重验证") :
+                            (navidog::usesUpstreamPostgres(driver) || driver==navidog::DatabaseKind::YugabyteDb) ?
+                                "服务器已验证例程定义" :
+                            (driver==navidog::DatabaseKind::IvorySql || driver==navidog::DatabaseKind::OpenGauss) ? "服务器已验证定义" :
+                            driver==navidog::DatabaseKind::PolarDbPostgres && !navidog::isPackageObject(node.kind) &&
+                                !navidog::isPackageMember(node) ? "服务器已处理例程定义" : "服务器已编译对象");
+                        if (!result.diagnostics.isEmpty()) showError("服务器编译信息", result.diagnostics);
+                    } else if(result.applied && (change==Change::EnableTrigger || change==Change::DisableTrigger)){status_->setText(change==Change::EnableTrigger?"触发器已启用":"触发器已禁用");
+                    } else if(result.applied && change==Change::RefreshMaterializedView){
+                        status_->setText("物化视图数据已刷新，数据页请重新读取");
+                    } else if (result.applied) {
+                        for (int i = tabs_->count() - 1; i >= 0; --i) {
+                            auto* pane = tabs_->widget(i);
+                            const auto sources = sourceEditors(pane);
+                            const bool sourceMatches = std::any_of(sources.cbegin(), sources.cend(),
+                                [&](auto *source) { return matches(*source); });
+                            const bool matchingDraft = std::any_of(sources.cbegin(), sources.cend(),
+                                [&](auto *source) { return matches(*source) && source->dirty(); });
+                            auto* data = qobject_cast<DataPane*>(pane);
+                            auto *split = dynamic_cast<PackageSplitPane *>(pane);
+                            if (split && node.kind == "packageBody" && sourceMatches && !matchingDraft) {
+                                split->clearDeletedBody();
+                            } else if ((sourceMatches && !matchingDraft) ||
+                                (data && navidog::isSourceRelation(node.kind) && data->matchesTable(id, node) && !data->dirty())) {
+                                tabs_->removeTab(i);
+                                pane->deleteLater();
+                            } else if (change==Change::Rename) {
+                                if (data && data->matchesTable(id,node)) data->invalidateTable();
+                                if (auto* table = qobject_cast<TablePane*>(pane); table && table->matchesTable(id,node))
+                                    table->invalidateTable();
+                            }
                         }
+                        status_->setText(change==Change::Rename ? "已重命名为 " + newName : QString("对象已删除"));
+                        if (tabs_->count() == 0) newQuery();
                     }
-                    status_->setText(change==Change::Rename ? "已重命名为 " + newName : QString("对象已删除"));
-                    if (tabs_->count() == 0) newQuery();
-                }
-                refreshWorkspaceActivity();
-                emit queryFinished();
-            });
-        refreshWorkspaceActivity();
-        status_->setText(change==Change::RefreshMaterializedView ? "正在刷新物化视图数据…" : change==Change::Compile ? "正在编译对象…" : change==Change::Rename ? "正在重命名对象…" : change==Change::EnableTrigger ? "正在启用触发器…" : change==Change::DisableTrigger ? "正在禁用触发器…" : "正在删除对象…");
+                    refreshWorkspaceActivity();
+                    if (finished) finished(result);
+                    emit queryFinished();
+                });
+            refreshWorkspaceActivity();
+            status_->setText(change==Change::RefreshMaterializedView ? "正在刷新物化视图数据…" : change==Change::Compile ? "正在编译对象…" : change==Change::Rename ? "正在重命名对象…" : change==Change::EnableTrigger ? "正在启用触发器…" : change==Change::DisableTrigger ? "正在禁用触发器…" : "正在删除对象…");
+            return true;
+        };
+        if (change == Change::Drop || change == Change::DropCascade) {
+            const auto preview = navidog::catalogObjectChangeSql(previewProfile, node, change);
+            navidog::ui::confirmObjectDrop(this, previewProfile, node, change, preview, submit);
+        } else {
+            if (change != Change::Rename) navidog::catalogObjectChangeSql(previewProfile, node, change);
+            submit({});
+        }
     } catch (const std::exception& error) {
         showError("无法操作对象", QString::fromUtf8(error.what()));
     }

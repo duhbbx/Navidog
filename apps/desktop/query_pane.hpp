@@ -148,6 +148,8 @@ public:
     explicit QueryPane(const QVector<navidog::ConnectionProfile>& profiles,navidog::WorkspaceTabKind tabKind,QWidget* parent = nullptr) : WorkspacePane(parent) {
         kind=tabKind;setObjectName("queryPane");
         auto* layout = new QVBoxLayout(this); layout->setContentsMargins(0, 0, 0, 0); layout->setSpacing(0);
+        // “打开 SQL”“保存 SQL”“格式化 SQL”所在的命令栏。
+        // OverflowStrip 使用 compactToolbarRow 排布按钮，内边距和背景在 components.hpp 的 applyTheme 中设置。
         auto* viewToolbar=new navidog::ui::OverflowStrip;viewToolbar->setObjectName("queryViewToolbar");viewToolbar->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);auto* views=viewToolbar->row();
         auto* openScript=button("打开 SQL","openSqlFile", navidog::ui::QuickActionIcon::Open);auto* saveScript=button("保存 SQL","saveSqlFile", navidog::ui::QuickActionIcon::Save);auto* saveToLibrary=button("保存到查询库","saveSqlToLibrary", navidog::ui::QuickActionIcon::Folder);views->addWidget(openScript);views->addWidget(saveScript);views->addWidget(saveToLibrary);connect(openScript,&QToolButton::clicked,this,&QueryPane::openSqlRequested);connect(saveScript,&QToolButton::clicked,this,[this]{saveSqlFile();});connect(saveToLibrary,&QToolButton::clicked,this,&QueryPane::saveInLibraryRequested);
         format=button("格式化 SQL","formatQuery", navidog::ui::QuickActionIcon::Format);views->addWidget(format);conversion=button("转换 SQL","convertQuery", navidog::ui::QuickActionIcon::Compare);views->addWidget(conversion);optimize=button("本地优化","optimizeQuery", navidog::ui::QuickActionIcon::Settings);views->addWidget(optimize);connect(optimize,&QToolButton::clicked,this,[this]{ requestOptimization(); });connect(conversion,&QToolButton::clicked,this,[this]{ requestConversion(); });parseAst=button("解析 AST","parseAst", navidog::ui::QuickActionIcon::Outline);parseAst->setToolTip("仅本地解析选中或全部 SQL，不连接数据库、不执行语句。");views->addWidget(parseAst);connect(parseAst,&QToolButton::clicked,this,&QueryPane::analyzeRequested);auto* findSql=button("查找","findSql", navidog::ui::QuickActionIcon::Search);views->addWidget(findSql);connect(findSql,&QToolButton::clicked,this,[this]{editor->showFind();});
@@ -199,6 +201,7 @@ public:
         stop=button("停止","stopQuery", navidog::ui::QuickActionIcon::Stop);stop->setEnabled(false);tools->addWidget(stop);
         tools->addStretch();
         auto* cap=new QLabel("缓存上限");cap->setObjectName("muted");tools->addWidget(cap);
+        // 缓存上限标签和下拉框之间的额外间隙。
         tools->addSpacing(3);
         limit=new navidog::ui::Select;limit->setObjectName("rowLimit");for(int n:{1000,5000,10000})limit->addItem(QString::number(n)+" 行",n);tools->addWidget(limit);
         exportButton=button("导出","exportCsv", navidog::ui::QuickActionIcon::Export);tools->addWidget(exportButton);layout->addWidget(toolbar);
@@ -217,6 +220,7 @@ public:
         checkStatus->setMaximumWidth(240);views->insertWidget(6,checkStatus);connect(editor,&SqlEditor::diagnosticStatusChanged,checkStatus,&QLabel::setText);viewToolbar->complete({openScript,saveScript,saveToLibrary,format,conversion,optimize,parseAst,findSql,outlineToggle,explain,resultsBelow,resultsBeside,focusEditor},checkStatus);
         editorArea_->setVisible(kind==navidog::WorkspaceTabKind::Query);editor->setReadOnly(kind!=navidog::WorkspaceTabKind::Query);
         auto* results = new QWidget;resultArea=results;results->setObjectName("queryResultArea");auto* resultLayout = new QVBoxLayout(results); resultLayout->setContentsMargins(0, 0, 0, 0); resultLayout->setSpacing(0);
+        // 结果标题栏单独设置整行外边距，控件之间沿用 Qt 样式的默认间距。
         auto* resultHeader = new QWidget; resultHeader->setObjectName("resultHeader"); auto* headerLayout = new QHBoxLayout(resultHeader); headerLayout->setContentsMargins(10, 4, 10, 4);
         auto* title = new QLabel("查询结果"); title->setObjectName("sectionTitle"); headerLayout->addWidget(title);
         summary = new QLabel("运行 SQL 后查看结果"); summary->setObjectName("muted"); headerLayout->addStretch(); headerLayout->addWidget(summary);

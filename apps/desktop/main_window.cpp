@@ -525,10 +525,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             &MainWindow::showQuickAutomation);
     connect(quickEntries_, &QuickEntryBar::biRequested, this,
             &MainWindow::showQuickBi);
-    connect(quickEntries_, &QuickEntryBar::stopCatalogRequested, this, [this] {
-        service_.cancelCatalog();
-        status_->setText("正在停止对象加载…");
-    });
+    connect(navigation_, &NavigationPane::serverAccountsRequested, this,
+            [this](const QString& id) { openServerAccounts(id); });
     connect(removeConnectionButton_, &QToolButton::clicked, this,
             &MainWindow::removeConnection);
     connect(tabs_, &QTabWidget::currentChanged, this, [this] {
@@ -583,18 +581,20 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                     return;
                 const auto operation = std::move(*namespaceDeletion_);
                 namespaceDeletion_.reset();
+                refreshWorkspaceActivity();
+                if (operation.dialog) operation.dialog->finish(result);
                 if (result.applied) {
                     navigation_->queueRefresh(operation.profile.id);
                     status_->setText(QString("已删除 %1").arg(operation.name));
                 } else if (result.partial && operation.profile.driver == navidog::DatabaseKind::Firebird) {
                     navigation_->queueRefresh(operation.profile.id);
                     status_->setText("请核对 Firebird 文件状态");
-                    showError("Firebird 删除时遇到文件错误", result.error);
+                    if (!operation.dialog) showError("Firebird 删除时遇到文件错误", result.error);
                 } else if (result.cancelled)
                     status_->setText("删除已停止，请刷新目录核对结果");
                 else {
                     status_->setText("删除失败");
-                    showError("删除数据库对象失败", result.error);
+                    if (!operation.dialog) showError("删除数据库对象失败", result.error);
                 }
             });
     connect(&service_, &navidog::QueryService::objectDetailsCompleted, this,
@@ -929,7 +929,6 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
 }
 void MainWindow::refreshWorkspaceActivity() {
     navigation_->scheduleRefresh();
-    quickEntries_->setCatalogBusy(service_.catalogBusy());
     const WorkspacePane::Activity activity{service_.busy(), service_.operationBusy()};
     for (int i = 0; i < tabs_->count(); ++i)
         if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_->widget(i)))
@@ -1716,22 +1715,23 @@ void MainWindow::dropNamespaceDialog(QTreeWidgetItem *item, bool cascade) {
         return;
     }
     NamespaceDropDialog dialog(profile.driver, kind, name, sql, this, cascade);
-    if (dialog.exec() != QDialog::Accepted)
-        return;
-    saved = std::find_if(profiles_.begin(), profiles_.end(),
-                         [&](const auto &p) { return p.id == id; });
-    if (saved == profiles_.end() || saved->driver != profile.driver ||
-        !promptPassword(*saved))
-        return;
-    profile = *saved;
-    if (!database && profile.driver != navidog::DatabaseKind::Oracle &&
-        profile.driver != navidog::DatabaseKind::DuckDb && !node.database.isEmpty())
-        profile.database = node.database;
-    namespaceDeletion_ =
-        NamespaceDeletion{profile, kind, name, QUuid::createUuid().toString(), false, cascade, node.key};
-    if (database)
-        querySessions_->disconnectDatabase(id, name);
-    startPendingNamespaceDrop();
+    dialog.setSubmit([&, driver = profile.driver] {
+        if (service_.busy() || namespaceDeletion_) return false;
+        const auto current = std::find_if(profiles_.begin(), profiles_.end(),
+                                          [&](const auto& entry) { return entry.id == id; });
+        if (current == profiles_.end() || current->driver != driver || !promptPassword(*current))
+            return false;
+        auto target = *current;
+        if (!database && target.driver != navidog::DatabaseKind::Oracle &&
+            target.driver != navidog::DatabaseKind::DuckDb && !node.database.isEmpty())
+            target.database = node.database;
+        namespaceDeletion_ = NamespaceDeletion{target, kind, name, QUuid::createUuid().toString(),
+                                               false, cascade, node.key, &dialog};
+        if (database) querySessions_->disconnectDatabase(id, name);
+        startPendingNamespaceDrop();
+        return true;
+    });
+    dialog.exec();
 }
 void MainWindow::startPendingNamespaceDrop() {
     if (!namespaceDeletion_ || namespaceDeletion_->started || service_.busy())
@@ -2087,10 +2087,17 @@ void MainWindow::showSettings(int category) {
         ? settingsEditor->toPlainText() : QString{};
     if (editApplicationSettings(this, navidog::localStorePath(dataDirectory_),
                                 dialect, sample, category)) {
+        const auto showedSystemObjects = preferences_.objectNavigation.showSystemObjects;
         preferences_ =
             loadApplicationSettings(navidog::localStorePath(dataDirectory_));
         tabs_->applyPreferences(preferences_.workspaceTabs);
         navigation_->setObjectNavigationSettings(preferences_.objectNavigation);
+        if (showedSystemObjects != preferences_.objectNavigation.showSystemObjects) {
+            for (int i = 0; i < tabs_->count(); ++i)
+                if (auto *query = dynamic_cast<QueryPane *>(tabs_->widget(i)))
+                    configureQueryContext(query, true);
+            refreshObjectsPanes();
+        }
         connectionController_->setSshDefaults(preferences_.sshDefaults);
         for (auto *ssh : sshPanes()) ssh->setCursorAppearance(preferences_.sshCursorStyle, preferences_.sshCursorBlink);
         navidog::ui::setExportDirectory(*this, preferences_.exportDirectory);
@@ -2566,10 +2573,9 @@ void MainWindow::setupMenus() {
     formatAction_->setShortcut(QKeySequence("Ctrl+Shift+F"));
     auto *tools = menuBar()->addMenu("工具");
     auto *settings =
-        addIconAction(*tools, Icon::Settings, "设置", this, [this] { showSettings(); });
+        addIconAction(*tools, Icon::Settings, "首选项", this, [this] { showSettings(); });
     settings->setObjectName("applicationSettingsAction");
-    // Keep the explicit label: macOS rewrites PreferencesRole to "Preferences...".
-    settings->setMenuRole(QAction::NoRole);
+    settings->setMenuRole(QAction::PreferencesRole);
     settings->setShortcut(QKeySequence("Ctrl+,"));
     tools->addSeparator();
     addIconAction(*tools, Icon::Plug, "驱动与运行时", this, [this] { openDriverManager(); })
