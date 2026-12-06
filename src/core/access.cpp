@@ -308,7 +308,7 @@ TableDefinition readAccessTable(Database& db,const CatalogNode& requested,const 
                 check.expression=rule;
                 check.comment=row.value(5).toString();
                 check.protectedReason="Access 验证规则来自文件属性。";
-                if (!name.isEmpty()) check.columns={name};
+                if (!name.isEmpty()) check.columns= QStringList{name};
                 table.objects<<std::move(check);
             }
         }

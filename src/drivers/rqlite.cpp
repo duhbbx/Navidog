@@ -1,4 +1,5 @@
 #include "navidog/remote_sqlite.hpp"
+#include "navidog/json_integer.hpp"
 #include "collector.hpp"
 
 #include <QJsonArray>
@@ -50,7 +51,7 @@ QVariant decodeValue(const QJsonValue& value, native::Collector& out) {
     if (value.isArray()) {
         const auto cells = value.toArray();
         QByteArray bytes;
-        bytes.reserve(qMin(cells.size(), qsizetype(out.limits.maxCellBytes)));
+        bytes.reserve(qMin<qsizetype>(cells.size(), out.limits.maxCellBytes));
         for (qsizetype i = 0; i < cells.size(); ++i) {
             const auto byte = cells.at(i).toInt(-1);
             if (byte < 0 || byte > 255) fail("rqlite 返回了无效 BLOB 字节。");
@@ -99,7 +100,7 @@ QueryResult decodeRqliteResult(const QByteArray& bytes, QueryLimits limits, cons
     const auto result = results.first().toObject();
     out.result.error = responseError(result);
     if (!out.result.error.isEmpty()) return out.result;
-    out.result.affectedRows = result.value("rows_affected").toInteger(0);
+    out.result.affectedRows = jsonInteger(result.value("rows_affected"));
     const auto fields = result.value("columns").toArray();
     const auto types = result.value("types").toArray();
     if (fields.size() > 2000) fail("rqlite 结果列数超过 2000。");

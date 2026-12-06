@@ -54,10 +54,10 @@ public:
         using K=navidog::DatabaseKind;QStringList options;
         if(kind==K::SQLite)options=QStringList{"INTEGER","TEXT","REAL","BLOB","NUMERIC"};
         else if(kind==K::Access)options=QStringList{"TEXT(255)","MEMO","LONG","SHORT","BYTE","COUNTER","YESNO","CURRENCY","DECIMAL(18,2)","SINGLE","DOUBLE","DATETIME","GUID","OLE"};
-        else if(navidog::hasOlapWorkbench(kind))options={"BIGINT","INT","LARGEINT","VARCHAR(255)","STRING","BOOLEAN","DOUBLE","DECIMAL(18,2)","DATE","DATETIME"};
-        else if(kind==K::Databend)options={"BIGINT","STRING","INT","BOOLEAN","DOUBLE","DECIMAL(18,2)","DATE","TIMESTAMP","VARIANT","BINARY"};
-        else if(kind==K::ClickHouse)options={"UInt64","Int64","String","Float64","Date","DateTime","Bool","UUID","Decimal(18,2)","Array(String)"};
-        else if(kind==K::SapHana)options={"INTEGER","BIGINT","NVARCHAR(255)","DECIMAL(18,2)","DOUBLE","BOOLEAN","DATE","TIME","TIMESTAMP","VARBINARY(255)","CLOB","NCLOB","BLOB"};
+        else if(navidog::hasOlapWorkbench(kind))options= QStringList{"BIGINT","INT","LARGEINT","VARCHAR(255)","STRING","BOOLEAN","DOUBLE","DECIMAL(18,2)","DATE","DATETIME"};
+        else if(kind==K::Databend)options= QStringList{"BIGINT","STRING","INT","BOOLEAN","DOUBLE","DECIMAL(18,2)","DATE","TIMESTAMP","VARIANT","BINARY"};
+        else if(kind==K::ClickHouse)options= QStringList{"UInt64","Int64","String","Float64","Date","DateTime","Bool","UUID","Decimal(18,2)","Array(String)"};
+        else if(kind==K::SapHana)options= QStringList{"INTEGER","BIGINT","NVARCHAR(255)","DECIMAL(18,2)","DOUBLE","BOOLEAN","DATE","TIME","TIMESTAMP","VARBINARY(255)","CLOB","NCLOB","BLOB"};
         else if(kind==K::Spanner)options=QStringList{"INT64","STRING(MAX)","BYTES(MAX)","BOOL","NUMERIC","FLOAT64","FLOAT32","DATE","TIMESTAMP","UUID","JSON","ARRAY<STRING(MAX)>","ARRAY<FLOAT64>"};
         else if(kind==K::BigQuery)options=QStringList{"STRING","INT64","FLOAT64","NUMERIC","BIGNUMERIC","BOOL","BYTES","DATE","TIME","DATETIME","TIMESTAMP","JSON","GEOGRAPHY","ARRAY<STRING>","ARRAY<FLOAT64>"};
         else if(kind==K::ManticoreSearch)options=QStringList{"TEXT","STRING","INT","BIGINT","FLOAT","BOOL","JSON","MULTI","MULTI64","TIMESTAMP","UUID"};
@@ -840,7 +840,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
                     emit draftChanged();
                 });
             }
-            connect(placementMode_,&QComboBox::currentIndexChanged,this,[this] {
+            connect(placementMode_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this] {
                 const auto hash = !baseline.exists && !profile.readOnly &&
                     placementMode_->currentData() == QString("hash");
                 placementKey_->setEnabled(hash);
@@ -885,7 +885,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             updateSql();
             emit draftChanged();
         });
-        connect(inceptorBuckets_,&QSpinBox::valueChanged,this,[this] { updateSql(); emit draftChanged(); });
+        connect(inceptorBuckets_,qOverload<int>(&QSpinBox::valueChanged),this,[this] { updateSql(); emit draftChanged(); });
     } else if (p.driver==K::Hive || navidog::usesSparkObjectDialect(p.driver) || p.driver==K::Impala) {
         const bool spark=navidog::usesSparkObjectDialect(p.driver);
         const bool impala=p.driver==K::Impala;
@@ -928,7 +928,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         snowflakeTableType_->addItem("混合表");
         snowflakeTableType_->setEnabled(!existing);
         form->addRow("类型",snowflakeTableType_);
-        connect(snowflakeTableType_,&QComboBox::currentIndexChanged,this,[this] {
+        connect(snowflakeTableType_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this] {
             updateTools();
             updateSql();
             emit draftChanged();

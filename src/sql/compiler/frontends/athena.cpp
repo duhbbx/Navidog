@@ -70,8 +70,12 @@ enum class PropertyType { Text, Boolean, Int, Bigint, TextArray };
 struct Rule {
   std::string_view name;
   PropertyType type;
-  TableType table = TableType::Either;
-  bool engine3 = false;
+  TableType table;
+  bool engine3;
+
+  constexpr Rule(std::string_view name, PropertyType type, TableType table = TableType::Either,
+                 bool engine3 = false)
+      : name(name), type(type), table(table), engine3(engine3) {}
 };
 constexpr std::array rules{
     Rule{"TABLE_TYPE", PropertyType::Text},

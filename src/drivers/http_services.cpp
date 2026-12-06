@@ -551,8 +551,8 @@ class HttpServiceDatabase final : public Database {
 
     QueryResult dynamoContinuation(const QString& table,const QString& field,const QJsonValue& cursor) {
         QueryResult result;
-        result.columns={"表","续读参数"};
-        result.columnTypes={"TEXT","JSON"};
+        result.columns= QStringList{"表","续读参数"};
+        result.columnTypes= QStringList{"TEXT","JSON"};
         result.rows={{table,QString::fromUtf8(QJsonDocument(QJsonObject{{field,cursor}}).toJson(QJsonDocument::Compact))}};
         return result;
     }
@@ -562,8 +562,8 @@ class HttpServiceDatabase final : public Database {
         if (profile_.readOnly && dynamoWrites(operation)) fail("只读 DynamoDB 连接不能写入。");
         const auto limit=qBound(1,out.limits.maxRows,5000);
         if (operation=="tables") {
-            out.result.columns={"表"};
-            out.result.columnTypes={"TEXT"};
+            out.result.columns= QStringList{"表"};
+            out.result.columnTypes= QStringList{"TEXT"};
             QSet<QString> cursors, names;
             auto next=command;
             const bool onePage=command.contains("limit") || command.contains("after");
@@ -602,8 +602,8 @@ class HttpServiceDatabase final : public Database {
         if (operation=="describe") {
             const auto definition=response.value("Table").toObject();
             const auto current=dynamoTable(name,definition);
-            out.result.columns={"表","标识","定义"};
-            out.result.columnTypes={"TEXT","TEXT","JSON"};
+            out.result.columns= QStringList{"表","标识","定义"};
+            out.result.columnTypes= QStringList{"TEXT","TEXT","JSON"};
             out.add({current.name,current.identity,documentText(out,definition)});
             return;
         }
@@ -616,21 +616,21 @@ class HttpServiceDatabase final : public Database {
                 (!table.arn.isEmpty() && !arn.isEmpty() && table.arn!=arn) ||
                 (!table.identity.isEmpty() && !identity.isEmpty() && table.identity.size()!=64 && table.identity!=identity))
                 fail("DynamoDB 提交响应来自不同表或缺少状态，请重新读取目录。");
-            out.result.columns={"表","状态","标识"};
-            out.result.columnTypes={"TEXT","TEXT","TEXT"};
+            out.result.columns= QStringList{"表","状态","标识"};
+            out.result.columnTypes= QStringList{"TEXT","TEXT","TEXT"};
             out.add({name,status,identity.isEmpty() ? table.identity : identity});
             out.result.affectedRows=1;
             return;
         }
         if (operation=="insertItem" || operation=="deleteItem") {
-            out.result.columns={"表","状态"};
-            out.result.columnTypes={"TEXT","TEXT"};
+            out.result.columns= QStringList{"表","状态"};
+            out.result.columnTypes= QStringList{"TEXT","TEXT"};
             out.add({name,"已提交"});
             out.result.affectedRows=1;
             return;
         }
-        out.result.columns={"主键","文档","DynamoDB 属性值"};
-        out.result.columnTypes={"JSON","JSON","JSON"};
+        out.result.columns= QStringList{"主键","文档","DynamoDB 属性值"};
+        out.result.columnTypes= QStringList{"JSON","JSON","JSON"};
         const auto append=[&](const QJsonObject& document) {
             const auto key=table.keys.isEmpty() ? QJsonObject{} : dynamoKey(table,document,false);
             return out.add({documentText(out,key),documentText(out,dynamoDocument(document)),documentText(out,document)});
@@ -874,8 +874,8 @@ class HttpServiceDatabase final : public Database {
         }
         if (!payload.value("acknowledged").toBool())
             fail("服务端尚未确认索引变更，请刷新目录核对。");
-        out.result.columns = {"索引","结果"};
-        out.result.columnTypes = {"TEXT","TEXT"};
+        out.result.columns = QStringList{"索引","结果"};
+        out.result.columnTypes = QStringList{"TEXT","TEXT"};
         out.add({request.name,"已确认"});
     }
 
@@ -958,7 +958,7 @@ class HttpServiceDatabase final : public Database {
             remaining.maxBytes -= out.result.cachedBytes;
             if (remaining.maxBytes<128) { out.result.truncated = true; return; }
             native::Collector aggregate(remaining);
-            aggregate.result.columns = {"聚合","结果"};
+            aggregate.result.columns = QStringList{"聚合","结果"};
             for (auto it=aggregations.constBegin(); it!=aggregations.constEnd(); ++it)
                 if (!addDocument(aggregate,it.key(),it.value().toObject())) break;
             out.result.moreResults << std::move(aggregate.result);

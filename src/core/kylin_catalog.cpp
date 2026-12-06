@@ -202,11 +202,11 @@ CatalogResult loadKylinCatalog(Database& db,const ConnectionProfile& profile,con
         } else if (QStringList{"kylinLogicalViews","kylinInternalTables","kylinProjectAccess","kylinUsers","kylinGroups"}.contains(parent.kind)) {
             QStringList path;
             QList<QPair<QString,QString>> parameters;
-            if (parent.kind=="kylinLogicalViews") path={"spark_source","ddl","view_list"};
-            else if (parent.kind=="kylinInternalTables") path={"internal_tables"};
-            else if (parent.kind=="kylinProjectAccess") path={"access","project"};
-            else if (parent.kind=="kylinUsers") path={"user"};
-            else path={"user_group","groups"};
+            if (parent.kind=="kylinLogicalViews") path= QStringList{"spark_source","ddl","view_list"};
+            else if (parent.kind=="kylinInternalTables") path= QStringList{"internal_tables"};
+            else if (parent.kind=="kylinProjectAccess") path= QStringList{"access","project"};
+            else if (parent.kind=="kylinUsers") path= QStringList{"user"};
+            else path= QStringList{"user_group","groups"};
             if (parent.kind!="kylinUsers" && parent.kind!="kylinGroups") parameters<<qMakePair(QString("project"),project);
             if (parent.kind=="kylinInternalTables") parameters<<qMakePair(QString("need_details"),QString("true"));
             const auto items=parent.kind=="kylinLogicalViews"

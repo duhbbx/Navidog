@@ -2840,13 +2840,13 @@ public:
           key(label);
           out << '[';
           bool firstProperty = true;
-          for (const auto &[name, property] : entries) {
+          for (const auto &entry : entries) {
             if (!firstProperty) out << ',';
             firstProperty = false;
             out << "{\"key\":";
-            value(name);
+            value(entry.first);
             key("value");
-            value(property);
+            value(entry.second);
             out << '}';
           }
           out << ']';

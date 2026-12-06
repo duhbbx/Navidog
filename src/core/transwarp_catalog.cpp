@@ -63,7 +63,7 @@ void readArgoIndexes(Database& db,TableDefinition& table,const Cancellation& can
         index.kind=TableObjectKind::Index;
         index.name=index.originalName=field->name;
         index.expression=quoteIdentifier(field->name,K::ArgoDb);
-        index.columns={field->name};
+        index.columns= QStringList{field->name};
         if (kind=="GLOBAL" && argoRowKey(table).isEmpty()) index.method="FINE-GRAINED";
         else {
             index.method=kind;

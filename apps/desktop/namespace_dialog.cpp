@@ -126,7 +126,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
       sqlCompatibility_->addItem("Teradata 兼容","C");
     }
     fields->addRow("SQL 兼容模式",sqlCompatibility_);
-    connect(sqlCompatibility_,&QComboBox::currentIndexChanged,this,[this] { updatePreview(); });
+    connect(sqlCompatibility_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this] { updatePreview(); });
   }
   password_ = textInput("namespacePassword");
   password_->setEchoMode(QLineEdit::Password);

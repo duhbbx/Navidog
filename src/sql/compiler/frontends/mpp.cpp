@@ -1,5 +1,7 @@
 #include "frontends.hpp"
 
+#include <algorithm>
+
 namespace navidog::sql::compiler {
 namespace {
 BasicMppTableLayout<NamePart> &mppLayout(DdlSyntax &ddl, std::size_t start) {

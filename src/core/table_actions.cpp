@@ -48,6 +48,9 @@
 #include <QFile>
 #include <QSaveFile>
 #include <QRegularExpression>
+#if QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+#include <QRegExp>
+#endif
 #include <QSet>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -1506,7 +1509,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     const auto csvLine=[&](const QVector<QVariant>& values) {
                         QList<QByteArray> encoded;
                         for (const auto& value:values) {
-                            if (value.metaType().id()==QMetaType::QByteArray) encoded<<"base64:"+value.toByteArray().toBase64();
+                            if (value.userType()==QMetaType::QByteArray) encoded<<"base64:"+value.toByteArray().toBase64();
                             else encoded<<csvValue(value);
                         }
                         write(encoded.join(',')+"\r\n");
@@ -1858,7 +1861,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (!indexes.error.isEmpty() || indexes.truncated)
                 fail("未能完整读取索引目录："+indexes.error);
             const auto& keys = table.node.tableProperties;
-            out.result.columns = {"检查项", "结果"};
+            out.result.columns = QStringList{"检查项", "结果"};
             out.result.rows = {
                 {"对象", tableQualifiedName(connection, table.node)},
                 {"表 ID", table.node.key},
@@ -2772,12 +2775,19 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 [](const auto& name){return name.compare("target",Qt::CaseInsensitive)==0;});
             if (target==out.result.columns.cend()) fail("Manticore 权限结果未返回目标列。");
             const auto index=target-out.result.columns.cbegin();
-            out.result.rows.removeIf([&](const auto& row) {
+            const auto& name=task.node.object;
+            auto& rows=out.result.rows;
+            rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& row) {
                 const auto pattern=row.value(index).toString();
-                const auto name=task.node.object;
-                return pattern!=name && (pattern.isEmpty() || !QRegularExpression(
-                    QRegularExpression::wildcardToRegularExpression(pattern,QRegularExpression::NonPathWildcardConversion)).match(name).hasMatch());
-            });
+                if (pattern==name) return false;
+                if (pattern.isEmpty()) return true;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+                return !QRegularExpression::fromWildcard(pattern,Qt::CaseSensitive,
+                    QRegularExpression::NonPathWildcardConversion).match(name).hasMatch();
+#else
+                return !QRegExp(pattern,Qt::CaseSensitive,QRegExp::Wildcard).exactMatch(name);
+#endif
+            }),rows.end());
             out.applied=true;
             out.report="已列出匹配当前表的授权规则。";
         }else if (impala && a==A::TablePrivileges && p.user.isEmpty()) {

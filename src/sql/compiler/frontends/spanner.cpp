@@ -608,7 +608,7 @@ std::optional<Statement> Parser::spannerChangeStreamStatement() {
       target.origin.end = previous().range.end;
     } while (eat(","));
   };
-  constexpr std::array<std::string_view, 7> optionNames{
+  static constexpr std::array<std::string_view, 7> optionNames{
       "RETENTION_PERIOD", "VALUE_CAPTURE_TYPE", "EXCLUDE_TTL_DELETES", "EXCLUDE_INSERT",
       "EXCLUDE_UPDATE", "EXCLUDE_DELETE", "ALLOW_TXN_EXCLUSION"};
   const auto options = [&](bool reset) {

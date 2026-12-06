@@ -631,7 +631,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
         value->setEnabled(op != Op::IsNull && op != Op::IsNotNull);
         apply->setEnabled(!value->isEnabled() || op == Op::Equals || !value->text().isEmpty());
     };
-    connect(operations, &QComboBox::currentIndexChanged, &dialog, update);
+    connect(operations, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, update);
     connect(value, &QLineEdit::textChanged, &dialog, update);
     if (mode) connect(mode, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, update);
     if (where) connect(where, &QPlainTextEdit::textChanged, &dialog, update);

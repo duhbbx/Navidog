@@ -1,4 +1,5 @@
 #include "navidog/remote_sqlite.hpp"
+#include "navidog/json_integer.hpp"
 #include "collector.hpp"
 
 #include <QJsonArray>
@@ -57,7 +58,7 @@ QVariant resultValue(const QJsonValue& value, native::Collector& out) {
     if (value.isArray()) {
         const auto data = value.toArray();
         QByteArray bytes;
-        bytes.reserve(qMin(data.size(),qsizetype(out.limits.maxCellBytes)));
+        bytes.reserve(qMin<qsizetype>(data.size(), out.limits.maxCellBytes));
         for (qsizetype i=0; i<data.size(); ++i) {
             const auto byte = data.at(i).toInt(-1);
             if (byte<0 || byte>255) fail("D1 返回了无效 BLOB 字节。");
@@ -153,7 +154,7 @@ QueryResult decodeCloudflareD1Result(const QByteArray& bytes, QueryLimits limits
         if (out.result.error.isEmpty()) out.result.error = "D1 SQL 执行失败。";
         return out.result;
     }
-    out.result.affectedRows = result.value("meta").toObject().value("changes").toInteger(0);
+    out.result.affectedRows = jsonInteger(result.value("meta").toObject().value("changes"));
     const auto rows = result.value("results").toObject();
     const auto columns = rows.value("columns").toArray();
     if (columns.size()>100) fail("D1 查询结果列数超过 100。");

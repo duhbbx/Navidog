@@ -174,7 +174,7 @@ QueryResult readPolarDbXRelations(Database& db, const QString& database, const C
         }
     }
     result.rows = std::move(relations);
-    result.columns = {"name","kind"};
+    result.columns = QStringList{"name","kind"};
     return result;
 }
 

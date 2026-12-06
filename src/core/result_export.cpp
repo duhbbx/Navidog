@@ -147,7 +147,7 @@ QString postgresInsertValue(const QVariant& value, const QString& spelling) {
 QString duckDbInsertValue(const QVariant& value,const QString& spelling) {
     if (!value.isValid() || value.isNull()) return "NULL";
     const auto type=spelling.simplified().toUpper();
-    if (type=="BLOB" && value.metaType().id()==QMetaType::QByteArray)
+    if (type=="BLOB" && value.userType()==QMetaType::QByteArray)
         return "from_hex('"+QString::fromLatin1(value.toByteArray().toHex())+"')";
     const auto content=value.toString();
     if (type=="VARCHAR")
@@ -156,7 +156,7 @@ QString duckDbInsertValue(const QVariant& value,const QString& spelling) {
         "HUGEINT","UHUGEINT","FLOAT","DOUBLE","DATE","TIME","TIME WITH TIME ZONE","TIMESTAMP","TIMESTAMP_S",
         "TIMESTAMP_MS","TIMESTAMP_NS","TIMESTAMP WITH TIME ZONE","INTERVAL"};
     static const QRegularExpression decimal(R"(^DECIMAL\([0-9]{1,2},[0-9]{1,2}\)$)");
-    if ((!scalars.contains(type) && !decimal.match(type).hasMatch()) || value.metaType().id()==QMetaType::QByteArray ||
+    if ((!scalars.contains(type) && !decimal.match(type).hasMatch()) || value.userType()==QMetaType::QByteArray ||
         content.contains(QChar::Null)) fail("此 DuckDB 缓存字段需要显式转换为可导出类型。");
     return "CAST("+literal(content,DatabaseKind::DuckDb)+" AS "+type+")";
 }
@@ -302,7 +302,7 @@ QString oracleLobText(const QString& text, bool national) {
     // Each UTF-16 unit can take up to 3 UTF-8 bytes; leave room for quoting.
     for (qsizetype start = 0; start < text.size();) {
         auto length = qMin<qsizetype>(1000, text.size() - start);
-        if (start + length < text.size() && text[start + length - 1].isHighSurrogate()) --length;
+        if (start + length < text.size() && text.at(start + length - 1).isHighSurrogate()) --length;
         parts << (national ? "TO_NCLOB(N" : "TO_CLOB(") + oracleString(text.mid(start, length)) + ")";
         start += length;
     }
@@ -353,7 +353,7 @@ QString typedInsertRow(const QString& prefix, const QVector<QVariant>& row, cons
             prepare << "  SYS.DBMS_LOB.CREATETEMPORARY(" + lob + ", TRUE);";
             for (qsizetype start = 0; start < data.size();) {
                 auto count = qMin<qsizetype>(1000,data.size()-start);
-                if (start + count < data.size() && data[start+count-1].isHighSurrogate()) --count;
+                if (start + count < data.size() && data.at(start + count - 1).isHighSurrogate()) --count;
                 const auto chunk = oracleString(data.mid(start,count));
                 prepare << "  SYS.DBMS_LOB.WRITEAPPEND(" + lob + ", LENGTH(" + chunk + "), " + chunk + ");";
                 start += count;

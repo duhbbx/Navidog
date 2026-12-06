@@ -4,6 +4,7 @@
 #include <QSet>
 #include <QDateTime>
 #include <cmath>
+#include <set>
 
 namespace navidog {
 namespace {
@@ -156,7 +157,7 @@ QString clickHouseCachedValue(const QVariant& value, const QString& spelling) {
         if (timestamp.isValid() && timestamp.timeSpec()!=Qt::LocalTime)
             return "CAST(" + QString::number(timestamp.toSecsSinceEpoch()) + " AS " + type + ")";
     }
-    if (type.startsWith("Float") && value.metaType().id()==QMetaType::Double) {
+    if (type.startsWith("Float") && value.userType()==QMetaType::Double) {
         const auto number=value.toDouble();
         if (!std::isfinite(number))
             return "CAST('" + QString(std::isnan(number)?"nan":number<0?"-inf":"inf") + "' AS " + type + ")";
@@ -261,12 +262,10 @@ QStringList clickHouseTableChanges(const ConnectionProfile& profile, const Table
         }
     }
     const auto engine=after.engine.trimmed().isEmpty()?QString("MergeTree"):after.engine.trimmed();
-    QSet<QPair<Object,QString>> objects;
+    std::set<std::pair<Object,QString>> objects;
     for (const auto& item:after.objects) {
         targetClause(item);
-        const auto key=qMakePair(item.kind,item.name);
-        if (objects.contains(key)) fail("表对象名称重复："+item.name);
-        objects.insert(key);
+        if (!objects.emplace(item.kind, item.name).second) fail("表对象名称重复："+item.name);
     }
     if (!before.exists) {
         if (engine!="MergeTree" && engine!="Memory") fail("表设计支持创建 MergeTree 或 Memory 表。");

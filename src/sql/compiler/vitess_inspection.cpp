@@ -13,8 +13,12 @@ enum class ShowFilter { None, Like, LikeOrIgnoredWhere, LikeOrWhere };
 struct ShowForm {
   std::string_view phrase;
   VitessShowKind kind;
-  ShowTarget target = ShowTarget::None;
-  ShowFilter filter = ShowFilter::None;
+  ShowTarget target;
+  ShowFilter filter;
+
+  constexpr ShowForm(std::string_view phrase, VitessShowKind kind, ShowTarget target = ShowTarget::None,
+                     ShowFilter filter = ShowFilter::None)
+      : phrase(phrase), kind(kind), target(target), filter(filter) {}
 };
 
 constexpr ShowForm showForms[]{

@@ -93,7 +93,7 @@ QString databendScalar(const QVariant& value,const QString& spelling) {
     if (type=="STRING" || type=="VARCHAR" || type=="TEXT" || type.startsWith("VARCHAR("))
         return databendString(value.toString());
     if (type=="BINARY") {
-        const auto hex=value.metaType().id()==QMetaType::QByteArray ? QString::fromLatin1(value.toByteArray().toHex()) : value.toString();
+        const auto hex=value.userType()==QMetaType::QByteArray ? QString::fromLatin1(value.toByteArray().toHex()) : value.toString();
         if (!QRegularExpression(R"(^(?:[0-9a-fA-F]{2})*$)").match(hex).hasMatch()) fail("二进制数据需要十六进制文本。");
         return "UNHEX('"+hex+"')";
     }

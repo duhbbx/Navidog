@@ -236,7 +236,7 @@ QString olapValue(const QVariant& value,const QString& spelling) {
     const auto type=spelling.trimmed().toUpper().section('(',0,0);
     if (QStringList{"ARRAY","MAP","STRUCT","BITMAP","HLL","QUANTILE_STATE","AGG_STATE"}.contains(type))
         fail("此字段需要使用源库原生导出格式："+spelling);
-    if (value.metaType().id()==QMetaType::QByteArray) {
+    if (value.userType()==QMetaType::QByteArray) {
         if (type!="BINARY" && type!="VARBINARY") fail("此二进制字段不能生成可还原的标量 SQL。");
         return "UNHEX('"+QString::fromLatin1(value.toByteArray().toHex())+"')";
     }

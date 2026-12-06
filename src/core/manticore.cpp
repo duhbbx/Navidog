@@ -66,9 +66,9 @@ QString columnSql(const TableColumn& column) {
 }
 
 QString manticoreCreatedName(QString name) {
-    for (qsizetype i=0;i<name.size();++i) {
-        const auto character=name.at(i).unicode();
-        if (character>='A' && character<='Z') name[i]=QChar(character+('a'-'A'));
+    for (auto& character : name) {
+        const auto code = character.unicode();
+        if (code >= 'A' && code <= 'Z') character = QChar(code + ('a' - 'A'));
     }
     return name;
 }

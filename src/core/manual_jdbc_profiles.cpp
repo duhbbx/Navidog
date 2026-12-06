@@ -66,7 +66,7 @@ std::optional<sql::compiler::DialectProfile> kyuubiQueryProfile(const QString &j
     const auto optionsEnd = fragment < 0 ? url.size() : fragment;
     const auto first = url.indexOf(u'?');
     if (first < 0 || first >= optionsEnd) return {};
-    const auto options = url.sliced(first + 1, optionsEnd - first - 1);
+    const auto options = url.mid(first + 1, optionsEnd - first - 1);
     QString engine, jdbcType;
     for (const auto option : options.split(u';', Qt::SkipEmptyParts)) {
         const auto equals = option.indexOf(u'=');

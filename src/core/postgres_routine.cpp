@@ -262,7 +262,7 @@ QueryResult executePostgresRoutine(const ConnectionProfile& profile, const Sourc
         }
         if (!ended.error.isEmpty()) {
             QueryResult diagnostic;
-            diagnostic.columns={"会话跟踪"};
+            diagnostic.columns= QStringList{"会话跟踪"};
             diagnostic.rows={{ended.error}};
             result.moreResults << std::move(diagnostic);
         }

@@ -371,7 +371,7 @@ void RedisWorkspaceTools::createConsole(const navidog::ConnectionProfile &profil
     outputTabs_->addTab(resultPage,"表格");
     outputTabs_->setTabEnabled(1,false);
     layout->addWidget(outputTabs_,1);
-    connect(consoleResults_, &QComboBox::currentIndexChanged,this,[this](int index) {
+    connect(consoleResults_, qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int index) {
         if (index<0 || index>=resultPages_.size()) {
             consoleResultModel_->setResult({});
             consoleResultStatus_->clear();

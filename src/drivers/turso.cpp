@@ -1,4 +1,5 @@
 #include "navidog/remote_sqlite.hpp"
+#include "navidog/json_integer.hpp"
 #include "collector.hpp"
 
 #include <QJsonArray>
@@ -95,7 +96,7 @@ QueryResult decodeTursoResult(const QByteArray& body, QueryLimits limits, const 
     if (execution.value("type") != "ok" || reply.value("type") != "execute" || !reply.value("result").isObject())
         fail("Turso 没有返回 SQL 执行结果。");
     const auto result = reply.value("result").toObject();
-    out.result.affectedRows = result.value("affected_row_count").toInteger(0);
+    out.result.affectedRows = jsonInteger(result.value("affected_row_count"));
     const auto cols = result.value("cols").toArray();
     if (cols.size() > 2000) fail("Turso 结果列数超过 2000。");
     for (const auto& entry : cols) {

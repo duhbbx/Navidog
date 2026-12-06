@@ -559,11 +559,15 @@ QVector<DataFilterTerm> cqlWhereTerms(const TableDefinition& schema, QString exp
     static const QRegularExpression conjunction(R"(\bAND\s+)",QRegularExpression::CaseInsensitiveOption);
     static const QHash<QString,DataFilter> operators{{"=",DataFilter::Equal},{">",DataFilter::Greater},
         {">=",DataFilter::AtLeast},{"<",DataFilter::Less},{"<=",DataFilter::AtMost}};
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    constexpr auto anchoredMatch = QRegularExpression::AnchorAtOffsetMatchOption;
+#else
+    constexpr auto anchoredMatch = QRegularExpression::AnchoredMatchOption;
+#endif
     QVector<DataFilterTerm> terms;
     qsizetype position=0;
     while (position < expression.size()) {
-        const auto match=condition.match(expression,position,QRegularExpression::NormalMatch,
-            QRegularExpression::AnchorAtOffsetMatchOption);
+        const auto match=condition.match(expression,position,QRegularExpression::NormalMatch,anchoredMatch);
         if (!match.hasMatch() || terms.size()>=maxDataFilterTerms)
             fail("请输入用 AND 连接的 CQL 主键条件，例如 partition_id = 42 AND event_id >= 10。");
         auto column=match.captured(1);
@@ -576,8 +580,7 @@ QVector<DataFilterTerm> cqlWhereTerms(const TableDefinition& schema, QString exp
         terms << DataFilterTerm{column,operators.value(match.captured(2)),value};
         position=match.capturedEnd();
         if (position>=expression.size()) break;
-        const auto separator=conjunction.match(expression,position,QRegularExpression::NormalMatch,
-            QRegularExpression::AnchorAtOffsetMatchOption);
+        const auto separator=conjunction.match(expression,position,QRegularExpression::NormalMatch,anchoredMatch);
         if (!separator.hasMatch() || separator.capturedEnd()>=expression.size())
             fail("CQL 主键条件使用 AND 连接。");
         position=separator.capturedEnd();

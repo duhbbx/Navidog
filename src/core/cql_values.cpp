@@ -32,19 +32,19 @@ public:
     }
 private:
     void whitespace() {
-        while (position_ < text_.size() && text_[position_].isSpace()) ++position_;
+        while (position_ < text_.size() && text_.at(position_).isSpace()) ++position_;
     }
     bool take(QChar character) {
         whitespace();
-        if (position_>=text_.size() || text_[position_]!=character) return false;
+        if (position_>=text_.size() || text_.at(position_)!=character) return false;
         ++position_;
         return true;
     }
     bool quoted(QChar quote) {
         if (!take(quote)) return false;
         while (position_<text_.size()) {
-            if (text_[position_++]!=quote) continue;
-            if (position_>=text_.size() || text_[position_]!=quote) return true;
+            if (text_.at(position_++)!=quote) continue;
+            if (position_>=text_.size() || text_.at(position_)!=quote) return true;
             ++position_;
         }
         return false;
@@ -52,7 +52,7 @@ private:
     bool term(int depth) {
         whitespace();
         if (depth>16 || position_>=text_.size()) return false;
-        const auto head=text_[position_];
+        const auto head=text_.at(position_);
         if (head=='\'') return quoted(head);
         const auto close=head=='{' ? QChar('}') : head=='[' ? QChar(']') : head=='(' ? QChar(')') : QChar{};
         if (!close.isNull()) {
@@ -60,7 +60,7 @@ private:
             if (take(close)) return true;
             do {
                 whitespace();
-                if (head=='{' && position_<text_.size() && text_[position_]=='"') {
+                if (head=='{' && position_<text_.size() && text_.at(position_)=='"') {
                     if (!quoted('"') || !take(':') || !term(depth+1)) return false;
                 } else {
                     if (!term(depth+1)) return false;
@@ -70,8 +70,8 @@ private:
             return take(close);
         }
         const auto start=position_;
-        while (position_<text_.size() && !text_[position_].isSpace() &&
-               !QStringLiteral(",}]:)").contains(text_[position_])) ++position_;
+        while (position_<text_.size() && !text_.at(position_).isSpace() &&
+               !QStringLiteral(",}]:)").contains(text_.at(position_))) ++position_;
         return position_>start && atomicLiteral(text_.mid(start,position_-start));
     }
     const QString& text_;

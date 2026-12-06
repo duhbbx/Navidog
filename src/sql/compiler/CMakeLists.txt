@@ -27,7 +27,7 @@ target_include_directories(navidog_sql_frontend PUBLIC "${CMAKE_CURRENT_SOURCE_D
 target_compile_features(navidog_sql_frontend PUBLIC cxx_std_17)
 set_target_properties(navidog_sql_frontend PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
 if(MSVC)
-    target_compile_options(navidog_sql_frontend PRIVATE /W4 /utf-8)
+    target_compile_options(navidog_sql_frontend PRIVATE /W4 /utf-8 /bigobj)
 else()
     target_compile_options(navidog_sql_frontend PRIVATE -Wall -Wextra -Wpedantic)
 endif()

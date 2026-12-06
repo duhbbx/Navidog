@@ -3,6 +3,7 @@
 #include <limits>
 #include "navidog/result_filter.hpp"
 #include "navidog/data_edit.hpp"
+#include "navidog/json_integer.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/sql/optimizer/interpreter.hpp"
 #include <QElapsedTimer>
@@ -341,7 +342,7 @@ QVector<int> filterCachedDocuments(const QueryResult& result, const QString& fil
             comparison=value.toString().compare(expected.toString());
         else if (value.isDouble() && expected.isDouble()) {
             const auto fallback=std::numeric_limits<qint64>::min();
-            const auto actualInteger=value.toInteger(fallback), expectedInteger=expected.toInteger(fallback);
+            const auto actualInteger=jsonInteger(value, fallback), expectedInteger=jsonInteger(expected, fallback);
             if (actualInteger!=fallback && expectedInteger!=fallback)
                 comparison=int(actualInteger>expectedInteger)-int(actualInteger<expectedInteger);
             else comparison=int(value.toDouble()>expected.toDouble())-int(value.toDouble()<expected.toDouble());

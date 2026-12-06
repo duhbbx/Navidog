@@ -719,13 +719,13 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 keys << key + "-search-system";
                 if (!includeSystemCatalog) keys << key << key + "-search";
                 if (access) {
-                    keys={key+accessSuffix};
+                    keys= QStringList{key+accessSuffix};
                     if (!accessIndexes && !codeSearch) keys<<key;
                 }
-                if (bigquery) keys={key+bigQuerySuffix};
-                if (spanner) keys={key+spannerSuffix};
+                if (bigquery) keys= QStringList{key+bigQuerySuffix};
+                if (spanner) keys= QStringList{key+spannerSuffix};
                 if (manticore) {
-                    keys={key+manticoreSearchSuffix};
+                    keys= QStringList{key+manticoreSearchSuffix};
                     if (!manticoreIndexes && !codeSearch && !dataSearch) keys<<key;
                 }
                 for (const auto& candidate : keys) {

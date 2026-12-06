@@ -504,8 +504,8 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
         }
         rebuild();
     };
-    connect(option, &QComboBox::currentIndexChanged, &dialog, populate);
-    connect(choice, &QComboBox::currentIndexChanged, &dialog, rebuild);
+    connect(option, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, populate);
+    connect(choice, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     connect(comment, &QPlainTextEdit::textChanged, &dialog, rebuild);
     connect(name, &QLineEdit::textChanged, &dialog, rebuild);
     const auto details = QUuid::createUuid().toString(QUuid::Id128);

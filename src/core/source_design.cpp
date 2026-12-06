@@ -288,13 +288,13 @@ Target target(const QByteArray& bytes,K kind){auto parsed=sql::lex(bytes.toStdSt
     auto quote=value.left(1);value=value.mid(1,value.size()-2);if (kind == K::ClickHouse && quote == "`") {
         QString identifier;
         for (qsizetype j = 0; j < value.size(); ++j) {
-            const auto ch = value[j];
+            const auto ch = value.at(j);
             if (ch == '\\') {
-                if (++j == value.size() || (value[j] != '\\' && value[j] != '`'))
+                if (++j == value.size() || (value.at(j) != '\\' && value.at(j) != '`'))
                     fail("无法识别 ClickHouse 对象名称中的转义");
-                identifier += value[j];
+                identifier += value.at(j);
             } else {
-                if (ch == '`' && j + 1 < value.size() && value[j + 1] == '`') ++j;
+                if (ch == '`' && j + 1 < value.size() && value.at(j + 1) == '`') ++j;
                 identifier += ch;
             }
         }
