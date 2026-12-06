@@ -2144,6 +2144,39 @@ void mppAndInformixFrontends() {
   CHECK(keys.distributionColumns == std::vector<std::string>{"SHARD"});
   CHECK(keys.partitionColumns == std::vector<std::string>{"DAY_ID"});
 }
+void questDbTimeJoinModel() {
+  const auto dialect = Dialect::QuestDb;
+  const std::string sql =
+      "CREATE TABLE trades (ts TIMESTAMP, sym SYMBOL, qty INT) TIMESTAMP(ts); "
+      "CREATE TABLE quotes (ts TIMESTAMP_NS, sym SYMBOL, px DOUBLE); "
+      "SELECT t.qty, q.px FROM trades t ASOF JOIN "
+      "(SELECT * FROM quotes TIMESTAMP(ts)) q ON sym TOLERANCE 5s; "
+      "SELECT t.qty, q.px FROM trades t LT JOIN "
+      "(SELECT * FROM quotes TIMESTAMP(ts)) q ON q.sym = t.sym;";
+  const auto verify = [&](const std::string &text) {
+    const auto result = compile(dialect, text);
+    success(*result);
+    const auto &asofRelation = result->model.at(result->model.roots.at(2) - 1).relations.back();
+    CHECK(asofRelation.questDbTimeJoin);
+    const auto &asof = *asofRelation.questDbTimeJoin;
+    CHECK(asof.kind == QuestDbTimeJoinKind::AsOf);
+    CHECK(asof.sameNameKeys.size() == 1 && asof.sameNameKeys.front().name == "sym");
+    CHECK(asof.boundKeys.size() == 1 && asof.boundKeys[0].first.table == 0 && asof.boundKeys[0].second.table == 1);
+    CHECK(asof.tolerance && asof.tolerance->amount == 5 && asof.tolerance->unit == 's');
+    CHECK(result->source.slice(asof.tolerance->origin) == "5s");
+    const auto &ltRelation = result->model.at(result->model.roots.at(3) - 1).relations.back();
+    CHECK(ltRelation.questDbTimeJoin);
+    const auto &lt = *ltRelation.questDbTimeJoin;
+    CHECK(lt.kind == QuestDbTimeJoinKind::LessThan && !lt.tolerance && lt.sameNameKeys.empty());
+    CHECK(lt.boundKeys.size() == 1 && lt.boundKeys[0].first.table == 0 && lt.boundKeys[0].second.table == 1);
+    CHECK(dumpAST(*result).find("\"questDbTimestampOverride\":") != std::string::npos);
+    CHECK(dumpModel(*result).find("\"questDbTimeJoin\":") != std::string::npos);
+  };
+  verify(sql);
+  const auto formatted = formatSql(dialect, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  verify(formatted.sql);
+}
 void timeSeriesSqlFrontends() {
   const auto quest = compile(Dialect::QuestDb, "CREATE TABLE ticks (code SYMBOL, ts TIMESTAMP_NS, v DOUBLE) "
       "TIMESTAMP(ts) PARTITION BY DAY; SELECT ts, AVG(v) FROM ticks SAMPLE BY 5m FILL(0) ALIGN TO CALENDAR;");
@@ -13744,6 +13777,7 @@ int main() {
       {"Kylin, SAP HANA and Phoenix preserve pagination, mutations and storage in IR", enterpriseSqlFrontends},
       {"Informix, Vertica, Teradata and Exasol preserve pagination and tables in IR", mppAndInformixFrontends},
       {"QuestDB, InfluxDB 3 and CnosDB preserve time and schema semantics in IR", timeSeriesSqlFrontends},
+      {"QuestDB temporal joins preserve timestamp overrides, typed keys and tolerance", questDbTimeJoinModel},
       {"TDengine and IoTDB preserve windows, table roles and TTL in IR", telemetrySqlFrontends},
       {"Cloudberry, RisingWave and Materialize retain DDL semantics in IR", streamingSqlFrontends},
       {"Greenplum CTAS and append-optimized storage preserve physical and catalog semantics", greenplumPhysicalTableModel},

@@ -118,6 +118,7 @@ void validateYdbTable(Compilation &, const ModelStatement &, const TableDefiniti
 void declareYdbIndexes(TableDefinition &, const ModelDdl &);
 std::optional<Diagnostic> applyYdbIndexChanges(TableDefinition &, const ModelDdl &);
 void validateYdbNumericLiterals(Compilation &);
+void validateQuestDbTimeJoins(Compilation &, const std::vector<QueryId> &);
 void validateSpannerDdl(Compilation &, ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 void validateSpannerViewQuery(Compilation &, ModelStatement &);
 void validateSpannerChangeReads(Compilation &);
@@ -798,7 +799,10 @@ protected:
   virtual void afterSelectFrom(SelectStatement &) {}
   virtual bool dialectGroupingClause(SelectStatement &) { return false; }
   virtual void beforeSelectHaving(SelectStatement &) {}
+  virtual void fromPrimarySuffix(TableSource &) {}
+  virtual std::optional<JoinKind> dialectJoinOperator(Relation &) { return std::nullopt; }
   virtual void beforeJoinCondition(Relation &) {}
+  virtual bool dialectJoinCondition(Relation &) { return false; }
   void distinctOnClause(SelectStatement &);
   virtual void hierarchyClause(SelectStatement &) {}
   virtual void rowPreferenceClause(Statement &) {}

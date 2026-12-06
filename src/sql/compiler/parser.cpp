@@ -2258,6 +2258,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
         context_.dialect != Dialect::PostgreSQL && context_.dialect != Dialect::H2 && context_.dialect != Dialect::Trino &&
         !isWarehouseSql(context_.dialect) && !isLakehouseSql(context_.dialect) && context_.dialect != Dialect::Snowflake &&
         context_.dialect != Dialect::Kylin && context_.dialect != Dialect::SapHana && context_.dialect != Dialect::Phoenix &&
+        context_.dialect != Dialect::QuestDb &&
         context_.dialect != Dialect::Informix && !isMppSql(context_.dialect) &&
         !(aliasAfterTransform && (pivotAhead() || unpivotAhead())))
       fail("derived tables require an alias in this supported subset");

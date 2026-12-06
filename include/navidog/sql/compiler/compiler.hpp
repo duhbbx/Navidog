@@ -1154,6 +1154,11 @@ template <class Name> struct BasicYdbIndexView {
   SourceRange origin, nameOrigin;
 };
 
+template<class Name> struct BasicQuestDbTimestampOverride {
+  Name column;
+  SourceRange origin, columnOrigin;
+};
+
 struct TableSource {
   QualifiedName name;
   bool xuguSubpartition = false;
@@ -1209,6 +1214,7 @@ struct TableSource {
   std::shared_ptr<const DrillFileRead> drillFileRead;
   std::shared_ptr<const BasicInformixRelationLocation<NamePart>> informixLocation;
   std::optional<BasicYdbIndexView<NamePart>> ydbIndexView;
+  std::optional<BasicQuestDbTimestampOverride<NamePart>> questDbTimestampOverride;
 };
 struct ClickHouseOrderFill {
   ExprId from = 0, to = 0, step = 0, staleness = 0;
@@ -2691,6 +2697,22 @@ constexpr bool isDuplicateKeyAction(ConflictClause::Action action) {
 // Explicit binary relation tree; table indices refer to the statement's leaf
 // pool.
 struct KsqlJoinWindow;
+enum class QuestDbTimeJoinKind { AsOf, LessThan, Splice };
+struct QuestDbJoinTolerance {
+  std::uint32_t amount = 0;
+  char unit = 0;
+  SourceRange origin;
+};
+template<class Name> struct BasicQuestDbTimeJoin {
+  struct Key {
+    Name name;
+    SourceRange origin;
+  };
+  QuestDbTimeJoinKind kind = QuestDbTimeJoinKind::AsOf;
+  std::vector<Key> sameNameKeys;
+  std::optional<QuestDbJoinTolerance> tolerance;
+  SourceRange origin;
+};
 struct Relation {
   RelationId left = 0, right = 0;
   std::size_t table = 0;
@@ -2705,6 +2727,7 @@ struct Relation {
   bool comma = false;
   bool explicitLateral = false;
   std::shared_ptr<const KsqlJoinWindow> ksqlJoinWindow;
+  std::optional<BasicQuestDbTimeJoin<NamePart>> questDbTimeJoin;
 };
 enum class ObjectKind {
   Table, View, Index, Schema, Database, Sequence, MaterializedView, TableGroup,
@@ -6524,6 +6547,7 @@ struct ModelTable {
   std::shared_ptr<const DrillFileRead> drillFileRead;
   std::shared_ptr<const BasicInformixRelationLocation<std::string>> informixLocation;
   std::optional<BasicYdbIndexView<std::string>> ydbIndexView;
+  std::optional<BasicQuestDbTimestampOverride<std::string>> questDbTimestampOverride;
 };
 struct ScopeSymbol {
   std::string name;
@@ -6533,6 +6557,10 @@ struct QueryScope {
   std::optional<std::size_t> parent;
   std::optional<std::vector<std::size_t>> parentTables;
   std::vector<ScopeSymbol> tables;
+};
+struct ModelQuestDbTimeJoin : BasicQuestDbTimeJoin<std::string> {
+  // Each proven key resolves independently on both sides of the temporal join.
+  std::vector<std::pair<ColumnBinding, ColumnBinding>> boundKeys;
 };
 struct ModelRelation {
   RelationId left = 0, right = 0;
@@ -6548,6 +6576,7 @@ struct ModelRelation {
   std::optional<bool> sourceLateralKeyword = {};
   std::optional<JoinKind> sourceJoinKind = {};
   std::shared_ptr<const KsqlJoinWindow> ksqlJoinWindow;
+  std::shared_ptr<const ModelQuestDbTimeJoin> questDbTimeJoin;
 };
 struct ModelConflict {
   ConflictClause::Action action = ConflictClause::Action::None;

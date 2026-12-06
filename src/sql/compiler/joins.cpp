@@ -287,6 +287,12 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
 }
 RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordered_set<std::string> *aliases) {
   auto left = tableFactor(s, preceding, aliases);
+  auto &head = s.relations[left - 1];
+  if (s.kind == StatementKind::Select && !head.left) {
+    auto &source = s.tables.at(head.table);
+    fromPrimarySuffix(source);
+    head.range = source.range;
+  }
   const bool sqlite = context_.dialect == Dialect::SQLite;
   while (true) {
     const auto begin = s.relations[left - 1].range.begin;
@@ -306,6 +312,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       left = relation(s, std::move(joined));
       continue;
     }
+    Relation r;
     JoinKind kind;
     bool apply = false;
     bool fixedOrder = false;
@@ -314,6 +321,8 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
     if (sqlite) {
       if (!sqliteJoinOperator(kind, natural, comma)) break;
       fixedOrder = kind == JoinKind::Cross && !comma;
+    } else if (const auto native = dialectJoinOperator(r)) {
+      kind = *native;
     } else {
       natural = eat("NATURAL");
       if (natural && (!dmlGrammar().naturalUsing || context_.dialect == Dialect::Trino))
@@ -378,7 +387,6 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
         (kind != JoinKind::Cross && kind != JoinKind::Inner && kind != JoinKind::Left)))
       fail("lateral joins require a supported table function or derived query and a CROSS, INNER or LEFT join",
            DiagnosticCode::UnsupportedSyntax);
-    Relation r;
     r.left = left;
     r.right = tableFactor(s, preceding, aliases);
     const auto &rightRelation = s.relations[r.right - 1];
@@ -422,7 +430,9 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
     beforeJoinCondition(r);
     const bool mergeOwnsOn = context_.dialect == Dialect::Db2 &&
         s.kind == StatementKind::Merge && kind == JoinKind::Cross;
-    if (!mergeOwnsOn && eat("ON")) {
+    if (dialectJoinCondition(r)) {
+      // The frontend owns the condition and any native trailing clauses.
+    } else if (!mergeOwnsOn && eat("ON")) {
       if (apply || natural || (kind == JoinKind::Cross && !dmlGrammar().mysql && !sqlite))
         fail("ON is invalid on this join");
       r.condition = expression();

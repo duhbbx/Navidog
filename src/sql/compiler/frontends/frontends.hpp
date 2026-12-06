@@ -1117,6 +1117,10 @@ private:
   DmlGrammar dmlGrammar() const override { return {}; }
   DdlGrammar ddlGrammar() const override { return {}; }
   bool nameToken() const override;
+  std::optional<JoinKind> dialectJoinOperator(Relation &) override;
+  bool dialectJoinCondition(Relation &) override;
+  bool nativeTimeJoinAhead() const;
+  void fromPrimarySuffix(TableSource &) override;
   bool customTableOption(DdlSyntax &) override;
   void beforeSelectOrder(SelectStatement &) override;
   void pagination(SelectStatement &) override;

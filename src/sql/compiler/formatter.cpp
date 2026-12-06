@@ -587,6 +587,8 @@ class Layout {
         "REPEATABLE","UNCOMMITTED", "COMMITTED", "INOUT",      "OUT", "IN",
         "OF",        "BEFORE",      "AFTER",     "INSTEAD",    "ENABLE",
         "EXTRACT", "YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND", "MICROSECOND", "YEAR_MONTH", "DAY_HOUR", "DAY_MINUTE", "DAY_SECOND", "HOUR_MINUTE", "HOUR_SECOND", "MINUTE_SECOND", "DAY_MICROSECOND", "HOUR_MICROSECOND", "MINUTE_MICROSECOND", "SECOND_MICROSECOND", "EPOCH", "DOW", "DOY", "ISODOW", "ISOYEAR", "TIMEZONE", "TIMEZONE_HOUR", "TIMEZONE_MINUTE", "TIMEZONE_REGION", "TIMEZONE_ABBR", "DATE", "TIME", "TIMESTAMP", "INTERVAL", "ZONE", "WITHOUT", "LOCAL", "DISABLE", "SHOW", "DESCRIBE", "DATABASES", "SCHEMAS", "TABLES", "COLUMNS", "FIELDS", "INDEXES", "KEYS", "STATUS", "VARIABLES", "GLOBAL", "SESSION", "PROCESSLIST", "EXTENDED", "EVENT", "SCHEDULE", "EVERY", "STARTS", "ENDS", "COMPLETION", "PRESERVE", "REPLICA"};
+    const bool questDbJoinKeyword = dialect == Dialect::QuestDb &&
+        (token.up == "ASOF" || token.up == "LT" || token.up == "SPLICE" || token.up == "TOLERANCE");
     const bool arithmeticKeyword = mysql(dialect) && (token.up == "DIV" || token.up == "MOD");
     const bool informixSession = dialect == Dialect::Informix &&
         (token.up == "DATABASE" || token.up == "CLOSE" || token.up == "EXCLUSIVE" || token.up == "WORK");
@@ -662,7 +664,7 @@ class Layout {
     const bool sqlServerStatisticsKeyword = dialect == Dialect::SQLServer &&
         sqlServerStatisticsKeywords.count(token.up);
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
-        (!token.contextualKeyword && !arithmeticKeyword && !informixSession && !exasolPreference && !teradataSample && !distributedKeyword && !hierarchyKeyword &&
+        (!token.contextualKeyword && !arithmeticKeyword && !questDbJoinKeyword && !informixSession && !exasolPreference && !teradataSample && !distributedKeyword && !hierarchyKeyword &&
          !hsqlPeriodKeyword && !identityOverrideKeyword && !damengAutoIncrementKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword && !firebirdKeyword &&
          !oracleTypeKeyword && !oracleCompileKeyword && !oracleWaitKeyword && !mysqlFullTextKeyword && !mysqlIndexVisibilityKeyword && !cockroachIndexKeyword &&
          !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !windowNullKeyword && !keywords.count(token.up)))
@@ -807,6 +809,8 @@ class Layout {
   }
   bool joinStart(std::size_t i) const {
     return is(i, "JOIN") || (is(i, "STRAIGHT_JOIN") && state.clause != Clause::Select) ||
+           (dialect == Dialect::QuestDb && next(i, "JOIN") &&
+            (is(i, "ASOF") || is(i, "LT") || is(i, "SPLICE"))) ||
            ((is(i, "LEFT") || is(i, "RIGHT") || is(i, "FULL") ||
              is(i, "INNER") || is(i, "CROSS") || is(i, "OUTER") || is(i, "NATURAL")) &&
             (next(i, "JOIN") || next(i, "OUTER") || next(i, "LEFT") ||
@@ -817,7 +821,8 @@ class Layout {
     return i > 0 &&
            (is(i - 1, "LEFT") || is(i - 1, "RIGHT") || is(i - 1, "FULL") ||
             is(i - 1, "INNER") || is(i - 1, "CROSS") || is(i - 1, "NATURAL") ||
-            is(i - 1, "OUTER"));
+            is(i - 1, "OUTER") ||
+            (dialect == Dialect::QuestDb && (is(i - 1, "ASOF") || is(i - 1, "LT") || is(i - 1, "SPLICE"))));
   }
   void startClause(std::size_t i, Clause clause, bool multilineList = false) {
     if (style.breakBeforeClauses || clause == Clause::Select)

@@ -805,6 +805,41 @@ void tdengineWindowJson(std::ostream &out, const std::optional<TdengineWindow> &
   expressions("fillValues", window->fillValues);
   out << '}';
 }
+template<class Name, class ColumnName>
+void questDbTimestampOverrideJson(std::ostream &out, const std::optional<BasicQuestDbTimestampOverride<Name>> &timestamp,
+                                  ColumnName name) {
+  if (!timestamp) return;
+  out << ",\"questDbTimestampOverride\":{\"column\":" << json(name(timestamp->column)) << ",\"range\":";
+  range(out, timestamp->origin);
+  out << '}';
+}
+
+template<class Join, class Name>
+void questDbTimeJoinJson(std::ostream &out, const Join &join, Name name) {
+  if (!join) return;
+  constexpr const char *kinds[]{"asof", "lt", "splice"};
+  out << ",\"questDbTimeJoin\":{\"kind\":" << json(kinds[static_cast<std::size_t>(join->kind)])
+      << ",\"range\":";
+  range(out, join->origin);
+  if (join->tolerance) {
+    const auto &value = *join->tolerance;
+    out << ",\"tolerance\":{\"amount\":" << value.amount
+        << ",\"unit\":" << json(std::string(1, value.unit)) << ",\"range\":";
+    range(out, value.origin);
+    out << '}';
+  }
+  out << ",\"sameNameKeys\":[";
+  bool comma = false;
+  for (const auto &key : join->sameNameKeys) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"name\":" << json(name(key.name)) << ",\"range\":";
+    range(out, key.origin);
+    out << '}';
+  }
+  out << "]}";
+}
+
 void questDbQueryJson(std::ostream &out, const std::optional<QuestDbLatest> &latest,
                       const std::optional<QuestDbSample> &sample) {
   if (latest) {
@@ -4443,6 +4478,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
         << ",\"fixedOrder\":" << (r.fixedOrder ? "true" : "false") << ",\"using\":";
     names(out, c, r.usingColumns);
     ksqlJoinJson(out, r.ksqlJoinWindow);
+    questDbTimeJoinJson(out, r.questDbTimeJoin, [&](const auto &name) { return c.ast.identifier(name.identifier); });
     out << '}';
   }
   out << ']';
@@ -4603,6 +4639,7 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
         << ",\"fixedOrder\":" << (r.fixedOrder ? "true" : "false") << ",\"using\":";
     strings(out, r.usingColumns);
     ksqlJoinJson(out, r.ksqlJoinWindow);
+    questDbTimeJoinJson(out, r.questDbTimeJoin, [](const auto &name) -> const auto & { return name; });
     out << '}';
   }
   out << ']';
@@ -5308,6 +5345,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     h2RowFunctionJson(out, c, t.h2RowFunction, [&](const NamePart &name) { return c.ast.identifier(name.identifier); });
     if (t.snowflakeFlatten) snowflakeFlattenJson(out, *t.snowflakeFlatten);
     sqliteJsonWalkJson(out, t.sqliteJsonWalk);
+    questDbTimestampOverrideJson(out, t.questDbTimestampOverride, [&](const auto &column) { return c.ast.identifier(column.identifier); });
     spannerChangeReadJson(out, t.spannerChangeRead);
     if (t.oracleRowSource) oracleRowSourceJson(out, *t.oracleRowSource);
     if (t.trinoUnnest) trinoUnnestJson(out, *t.trinoUnnest);
@@ -5904,6 +5942,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       h2RowFunctionJson(out, c, t.h2RowFunction, [](const std::string &name) { return name; });
       if (t.snowflakeFlatten) snowflakeFlattenJson(out, t.snowflakeFlatten->syntax);
       sqliteJsonWalkJson(out, t.sqliteJsonWalk);
+      questDbTimestampOverrideJson(out, t.questDbTimestampOverride, [](const auto &column) -> const auto & { return column; });
       spannerChangeReadJson(out, t.spannerChangeRead);
       if (t.oracleRowSource) oracleRowSourceJson(out, t.oracleRowSource->syntax);
       if (t.trinoUnnest) trinoUnnestJson(out, t.trinoUnnest->syntax);

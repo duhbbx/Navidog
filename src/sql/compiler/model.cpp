@@ -2129,6 +2129,10 @@ public:
         out.ydbIndexView = {view.index ? std::optional{identifier(c, *view.index)} : std::nullopt,
                             view.origin, view.nameOrigin};
       }
+      if (t.questDbTimestampOverride) {
+        const auto &timestamp = *t.questDbTimestampOverride;
+        out.questDbTimestampOverride = {identifier(c, timestamp.column), timestamp.origin, timestamp.columnOrigin};
+      }
       if (t.couchbaseSource) {
         const auto &written = *t.couchbaseSource;
         auto &source = out.couchbaseSource.emplace();
@@ -3540,6 +3544,15 @@ public:
         if (!right.left) m.tables.at(right.table + tableOffset).join = JoinKind::Inner;
       }
       out.ksqlJoinWindow = r.ksqlJoinWindow;
+      if (r.questDbTimeJoin) {
+        auto timeJoin = std::make_shared<ModelQuestDbTimeJoin>();
+        timeJoin->kind = r.questDbTimeJoin->kind;
+        timeJoin->origin = r.questDbTimeJoin->origin;
+        timeJoin->tolerance = r.questDbTimeJoin->tolerance;
+        for (const auto &key : r.questDbTimeJoin->sameNameKeys)
+          timeJoin->sameNameKeys.push_back({identifier(c, key.name), key.origin});
+        out.questDbTimeJoin = std::move(timeJoin);
+      }
       out.condition = explicitLateral ? 0 : ids[r.condition];
       out.natural = r.natural;
       out.lateral = r.lateral;
@@ -5971,6 +5984,7 @@ public:
     }
     if (std::any_of(m.projections.begin(), m.projections.end(), [&](const auto &p) {
           return p.duckDbExpanded || !p.excludedColumns.empty() || !p.replacements.empty() || !p.renames.empty() ||
+              (c.dialect == Dialect::QuestDb && !p.alias.empty()) ||
               (c.options.extension == SqlExtension::DuckDb && m.expressions.at(p.expression).kind == ExprKind::Star);
         }))
       (void)output(m, true);
@@ -10428,6 +10442,24 @@ private:
     const bool returning=m.kind!=StatementKind::Select;
     const auto &fields=returning?m.returning:m.projections;
     SourceRange lastExcludedStar;
+    std::unordered_set<std::string> questDbOutputNames;
+    std::unordered_map<std::string, std::size_t> questDbOutputSuffixes;
+    const auto addQuestDbName = [&](std::string &name, bool star, bool explicitAlias, SourceRange origin) {
+      if (c.dialect != Dialect::QuestDb || name.empty()) return;
+      const auto key = asciiUpper(name);
+      if (questDbOutputNames.insert(key).second) return;
+      if (explicitAlias) {
+        if (diagnoseExclusions)
+          c.report(DiagnosticCode::DuplicateAlias, origin, "duplicate QuestDB output alias: " + name);
+        return;
+      }
+      const auto base = name + (star ? "" : "_");
+      auto &suffix = questDbOutputSuffixes.try_emplace(asciiUpper(base), star ? 1 : 2).first->second;
+      do {
+        checkStop(c);
+        name = base + std::to_string(suffix++);
+      } while (!questDbOutputNames.insert(asciiUpper(name)).second);
+    };
     for (const auto &p : fields) {
       const auto &e = m.expressions[p.expression];
       if (p.compositeFields) {
@@ -10497,7 +10529,8 @@ private:
             if (!col.bindings.empty() &&
                 omittedSlot(col.bindings.front().table, col.bindings.front().column)) continue;
             result.columns.push_back({col.name,col.type});
-            if ((returning || c.dialect == Dialect::Teradata || c.options.extension == SqlExtension::Athena ||
+            addQuestDbName(result.columns.back().name, true, false, e.origin);
+            if ((returning || c.dialect == Dialect::QuestDb || c.dialect == Dialect::Teradata || c.options.extension == SqlExtension::Athena ||
                  c.options.extension == SqlExtension::SapAse ||
                  c.options.extension == SqlExtension::Yellowbrick || (c.dialect == Dialect::SQLServer && m.tables.size() == 1)) && col.bindings.size() == 1) {
               const auto &binding=col.bindings.front();
@@ -10531,6 +10564,7 @@ private:
               if (t.definition->columns[col].hidden || omittedSlot(i, col) ||
                   (t.googleSqlUnnest && t.googleSqlUnnest->offsetColumn == col)) continue;
               result.columns.push_back(t.definition->columns[col]);
+              addQuestDbName(result.columns.back().name, true, false, e.origin);
               if (absent) {
                 auto &field = result.columns.back();
                 field.nonNullKnown = false;
@@ -10611,8 +10645,10 @@ private:
           name = e.name.back();
         if (name.empty())
           result.complete = false;
+        addQuestDbName(name, false, !p.alias.empty(), e.origin);
         auto sqlType = e.sqlType ? std::make_shared<const SqlType>(c.model.types.get(e.sqlType)) : nullptr;
-        if (!sqlType && c.dialect == Dialect::Teradata && e.binding && e.binding->scope == m.id) {
+        if (!sqlType && (c.dialect == Dialect::Teradata || c.dialect == Dialect::QuestDb) &&
+            e.binding && e.binding->scope == m.id) {
           const auto &table = m.tables.at(e.binding->table);
           if (table.definition && e.binding->column < table.definition->columns.size())
             sqlType = table.definition->columns[e.binding->column].sqlType;
@@ -12251,6 +12287,7 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
   }
   validateModelSemantics(c, bindingOrder);
   inferSqlTypes(c, bindingOrder);
+  if (c.dialect == Dialect::QuestDb) validateQuestDbTimeJoins(c, bindingOrder);
   if (c.dialect == Dialect::Db2 && c.options.extension == SqlExtension::None)
     validateDb2BusinessPortionTypes(c);
   if (c.options.extension == SqlExtension::FabricWarehouse)

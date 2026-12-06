@@ -1,0 +1,167 @@
+catalog series <<SQL
+CREATE TABLE trades (ts TIMESTAMP, sym SYMBOL, qty INT, grp INT) TIMESTAMP(ts) PARTITION BY DAY;
+CREATE TABLE quotes (ts TIMESTAMP, sym SYMBOL, px DOUBLE, grp INT) TIMESTAMP(ts) PARTITION BY DAY;
+CREATE TABLE quotes_ns (ts TIMESTAMP_NS, sym SYMBOL, px DOUBLE, grp INT) TIMESTAMP(ts) PARTITION BY DAY;
+CREATE TABLE raw_quotes (ts TIMESTAMP, sym SYMBOL, px DOUBLE, grp INT);
+SQL
+case asof-no-explicit-predicate valid catalog=series <<SQL
+SELECT trades.qty, quotes.px FROM trades ASOF JOIN quotes;
+SQL
+case asof-name-key valid catalog=series <<SQL
+SELECT trades.qty, quotes.px FROM trades ASOF JOIN quotes ON sym;
+SQL
+case asof-parenthesized-key valid catalog=series <<SQL
+SELECT trades.qty, quotes.px FROM trades ASOF JOIN quotes ON (sym);
+SQL
+case lt-equality-conjunction valid catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t LT JOIN quotes q ON ((t.sym = q.sym) AND (t.grp = q.grp));
+SQL
+case splice-name-list valid catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t SPLICE JOIN quotes q ON (sym, grp);
+SQL
+case duplicate-same-name-key-valid valid catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q ON (sym, sym);
+SQL
+case explicit-equality-reversed valid catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q ON q.sym = t.sym;
+SQL
+case explicit-time-key-valid valid catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q ON t.ts = q.ts;
+SQL
+case keys-absent-in-catalog semantic-error UnknownColumn catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q ON (missing);
+SQL
+case missing-on-right semantic-error UnknownColumn catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q ON (qty);
+SQL
+case known-key-type-mismatch semantic-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q ON t.sym = q.grp;
+SQL
+case numeric-width-mismatch semantic-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN (SELECT ts, CAST(grp AS LONG) grp, px FROM quotes) q ON t.grp = q.grp;
+SQL
+case symbol-to-string-valid valid catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN (SELECT ts, CAST(sym AS STRING) sym, px FROM quotes) q ON t.sym = q.sym;
+SQL
+case condition-requires-equality semantic-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q ON t.qty > q.px;
+SQL
+case disjunction-not-supported semantic-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q ON t.sym = q.sym OR t.grp = q.grp;
+SQL
+case constant-is-not-key semantic-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q ON t.qty = 3;
+SQL
+case expression-is-not-key semantic-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q ON t.grp + 1 = q.grp;
+SQL
+case equality-needs-opposite-tables semantic-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q ON t.sym = t.sym;
+SQL
+case qualify-a-comparison-not-single-key syntax-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q ON t.sym;
+SQL
+case native-time-join-does-not-use-using syntax-error ExpectedToken catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q USING (sym);
+SQL
+case no-timestamp-right semantic-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN raw_quotes q ON sym;
+SQL
+case no-timestamp-left semantic-error InvalidQueryShape catalog=series <<SQL
+SELECT t.px, q.px FROM raw_quotes t ASOF JOIN quotes q ON sym;
+SQL
+case projected-away-timestamp-still-visible-to-join valid catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN (SELECT sym, px FROM quotes) q ON sym;
+SQL
+case subquery-without-alias valid catalog=series <<SQL
+SELECT t.qty, px FROM trades t ASOF JOIN (SELECT px FROM quotes);
+SQL
+case right-timestamp-renamed valid catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN (SELECT ts AS event_time, sym, px FROM quotes) q ON sym;
+SQL
+case desc-output-order-rejected semantic-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN (SELECT * FROM quotes ORDER BY ts DESC) q ON sym;
+SQL
+case desc-on-projection-alias-rejected semantic-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN (SELECT ts AS event_time, px FROM quotes ORDER BY event_time DESC) q;
+SQL
+case chained-asof-preserves-left-timestamp valid catalog=series <<SQL
+SELECT t.qty, q.px, n.px FROM trades t ASOF JOIN quotes q ON sym ASOF JOIN quotes_ns n ON t.sym = n.sym;
+SQL
+case chained-lt-preserves-left-timestamp valid catalog=series <<SQL
+SELECT t.qty, q.px, n.px FROM trades t LT JOIN quotes q ON sym LT JOIN quotes_ns n ON t.sym = n.sym;
+SQL
+case splice-loses-left-timestamp semantic-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px, n.px FROM trades t SPLICE JOIN quotes q ON sym ASOF JOIN quotes_ns n ON t.sym = n.sym;
+SQL
+case regular-join-loses-timestamp semantic-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px, n.px FROM trades t INNER JOIN quotes q ON t.sym = q.sym ASOF JOIN quotes_ns n ON t.sym = n.sym;
+SQL
+case no-catalog-defers-timestamp-and-key valid <<SQL
+SELECT t.qty, q.px FROM orders t ASOF JOIN things q ON t.code = q.code;
+SQL
+case explicit-designation-after-left-alias valid catalog=series <<SQL
+SELECT t.px, q.px FROM raw_quotes t TIMESTAMP(ts) ASOF JOIN quotes q ON sym;
+SQL
+case explicit-designation-on-derived-left valid catalog=series <<SQL
+SELECT t.px, q.px FROM (SELECT * FROM raw_quotes) t TIMESTAMP(ts) ASOF JOIN quotes q ON sym;
+SQL
+case explicit-designation-within-right-subquery valid catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN (SELECT * FROM raw_quotes TIMESTAMP(ts)) q;
+SQL
+case explicit-designation-missing-column semantic-error UnknownColumn catalog=series <<SQL
+SELECT t.px, q.px FROM raw_quotes t TIMESTAMP(missing) ASOF JOIN quotes q ON sym;
+SQL
+case explicit-designation-needs-timestamp semantic-error InvalidQueryShape catalog=series <<SQL
+SELECT t.px, q.px FROM raw_quotes t TIMESTAMP(px) ASOF JOIN quotes q ON sym;
+SQL
+case tolerance-asof-valid valid catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q ON sym TOLERANCE 1s;
+SQL
+case tolerance-lt-valid valid catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t LT JOIN quotes q TOLERANCE 1500T;
+SQL
+case tolerance-precision-ns-valid valid catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes_ns q TOLERANCE 1n;
+SQL
+case tolerance-zero syntax-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q TOLERANCE 0s;
+SQL
+case tolerance-negative syntax-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q TOLERANCE -1s;
+SQL
+case tolerance-quoted-in-9-1 syntax-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q TOLERANCE '1s';
+SQL
+case tolerance-not-calendar-month syntax-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q TOLERANCE 1M;
+SQL
+case tolerance-no-splice syntax-error ExpectedToken catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t SPLICE JOIN quotes q TOLERANCE 1s;
+SQL
+case tolerance-follows-on syntax-error ExpectedToken catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q TOLERANCE 1s ON sym;
+SQL
+case tolerance-overflows-integer syntax-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q TOLERANCE 2147483648s;
+SQL
+case tolerance-overflows-timestamp-ns semantic-error InvalidQueryShape catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes_ns q TOLERANCE 20000w;
+SQL
+case same-tolerance-fits-microseconds valid catalog=series <<SQL
+SELECT t.qty, q.px FROM trades t ASOF JOIN quotes q TOLERANCE 20000w;
+SQL
+case wildcard-deduplicates-result-names valid catalog=series <<SQL
+SELECT sq.ts1, sq.sym1 FROM (SELECT * FROM trades ASOF JOIN quotes ON sym) sq;
+SQL
+case explicit-duplicates-are-ambiguous semantic-error DuplicateAlias catalog=series <<SQL
+SELECT t.ts AS x, q.ts AS x FROM trades t ASOF JOIN quotes q ON sym;
+SQL
+case implicit-duplicate-projection-suffix valid catalog=series <<SQL
+SELECT sq.ts_2, sq.sym_2 FROM (
+  SELECT t.ts, q.ts, t.sym, q.sym FROM trades t ASOF JOIN quotes q ON sym
+) sq;
+SQL
+case same-name-key-does-not-coalesce-input-columns semantic-error AmbiguousColumn catalog=series <<SQL
+SELECT sym FROM trades ASOF JOIN quotes ON sym;
+SQL
