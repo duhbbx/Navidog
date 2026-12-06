@@ -36,6 +36,7 @@ struct DataRowChange {
     QVector<QVariant> original,values;
     QSet<int> touched;
     QString version;
+    QSet<int> defaulted;
 };
 struct DataPageResult {
     TableDefinition schema;

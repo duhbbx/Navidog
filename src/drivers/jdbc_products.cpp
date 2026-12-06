@@ -66,17 +66,20 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
         spec.readTimeout = p.advanced.readTimeout;
         spec.supportsTransactions = p.driver==DatabaseKind::Redshift || p.driver==DatabaseKind::MogDb ||
             p.driver==DatabaseKind::Informix || p.driver==DatabaseKind::GBase8s || p.driver==DatabaseKind::HsqlDb ||
-            p.driver==DatabaseKind::Derby || p.driver==DatabaseKind::Snowflake;
-        if (p.driver==DatabaseKind::Snowflake && !p.database.isEmpty()) {
+            p.driver==DatabaseKind::Derby || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql;
+        if ((p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql) && !p.database.isEmpty()) {
+            const bool databricks=p.driver==DatabaseKind::DatabricksSql;
             if (p.database.size()>255 || p.database.contains(QChar(0)))
-                throw std::runtime_error("Snowflake 数据库名称无效。");
+                throw std::runtime_error("数据库或 Catalog 名称无效。");
             auto db=connectJdbc(spec);
             const auto token=cancellation();
-            const auto selected=db->execute("USE DATABASE "+quoteIdentifier(p.database,p.driver),{},token);
+            const auto selected=db->execute(QString(databricks ? "USE CATALOG " : "USE DATABASE ")+quoteIdentifier(p.database,p.driver),{},token);
             if (!selected.error.isEmpty()) throw std::runtime_error(selected.error.toStdString());
-            const auto actual=db->execute("SELECT CURRENT_DATABASE()",{2,8192,2048},token);
-            if (actual.rows.size()!=1 || actual.rows.value(0).value(0).toString()!=p.database)
-                throw std::runtime_error("Snowflake 会话连接到了不同数据库。");
+            const auto actual=db->execute(databricks ? "SELECT current_catalog()" : "SELECT CURRENT_DATABASE()",{2,8192,2048},token);
+            if (!actual.error.isEmpty()) throw std::runtime_error(actual.error.toStdString());
+            if (actual.rows.size()!=1 || actual.rows.value(0).value(0).toString().compare(
+                    p.database,databricks ? Qt::CaseInsensitive : Qt::CaseSensitive)!=0)
+                throw std::runtime_error("当前会话连接到了不同的数据库或 Catalog。");
             return db;
         }
         return connectJdbc(spec);

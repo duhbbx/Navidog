@@ -1,5 +1,6 @@
 #include "navidog/er_model.hpp"
 #include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include "table_design_internal.hpp"
 #include <QRegularExpression>
 #include <QVersionNumber>
@@ -412,10 +413,11 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     project.schema = schema;
     project.title = schema + " · ER 图";
     if (isMySqlFamily(kind)) project.database = schema;
-    if (kind==K::Snowflake) {
+    if (kind==K::Snowflake || kind==K::DatabricksSql) {
         if (project.database.isEmpty())
-            project.database=read(db,"SELECT CURRENT_DATABASE()",cancel,2).value(0).value(0).toString();
-        if (project.database.isEmpty()) design::fail("请选择 Snowflake 数据库与 Schema。");
+            project.database=read(db,kind==K::DatabricksSql ? "SELECT current_catalog()" : "SELECT CURRENT_DATABASE()",
+                cancel,2).value(0).value(0).toString();
+        if (project.database.isEmpty()) design::fail("请选择数据库或 Catalog 与 Schema。");
         const QSet<QString> filter(options.exactNames.cbegin(),options.exactNames.cend());
         const auto folders=options.includeViews ? QStringList{"tables","views","materializedViews"} : QStringList{"tables"};
         for (const auto& folder:folders) {
@@ -423,15 +425,15 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
             scope.kind=folder;
             scope.database=project.database;
             scope.schema=schema;
-            const auto catalog=loadSnowflakeCatalog(db,profile,scope,cancel);
+            const auto catalog=loadCatalog(db,profile,scope,cancel);
             if (!catalog.error.isEmpty()) design::fail(catalog.error);
             if (catalog.truncated) throw BatchLimit{};
             for (const auto& node:catalog.nodes) {
                 if (cancel->load()) design::fail("逆向导入已停止");
                 if ((!filter.isEmpty() && !filter.contains(node.name)) ||
                     !node.name.contains(options.nameContains,Qt::CaseInsensitive)) continue;
-                auto table=readSnowflakeTable(db,profile,node,cancel,true);
-                if (node.kind!="table") {
+                auto table=readTableDefinition(db,profile,node,cancel,true);
+                if (kind==K::Snowflake && node.kind!="table") {
                     try {
                         table.rawSql=read(db,snowflakeDefinitionSql(profile,node),cancel,2).value(0).value(0).toString();
                     } catch (const std::exception&) {

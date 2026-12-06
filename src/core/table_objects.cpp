@@ -1,6 +1,7 @@
 #include "table_design_internal.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QSet>
@@ -32,6 +33,7 @@ QString storageIdentifier(const QString& name, K kind) {
 QString action(const QString& s){auto value=s.trimmed().toUpper();if(!QStringList{"NO ACTION","RESTRICT","CASCADE","SET NULL","SET DEFAULT"}.contains(value))fail("外键操作不支持："+s);return value;}
 QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const TableObject& o){const auto k=p.driver;name(o.name);if(!o.tablespace.isEmpty())fail("唯一约束的索引表空间请通过专用 SQL 指定");if(k==K::Dameng && damengSystemConstraintName(o.name))fail("修改达梦系统命名的约束时，请填写新的约束名称");if(!o.sql.trimmed().isEmpty()){expression(o.sql,k);return o.sql;}QString out="CONSTRAINT "+quoteIdentifier(o.name,k)+" ";
     if(o.kind==TableObjectKind::ForeignKey){if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())fail("外键本地字段与引用字段数量必须相同");name(o.referenceTable);auto n=CatalogNode{};n.object=o.referenceTable;if(mysql(k))n.database=o.referenceSchema.isEmpty() ? table.database : o.referenceSchema;else if(k!=K::SQLite && k!=K::Firebird)n.schema=o.referenceSchema;
+        if (k==K::DatabricksSql) n.database=o.referenceDatabase.isEmpty() ? table.database : o.referenceDatabase;
         if (k==K::Snowflake) {
             n.database=o.referenceDatabase.isEmpty() ? table.database : o.referenceDatabase;
             if (n.database!=table.database && n.schema.isEmpty())
@@ -39,14 +41,20 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
             if (table.tableProperties.value("snowflakeHybrid").toBool() && n.database!=table.database)
                 fail("混合表外键必须引用同一数据库的表。");
         }
-        if (n.schema.isEmpty() && (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::OceanBaseOracle || k==K::Snowflake))
+        if (n.schema.isEmpty() && (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::OceanBaseOracle || k==K::Snowflake || k==K::DatabricksSql))
             n.schema=table.schema;
         if (k==K::DuckDb) {
             if (!n.schema.isEmpty() && n.schema.compare(table.schema, Qt::CaseInsensitive)!=0)
                 fail("DuckDB 外键必须引用同一 Schema 中的表");
             n.schema=table.schema;
         }out+="FOREIGN KEY ("+formatIdentifierList(o.columns,k)+") REFERENCES "+tableQualifiedName(p,n)+" ("+formatIdentifierList(o.referenceColumns,k)+")";
-        auto del=action(o.onDelete),upd=action(o.onUpdate);if(k==K::YashanDb && (del=="RESTRICT" || del=="SET DEFAULT" || upd=="RESTRICT" || upd=="SET DEFAULT"))
+        auto del=action(o.onDelete),upd=action(o.onUpdate);
+        if (k==K::DatabricksSql) {
+            if (del!="NO ACTION" || upd!="NO ACTION" || !o.enabled || o.deferrable)
+                fail("Databricks 外键是信息约束，删除和更新规则固定为 NO ACTION。");
+            return out;
+        }
+        if(k==K::YashanDb && (del=="RESTRICT" || del=="SET DEFAULT" || upd=="RESTRICT" || upd=="SET DEFAULT"))
             fail("崖山外键支持 NO ACTION、CASCADE 和 SET NULL");
         if(k==K::Dameng && (del=="RESTRICT" || upd=="RESTRICT"))fail("达梦请使用 NO ACTION 代替 RESTRICT");if(usesOracleSql(k)){if(upd!="NO ACTION")fail("Oracle 方言不支持外键 ON UPDATE");if(del!="NO ACTION" && del!="CASCADE" && del!="SET NULL")fail("Oracle 删除规则仅支持 NO ACTION / CASCADE / SET NULL");if(del!="NO ACTION")out+=" ON DELETE "+del;}else{if(mysql(k) && (del=="SET DEFAULT" || upd=="SET DEFAULT"))fail("MySQL / OceanBase 不支持 SET DEFAULT 外键规则");if(k==K::Db2 && (del=="SET DEFAULT" || (upd!="NO ACTION" && upd!="RESTRICT")))
             fail("Db2 的更新规则支持 NO ACTION / RESTRICT，删除规则支持 NO ACTION / RESTRICT / CASCADE / SET NULL");
@@ -139,6 +147,7 @@ QString snowflakeIndexSql(const ConnectionProfile& p,const TableDefinition& d,co
         (o.referenceColumns.isEmpty() ? QString{} : " INCLUDE ("+formatIdentifierList(o.referenceColumns,kind)+")");
 }
 QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;name(o.name);
+    if (k==K::DatabricksSql) fail("Databricks 通过液态聚簇或 ZORDER 组织表数据。");
     if (k==K::Snowflake) return snowflakeIndexSql(p,d,o);
     if(!o.sql.trimmed().isEmpty()){
         if (o.originalName.isEmpty() && !o.tablespace.isEmpty())
@@ -363,7 +372,7 @@ bool snowflakeReplacesObject(const TableObject& old,const TableObject& replaceme
     return old==renamed;
 }
 }
-QStringList tableConstraints(const ConnectionProfile& p,const TableDefinition& d){QStringList out;QSet<QString> names;for(const auto& o:d.objects){auto key=o.name.toCaseFolded();if(o.kind==TableObjectKind::ForeignKey || o.kind==TableObjectKind::Check || o.constraint){if(!o.enabled && (navidog::usesNativePostgres(p.driver) || p.driver==K::SQLServer))continue;if(names.contains(key))fail("表约束名称重复："+o.name);names.insert(key);out<<constraintSql(p,d.node,o);}}return out;}
+QStringList tableConstraints(const ConnectionProfile& p,const TableDefinition& d){QStringList out;QSet<QString> names;for(const auto& o:d.objects){auto key=o.name.toCaseFolded();if(o.kind==TableObjectKind::ForeignKey || o.kind==TableObjectKind::Check || o.constraint){if(!o.enabled && (navidog::usesNativePostgres(p.driver) || p.driver==K::SQLServer))continue;if(names.contains(key))fail("表约束名称重复："+o.name);names.insert(key);if(p.driver!=K::DatabricksSql || o.kind!=TableObjectKind::Check)out<<constraintSql(p,d.node,o);}}return out;}
 QStringList tableObjectDrops(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after){
     QStringList out;
     auto objects=before.objects;
@@ -450,7 +459,7 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
             if(k==K::Firebird && !o.enabled)out<<stateSql(p,after,o);
         }
         else if(o.kind==TableObjectKind::Trigger){if(k==K::DuckDb)fail("DuckDB 无表触发器");if(o.sql.trimmed().isEmpty())fail("请填写完整 CREATE TRIGGER 定义");validateObjectSql(p,after,o);auto ts=tokens(o.sql,k);int i=0;while(i<ts.size() && ts[i].kind==sql::TokenKind::Comment)++i;QString prefix;for(int j=i;j<qMin(int(ts.size()),i+40);++j)prefix+=ts[j].text.toUpper()+" ";if(!prefix.startsWith("CREATE ") || !prefix.contains("TRIGGER "))fail("触发器需要完整的 CREATE TRIGGER 定义");out<<o.sql;if(k==K::Firebird && !o.enabled)out<<stateSql(p,after,o);if(!o.enabled && (navidog::usesNativePostgres(k) || k==K::SQLServer || usesOracleSql(k) || usesSchemaOnlyJdbc(k)))out<<(navidog::usesNativePostgres(k)?"ALTER TABLE "+table+" DISABLE TRIGGER "+quoteIdentifier(o.name,k):k==K::SQLServer?"DISABLE TRIGGER "+qualifiedObject(p,after.node,o.name)+" ON "+table:"ALTER TRIGGER "+qualifiedObject(p,after.node,o.name)+" DISABLE");}
-        else if((before.exists || (!o.enabled && k!=K::Dameng)) && k!=K::SQLite){if(k==K::DuckDb)fail("DuckDB 请在新建表时定义唯一、外键及检查约束");auto definition=constraintSql(p,after.node,o);if(navidog::usesNativePostgres(k) && !o.enabled)definition+=" NOT VALID";
+        else if((before.exists || (!o.enabled && k!=K::Dameng) || (k==K::DatabricksSql && o.kind==TableObjectKind::Check)) && k!=K::SQLite){if(k==K::DuckDb)fail("DuckDB 请在新建表时定义唯一、外键及检查约束");auto definition=constraintSql(p,after.node,o);if(navidog::usesNativePostgres(k) && !o.enabled)definition+=" NOT VALID";
             if (k==K::Snowflake && o.kind==TableObjectKind::Check) definition+=" ENABLE NOVALIDATE";
             out<<"ALTER TABLE "+table+(k==K::SQLServer && !o.enabled?" WITH NOCHECK ADD ":" ADD ")+definition;if(k==K::SQLServer && !o.enabled)out<<"ALTER TABLE "+table+" NOCHECK CONSTRAINT "+quoteIdentifier(o.name,k);}
     }return out;}
@@ -477,6 +486,12 @@ QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QSt
     if(mysql(p.driver)){if(!d.engine.isEmpty())out+=" ENGINE="+ident(d.engine);if(!d.charset.isEmpty())out+=" DEFAULT CHARACTER SET="+ident(d.charset);if(!d.collation.isEmpty())out+=" COLLATE="+ident(d.collation);if(!d.rowFormat.isEmpty())out+=" ROW_FORMAT="+ident(d.rowFormat);if(!d.comment.isEmpty())out+=" COMMENT="+ddlLiteral(d.comment,p.driver);}
     if(p.driver==K::SQLite){if(d.withoutRowid)out+=" WITHOUT ROWID";if(d.strict)out+=d.withoutRowid?", STRICT":" STRICT";}
     if (p.driver==K::Snowflake && !d.comment.isEmpty()) out+=" COMMENT="+snowflakeLiteral(d.comment);
+    if (p.driver==K::DatabricksSql) {
+        out+=" USING DELTA";
+        if (!d.comment.isEmpty()) out+=" COMMENT "+databricksLiteral(d.comment);
+        if (d.node.tableProperties.value("databricksCatalogCommits").toBool())
+            out+=" TBLPROPERTIES ('delta.feature.catalogManaged'='supported')";
+    }
     if (!d.tablespace.isEmpty() && supportsTableTablespace(p.driver)) {
         const auto space = storageIdentifier(d.tablespace, p.driver);
         if (mysql(p.driver) && p.driver != K::OceanBase) {
@@ -512,6 +527,8 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
         if (after.comment.isEmpty() && before.comment != after.comment) options += " COMMENT=''";
         if (!options.isEmpty()) out << "ALTER TABLE " + table + options;
     }
+    if (k==K::DatabricksSql && before.exists && before.comment!=after.comment)
+        out<<"COMMENT ON TABLE "+table+" IS "+databricksLiteral(after.comment);
     if (k==K::Snowflake && before.exists && before.comment!=after.comment) out<<"COMMENT ON TABLE "+table+" IS "+snowflakeLiteral(after.comment);
     if((navidog::usesNativePostgres(k) || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || k==K::DuckDb || k==K::Firebird || hasJdbcTableObjects(k)) && before.comment!=after.comment)out<<"COMMENT ON TABLE "+table+" IS "+lit(after.comment,k);
     if (before.exists && before.tablespace != after.tablespace) {

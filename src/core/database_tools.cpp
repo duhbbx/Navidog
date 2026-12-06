@@ -3,6 +3,7 @@
 #include "navidog/metadata_cache.hpp"
 #include "navidog/operation_timing.hpp"
 #include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include "table_design_internal.hpp"
 #include "database_search_internal.hpp"
 
@@ -39,13 +40,13 @@ QueryResult read(Database& db, const QString& sql, const Cancellation& cancel, i
 QStringList databaseSchemas(Database& db, const ConnectionProfile& profile, QString schema,
                             const Cancellation& cancel) {
     if (!schema.isEmpty()) return {schema};
-    if (profile.driver==K::Snowflake) {
+    if (profile.driver==K::Snowflake || profile.driver==K::DatabricksSql) {
         CatalogNode scope;
         scope.kind="database";
         scope.database=profile.database;
-        const auto result=loadSnowflakeCatalog(db,profile,scope,cancel);
+        const auto result=loadCatalog(db,profile,scope,cancel);
         require(result.error.isEmpty(),result.error);
-        require(!result.truncated,"请选择一个 Snowflake Schema。");
+        require(!result.truncated,"请选择一个 Schema。");
         QStringList schemas;
         for (const auto& node:result.nodes)
             if (!isSystemCatalogNode(profile.driver,node)) schemas<<node.name;
@@ -83,6 +84,7 @@ QVector<TableDefinition> inventory(Database& db, const ConnectionProfile& profil
 
 QString qualified(const CatalogNode& node, K driver) {
     if (driver==K::Snowflake) return snowflakeQualifiedName({},node);
+    if (driver==K::DatabricksSql) return databricksQualifiedName({},node);
     const auto prefix = isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == K::ClickHouse ? node.database : node.schema;
     return (prefix.isEmpty() ? QString{} : quoteIdentifier(prefix, driver) + ".") +
            quoteIdentifier(node.object, driver);
@@ -103,14 +105,14 @@ QString dataPredicate(const TableColumn& column, K driver, const DatabaseSearchR
     const auto name = quoteIdentifier(column.name, driver);
     const auto type = driver == K::SQLServer ? "NVARCHAR(MAX)" :
                       isMySqlFamily(driver) ? "CHAR CHARACTER SET utf8mb4" :
-                      isAnalyticalMySql(driver) ? "STRING" : driver == K::ClickHouse ? "String" :
+                      (isAnalyticalMySql(driver) || driver==K::DatabricksSql) ? "STRING" : driver == K::ClickHouse ? "String" :
                       usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) ? "VARCHAR2(4000)" :
                       driver == K::Db2 ? "VARCHAR(32672)" : driver == K::H2 ? "VARCHAR" : "TEXT";
     const bool lob = usesOracleSql(driver) &&
         (column.type.compare("CLOB", Qt::CaseInsensitive) == 0 ||
          column.type.compare("NCLOB", Qt::CaseInsensitive) == 0);
     const auto value = lob ? "LOWER(" + name + ")" : "LOWER(CAST(" + name + " AS " + type + "))";
-    const auto needle = "LOWER(" + (driver==K::Snowflake ? snowflakeLiteral(request.text) :
+    const auto needle = "LOWER(" + (driver==K::DatabricksSql ? databricksLiteral(request.text) : driver==K::Snowflake ? snowflakeLiteral(request.text) :
         search_detail::literal(request.text, driver)) + ")";
     QString predicate;
     if (request.mode == DatabaseSearchMode::Exact) {
@@ -168,7 +170,7 @@ bool isSystemSchema(K driver, const QString& schema) {
     }
     const auto name = schema.toCaseFolded();
     if (driver == K::SQLServer) return name == "sys" || name == "information_schema";
-    if (driver==K::Snowflake) return name=="information_schema";
+    if (driver==K::Snowflake || driver==K::DatabricksSql) return name=="information_schema";
     if (driver == K::YashanDb) return name == "sys" || name == "sysauditor" || name == "syssso";
     if (driver == K::Dameng) return name == "sys" || name == "sysdba" || name == "sysauditor" || name == "syssso";
     if (driver == K::Db2) {
@@ -203,6 +205,7 @@ bool isSystemDatabase(K driver, const QString& database) {
     const auto name = (driver == K::Dolt ? database.section('/',0,0) : database).toCaseFolded();
     if (driver == K::Dolt && name == "dolt_cluster") return true;
     if (driver == K::Snowflake) return name=="snowflake" || name=="snowflake_sample_data";
+    if (driver==K::DatabricksSql) return name=="system" || name=="samples";
     if (driver == K::GoldenDb && QStringList{"sys","system","outln","xdb","dbsnmp","audsys"}.contains(name))
         return true;
     if (driver == K::TdSql && (name == "sysdb" || name == "__tencentdb__" || name == "__recyclebin")) return true;
@@ -307,11 +310,11 @@ QString literal(QString text, DatabaseKind kind) {
 
 bool supportsDatabaseEdit(DatabaseKind kind) {
     return (isMySqlFamily(kind) && kind != K::Dolt) || kind==K::PostgreSQL || kind==K::CustomPostgres || kind==K::PolarDbPostgres || kind==K::IvorySql ||
-        kind==K::SQLServer || kind==K::SQLite;
+        kind==K::SQLServer || kind==K::SQLite || kind==K::DatabricksSql;
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
-    if (kind==K::Snowflake) return !withData;
+    if (kind==K::Snowflake || kind==K::DatabricksSql) return !withData;
     if (isMongoFamily(kind)) return !schema && withData;
     if (usesPostgresDatabaseCatalogJdbc(kind)) return true;
     if (usesGaussJdbc(kind)) return schema;
@@ -344,6 +347,16 @@ DatabaseProperties loadDatabaseProperties(const ConnectionProfile& profile, cons
         return properties;
     }
 
+    if (target.driver==K::DatabricksSql) {
+        const auto schema=readDatabricksObject(*db,target,node,cancel);
+        properties.charset="UTF-8";
+        properties.collation=schema.tableProperties.value("default collation","UTF8_BINARY").toString();
+        const auto choices=db->execute("SELECT NAME FROM collations() ORDER BY NAME",{10000,4*1024*1024,1024},cancel);
+        if (choices.error.isEmpty() && !choices.truncated && !choices.cellTruncated && !choices.cancelled)
+            for (const auto& row:choices.rows) properties.options.collations<<row.value(0).toString();
+        else properties.options.error=choices.error;
+        return properties;
+    }
     const auto rows = read(*db, definitionSql(target, node), cancel).rows;
     require(!rows.isEmpty(), "未找到所选数据库的属性");
     const auto& row = rows.front();
@@ -365,6 +378,11 @@ DatabaseProperties loadDatabaseProperties(const ConnectionProfile& profile, cons
 QString alterDatabaseSql(const ConnectionProfile& profile, const CatalogNode& node,
                          const DatabaseProperties& properties) {
     require(!profile.readOnly && supportsDatabaseEdit(profile.driver), "此连接不能修改数据库属性");
+    if (profile.driver==K::DatabricksSql) {
+        require(node.kind=="schema" && node.database!="hive_metastore" && !isSystemCatalogNode(profile.driver,node),
+            "请选择 Unity Catalog 下的用户 Schema。");
+        return "ALTER SCHEMA "+databricksQualifiedName(profile,node)+" DEFAULT COLLATION "+optionName(properties.collation)+";";
+    }
     require(node.kind == "database", "请选择数据库节点");
     if (profile.driver == K::TdSql)
         require(!isSystemCatalogNode(profile.driver,node), "此入口只修改用户数据库。");
@@ -630,7 +648,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             node.name = node.object = object.name;
             node.database = sqlite || service ? QString{} : object.database;
             node.schema = isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) ? QString{} : owner;
-            if (profile.driver==K::Snowflake && routine) node.key=object.type;
+            if ((profile.driver==K::Snowflake || profile.driver==K::DatabricksSql) && routine) node.key=object.type;
             if (!relation && !routine) node.detail = object.type;
             if (fieldsSearch && relation) {
                 for (const auto& field : object.columns) {

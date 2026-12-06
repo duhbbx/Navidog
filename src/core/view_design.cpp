@@ -1,6 +1,7 @@
 #include "navidog/view_design.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include <QUuid>
 #include <QVersionNumber>
 #include <QSet>
@@ -51,10 +52,11 @@ bool supportsViewDesign(DatabaseKind driver) {
     const auto k=viewSqlKind(driver);
     return k==K::SQLite || isMySqlFamily(k) || usesPostgresCompatibleSql(k) || usesOracleSql(k) ||
         k==K::SQLServer || k==K::H2 || k==K::DuckDb || k==K::Db2 || usesSchemaOnlyJdbc(k) || k==K::Firebird ||
-        k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend || k==K::Snowflake;
+        k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend || k==K::Snowflake || k==K::DatabricksSql;
 }
 QString viewQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     if (p.driver==K::Snowflake) return snowflakeQualifiedName(p,n);
+    if (p.driver==K::DatabricksSql) return databricksQualifiedName(p,n);
     const auto k=viewSqlKind(p.driver);QStringList parts;
     if(isMySqlFamily(k) || isAnalyticalMySql(k) || k==K::ClickHouse || k==K::Databend)
         parts<< (n.database.isEmpty()?p.database:n.database);
@@ -239,6 +241,7 @@ bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel
 }
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
+    if (k==K::DatabricksSql) return true;
     return (usesNativePostgres(k) && k!=K::Doltgres) || usesOracleSql(k) ||
         k==K::Trino || k==K::OpenGauss || k==K::GaussDb || usesRenamedPostgresCatalog(k) || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
         k==K::PolarDbMySql || k==K::PolarDbX || k==K::GoldenDb;
@@ -330,7 +333,7 @@ QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode&
     if (isSystemCatalogNode(p.driver, n)) fail("此菜单只操作用户对象");
     const auto name=viewQualifiedName(p,n);
     if (mysql) return "SELECT COUNT(*) FROM " + name;
-    if (polar) return "REFRESH MATERIALIZED VIEW " + name;
+    if (polar || p.driver==K::DatabricksSql) return "REFRESH MATERIALIZED VIEW " + name;
     if (golden) {
         const auto owner = n.database.isEmpty() ? p.database : n.database;
         static const QRegularExpression simple("^[A-Za-z_][A-Za-z0-9_$#]*$");

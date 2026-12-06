@@ -661,7 +661,7 @@ SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
     if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird ||
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
-    if (usesPostgresDatabaseCatalogJdbc(kind) || kind==K::Snowflake) return {true, true};
+    if (usesPostgresDatabaseCatalogJdbc(kind) || kind==K::Snowflake || kind==K::DatabricksSql) return {true, true};
     if (kind == K::DuckDb || kind == K::YashanDb || kind == K::MogDb) return {false, true};
     if (isFileDatabase(kind)) return {};
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || isRedisFamily(kind) || isMongoFamily(kind))
@@ -735,7 +735,7 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
                     [](const auto& node) { return node.kind == "database"; });
                 if (current!=catalog.nodes.cend())
                     catalog=loadCatalog(*connection,profile,*current,cancel);
-            } else if (profile.driver==K::Snowflake && database.isEmpty()) {
+            } else if ((profile.driver==K::Snowflake || profile.driver==K::DatabricksSql) && database.isEmpty()) {
                 catalog.nodes.clear();
             } else if (controls.database && !cancel->load()) {
                 root.kind = "database";
@@ -1265,6 +1265,12 @@ private:
         excludeSystem_->setVisible(!isRedisFamily(drivers_.value(profileId)));
         excludeSystem_->setEnabled(!active);
         const auto [hasDatabase, hasSchema] = namespaceControls_.value(profileId);
+        const bool databricks=drivers_.value(profileId)==K::DatabricksSql;
+        const QString databaseTitle=databricks ? "Catalog" : "数据库";
+        if (auto* label=qobject_cast<QLabel*>(databaseLabel_); label && label->text()!=databaseTitle)
+            label->setText(databaseTitle);
+        if (auto* header=model_->horizontalHeaderItem(3); header && header->text()!=databaseTitle)
+            header->setText(databaseTitle);
         refreshNamespaces_->setVisible(hasDatabase || hasSchema);
         refreshNamespaces_->setEnabled(!active && !namespaceCancel_);
         namespaceStatus_->setVisible(hasDatabase || hasSchema);
@@ -1282,7 +1288,8 @@ private:
         if (!regexError.isEmpty()) hint = "正则表达式无效";
         else if (slowSearch) hint = "搜索可能较慢，可缩小搜索范围。";
         else if (hasDatabase && database_->currentText().trimmed().isEmpty())
-            hint = "将搜索连接下的数据库，可选择单个数据库缩小范围。";
+            hint = databricks ? "将搜索连接下的 Catalog，可选择单个 Catalog 缩小范围。" :
+                "将搜索连接下的数据库，可选择单个数据库缩小范围。";
         else if (hasSchema && schema_->currentText().trimmed().isEmpty())
             hint = "将搜索所有 Schema，可选择单个 Schema 缩小范围。";
         if (criteriaHint_->text() != hint) criteriaHint_->setText(hint);
@@ -1439,9 +1446,9 @@ void MainWindow::openDatabaseConsole(const QString& id, const navidog::CatalogNo
         navidog::QueryExecutionOptions options;
         options.sessionId = session;
         options.trackSessionDatabase = !target->http.enabled &&
-            (isMySqlFamily(target->driver) || target->driver == K::SQLServer || target->driver==K::Snowflake);
+            (isMySqlFamily(target->driver) || target->driver == K::SQLServer || (target->driver==K::Snowflake || target->driver==K::DatabricksSql));
         if (node.kind == "schema" && !target->http.enabled &&
-            (target->driver == K::PostgreSQL || target->driver==K::Snowflake || usesSchemaAtConnection(target->driver)))
+            (target->driver == K::PostgreSQL || (target->driver==K::Snowflake || target->driver==K::DatabricksSql) || usesSchemaAtConnection(target->driver)))
             options.schema = node.schema;
         navidog::QueryLimits limit;
         limit.maxRows = guard->resultRowLimit();
@@ -1581,16 +1588,16 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
                                           [&](const auto& p) { return p.id == id; });
         if (profile == profiles_.cend()) return;
         auto target = hit.node;
-        const bool snowflake=profile->driver==K::Snowflake;
-        const bool overloaded = (usesNativePostgres(profile->driver) || hasGaussDatabaseNode(profile->driver) || usesPostgresDatabaseCatalogJdbc(profile->driver) || snowflake) &&
+        const bool nativeKey=profile->driver==K::Snowflake || profile->driver==K::DatabricksSql;
+        const bool overloaded = (usesNativePostgres(profile->driver) || hasGaussDatabaseNode(profile->driver) || usesPostgresDatabaseCatalogJdbc(profile->driver) || nativeKey) &&
             isRoutineObject(target.kind);
-        const auto matches = [target, overloaded,snowflake, file = isFileDatabase(profile->driver),
+        const auto matches = [target, overloaded,nativeKey, file = isFileDatabase(profile->driver),
                               fingerprint = hit.objectFingerprint](const CatalogNode& candidate) {
             if (candidate.kind != target.kind || candidate.name != target.name ||
                 (!file && candidate.database != target.database) ||
                 (!file && candidate.schema != target.schema))
                 return false;
-            if (overloaded && !snowflake)
+            if (overloaded && !nativeKey)
                 return !candidate.key.isEmpty() &&
                     metadataObjectFingerprint(candidate.kind, candidate.schema, candidate.key) == fingerprint;
             if (overloaded && target.key.isEmpty()) return false;
@@ -1611,7 +1618,7 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
             if (!scoped || !pane) return;
             scoped->advanced.initialSql.clear();
             if (!hasGaussDatabaseNode(scoped->driver) && !usesPostgresDatabaseCatalogJdbc(scoped->driver) &&
-                scoped->driver!=K::Snowflake) scoped->readOnly = true;
+                scoped->driver!=K::Snowflake && scoped->driver!=K::DatabricksSql) scoped->readOnly = true;
             auto folder = target;
             folder.kind = target.kind == "procedure" ? "procedures" : "functions";
             folder.name.clear();
@@ -1666,18 +1673,20 @@ void MainWindow::editDatabaseProperties(const QString& id, const navidog::Catalo
         return;
     }
     if (!navidog::supportsDatabaseEdit(driver)) return;
+    if (driver==K::DatabricksSql && node.kind!="schema") return;
     using namespace navidog::ui;
     namespace appearance = databaseActionForm;
     auto *dialog = new Dialog(this);
     const auto name = siteName(*profile, node);
     dialog->setObjectName("databasePropertiesEditor");
     dialog->setProperty("databaseAction", true);
-    dialog->setWindowTitle("编辑数据库 · " + name);
+    const QString title=driver==K::DatabricksSql ? "编辑 Schema" : "编辑数据库";
+    dialog->setWindowTitle(title+" · "+name);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setMinimumSize(545, 420);
     dialog->resize(690, 510);
-    auto* layout = appearance::layout(*dialog, "编辑数据库", name);
-    auto* form = connectionForm::section(layout, "数据库设置", "sliders-horizontal");
+    auto* layout = appearance::layout(*dialog,title,name);
+    auto* form = connectionForm::section(layout,driver==K::DatabricksSql ? "Schema 设置" : "数据库设置","sliders-horizontal");
     const auto selector = [dialog](const char* name, const QString& label) {
         auto* select = new Select(dialog);
         select->setObjectName(name);

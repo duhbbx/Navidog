@@ -31,6 +31,7 @@
 #include "navidog/namespace_design.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include "dolt_catalog.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/table_design.hpp"
@@ -57,7 +58,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    return kind == K::SQLite || kind == K::SQLServer || kind==K::Snowflake || usesOracleSql(kind) ||
+    return kind == K::SQLite || kind == K::SQLServer || kind==K::Snowflake || kind==K::DatabricksSql || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
 
@@ -775,7 +776,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
-    if (driver==K::Snowflake) return kind=="database" || kind=="schema" || kind=="table";
+    if (driver==K::Snowflake || driver==K::DatabricksSql) return kind=="database" || kind=="schema" || kind=="table";
     if (driver==K::Doltgres) return kind=="sequence" && supportsSequenceCascade(driver);
     if(routine(kind))driver=routineSqlKind(driver);
     if(kind=="view")driver=viewSqlKind(driver);
@@ -898,6 +899,16 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
     auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);if(node.kind=="view")profile.driver=viewSqlKind(profile.driver);
+    if (profile.driver==K::DatabricksSql && change==Change::DropCascade) {
+        if (node.kind=="database" || node.kind=="schema") {
+            auto scoped=profile;
+            scoped.database=node.database;
+            return dropNamespaceSql(scoped,node.kind=="database" ? NamespaceKind::Database : NamespaceKind::Schema,
+                node.kind=="database" ? node.database : node.schema,true);
+        }
+        if (node.kind=="table" && !profile.readOnly && !isSystemCatalogNode(K::DatabricksSql,node))
+            return "DROP TABLE "+databricksQualifiedName(profile,node);
+    }
     if (profile.driver==K::Snowflake && change==Change::DropCascade) {
         if (node.kind=="database" || node.kind=="schema") {
             if (node.kind=="schema") profile.database=node.database;
@@ -1116,6 +1127,17 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     if (tableChild(node.kind)) add(props, "所属表", node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")?node.key:node.object);
     if (routine(node.kind) && usesNativePostgres(profile.driver)) add(props, "参数签名", "(" + node.detail + ")");
     try {
+        if (profile.driver==K::DatabricksSql &&
+            QStringList{"database","schema","table","view","materializedView"}.contains(node.kind)) {
+            const auto exact=readDatabricksObject(db,profile,node,cancel);
+            add(props,"类型",exact.detail);
+            add(props,"注释",exact.comment);
+            for (auto it=exact.tableProperties.cbegin();it!=exact.tableProperties.cend();++it)
+                add(props,it.key(),it.value().toString());
+            if (node.kind!="database" && node.kind!="schema")
+                details.sql=read(db,databricksDefinitionSql(profile,exact),cancel,1).rows.value(0).value(0).toString();
+            return details;
+        }
         if (profile.driver==K::Snowflake &&
             QStringList{"database","schema","table","view","materializedView"}.contains(node.kind)) {
             const auto exact=readSnowflakeObject(db,profile,node,cancel);

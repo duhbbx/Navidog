@@ -6,6 +6,7 @@
 #include "navidog/document_commands.hpp"
 #include "navidog/object_management.hpp"
 #include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include "jdbc_catalog.hpp"
 #include <QFile>
 #include <QFileInfo>
@@ -25,7 +26,7 @@ void identifier(const QString& name,DatabaseKind kind) {
     require(!name.trimmed().isEmpty() && !name.contains(QChar(0)),"请填写有效名称。");
     const bool pgNames = usesNativePostgres(kind) || usesPostgresDatabaseCatalogJdbc(kind);
     const bool bytes = pgNames || kind == DatabaseKind::Db2 || kind == DatabaseKind::Dameng;
-    const int max = pgNames ? 63 : kind == DatabaseKind::H2 ? 256 : kind==DatabaseKind::Snowflake ? 255
+    const int max = pgNames ? 63 : kind == DatabaseKind::H2 ? 256 : (kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql) ? 255
         : kind == DatabaseKind::SQLServer || bytes ? 128 : 64;
     require((bytes ? name.toUtf8().size() : name.size()) <= max,
         QString("名称过长；此数据库允许最多 %1 %2。").arg(max).arg(bytes ? "字节" : "字符"));
@@ -192,7 +193,7 @@ static QString firebirdDatabaseCharset(QString input) {
 }
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
-    if (driver==DatabaseKind::Snowflake) return true;
+    if (driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) return true;
     if(kind==NamespaceKind::Schema)return usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
         usesPostgresDatabaseCatalogJdbc(driver) ||
         driver==DatabaseKind::DuckDb || driver==DatabaseKind::SQLServer || usesOracleSql(driver) ||
@@ -228,6 +229,15 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         return "DROP KEYSPACE " + quoteIdentifier(name, profile.driver) + ";";
     }
     identifier(name,profile.driver);
+    if (profile.driver==DatabaseKind::DatabricksSql) {
+        const bool catalog=kind==NamespaceKind::Database;
+        CatalogNode node{catalog ? "database" : "schema",name,
+            catalog ? name : profile.database,catalog ? QString{} : name,{},{},{},true,{},{}};
+        require(!isSystemCatalogNode(profile.driver,node) &&
+            !(catalog && name.compare("hive_metastore",Qt::CaseInsensitive)==0),"系统命名空间由 Databricks 管理。");
+        return "DROP "+QString(catalog ? "CATALOG " : "SCHEMA ")+databricksQualifiedName(profile,node)+
+            (cascade ? " CASCADE;" : " RESTRICT;");
+    }
     if (profile.driver==DatabaseKind::Snowflake) {
         CatalogNode node;
         const bool database=kind==NamespaceKind::Database;
@@ -356,7 +366,8 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 #endif
         }
         auto administration=profile;
-        if (profile.driver==DatabaseKind::Snowflake) administration.advanced.initialSql.clear();
+        if (profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql) administration.advanced.initialSql.clear();
+        if (profile.driver==DatabaseKind::DatabricksSql && kind==NamespaceKind::Database) administration.database.clear();
         if (profile.driver == DatabaseKind::SQLServer && kind == NamespaceKind::Schema && cascade) {
             administration.advanced.initialSql.clear();
             auto db=connectDatabase(administration);
@@ -433,6 +444,12 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
                     "数据库已变化，请刷新目录并重新确认删除。");
             }
         }
+        if (profile.driver==DatabaseKind::DatabricksSql) {
+            const bool catalog=kind==NamespaceKind::Database;
+            const CatalogNode selected{catalog ? "database" : "schema",name,
+                catalog ? name : profile.database,catalog ? QString{} : name,{},{},{},true,{},{}};
+            readDatabricksObject(*db,administration,selected,cancel);
+        }
         if (profile.driver==DatabaseKind::Snowflake) {
             CatalogNode parent;
             if (kind==NamespaceKind::Schema) {
@@ -494,6 +511,15 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     }
     identifier(d.name,p.driver);if(!d.owner.isEmpty())identifier(d.owner,p.driver);
     auto q=[&](const QString& name){return quoteIdentifier(name,p.driver);};
+    if (p.driver==DatabaseKind::DatabricksSql) {
+        const bool catalog=d.kind==NamespaceKind::Database;
+        const CatalogNode node{catalog ? "database" : "schema",d.name,
+            catalog ? d.name : p.database,catalog ? QString{} : d.name,{},{},{},true,{},{}};
+        require(!isSystemCatalogNode(p.driver,node) &&
+            !(catalog && d.name.compare("hive_metastore",Qt::CaseInsensitive)==0),"此名称由 Databricks 保留。");
+        require(d.owner.isEmpty(),"创建者将成为初始所有者。");
+        return "CREATE "+QString(catalog ? "CATALOG " : "SCHEMA ")+databricksQualifiedName(p,node)+";";
+    }
     if (p.driver==DatabaseKind::Snowflake) {
         CatalogNode node;
         const bool database=d.kind==NamespaceKind::Database;
@@ -539,7 +565,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
 }
 NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind kind,const Cancellation& cancel, const QString& keyspace) {
     NamespaceOptions options;
-    if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::Snowflake || isMongoFamily(p.driver))return options;
+    if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql || isMongoFamily(p.driver))return options;
     try {
         require(supportsNamespace(p.driver,kind),"此驱动不支持该操作。");
         auto administration = p;
@@ -616,7 +642,8 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
             result.applied=true;
         }else {
             auto administration = p;
-            if (p.driver==DatabaseKind::Snowflake) administration.advanced.initialSql.clear();
+            if (p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql) administration.advanced.initialSql.clear();
+            if (p.driver==DatabaseKind::DatabricksSql && d.kind==NamespaceKind::Database) administration.database.clear();
             if (isCqlFamily(p.driver)) administration.database.clear();
             if (isMongoFamily(p.driver)) administration.database = d.name;
             if (usesPostgresDatabaseCatalogJdbc(p.driver)) administration.advanced.initialSql.clear();

@@ -1,6 +1,7 @@
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
 #include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include <QRegularExpression>
 #include <QJsonDocument>
 #include <QSet>
@@ -383,6 +384,7 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
     case E::Mongo: return p.database.isEmpty() ? QString("admin") : p.database;
     case E::Redis: case E::Cassandra: return {};
     case E::Oracle: return p.database;
+    case E::Databricks: return firstColumn(read(db,"SELECT current_catalog()",cancel)).value(0);
     case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
     case E::H2: return firstColumn(read(db, "SELECT CURRENT_CATALOG", cancel)).value(0);
     case E::Db2: return firstColumn(read(db, "VALUES CURRENT SERVER", cancel)).value(0);
@@ -403,6 +405,19 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
     case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
+    case E::Databricks:
+        for (const auto type:{P::User,P::Role}) {
+            const bool role=type==P::Role;
+            readSection(out.notice,cancel,role ? "工作区组" : "用户",[&] {
+                const auto result=read(db,role ? "SHOW GROUPS" : "SHOW USERS",cancel);
+                for (const auto& row:result.rows) {
+                    const auto name=row.value(0).toString();
+                    if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},type,role ? "GROUP" : "USER",
+                        role && QStringList{"admins","users","account users"}.contains(name.toLower())};
+                }
+            });
+        }
+        break;
     case E::Snowflake: {
         const auto current=firstColumn(read(db,"SELECT CURRENT_USER()",cancel)).value(0);
         for (const auto kind : {P::User,P::Role}) {
@@ -516,6 +531,36 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     ServerAccountDetails details;
     switch (engine) {
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
+    case E::Databricks: {
+        const auto grantee=quoteIdentifier(principal.name,p.driver);
+        readSection(details.notice,cancel,"所属组",[&] {
+            const auto groups=read(db,QString(principal.kind==P::Role ? "SHOW GROUPS WITH GROUP " :
+                "SHOW GROUPS WITH USER ")+grantee,cancel);
+            for (const auto& row:groups.rows)
+                details.permissions<<row.value(0).toString()+(row.value(1).toBool() ? " · 直接成员" : " · 间接成员");
+        });
+        const auto catalog=activeDatabase(db,p,cancel);
+        if (catalog.isEmpty() || catalog=="hive_metastore") break;
+        readSection(details.notice,cancel,"Catalog 授权",[&] {
+            const auto grants=read(db,"SHOW GRANTS "+grantee+" ON CATALOG "+quoteIdentifier(catalog,p.driver),cancel);
+            for (const auto& row:grants.rows)
+                details.permissions<<row.value(1).toString()+" · "+row.value(2).toString()+" · "+row.value(3).toString();
+        });
+        const auto prefix=quoteIdentifier(catalog,p.driver)+".information_schema.";
+        readSection(details.notice,cancel,"可见的 Schema 和表授权",[&] {
+            for (const auto& [relation,columns]:{std::pair{"schema_privileges","schema_name"},
+                {"table_privileges","table_schema,table_name"}}) {
+                const auto privileges=read(db,"SELECT privilege_type,"+QString(columns)+" FROM "+prefix+
+                    relation+" WHERE grantee="+databricksLiteral(principal.name),cancel);
+                for (const auto& row:privileges.rows) {
+                    auto object=row.value(1).toString();
+                    if (row.size()>2) object+='.'+row.value(2).toString();
+                    details.permissions<<row.value(0).toString()+" · "+catalog+'.'+object;
+                }
+            }
+        });
+        break;
+    }
     case E::Snowflake: {
         const bool role=principal.kind==P::Role;
         const auto result=read(db,QString(role ? "SHOW GRANTS TO ROLE " : "SHOW GRANTS TO USER ")+
@@ -614,12 +659,12 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
 
 QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
-    case E::Snowflake: {
+    case E::Databricks: case E::Snowflake: {
         CatalogNode root;
         root.kind="database";
         root.database=activeDatabase(db,p,cancel);
         if (root.database.isEmpty()) return {};
-        const auto result=loadSnowflakeCatalog(db,p,root,cancel);
+        const auto result=loadCatalog(db,p,root,cancel);
         if (!result.error.isEmpty()) fail(result.error);
         QStringList names;
         for (const auto& node:result.nodes)
@@ -648,6 +693,18 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::Databricks) {
+        CatalogNode folder;
+        folder.kind="tables";
+        folder.database=activeDatabase(db,p,cancel);
+        folder.schema=schema;
+        if (folder.database.isEmpty() || schema.isEmpty()) return {};
+        const auto result=loadDatabricksCatalog(db,p,folder,cancel);
+        if (!result.error.isEmpty()) fail(result.error);
+        QStringList names;
+        for (const auto& node:result.nodes) names<<node.name;
+        return names;
+    }
     if (engine==E::Snowflake) {
         const auto database=activeDatabase(db,p,cancel);
         if (database.isEmpty() || schema.isEmpty()) return {};

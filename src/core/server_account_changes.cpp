@@ -2,6 +2,7 @@
 #include "server_accounts_internal.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include "navidog/tablespaces.hpp"
 #include <QVersionNumber>
 
@@ -244,6 +245,33 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
     return statement;
 }
 
+QString databricksChange(const ConnectionProfile& profile,const ServerAccountChange& change) {
+    const auto driver=profile.driver;
+    const auto principal=identifier(change.principal.name,driver);
+    const bool group=change.principal.kind==P::Role;
+    if (group && QStringList{"users","admins","account users"}.contains(change.principal.name.toLower()))
+        fail("系统组由 Databricks 管理。");
+    if (change.action==A::Create) return "CREATE GROUP "+principal;
+    if (change.action==A::Drop) return "DROP GROUP "+principal;
+    const bool grant=change.action==A::Grant;
+    if (change.scope==S::Membership) {
+        if (group && change.object.compare(change.principal.name,Qt::CaseInsensitive)==0)
+            fail("不能将组设为自身的成员。");
+        return "ALTER GROUP "+identifier(change.object,driver)+(grant ? " ADD " : " DROP ")+
+            (group ? "GROUP " : "USER ")+principal;
+    }
+    CatalogNode node;
+    node.database=profile.database;
+    node.schema=change.schema;
+    node.object=change.object;
+    node.kind=change.scope==S::Database ? "database" : change.scope==S::Schema ? "schema" : "table";
+    if (node.database=="hive_metastore" || isSystemCatalogNode(driver,node))
+        fail("此授权表单适用于 Unity Catalog 用户对象。");
+    return QString(grant ? "GRANT " : "REVOKE ")+change.privilege+" ON "+
+        (node.kind=="database" ? QString("CATALOG") : node.kind.toUpper())+" "+
+        databricksQualifiedName(profile,node)+(grant ? " TO " : " FROM ")+principal;
+}
+
 QString snowflakeChange(const ConnectionProfile& profile,const ServerAccountChange& change,bool preview) {
     const auto kind=profile.driver;
     const bool role=change.principal.kind==P::Role;
@@ -309,6 +337,7 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
     if (engine==E::Snowflake) return snowflakeChange(p,change,preview);
+    if (engine==E::Databricks) return databricksChange(p,change);
     return engine==E::Redis || engine==E::Mongo ? commandChange(p,change,preview) :
                                                  sqlChange(p,change,preview,mysqlLiteral);
 }

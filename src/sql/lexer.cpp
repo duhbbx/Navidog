@@ -41,7 +41,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
             if (depth) out.diagnostics.push_back({start, "注释缺少结束符 */"});
             emit(TokenKind::Comment, start);
         } else if (((dialect == Dialect::PostgreSQL || dialect == Dialect::Trino || dialect == Dialect::Databend) && s[i] == '$') ||
-                   (dialect == Dialect::Snowflake && s.substr(i,2)=="$$")) {
+                   ((dialect == Dialect::Snowflake || dialect == Dialect::SparkSql) && s.substr(i,2)=="$$")) {
             auto end = i + 1;
             while (end < s.size() && (wordStart(s[end]) || (end > i + 1 && std::isdigit(static_cast<unsigned char>(s[end]))))) ++end;
             if (end < s.size() && s[end] == '$') {
@@ -53,7 +53,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
             } else { ++i; emit(TokenKind::Symbol, start); }
         } else if ((dialect == Dialect::PostgreSQL && (s.substr(i, 3) == "U&\"" || s.substr(i, 3) == "u&\"")) ||
                    s[i] == '\'' || s[i] == '"' ||
-                   ((dialect == Dialect::SQLite || dialect == Dialect::MySQL || dialect == Dialect::Databend) && s[i] == '`') ||
+                   ((dialect == Dialect::SQLite || dialect == Dialect::MySQL || dialect == Dialect::Databend || dialect == Dialect::SparkSql) && s[i] == '`') ||
                    ((dialect == Dialect::SQLite || dialect == Dialect::SQLServer) && s[i] == '[')) {
             if (s[i] == 'U' || s[i] == 'u') i += 2;
             const char opening = s[i++], closing = opening == '[' ? ']' : opening;
@@ -63,7 +63,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
                 (start == 1 || !wordPart(s[start - 2]));
             while (i < s.size()) {
                 if (s[i] == '\\' && (dialect == Dialect::MySQL ||
-                    ((dialect == Dialect::Databend || dialect == Dialect::Snowflake) && opening == '\'') ||
+                    ((dialect == Dialect::Databend || dialect == Dialect::Snowflake || dialect == Dialect::SparkSql) && opening != '`') ||
                     pgEscape) && i + 1 < s.size()) { i += 2; continue; }
                 if (s[i++] == closing) {
                     if ((opening != '[' || dialect == Dialect::SQLServer) && i < s.size() && s[i] == closing) { ++i; continue; }
@@ -71,7 +71,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
                 }
             }
             if (!closed) out.diagnostics.push_back({start, "引号未闭合"});
-            emit(opening == '\'' || (opening == '"' && dialect == Dialect::MySQL) ? TokenKind::String : TokenKind::Identifier, start);
+            emit(opening == '\'' || (opening == '"' && (dialect == Dialect::MySQL || dialect == Dialect::SparkSql)) ? TokenKind::String : TokenKind::Identifier, start);
         } else if ((dialect == Dialect::Oracle || dialect == Dialect::Firebird) &&
                    (s[i] == 'q' || s[i] == 'Q') && i + 2 < s.size() && s[i+1] == '\'') {
             const char opening = s[i+2];
@@ -112,6 +112,15 @@ bool isCreateTrigger(std::string_view source,Dialect dialect) {
     }return false;
 }
 bool isSingleStatement(std::string_view s, Dialect d, std::string& error) {
+    if (d==Dialect::SparkSql && isCompoundDefinition(s,d)) {
+        try {
+            if (splitStatements(s,d).size()==1) return true;
+            error="每次运行一个 SQL 脚本块。";
+        } catch (const std::exception& e) {
+            error=e.what();
+        }
+        return false;
+    }
     auto result = lex(s, d);
     if (!result.diagnostics.empty()) { error = result.diagnostics.front().message; return false; }
     bool content = false, ended = false;

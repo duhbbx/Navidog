@@ -303,6 +303,7 @@ public:
                     if (isMySqlFamily(profile.driver)) databaseLookup = "SELECT DATABASE()";
                     else if (profile.driver == DatabaseKind::SQLServer) databaseLookup = "SELECT DB_NAME()";
                     else if (profile.driver==DatabaseKind::Snowflake) databaseLookup="SELECT CURRENT_DATABASE()";
+                    else if (profile.driver==DatabaseKind::DatabricksSql) databaseLookup="SELECT current_catalog()";
                 }
                 bool usedDatabase = false;
                 std::size_t previousByte = 0;
@@ -775,7 +776,7 @@ bool QueryService::tableDefinition(const ConnectionProfile &profile, const Catal
         if (!token->load()) {
             try {
                 auto target=profile;
-                if (target.driver==DatabaseKind::Snowflake) {
+                if (target.driver==DatabaseKind::Snowflake || target.driver==DatabaseKind::DatabricksSql) {
                     target.database=node.database;
                     target.advanced.initialSql.clear();
                 }

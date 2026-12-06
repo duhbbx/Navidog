@@ -4,6 +4,7 @@
 #include "navidog/namespace_design.hpp"
 #include "navidog/query_data_source.hpp"
 #include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include "dolt_catalog.hpp"
 #include "jdbc_catalog.hpp"
 #include "navidog/tdsql_table.hpp"
@@ -23,7 +24,7 @@ using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
     return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) ||
         usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) ||
-        usesPostgresCoordinator(kind) || kind==K::Snowflake;
+        usesPostgresCoordinator(kind) || kind==K::Snowflake || kind==K::DatabricksSql;
 }
 bool explicitNullsLast(K kind) {
     return kind == K::DuckDb || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) || usesPostgresJdbcBindings(kind);
@@ -49,6 +50,18 @@ QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const Table
             static const QRegularExpression typed(R"(^[A-Z_]+(?:\([0-9]{1,2}(?:,\s*[0-9]{1,2})?\))?$)");
             if (!typed.match(column.type.toUpper()).hasMatch()) fail("无法验证 Snowflake 字段类型。");
             return "CAST("+marker+" AS "+column.type+")";
+        }
+    }
+    if (k==K::DatabricksSql && !isNull(value)) {
+        const auto type=column.type.trimmed().toUpper();
+        static const QRegularExpression scalar(R"(^(?:TINYINT|SMALLINT|INT|INTEGER|BIGINT|FLOAT|DOUBLE|REAL|BOOLEAN|DATE|TIMESTAMP(?:_NTZ|_LTZ)?|DECIMAL(?:\([0-9]{1,2},\s*[0-9]{1,2}\))?)$)");
+        if (scalar.match(type).hasMatch()) return "CAST("+marker+" AS "+type+")";
+        if (type=="VARIANT") return "PARSE_JSON("+marker+")";
+        if (type=="BINARY" && value.userType()!=QMetaType::QByteArray) {
+            const auto hex=value.toString().trimmed();
+            static const QRegularExpression hexBytes(R"(^(?:[0-9a-fA-F]{2})*$)");
+            if (!hexBytes.match(hex).hasMatch()) fail("二进制字段请输入十六进制值。");
+            return "UNHEX("+marker+")";
         }
     }
     if (k == K::ClickHouse) {
@@ -655,7 +668,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
         const QString type = isMySqlFamily(kind) ? "CHAR" : usesOracleSql(kind) ? "VARCHAR2(4000)"
             : kind == K::SQLServer ? "NVARCHAR(MAX)" : kind == K::Firebird ? "VARCHAR(8191)"
             : kind == K::Db2 ? "VARCHAR(32672)" : kind == K::Dameng ? "VARCHAR(4000)"
-            : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
+            : kind==K::DatabricksSql ? "STRING" : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
         return "CAST(" + column + " AS " + type + ") LIKE " + bind(args, pattern, kind) + " ESCAPE '!'";
     }
     default: fail("筛选方式无效");
@@ -749,6 +762,12 @@ QString h2EditRestriction(Database& db, const CatalogNode& table, const Cancella
 }
 
 QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, const Cancellation& cancel) {
+    if (kind==K::DatabricksSql) {
+        if (!databricksManagedTable(table)) return "仅 Unity Catalog 托管 Delta / Iceberg 表支持事务编辑。";
+        if (!table.tableProperties.value("databricksCatalogCommits").toBool())
+            return "请为表启用 Catalog commits 后刷新数据。";
+        return {};
+    }
     if (kind==K::Snowflake) {
         const auto identity=queryEditTableIdentity(db,table,cancel,kind);
         if (identity.isEmpty()) return "仅普通用户表和混合表支持编辑。";
@@ -1060,7 +1079,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 restriction = sqlServerEditRestriction(*db, tableQualifiedName(p, node), cancel);
             } else if (usesDriverEditTransaction(k) && node.kind == "table") {
                 restriction = driverEditRestriction(*db, k, definition.node, cancel);
-                if (k==K::Snowflake && restriction.isEmpty())
+                if ((k==K::Snowflake || k==K::DatabricksSql) && restriction.isEmpty())
                     definition.node.tableProperties["queryEditIdentity"]=definition.node.key;
                 if ((hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k) || k==K::HighGo || usesGaussWireCatalog(k) || usesPostgresCoordinator(k)) && restriction.isEmpty()) {
                     const auto identity = queryEditTableIdentity(*db,definition.node,cancel,k);
@@ -1145,7 +1164,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                                           request.filter, request.filterValue, args, k);
         }
         const auto sort = resolveOrder(out.schema, request, keys);
-        out.keyset = !keys.isEmpty() && !request.afterKey.isEmpty();
+        out.keyset = k!=K::DatabricksSql && !keys.isEmpty() && !request.afterKey.isEmpty();
         if (out.keyset) {
             if (request.afterKey.size() != sort.size())
                 fail("分页游标无效");
@@ -1226,7 +1245,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 oracleOffset = true;
             }
             else sql="SELECT * FROM ("+sql+") WHERE ROWNUM <= "+upper;
-        } else if (k==K::Snowflake) {
+        } else if (k==K::Snowflake || k==K::DatabricksSql) {
             sql+=QString(" LIMIT %1").arg(request.pageSize+1);
             if (!out.keyset && request.offset) sql+=QString(" OFFSET %1").arg(request.offset);
         } else {
@@ -1274,7 +1293,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         const bool postgresCached = usesPostgresCatalogDdl(p.driver) && !queryEditIdentity.isEmpty();
         if (p.driver == K::SQLServer || isDistributedPostgres(p.driver) || postgresCached ||
             hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) ||
-            usesGaussWireCatalog(p.driver) || usesPostgresCoordinator(p.driver) || p.driver==K::Snowflake) {
+            usesGaussWireCatalog(p.driver) || usesPostgresCoordinator(p.driver) || p.driver==K::Snowflake || p.driver==K::DatabricksSql) {
             if (!schema.node.database.isEmpty()) connection.database=schema.node.database;
             connection.advanced.initialSql.clear();
         }
@@ -1302,7 +1321,18 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         const bool sqlServer = p.driver == K::SQLServer;
         const auto table = p.driver == K::Dolt ? quoteIdentifier(schema.node.object,p.driver)
                                                 : tableQualifiedName(p, schema.node);
-        if (sqlServer) {
+        const bool databricks=p.driver==K::DatabricksSql;
+        std::optional<TableDefinition> databricksStructure;
+        if (databricks) {
+            if (queryEditIdentity.isEmpty()) fail("缺少 Databricks 表身份，请重新加载。");
+            databricksStructure=readTableDefinition(*db,connection,schema.node,cancel,false);
+            const auto restriction=driverEditRestriction(*db,p.driver,databricksStructure->node,cancel);
+            if (!restriction.isEmpty()) fail(restriction);
+            if (databricksStructure->node.key!=queryEditIdentity || databricksStructure->columns!=schema.columns)
+                fail("表结构或身份已改变，请重新加载。");
+            driverEditTransaction(*db,TransactionAction::Begin,cancel);
+            transaction=true;
+        } else if (sqlServer) {
             auto restriction = sqlServerEditRestriction(*db, table, cancel);
             if (!restriction.isEmpty())
                 fail(restriction);
@@ -1375,12 +1405,12 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (!usesPostgresCoordinator(p.driver) && !usesGaussWireCatalog(p.driver))
                 check(*db, "LOCK TABLE ONLY " + table + " IN ROW EXCLUSIVE MODE", {}, cancel);
         }
-        if (supportsCachedQueryEditing(p.driver) && !queryEditIdentity.isEmpty() &&
+        if (!databricks && supportsCachedQueryEditing(p.driver) && !queryEditIdentity.isEmpty() &&
             queryEditTableIdentity(*db, schema.node, cancel, p.driver) != queryEditIdentity)
             fail("结果来源表已改变，请重新运行查询再编辑");
         auto scopedNode = schema.node;
         if (p.driver == K::Dolt) scopedNode.database = connection.database;
-        const auto currentSchema = readTableDefinition(*db, p, scopedNode, cancel, false);
+        const auto currentSchema = databricks ? *databricksStructure : readTableDefinition(*db, p, scopedNode, cancel, false);
         if (currentSchema.columns != schema.columns ||
             (p.driver == K::TdSql && (currentSchema.tdSqlShardKey != schema.tdSqlShardKey ||
                                      currentSchema.tdSqlLayout != schema.tdSqlLayout)) ||
@@ -1396,6 +1426,14 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             for(auto value:change.values){auto size=value.userType()==QMetaType::QByteArray?value.toByteArray().size():value.toString().size()*2;bytes+=size;if(size>131072 || bytes>32*1024*1024)fail("编辑内容超出提交上限");}
             auto touched=change.touched.values();std::sort(touched.begin(),touched.end());
             for(int index:touched)if(index<0 || index>=schema.columns.size() || (!schema.columns[index].protectedReason.isEmpty() || !schema.columns[index].generatedExpression.isEmpty()))fail("不能修改生成 / 标识字段或无效字段");
+            for (const auto index:change.defaulted)
+                if (!databricks || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
+                    schema.columns.value(index).defaultExpression.isEmpty())
+                    fail("待提交行的默认值选项无效。");
+            if (databricks)
+                for (const auto index:touched)
+                    if (schema.columns[index].type.contains('<'))
+                        fail("结构、数组和映射字段请使用 Databricks SQL 修改。");
             if(change.state!=DataRowState::Inserted && !versioned) {
                 QVector<QVariant> args;
                 auto where = keyWhere(schema,change.original,args,p.driver);
@@ -1444,7 +1482,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     values << "DEFAULT";
                 }
                 if (fields.isEmpty() && (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::Db2 ||
-                    p.driver==K::Snowflake)) {
+                    (p.driver==K::Snowflake || databricks))) {
                     for (int i = 0; i < schema.columns.size(); ++i) {
                         const auto& column = schema.columns[i];
                         if (column.protectedReason.isEmpty() && column.generatedExpression.isEmpty()) {
@@ -1464,7 +1502,11 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 else
                     sql += " (" + fields.join(", ") + ")" + output + " VALUES (" + values.join(", ") + ")";
             } else if(change.state==DataRowState::Modified) {
-                if(touched.isEmpty())continue;QStringList fields;for(int index:touched)fields<<cols[index]+" = "+bindColumn(args,change.values[index],p.driver,schema.columns[index]);
+                if (touched.isEmpty()) continue;
+                QStringList fields;
+                for (const auto index:touched) fields<<cols[index]+" = "+
+                    (change.defaulted.contains(index) ? QString("DEFAULT") :
+                        bindColumn(args,change.values[index],p.driver,schema.columns[index]));
                 if (p.driver == K::GoldenDb && std::any_of(touched.cbegin(), touched.cend(), [&](int field) {
                         return schema.goldenDbShardKeys.contains(schema.columns.value(field).name);
                     }))

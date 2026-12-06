@@ -6,6 +6,7 @@
 #include "navidog/sequence_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/goldendb.hpp"
@@ -756,12 +757,13 @@ QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
-  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver)) ? QString("`") : QString("\"");
+  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver) || driver==DatabaseKind::DatabricksSql) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
 }
 static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   if (p.driver==DatabaseKind::Snowflake) return snowflakeQualifiedName(p,node);
+  if (p.driver==DatabaseKind::DatabricksSql) return databricksQualifiedName(p,node);
   QStringList parts;
   if (mysql(p))
     parts << node.database;
@@ -899,6 +901,9 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (p.driver==DatabaseKind::Snowflake &&
       QStringList{"database","schema","table","view","materializedView"}.contains(n.kind))
     return snowflakeDefinitionSql(p,n);
+  if (p.driver==DatabaseKind::DatabricksSql &&
+      QStringList{"database","schema","table","view","materializedView","function","procedure"}.contains(n.kind))
+    return databricksDefinitionSql(p,n);
   if(n.kind=="view" && viewSqlKind(p.driver)!=p.driver){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return definitionSql(sqlProfile,n);}
   if(isPackageObject(n.kind))return packageDefinitionSql(p,n);
   if (p.driver==DatabaseKind::Doltgres && n.kind=="table")

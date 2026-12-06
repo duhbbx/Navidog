@@ -2408,12 +2408,12 @@ QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile 
     const bool schemaAtRoot = (navidog::usesSchemaAtConnection(driver) ||
                               navidog::isManualJdbc(driver) || driver == DatabaseKind::DuckDb ||
                               driver == DatabaseKind::IvorySql) && !navidog::hasGaussDatabaseNode(driver) &&
-                              driver!=DatabaseKind::Snowflake;
+                              driver!=DatabaseKind::Snowflake && driver!=DatabaseKind::DatabricksSql;
     const bool hasDatabase = !schemaAtRoot && driver != DatabaseKind::Access;
     const bool hasSchema = schemaAtRoot || navidog::usesNativePostgres(driver) ||
                            navidog::isTrinoFamily(driver) || driver == DatabaseKind::SQLServer ||
                            navidog::hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver) ||
-                           driver==DatabaseKind::Snowflake;
+                           driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql;
     navidog::CatalogNode scope;
     if (driver == DatabaseKind::SQLite) {
         scope.database = scope.schema = "main";

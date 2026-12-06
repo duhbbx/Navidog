@@ -10,11 +10,11 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
     const QString prefix="-- 按需填写值并核对条件后，再手动执行。\n";
     if(kind==StatementTemplate::Insert){
         if(writable.isEmpty()){
-            if (p.driver==DatabaseKind::Snowflake) {
+            if (p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql) {
                 for (const auto& column:definition.columns)
-                    if (column.generatedExpression.isEmpty())
+                    if (column.generatedExpression.isEmpty() && column.protectedReason.isEmpty())
                         return prefix+"INSERT INTO "+table+" ("+quoteIdentifier(column.name,p.driver)+") VALUES (DEFAULT);\n";
-                throw std::runtime_error("Snowflake 表缺少可写字段。");
+                throw std::runtime_error("没有可用于写入默认值的字段。");
             }
             if(usesOracleSql(p.driver))throw std::runtime_error("Oracle 表没有普通可写字段，请按实际默认值编写插入语句");
             return prefix+"INSERT INTO "+table+(navidog::isMySqlFamily(p.driver)?" () VALUES ();\n":" DEFAULT VALUES;\n");

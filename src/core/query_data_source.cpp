@@ -4,6 +4,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/tdsql_table.hpp"
 #include "navidog/goldendb.hpp"
@@ -89,7 +90,7 @@ std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind) {
             name.replace(QString(2, close), QString(close));
         }
         if (name.isEmpty() || (!ivoryDelimited && part.contains('\\')) || name.startsWith('#') ||
-            relation.names.size() == (kind==DatabaseKind::Snowflake ? 3 : 2))
+            relation.names.size() == ((kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql) ? 3 : 2))
             return {};
         relation.names << name;
         relation.identifiers << identifier;
@@ -116,10 +117,13 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
                                             const Relation& relation, const Cancellation& cancel) {
     using K = DatabaseKind;
     const auto kind = profile.driver;
-    if (kind==K::Snowflake) {
-        const auto assigned=database.execute("SELECT CURRENT_DATABASE(),CURRENT_SCHEMA()",{2,8192,1024},cancel);
+    if (kind==K::Snowflake || kind==K::DatabricksSql) {
+        const bool databricks=kind==K::DatabricksSql;
+        const auto assigned=database.execute(databricks ? "SELECT current_catalog(),current_schema()" :
+            "SELECT CURRENT_DATABASE(),CURRENT_SCHEMA()",{2,8192,1024},cancel);
         if (assigned.cancelled || !assigned.error.isEmpty() || assigned.rows.size()!=1) return {};
         const auto identifier=[&](int index) {
+            if (databricks) return relation.names.value(index).toLower();
             return relation.identifiers.value(index).startsWith('"') ? relation.names.value(index)
                 : relation.names.value(index).toUpper();
         };
@@ -129,8 +133,9 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
         node.database=count==3 ? identifier(0) : assigned.rows.front().value(0).toString();
         node.schema=count>=2 ? identifier(count-2) : assigned.rows.front().value(1).toString();
         node.object=identifier(count-1);
-        const auto object=readSnowflakeObject(database,profile,node,cancel);
-        if (!snowflakeWritableTable(object)) return {};
+        const auto object=databricks ? readDatabricksObject(database,profile,node,cancel) :
+            readSnowflakeObject(database,profile,node,cancel);
+        if (databricks ? !databricksManagedTable(object) : !snowflakeWritableTable(object)) return {};
         return QueryDataSource{object.database,object.schema,object.object,relation.filter};
     }
     if (profile.database.isEmpty() && kind != K::OceanBaseOracle && !usesSchemaOnlyJdbc(kind)) return {};
@@ -225,10 +230,16 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
     return isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
-        usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake;
+        usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (driver==DatabaseKind::DatabricksSql) {
+        ConnectionProfile profile;
+        profile.driver=driver;
+        const auto exact=readDatabricksObject(database,profile,node,cancel);
+        return databricksManagedTable(exact) ? exact.key : QString{};
+    }
     if (driver==DatabaseKind::Snowflake) {
         ConnectionProfile profile;
         profile.driver=driver;
@@ -545,6 +556,8 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     }
     node.tableProperties["queryEditIdentity"] = identity;
     auto schema = readTableDefinition(db, profile, node, cancel, false);
+    if (profile.driver==DatabaseKind::DatabricksSql && !schema.node.tableProperties.value("databricksCatalogCommits").toBool())
+        return {};
     QStringList columns;
     for (const auto& column : schema.columns) columns << column.name;
     const auto keys = primaryKeyColumns(schema);

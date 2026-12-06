@@ -39,6 +39,7 @@ public:
     void deleteRows(QVector<int>);
     void restoreCell(const QModelIndex&);
     void useDefault(const QModelIndex&);
+    bool canUseDefault(const QModelIndex&) const;
     void discard();
     int pendingCount()const;
     QVector<navidog::DataRowChange> changes()const;

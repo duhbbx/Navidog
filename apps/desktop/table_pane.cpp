@@ -196,7 +196,7 @@ public:
         const auto* model = static_cast<const TableObjectModel*>(index.model());
         const auto column = index.column();
         if ((model->kind == O::ForeignKey && ((column >= 1 && column <= 4) ||
-             (model->driver==K::Snowflake && column==10))) ||
+             ((model->driver==K::Snowflake || model->driver==K::DatabricksSql) && column==10))) ||
             (model->kind == O::Index && (column == 1 || column == 4)) ||
             model->isTablespaceColumn(column) ||
             (model->kind == O::Check && column == 1)) {
@@ -419,15 +419,15 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         const bool mysql = navidog::isMySqlFamily(profile.driver);
         const bool sqlite = profile.driver == K::SQLite;
         const auto localScope = mysql ? request.database : request.schema;
-        const bool snowflake=profile.driver==K::Snowflake;
+        const bool catalogScoped=profile.driver==K::Snowflake || profile.driver==K::DatabricksSql;
         const auto database=request.database;
-        if (snowflake && !object.referenceDatabase.isEmpty()) request.database=object.referenceDatabase;
+        if (catalogScoped && !object.referenceDatabase.isEmpty()) request.database=object.referenceDatabase;
         const bool sameDatabase=request.database==database;
         const auto targetScope = object.referenceSchema.isEmpty() && sameDatabase ? localScope : object.referenceSchema;
         const auto tableName = name->text().trimmed();
         const bool sameScope = (sameDatabase && targetScope == localScope) || sqlite;
         QStringList draftChoices;
-        if (column==10 && snowflake) {
+        if (column==10 && catalogScoped) {
             request.kind="connection";
             draftChoices<<database;
         } else if (column == 2) {
@@ -454,7 +454,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             request.object = object.referenceTable;
         }
         if (column==3 || column==4) {
-            if (snowflake && targetScope.isEmpty()) {
+            if (catalogScoped && targetScope.isEmpty()) {
                 editor->lineEdit()->setPlaceholderText("请先选择引用 Schema");
                 return;
             }
@@ -485,6 +485,16 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         if (p.driver == K::Dameng && type == O::ForeignKey) {
             view->setColumnHidden(7, true);
             view->setColumnHidden(8, true);
+        }
+        if (p.driver==K::DatabricksSql) {
+            if (type==O::ForeignKey) {
+                for (int column:{5,6,7,8,9}) view->setColumnHidden(column,true);
+                view->horizontalHeader()->moveSection(view->horizontalHeader()->visualIndex(10),2);
+                auto* hint=new QLabel("外键用于描述关系，Databricks 不会强制执行。",page);
+                hint->setContentsMargins(12,6,12,6);
+                pageLayout->insertWidget(0,hint);
+            }
+            if (type==O::Check) view->setColumnHidden(2,true);
         }
         if (p.driver==K::Snowflake) {
             if (type==O::Index)
@@ -547,6 +557,8 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         const auto icon = type == O::Index ? Icon::Key : type == O::ForeignKey ? Icon::Link
                           : type == O::Trigger ? Icon::Automation : Icon::Protection;
         const int tab = sections->addTab(page, quickActionIcon(icon, false), navidog::tableObjectKindName(type));
+        if (p.driver==K::DatabricksSql && (type==O::Index || type==O::Trigger ||
+            (n.database=="hive_metastore" && type==O::ForeignKey))) sections->setTabVisible(tab,false);
         if ((p.driver == K::DuckDb || p.driver==K::Snowflake || navidog::hasJdbcTableObjects(p.driver) || navidog::isDistributedPostgres(p.driver)) && type == O::Trigger) sections->setTabVisible(tab, false);
         if (p.driver == K::TdSql && (type == O::Trigger || type == O::ForeignKey))
             sections->setTabVisible(tab,false);
@@ -668,6 +680,15 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
                 emit draftChanged();
             });
         }
+    } else if (p.driver==K::DatabricksSql && n.database!="hive_metastore") {
+        auto* form=formStyle::section(settingsColumn,"Delta 表事务","database");
+        databricksCatalogCommits_=new QCheckBox("启用 Catalog commits");
+        databricksCatalogCommits_->setToolTip("数据页编辑、批量导入和测试数据生成需要此表功能。");
+        form->addRow(databricksCatalogCommits_);
+        connect(databricksCatalogCommits_,&QCheckBox::toggled,this,[this] {
+            updateSql();
+            emit draftChanged();
+        });
     } else if (p.driver==K::Snowflake) {
         auto* form=formStyle::section(settingsColumn,"表类型","database");
         snowflakeTableType_=new navidog::ui::ContextSelect;
@@ -783,6 +804,8 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     if(!existing){navidog::TableColumn c;c.name="id";c.type=navidog::usesOracleSql(p.driver)?"NUMBER":"INTEGER";c.primaryKey=1;c.nullable=false;model->resetColumns({c});fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
 }
 navidog::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
+    if (databricksCatalogCommits_ && !d.exists)
+        d.node.tableProperties["databricksCatalogCommits"]=databricksCatalogCommits_->isChecked();
     if (snowflakeTableType_ && !d.exists) {
         const bool hybrid=snowflakeTableType_->currentIndex()==1;
         d.node.tableProperties["snowflakeHybrid"]=hybrid;
@@ -905,7 +928,7 @@ void TablePane::updateSql() {
         sql->setSourceSql(changes.join(";\n\n") + (changes.isEmpty() ? "" : ";"));
         if (!designInProgress_) {
             const bool autoCommit = navidog::isMySqlFamily(profile.driver) || navidog::isDistributedPostgres(profile.driver) ||
-                profile.driver==K::Snowflake ||
+                profile.driver==K::Snowflake || profile.driver==K::DatabricksSql ||
                                     navidog::usesOracleSql(profile.driver) || navidog::usesSchemaOnlyJdbc(profile.driver) || profile.driver == K::H2;
             if (needsReload)
                 setFeedback("需要重新读取完整表结构；重新读取前可复制 SQL 保留当前草稿。", Feedback::Warning);
@@ -944,6 +967,7 @@ void TablePane::setBusy(bool busy) {
     sections->setEnabled(interactive && loaded);
     name->setEnabled(interactive);
     if (createSchema_) createSchema_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
+    if (databricksCatalogCommits_) databricksCatalogCommits_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
     if (snowflakeTableType_) snowflakeTableType_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
     if (timescaleTimeColumn_) {
         const bool writable=interactive && loaded && !baseline.exists && !profile.readOnly;
@@ -1002,6 +1026,10 @@ QString TablePane::applyDesignResult(const navidog::TableDesignResult &result, b
     return detail;
 }
 void TablePane::acceptDefinition(const navidog::TableDefinition& d){baseline=d;if(createSchema_){const QSignalBlocker blocker(createSchema_);createSchema_->setEditText(d.node.schema);createSchema_->refreshDisplay();}loaded=true;needsReload=d.exists && !d.detailsLoaded;kind=navidog::WorkspaceTabKind::AlterTable;name->setText(d.node.object);name->setReadOnly(true);model->resetColumns(d.columns);if(model->rowCount())fields->setCurrentIndex(model->index(0,0));for(auto* m:objectModels)m->resetObjects(d.objects);{QSignalBlocker block(comment);comment->setPlainText(d.comment);}auto values=QMap<QString,QString>{{"engine",d.engine},{"charset",d.charset},{"collation",d.collation},{"rowFormat",d.rowFormat},{"tablespace",d.tablespace}};for(auto key:options.keys()){QSignalBlocker block(options[key]);options[key]->setText(values[key]);}{QSignalBlocker block(withoutRowid);withoutRowid->setChecked(d.withoutRowid);}{QSignalBlocker block(strict);strict->setChecked(d.strict);}
+    if (databricksCatalogCommits_) {
+        const QSignalBlocker blocker(databricksCatalogCommits_);
+        databricksCatalogCommits_->setChecked(d.node.tableProperties.value("databricksCatalogCommits").toBool());
+    }
     if (snowflakeTableType_) {
         const QSignalBlocker blocker(snowflakeTableType_);
         snowflakeTableType_->setCurrentIndex(d.engine=="HYBRID" ? 1 : 0);

@@ -1,6 +1,8 @@
 #include "navidog/trigger_design.hpp"
 #include "navidog/db2_materialized_query.hpp"
 #include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
+#include "navidog/source_design.hpp"
 #include "jdbc_catalog.hpp"
 #include "postgres_catalog_names.hpp"
 #include <QHash>
@@ -128,6 +130,9 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
     if (profile.driver==DatabaseKind::Snowflake &&
         QStringList{"connection","database","schema","tables","views","materializedViews"}.contains(parent.kind))
         return loadSnowflakeCatalog(db,profile,parent,cancel);
+    if (profile.driver==DatabaseKind::DatabricksSql &&
+        QStringList{"connection","database","schema","tables","views","materializedViews","functions","procedures"}.contains(parent.kind))
+        return loadDatabricksCatalog(db,profile,parent,cancel);
     CatalogResult out;
     auto add = [&](const QString& kind, const QString& name, const QString& detail = {},
                    bool expandable = true, const QString& comment = {}) {
@@ -297,24 +302,33 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
     } else if (parent.kind == "materializedView" &&
                (usesPostgresJdbcBindings(profile.driver) || profile.driver == DatabaseKind::Db2 ||
-                profile.driver==DatabaseKind::Snowflake)) {
+                profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql)) {
         add("columns", "字段");
+        if (profile.driver==DatabaseKind::DatabricksSql) out.nodes.last().tableProperties["databricksRelationKind"]=parent.kind;
     } else if (parent.kind == "table" || parent.kind == "view") {
         add("columns", "字段");
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
         if (usesGaussJdbc(profile.driver) && parent.kind == "table")
             add("constraints", "约束");
+        if (profile.driver==DatabaseKind::DatabricksSql) {
+            out.nodes.last().tableProperties["databricksRelationKind"]=parent.kind;
+            if (parent.kind=="table" && parent.database!="hive_metastore") {
+                add("indexes","主键");
+                add("foreignKeys","外键");
+                add("checks","检查");
+            }
+        }
         if ((hasJdbcTableObjects(profile.driver) || profile.driver==DatabaseKind::Snowflake) && parent.kind == "table") {
             add("indexes", "索引");
             add("foreignKeys", "外键");
             add("checks", "检查");
         }
-    } else if ((hasJdbcTableObjects(profile.driver) || profile.driver==DatabaseKind::Snowflake) &&
+    } else if ((hasJdbcTableObjects(profile.driver) || profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql) &&
                (parent.kind == "indexes" || parent.kind == "foreignKeys" || parent.kind == "checks")) {
         auto relation=parent;
         relation.kind="table";
         const auto table = readTableDefinition(db, profile,
-            profile.driver==DatabaseKind::Snowflake ? relation : parent, cancel);
+            (profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql) ? relation : parent, cancel);
         const auto kind = parent.kind == "indexes" ? TableObjectKind::Index :
                           parent.kind == "foreignKeys" ? TableObjectKind::ForeignKey : TableObjectKind::Check;
         if (kind == TableObjectKind::Index && !table.primaryKeyName.isEmpty())
@@ -347,6 +361,13 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             out.nodes.last().tableProperties["db2IndexRenameIdentity"] = QVariantList{index[2],index[3],index[4]};
         }
     } else if (parent.kind == "columns") {
+        if (profile.driver==DatabaseKind::DatabricksSql) {
+            auto relation=parent;
+            relation.kind=parent.tableProperties.value("databricksRelationKind","table").toString();
+            const auto table=readDatabricksTable(db,profile,relation,cancel,false);
+            for (const auto& column:table.columns) add("column",column.name,column.type,false,column.comment);
+            return out;
+        }
         if (profile.driver==DatabaseKind::Snowflake) {
             const auto description=db.execute("DESCRIBE TABLE "+snowflakeQualifiedName(profile,parent),
                 {4096,8*1024*1024,8192},cancel);
@@ -366,6 +387,12 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         add("parameters","参数");
         out.nodes.last().tableProperties["routineKind"]=parent.kind;
     } else if(parent.kind=="parameters") {
+        if (profile.driver==DatabaseKind::DatabricksSql) {
+            auto routine=parent;
+            routine.kind=routine.tableProperties.value("routineKind","function").toString();
+            out.nodes=readDatabricksSource(db,profile,routine,cancel).parameters;
+            return out;
+        }
         const bool function=parent.tableProperties.value("routineKind").toString()=="function";
         const auto rows=load(function?JdbcMetadata::FunctionColumns:JdbcMetadata::ProcedureColumns);
         for(const auto& row:rows.result.rows) {

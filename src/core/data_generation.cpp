@@ -633,7 +633,7 @@ QString parameter(int ordinal, K driver, const FieldType& type, bool notNull) {
 
 void generateTable(Database& db, const ConnectionProfile& profile, const TableTask& task,
                    const Cancellation& cancel, TableTaskResult& outcome, const GenerationProgress& progress,
-                   const std::function<QString(const QVariant&, K)>& literal) {
+                   const std::function<QString(const QVariant&, K)>& literal,const std::function<void()>& beginWrite) {
     const auto driver = profile.driver;
     const auto table = readTableDefinition(db, profile, task.node, cancel);
     const auto tableName = tableQualifiedName(profile, task.node);
@@ -796,6 +796,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             fail("枚举候选值数量不足，无法满足字段唯一约束：" + field.definition->name);
     }
 
+    if (beginWrite) beginWrite();
     Random random(task.generation.seed);
     for (auto& pool : pools) {
         if (pool.unique && count > pool.rows.size()) fail("自动外键的可用唯一键数量不足：" + pool.name);
@@ -815,7 +816,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     elapsed.start();
     const auto flush = [&] {
         if (tuples.isEmpty()) return;
-        if (insertIndices.isEmpty() && (driver == K::TdSql || snowflake)) {
+        if (insertIndices.isEmpty() && (driver == K::TdSql || driver==K::DatabricksSql || snowflake)) {
             const auto column = std::find_if(table.columns.cbegin(),table.columns.cend(),[](const auto& candidate) {
                 return candidate.generatedExpression.isEmpty() && candidate.generation.isEmpty();
             });

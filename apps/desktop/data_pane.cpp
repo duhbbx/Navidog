@@ -478,7 +478,7 @@ public:
             ui::ContextMenu menu(this);
             menu.addAction("设为 NULL", this, [this, index] { model_->setData(index, QVariant{}); });
             menu.addAction("使用默认值", this, [this, index] { model_->useDefault(index); })
-                ->setEnabled(model_->rows[index.row()].state == navidog::DataRowState::Inserted);
+                ->setEnabled(model_->canUseDefault(index));
             menu.addAction("还原单元格", this, [this, index] { model_->restoreCell(index); });
             menu.exec(grid_->viewport()->mapToGlobal(pos));
         });
@@ -513,7 +513,7 @@ bool editCachedQueryRows(QWidget* parent, navidog::QueryService& service,
 }
 
 QVariant DataGridModel::data(const QModelIndex& i,int role)const {
-    if(!i.isValid() || i.row()>=rows.size() || i.column()>=schema.columns.size())return {};const auto& row=rows[i.row()];const auto& value=row.values[i.column()];bool defaultValue=row.state==navidog::DataRowState::Inserted && !row.touched.contains(i.column());
+    if(!i.isValid() || i.row()>=rows.size() || i.column()>=schema.columns.size())return {};const auto& row=rows[i.row()];const auto& value=row.values[i.column()];bool defaultValue=row.defaulted.contains(i.column()) || (row.state==navidog::DataRowState::Inserted && !row.touched.contains(i.column()));
     if(role==Qt::EditRole)return value.userType()==QMetaType::QByteArray?QString::fromLatin1(value.toByteArray().toHex()):value;
     if(role==Qt::DisplayRole || role==Qt::ToolTipRole) {
         if(defaultValue)return QString("DEFAULT");if(nullValue(value))return QString("NULL");if(value.userType()==QMetaType::QByteArray)return QString("[BLOB: %1 bytes]").arg(value.toByteArray().size());auto text=value.toString();auto max=role==Qt::ToolTipRole?1024:150;return text.size()>max?text.left(max)+"…":text;
@@ -550,7 +550,7 @@ bool DataGridModel::setData(const QModelIndex& i,const QVariant& input,int role)
     if(role!=Qt::EditRole || !(flags(i)&Qt::ItemIsEditable))return false;auto value=input;
     if(binary(schema.columns[i.column()]) && value.userType()==QMetaType::QString){auto hex=value.toString();hex.remove(' ');if(!QRegularExpression("^(?:[0-9a-fA-F]{2})*$").match(hex).hasMatch())return false;value=QByteArray::fromHex(hex.toLatin1());}
     if(value.userType()==QMetaType::QByteArray?value.toByteArray().size()>65536:value.toString().size()>32768)return false;
-    auto& row=rows[i.row()];row.values[i.column()]=value;row.touched.insert(i.column());
+    auto& row=rows[i.row()];row.values[i.column()]=value;row.defaulted.remove(i.column());row.touched.insert(i.column());
     if(row.state!=navidog::DataRowState::Inserted){if(sameValue(value,row.original[i.column()]))row.touched.remove(i.column());row.state=row.touched.isEmpty()?navidog::DataRowState::Clean:navidog::DataRowState::Modified;}
     emit dataChanged(i,i);emit headerDataChanged(Qt::Vertical,i.row(),i.row());emit pendingChanged();return true;
 }
@@ -614,7 +614,27 @@ void DataGridModel::deleteRows(QVector<int> selection) {
         emit pendingChanged();
 }
 void DataGridModel::restoreCell(const QModelIndex& i){if(!i.isValid() || i.row()>=rows.size())return;auto& row=rows[i.row()];if(row.state==navidog::DataRowState::Inserted){useDefault(i);return;}setData(i,row.original[i.column()]);}
-void DataGridModel::useDefault(const QModelIndex& i){if(!i.isValid() || i.row()>=rows.size() || rows[i.row()].state!=navidog::DataRowState::Inserted)return;rows[i.row()].touched.remove(i.column());rows[i.row()].values[i.column()]={};emit dataChanged(i,i);emit pendingChanged();}
+bool DataGridModel::canUseDefault(const QModelIndex& index) const {
+    if (!index.isValid() || index.row()>=rows.size() || !(flags(index)&Qt::ItemIsEditable)) return false;
+    return rows[index.row()].state==navidog::DataRowState::Inserted ||
+        (schema.node.tableProperties.value("databricksCatalogCommits").toBool() &&
+         !schema.columns[index.column()].defaultExpression.isEmpty());
+}
+
+void DataGridModel::useDefault(const QModelIndex& index) {
+    if (!canUseDefault(index)) return;
+    auto& row=rows[index.row()];
+    if (row.state==navidog::DataRowState::Inserted) row.touched.remove(index.column());
+    else {
+        row.defaulted.insert(index.column());
+        row.touched.insert(index.column());
+        row.state=navidog::DataRowState::Modified;
+    }
+    row.values[index.column()]={};
+    emit dataChanged(index,index);
+    emit headerDataChanged(Qt::Vertical,index.row(),index.row());
+    emit pendingChanged();
+}
 void DataGridModel::discard(){beginResetModel();for(int i=rows.size()-1;i>=0;--i){if(rows[i].state==navidog::DataRowState::Inserted)rows.removeAt(i);else{rows[i].values=rows[i].original;rows[i].state=navidog::DataRowState::Clean;rows[i].touched.clear();}}endResetModel();emit pendingChanged();}
 int DataGridModel::pendingCount()const{int n=0;for(const auto& row:rows)if(row.state!=navidog::DataRowState::Clean)++n;return n;}
 QVector<navidog::DataRowChange> DataGridModel::changes()const{QVector<navidog::DataRowChange> out;for(auto row:rows)if(row.state!=navidog::DataRowState::Clean)out<<row;return out;}
@@ -809,7 +829,7 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     });
     connect(pageSize,QOverload<int>::of(&QComboBox::activated),this,[this]{if(confirmDiscard())queue(controlsRequest(),{});});
     connect(filterOp, qOverload<int>(&QComboBox::currentIndexChanged), this, &DataPane::updateActions);
-    grid->setContextMenuPolicy(Qt::CustomContextMenu);connect(grid,&QWidget::customContextMenuRequested,this,[this](QPoint point){auto index=grid->indexAt(point);if(!index.isValid())return;grid->setCurrentIndex(index);navidog::ui::ContextMenu menu(this);navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Views, "查看单元格",this,&DataPane::showCell);navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Copy, "复制并包含列名",this,[this]{try{auto text=navidog::ui::resultSelectionText(grid,true,Qt::EditRole);if(!text.isNull())QApplication::clipboard()->setText(text);}catch(const std::exception& e){summary->setText(QString::fromUtf8(e.what()));}});if(model->flags(index)&Qt::ItemIsEditable){navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Erase, "设为 NULL",this,[this,index]{model->setData(index,QVariant{});});navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Undo, "还原单元格",this,[this,index]{model->restoreCell(index);});if(model->rows[index.row()].state==navidog::DataRowState::Inserted)navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Check, "使用默认值",this,[this,index]{model->useDefault(index);});}menu.execAt(grid->viewport()->mapToGlobal(point),grid);});
+    grid->setContextMenuPolicy(Qt::CustomContextMenu);connect(grid,&QWidget::customContextMenuRequested,this,[this](QPoint point){auto index=grid->indexAt(point);if(!index.isValid())return;grid->setCurrentIndex(index);navidog::ui::ContextMenu menu(this);navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Views, "查看单元格",this,&DataPane::showCell);navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Copy, "复制并包含列名",this,[this]{try{auto text=navidog::ui::resultSelectionText(grid,true,Qt::EditRole);if(!text.isNull())QApplication::clipboard()->setText(text);}catch(const std::exception& e){summary->setText(QString::fromUtf8(e.what()));}});if(model->flags(index)&Qt::ItemIsEditable){navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Erase, "设为 NULL",this,[this,index]{model->setData(index,QVariant{});});navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Undo, "还原单元格",this,[this,index]{model->restoreCell(index);});if(model->canUseDefault(index))navidog::ui::addIconAction(menu, navidog::ui::QuickActionIcon::Check, "使用默认值",this,[this,index]{model->useDefault(index);});}menu.execAt(grid->viewport()->mapToGlobal(point),grid);});
     auto* copy=new QShortcut(QKeySequence::Copy,grid);copy->setContext(Qt::WidgetWithChildrenShortcut);connect(copy,&QShortcut::activated,this,[this]{try{auto text=navidog::ui::resultSelectionText(grid,false,Qt::EditRole);if(!text.isNull())QApplication::clipboard()->setText(text);}catch(const std::exception& e){summary->setText(QString::fromUtf8(e.what()));}});
     connect(&service_, &navidog::QueryService::dataPageCompleted,
             this, &DataPane::finishPage);
@@ -1246,7 +1266,7 @@ void DataPane::updateSortIndicator() {
 
 void DataPane::exportData() {
     const bool hasAuthoritativeCache = navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
-        driver_==navidog::DatabaseKind::Snowflake || navidog::usesTypedPgwireValues(driver_);
+        driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || navidog::usesTypedPgwireValues(driver_);
     auto result = hasAuthoritativeCache ? page.result : cachedRows();
     if (hasAuthoritativeCache)
         result.truncated |= page.hasMore || page.request.offset > 0 || !history_.isEmpty();
@@ -1257,7 +1277,7 @@ void DataPane::exportData() {
     try {
         const auto path = navidog::ui::exportCachedResult(
             this, result, exportContext_, "表数据-" + node.object, driver_, node.object,
-            (driver_ == navidog::DatabaseKind::SQLServer || driver_==navidog::DatabaseKind::Snowflake ||
+            (driver_ == navidog::DatabaseKind::SQLServer || driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql ||
              navidog::usesTypedPgwireValues(driver_)) && node.kind == "table" ? &page.schema : nullptr);
         if (!path.isEmpty())
             emit statusChanged("已提交导出任务：" + path);

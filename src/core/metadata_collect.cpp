@@ -4,6 +4,7 @@
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include "jdbc_catalog.hpp"
 #include "extended_catalog.hpp"
 #include "navidog/sql/compiler/operator_catalog.hpp"
@@ -122,6 +123,8 @@ void metadata_detail::appendPostgresTypeMetadata(
 MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const QString &schema,
                                  const Cancellation &cancel, bool searchOnly, bool includeSystemObjects) {
+  if (p.driver==DatabaseKind::DatabricksSql)
+    return collectDatabricksMetadata(db,p,schema,cancel,searchOnly);
   if (p.driver==DatabaseKind::Snowflake)
     return collectSnowflakeMetadata(db,p,schema,cancel,searchOnly);
   if (usesExtendedCatalog(p.driver))

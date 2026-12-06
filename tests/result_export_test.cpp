@@ -37,6 +37,9 @@
 #include "navidog/object_management.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
+#include "navidog/metadata_cache.hpp"
+#include "navidog/source_design.hpp"
 #include <QBuffer>
 #include <QJsonArray>
 #include <QTest>
@@ -1160,6 +1163,109 @@ private slots:
         QCOMPARE(filterCachedDocuments(result,R"({"_id":{"$oid":"507f1f77bcf86cd799439011"}})",cancel),QVector<int>{0});
         QCOMPARE(filterCachedDocuments(result,R"({"_id":{"$exists":false}})",cancel),QVector<int>({1,2}));
         QVERIFY_EXCEPTION_THROWN(filterCachedDocuments(result,R"({"status":{"$regex":".*"}})",cancel),std::runtime_error);
+    }
+
+    void databricksUnityCatalogSeparatesTablesViewsAndNativeScopes() {
+        struct Catalog final : Database {
+            QStringList seen;
+            QString serverVersion() override { return "Databricks SQL"; }
+            QStringList tables() override { return {"order_detail"}; }
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                seen<<sql;
+                if (sql=="SHOW CATALOGS") return mockRows({{"main"},{"hive_metastore"}});
+                if (sql.startsWith("SELECT table_schema,table_name,table_type"))
+                    return mockRows({{"sales","order_detail","MANAGED","orders","admin","2026-12-06","DELTA"},
+                        {"sales","rollup","MATERIALIZED_VIEW","daily summary","admin","2026-12-06","DELTA"}});
+                if (sql.startsWith("SELECT routine_schema"))
+                    return mockRows({{"sales","amount","FUNCTION","summary","amount-id","CREATE FUNCTION amount() RETURNS INT RETURN 1"}});
+                if (sql.startsWith("SELECT schema_name")) return mockRows({{"sales","customer data"}});
+                if (sql.startsWith("SELECT table_schema,table_name,column_name"))
+                    return mockRows({{"sales","order_detail","id","BIGINT",1,"unique id"}});
+                return {};
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::DatabricksSql;
+        profile.database="main";
+        CatalogNode node;
+        const auto token=cancellation();
+        QCOMPARE(loadCatalog(db,profile,node,token).nodes.size(),2);
+        node.kind="tables";
+        node.database="main";
+        node.schema="Sales";
+        const auto tables=loadCatalog(db,profile,node,token);
+        QCOMPARE(tables.nodes.size(),1);
+        QVERIFY(databricksManagedTable(tables.nodes.front()));
+        QVERIFY(db.seen.last().contains("table_schema='sales'"));
+        auto view=loadCatalog(db,profile,CatalogNode{"materializedViews",{},node.database,node.schema},token);
+        QCOMPARE(view.nodes.size(),1);
+        QCOMPARE(view.nodes.front().object,QString("rollup"));
+        const auto metadata=collectDatabricksMetadata(db,profile,node.schema,token,true);
+        QVERIFY(metadata.definitionsComplete);
+        QCOMPARE(metadata.key,metadataKey(profile,profile.database,node.schema));
+        QVERIFY(metadata.refreshedMs>0);
+        QCOMPARE(metadata.objects.size(),5);
+        QCOMPARE(metadata.objects[2].columns.front().name,QString("id"));
+
+        auto table=tables.nodes.front();
+        table.object="size.with.dot";
+        QCOMPARE(tableQualifiedName(profile,table),QString("`main`.`sales`.`size.with.dot`"));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,"main",true),QString("DROP CATALOG `main` CASCADE;"));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Schema,"sales"),QString("DROP SCHEMA `main`.`sales` RESTRICT;"));
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Database,"hive_metastore"),std::runtime_error);
+        QVERIFY(nodeActions("schema",true,profile.driver).contains(NodeAction::DumpDatabaseSql));
+        QVERIFY(nodeActions("schema",true,profile.driver).contains(NodeAction::EditDatabase));
+        QVERIFY(supportsTableAction(profile.driver,TableAction::CopyData));
+
+        auto grant=ServerAccountChange{};
+        grant.action=AccountAction::Grant;
+        grant.principal.name="analyst@example.org";
+        grant.scope=AccountScope::Relation;
+        grant.privilege="MODIFY";
+        grant.schema="sales";
+        grant.object="order_detail";
+        QCOMPARE(previewServerAccountChange(profile,grant),
+            QString("GRANT MODIFY ON TABLE `main`.`sales`.`order_detail` TO `analyst@example.org`"));
+    }
+
+    void databricksProceduresAndAtomicBlocksKeepInternalSemicolons() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::DatabricksSql;
+        profile.database="main";
+        const CatalogNode procedure{"procedure","run","main","sales","run"};
+        const auto dialect=scriptDialect(profile.driver);
+        const auto procedureSql=sourceTemplate(profile,procedure).toStdString();
+        const auto mixed=procedureSql+"\nSELECT 1;";
+        QCOMPARE(sql::splitStatements(mixed,dialect).size(),2u);
+        std::string error;
+        QVERIFY(sql::isSingleStatement(procedureSql,dialect,error));
+        QVERIFY(!sql::isSingleStatement(mixed,dialect,error));
+        const std::string script="BEGIN ATOMIC IF 1=1 THEN SELECT CASE WHEN true THEN 1 END; END IF; END; SELECT 1;";
+        QCOMPARE(sql::splitStatements(script,dialect).size(),2u);
+        QVERIFY_EXCEPTION_THROWN(sql::splitStatements("BEGIN ATOMIC SELECT 1;",dialect),std::runtime_error);
+        QCOMPARE(sql::splitStatements("BEGIN TRANSACTION; SELECT 1; COMMIT;",dialect).size(),3u);
+        const auto sql=sourceDropSql(profile,procedure);
+        QCOMPARE(sql,QString("DROP PROCEDURE `main`.`sales`.`run`"));
+        QVERIFY(nodeActions("procedure",true,profile.driver).contains(NodeAction::CallSource));
+        QVERIFY(!nodeActions("procedure",true,profile.driver).contains(NodeAction::DebugSource));
+    }
+
+    void databricksTypedExportsAndCachedFilterPreserveValues() {
+        QueryResult rows;
+        rows.columns={"id","active","payload","binary_data"};
+        rows.columnTypes={"BIGINT","BOOLEAN","VARIANT","BINARY"};
+        rows.rows={{"9007199254740995",true,QString(R"({"path":"C:\\tmp"})"),QByteArray::fromHex("00ff")}};
+        const auto kind=DatabaseKind::DatabricksSql;
+        const auto token=cancellation();
+        const auto sql=exportInsertRows(rows,kind,"sales","order_detail",token,false,"main");
+        QVERIFY(sql.startsWith("INSERT INTO `main`.`sales`.`order_detail`"));
+        QVERIFY(sql.contains("9007199254740995, TRUE, PARSE_JSON("));
+        QVERIFY(sql.contains("UNHEX('00ff')"));
+        QueryResult cache;
+        cache.columns={"id","label"};
+        cache.columnTypes={"BIGINT","STRING"};
+        cache.rows={{9,"ok"},{3,"new"}};
+        QCOMPARE(filterCachedResult(cache,kind,"`id` > 5",token),QVector<int>{0});
     }
 
     void snowflakeSqlPreservesScopeAndNativeValueKinds() {

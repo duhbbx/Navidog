@@ -653,15 +653,22 @@ public final class Bridge {
                 statementClass.startsWith("org.neo4j.jdbc.") || statementClass.startsWith("com.gbasedbt.");
             if (timeout > 0) statement.setQueryTimeout(timeout);
             statement.setFetchSize(128);
-            boolean hasRows;
-            if (statement instanceof PreparedStatement prepared) {
+            if (statement instanceof PreparedStatement prepared)
                 for (int index = 1; index <= parameterCount; ++index) bind(prepared, in, index);
-                request.checkCancelled();
-                hasRows = prepared.execute();
-            } else {
-                request.checkCancelled();
-                hasRows = statement.execute(sql);
+            request.checkCancelled();
+            boolean hasRows;
+            String command = sql.stripLeading().split("\\s+", 2)[0].toUpperCase(java.util.Locale.ROOT);
+            boolean databricksWrite = statementClass.startsWith("com.databricks.") &&
+                !connection.getAutoCommit() &&
+                (command.equals("INSERT") || command.equals("UPDATE") || command.equals("DELETE") || command.equals("MERGE"));
+            if (databricksWrite) {
+                int affected = statement instanceof PreparedStatement prepared ? prepared.executeUpdate() : statement.executeUpdate(sql);
+                response.data.writeInt(1);
+                updateCount(Math.max(0, affected)).bytes().writeTo(response);
+                return;
             }
+            if (statement instanceof PreparedStatement prepared) hasRows = prepared.execute();
+            else hasRows = statement.execute(sql);
             if (explainText) {
                 request.checkCancelled();
                 writeDamengPlanText(statement, response, maxBytes, maxCell);

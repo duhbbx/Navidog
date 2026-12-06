@@ -31,6 +31,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::Redis: case K::Valkey: return E::Redis;
     case K::Cassandra: case K::ScyllaDb: return E::Cassandra;
     case K::Snowflake: return E::Snowflake;
+    case K::DatabricksSql: return E::Databricks;
     case K::Nats: case K::Ssh: return E::None;
     case K::SQLite: case K::DuckDb: return E::File;
     default: return E::None;
@@ -55,6 +56,8 @@ QString accountEngineDescription(E engine) {
         return "Db2 用户由操作系统或目录服务管理。这里管理数据库角色及其授权。";
     case E::Cassandra:
         return "CQL 使用角色管理登录和继承权限。表单支持配置登录、密码、所属角色及键空间和表权限。";
+    case E::Databricks:
+        return "管理 Unity Catalog 授权和工作区本地组。账号身份由 Databricks 账号或身份提供方管理。";
     case E::Snowflake:
         return "用户和账号角色在实例级管理。数据库、Schema 和表权限授予账号角色。";
     case E::Mongo:
@@ -79,7 +82,7 @@ QString accountScopeLabel(E engine, S scope) {
     switch (scope) {
     case S::Membership: return "所属角色";
     case S::Server: return engine == E::Cassandra ? "全部键空间" : engine == E::Oracle ? "系统权限" : engine == E::SqlServerInstance ? "实例权限" : "全局";
-    case S::Database: return "数据库";
+    case S::Database: return engine==E::Databricks ? "Catalog" : "数据库";
     case S::Schema: return engine == E::Cassandra ? "键空间" : engine == E::Doris || engine == E::StarRocks ? "数据库" : "架构";
     case S::Relation: return engine == E::Mongo ? "集合" : "表 / 视图";
     case S::Sequence: return "序列";
@@ -101,6 +104,9 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
         return false;
     if (engine == E::None || engine == E::File)
         return false;
+    if (engine==E::Databricks)
+        return !principal.fixed && (action==A::Grant || action==A::Revoke ||
+            (principal.kind==P::Role && (action==A::Create || action==A::Drop)));
     if (action == A::Grant || action == A::Revoke || action == A::Deny)
         return !principal.fixed && (action != A::Deny || engine == E::SqlServer || engine == E::SqlServerInstance);
     if (principal.fixed)
@@ -145,6 +151,7 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::Mongo:
         return kind == P::Role ? QVector<S>{S::Membership, S::Database, S::Relation}
                                : QVector<S>{S::Membership};
+    case E::Databricks: return {S::Membership,S::Database,S::Schema,S::Relation};
     case E::Snowflake:
         return kind==P::Role ? QVector<S>{S::Membership,S::Database,S::Schema,S::Relation,S::Sequence}
                              : QVector<S>{S::Membership};
@@ -156,6 +163,11 @@ QVector<S> accountScopes(E engine, P kind) {
 QStringList accountPrivileges(E engine, S scope) {
     if (scope == S::Membership)
         return {};
+    if (engine==E::Databricks) {
+        if (scope==S::Database) return {"USE CATALOG","CREATE SCHEMA","BROWSE","MANAGE"};
+        if (scope==S::Schema) return {"USE SCHEMA","CREATE TABLE","CREATE FUNCTION","MANAGE"};
+        return {"SELECT","MODIFY","REFERENCES","MANAGE"};
+    }
     if (engine==E::Snowflake) {
         if (scope==S::Database) return {"USAGE","CREATE SCHEMA","MONITOR"};
         if (scope==S::Schema) return {"USAGE","CREATE TABLE","CREATE VIEW","CREATE SEQUENCE","MONITOR"};
@@ -223,6 +235,7 @@ QStringList accountPrivileges(E engine, S scope) {
 }
 
 bool accountDelegationAvailable(E engine, S scope) {
+    if (engine==E::Databricks) return false;
     if (engine==E::Snowflake) return scope!=S::Membership;
     if (engine == E::Mongo || engine == E::Redis || engine == E::H2 ||
         engine == E::Doris || engine == E::Db2 || engine == E::Cassandra)

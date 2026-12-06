@@ -18,12 +18,12 @@ bool hasUniqueConstraintControl(K driver) {
            driver == K::Dameng || driver == K::DuckDb || driver == K::Firebird || navidog::hasJdbcTableObjects(driver) || navidog::usesNativePostgres(driver);
 }
 }
-int TableObjectModel::columnCount(const QModelIndex& p)const {if(p.isValid())return 0;return kind==O::Index?(driver==K::Firebird || isTablespaceColumn(8)?9:(driver==K::TiDB || hasUniqueConstraintControl(driver)?8:7)):kind==O::ForeignKey?(driver==K::Snowflake ? 11 : 10):3;}
+int TableObjectModel::columnCount(const QModelIndex& p)const {if(p.isValid())return 0;return kind==O::Index?(driver==K::Firebird || isTablespaceColumn(8)?9:(driver==K::TiDB || hasUniqueConstraintControl(driver)?8:7)):kind==O::ForeignKey?((driver==K::Snowflake || driver==K::DatabricksSql) ? 11 : 10):3;}
 QVariant TableObjectModel::headerData(int n,Qt::Orientation orientation,int role)const{if(role!=Qt::DisplayRole)return {};if(orientation==Qt::Vertical)return n+1;
     if(isTablespaceColumn(n))return "表空间";
     if (kind==O::Index && driver==K::Snowflake && n==4) return "INCLUDE 列";
-    if (kind==O::ForeignKey && driver==K::Snowflake) {
-        if (n==10) return "引用数据库";
+    if (kind==O::ForeignKey && (driver==K::Snowflake || driver==K::DatabricksSql)) {
+        if (n==10) return driver==K::DatabricksSql ? "引用 Catalog" : "引用数据库";
         if (n==2) return "引用 Schema";
     }
     if(kind==O::Index)return QStringList{"名称","字段 / 表达式","唯一",driver==K::Firebird?"索引方向":"索引方法","筛选条件","注释","完整定义（高级）",hasUniqueConstraintControl(driver)?"唯一约束":"可见","启用"}.value(n);
@@ -42,6 +42,10 @@ QVariant TableObjectModel::data(const QModelIndex& i,int role)const{if(!i.isVali
     if(kind==O::Check && c==1)return o.expression;if(kind==O::Trigger && c==1)return o.sql.simplified();return {};
 }
 Qt::ItemFlags TableObjectModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid() || i.row()>=objects.size())return f;auto& o=objects[i.row()];int c=i.column();if(!o.protectedReason.isEmpty())return f;
+    if (driver==K::DatabricksSql) {
+        if (kind==O::ForeignKey) return c<=4 || c==10 ? f|Qt::ItemIsEditable : f;
+        if (kind==O::Check && c==2) return f;
+    }
     if (driver==K::Snowflake) {
         if (kind==O::Index) return c==0 || c==1 || c==4 ? f|Qt::ItemIsEditable : f;
         if (kind==O::ForeignKey && c==10) return f|Qt::ItemIsEditable;

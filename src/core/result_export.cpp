@@ -1,6 +1,7 @@
 #include "navidog/result_export.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/snowflake_catalog.hpp"
+#include "navidog/databricks_catalog.hpp"
 #include <algorithm>
 #include <QBuffer>
 #include <QSaveFile>
@@ -142,6 +143,46 @@ QString sqlServerInsertValue(const QVariant& value, const QString& spelling) {
         return "CONVERT(nvarchar(max), 0x" + QString::fromLatin1(utf16.toHex()) + ")";
     }
     return literal(value, kind);
+}
+
+QString databricksInsertValue(const QVariant& value,const QString& spelling) {
+    if (!value.isValid() || value.isNull()) return "NULL";
+    if (value.userType()==QMetaType::QByteArray)
+        return "UNHEX('"+QString::fromLatin1(value.toByteArray().toHex())+"')";
+    const auto type=spelling.trimmed().toUpper();
+    const auto base=type.section('(',0,0).trimmed();
+    const auto text=value.toString();
+    if (base=="BOOLEAN" || value.userType()==QMetaType::Bool) {
+        if (text.compare("true",Qt::CaseInsensitive)==0 || text=="1") return "TRUE";
+        if (text.compare("false",Qt::CaseInsensitive)==0 || text=="0") return "FALSE";
+        fail("Databricks 布尔缓存格式无效。");
+    }
+    if (base=="BINARY" || base=="VARBINARY") {
+        static const QRegularExpression hex(R"(\A(?:[0-9a-fA-F]{2})*\z)");
+        if (!hex.match(text).hasMatch()) fail("Databricks 二进制缓存需要十六进制值。");
+        return "UNHEX("+databricksLiteral(text)+")";
+    }
+    const auto str=[&] {return "DECODE(UNHEX('"+QString::fromLatin1(text.toUtf8().toHex())+"'),'UTF-8')";};
+    if (QStringList{"BYTE","SHORT","INT","INTEGER","LONG","BIGINT","TINYINT","SMALLINT","REAL","FLOAT","DOUBLE","DECIMAL","NUMERIC"}.contains(base)) {
+        static const QRegularExpression number(R"(\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z)");
+        if (number.match(text).hasMatch()) return text;
+        if ((base=="DOUBLE" || base=="FLOAT" || base=="REAL") &&
+            QStringList{"NAN","INFINITY","-INFINITY"}.contains(text.toUpper()))
+            return "CAST("+databricksLiteral(text)+" AS DOUBLE)";
+        fail("Databricks 数值缓存格式无效。");
+    }
+    if (base=="DATE" || base=="TIMESTAMP" || base=="TIMESTAMP_NTZ" || base=="TIMESTAMP_LTZ")
+        return "CAST("+str()+" AS "+base+")";
+    if (base=="VARIANT") return "PARSE_JSON("+str()+")";
+    if (base.startsWith("ARRAY") || base.startsWith("MAP") || base.startsWith("STRUCT")) {
+        if (!type.contains('<') || QJsonDocument::fromJson(text.toUtf8()).isNull())
+            fail("Databricks 复合字段需要完整的 JSON 值和类型，请使用表导出。");
+        return "FROM_JSON("+str()+","+databricksLiteral(spelling)+")";
+    }
+    if (value.userType()==QMetaType::Double || value.userType()==QMetaType::LongLong ||
+        value.userType()==QMetaType::Int || value.userType()==QMetaType::ULongLong || value.userType()==QMetaType::UInt)
+        return literal(value,DatabaseKind::DatabricksSql);
+    return str();
 }
 
 QString snowflakeInsertValue(const QVariant& value,const QString& spelling) {
@@ -298,13 +339,13 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         write((headers.join(',') + "\r\n").toUtf8());
     } else {
         if (tableName.trimmed().isEmpty()) fail("SQL 导出需要目标表名");
-        if ((isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Snowflake ||
+        if ((isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
              usesPostgresResultValues(kind)) && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
         QSet<QString> columnNames;
         for (const auto& name : result.columns) {
-            if (isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Snowflake ||
+            if (isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
                 usesPostgresResultValues(kind)) {
                 const auto folded = usesPostgresResultValues(kind) || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
@@ -320,7 +361,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             if (result.truncated || result.cellTruncated)
                 write("-- WARNING: result/cells are truncated; this is not a full data backup.\n");
         }
-        const auto catalog=kind==DatabaseKind::Snowflake && !database.isEmpty() && !schema.isEmpty()
+        const auto catalog=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql) && !database.isEmpty() && !schema.isEmpty()
             ? quoteIdentifier(database,kind)+'.' : QString{};
         const auto table = catalog+(schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
         prefix = "INSERT INTO " + table + " (" + columns.join(", ") + ")" +
@@ -368,6 +409,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields << sqlServerInsertValue(value, result.columnTypes.value(column));
                 else if (kind==DatabaseKind::Snowflake)
                     fields<<snowflakeInsertValue(value,result.columnTypes.value(column));
+                else if (kind==DatabaseKind::DatabricksSql)
+                    fields<<databricksInsertValue(value,result.columnTypes.value(column));
                 else if (usesPostgresResultValues(kind))
                     fields << postgresInsertValue(value, result.columnTypes.value(column));
                 else

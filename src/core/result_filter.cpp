@@ -115,23 +115,33 @@ public:
 };
 
 QString localPredicate(const QString& expression, const QHash<QString,QString>& names,
-                       bool mysql, bool sqlServer) {
+                       bool mysql, bool sqlServer, bool spark) {
     static const QSet<QString> operators{"AND", "OR", "NOT", "IS", "NULL", "IN", "BETWEEN", "LIKE", "ESCAPE", "TRUE", "FALSE",
         "CASE", "WHEN", "THEN", "ELSE", "END", "CAST", "AS", "DISTINCT", "FROM"};
     auto bytes = expression.toUtf8();
-    const auto lexed = sql::lex(bytes.toStdString(), mysql ? sql::Dialect::MySQL : sqlServer ? sql::Dialect::SQLServer : sql::Dialect::Oracle);
+    const auto lexed = sql::lex(bytes.toStdString(), mysql ? sql::Dialect::MySQL : sqlServer ? sql::Dialect::SQLServer :
+        spark ? sql::Dialect::SparkSql : sql::Dialect::Oracle);
     const auto original = bytes;
     for (auto token = lexed.tokens.crbegin(); token != lexed.tokens.crend(); ++token) {
         const auto part = original.mid(token->begin, token->end - token->begin);
         if (mysql && token->kind == sql::TokenKind::Symbol &&
             (part == "||" || part == "&&" || part == "|"))
             fail("离线 WHERE 请使用 AND 或 OR");
-        if (!mysql && !sqlServer && token->kind == sql::TokenKind::String && part == "''") {
+        if (spark && token->kind==sql::TokenKind::String) {
+            if (part.startsWith("$$") || part.contains(char(92)))
+                fail("缓存 WHERE 支持普通字符串。请在查询中使用带转义或美元引号的字符串。");
+            if (part.startsWith(char(34))) {
+                auto text=part.mid(1,part.size()-2);
+                text.replace(QByteArray(2,char(34)),QByteArray(1,char(34)));
+                text.replace("'","''");
+                bytes.replace(token->begin,token->end-token->begin,"'"+text+"'");
+            }
+        } else if (!mysql && !sqlServer && token->kind == sql::TokenKind::String && part == "''") {
             bytes.replace(token->begin, token->end - token->begin, "NULL");
         } else if (mysql && part.startsWith('"')) {
             fail("离线 WHERE 中请用反引号引用列名，用单引号引用字符串");
         } else if (token->kind == sql::TokenKind::Identifier &&
-                   ((mysql && part.startsWith('`')) || (sqlServer && (part.startsWith('[') || part.startsWith('"'))))) {
+                   (((mysql || spark) && part.startsWith('`')) || (sqlServer && (part.startsWith('[') || part.startsWith('"'))))) {
             auto name = QString::fromUtf8(part.mid(1, part.size() - 2));
             if (part.startsWith('`')) name.replace("``", "`");
             else if (part.startsWith('[')) name.replace("]]", "]");
@@ -237,7 +247,7 @@ QVector<int> filterCachedDocuments(const QueryResult& result, const QString& fil
 }
 
 bool supportsCachedSqlWhere(DatabaseKind driver) {
-    return isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || driver==DatabaseKind::DatabricksSql || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
@@ -247,6 +257,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     if (result.rows.size() > 50000) fail("离线 WHERE 最多筛选 50,000 个缓存行");
     const bool mysql = isMySqlFamily(driver);
     const bool sqlServer = driver == DatabaseKind::SQLServer;
+    const bool spark=driver==DatabaseKind::DatabricksSql;
     const bool postgres = usesPostgresResultValues(driver);
     const auto expression = dataWhereExpression(driver, where);
     const auto dialectType = [](Compiler::Dialect dialect, const char* type) {
@@ -277,8 +288,8 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
         }
         aliases.insert(name);
         const auto folded = name.toUpper();
-        if ((mysql || sqlServer) && identifiers.contains(folded)) identifiers[folded].clear();
-        else if (mysql || sqlServer || name == folded) identifiers.insert(folded, name);
+        if ((mysql || sqlServer || spark) && identifiers.contains(folded)) identifiers[folded].clear();
+        else if (mysql || sqlServer || spark || name == folded) identifiers.insert(folded, name);
         types << type;
         const auto valueType = type == CachedType::Number ? Compiler::ValueType::Decimal :
             type == CachedType::Boolean ? Compiler::ValueType::Boolean : Compiler::ValueType::String;
@@ -289,7 +300,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     catalog.tables.push_back(std::move(table));
     const auto quote = [](const QString& name) { return quoteIdentifier(name, DatabaseKind::PostgreSQL); };
     const auto statement = "SELECT " + quote(rowId) + " FROM " + quote(relation) + " WHERE (" +
-        (postgres ? expression : localPredicate(expression, identifiers, mysql, sqlServer)) + ')';
+        (postgres ? expression : localPredicate(expression, identifiers, mysql, sqlServer, spark)) + ')';
     const auto query = Compiler::compile(localDialect, statement.toStdString(), {}, &catalog,
         {cacheDatabase, cacheSchema, localDialect});
     if (!query->ok())
