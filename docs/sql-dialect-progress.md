@@ -77,7 +77,7 @@
 | 56 | Db2 for i | 独立 db2i 与 db2i-system 配置，支持 SQL 和系统库名限定、FOR SYSTEM NAME、FOR COLUMN、RCDFMT 与 VOLATILE。脚本目录将 SQL 名和物理名绑定到同一对象，跟踪删除与替换。RRN 绑定行源并保留 DECIMAL(15,0)。SET SCHEMA DEFAULT 恢复 SQL 默认模式或系统库列表。LABEL 绑定对象、字段文本和批量列标题。151 条用例依据 IBM i 文档通过本地回归。 | 补成员别名、其他对象标签与 IBM i 实机验收。 |
 | 57 | Db2 for z/OS | 独立 db2-zos 前端，识别 z/OS 标识符与 CREATE／ALTER／DROP DATABASE、STOGROUP。AST 和 IR 保留缓冲池、存储类、磁盘卷、加密密钥标签及 CCSID，按脚本中已知的存储对象诊断。表空间支持现代 UTS 的增长和范围分区、页号、分区存储、物理依赖和工作文件用途。支持显式数据库／表空间位置、删除保护、编码、日志与 DATA CAPTURE 校验。285 条文档对照用例。 | 补 CREATE INDEX 的物理布局、非 UTS、未限定位置的目录解析及实机验收。 |
 | 58 | MariaDB Oracle 模式 | 独立 mariadb-oracle 配置，覆盖查询、声明类型和 SQL/PL 函数、过程及匿名块。建立参数、局部变量、游标参数、循环记录和异常处理作用域，IR 保留游标实参与行类型、SELECT INTO 和异常条件。 | 继续验证包、触发器和用户定义异常。接入连接模式和脚本 SQL_MODE 切换。 |
-| 59 | Microsoft Fabric Warehouse | 独立 fabric-warehouse 配置，已覆盖持久化类型、CTAS、聚簇、两种临时表、标识列、非强制键、ALTER COLUMN 扩宽、FROM-first、QUALIFY、GROUP／ORDER BY ALL、命名窗口和嵌套 CTE。 | 补 COPY、SELECT INTO、查询时间旅行、平台函数及云端验收。 |
+| 59 | Microsoft Fabric Warehouse | 独立 fabric-warehouse 配置，已覆盖持久化类型、CTAS、聚簇、两种临时表、标识列、非强制键、ALTER COLUMN 扩宽、FROM-first、QUALIFY、GROUP／ORDER BY ALL、命名窗口和嵌套 CTE。 | 已补 SELECT INTO 和查询时间旅行。补 COPY、平台函数及云端验收。 |
 | 60 | EDB Postgres Advanced Server | 独立 edb-postgres-advanced 配置，覆盖 Oracle 兼容类型、DUAL、SYSDATE、NVL、NVL2、DECODE、MINUS、带 # 的标识符、指数、RETURN 签名、同义词、数据库链接和版本化层级查询。脚本分析记录三项 Redwood 设置及其事务作用域。 | 补类型与过程的同义词绑定、SPL、ROWID 及实库验收。 |
 | 61 | MySQL NDB Cluster | 独立 mysql-ndb 配置。分析显式 NDB 表的表／列注释选项、分区键、索引、缺省值、自动增长和外键操作。 | 已补表空间、磁盘列和 Disk Data 生命周期。补原生集群元数据、磁盘容量和多表重命名。 |
 | 62 | H2 2.x Oracle / STRICT | 独立 h2-oracle 和 h2-strict 编译配置。覆盖 H2 原生字面量、Oracle 兼容类型和空字符串语义、序列、当前 schema、DDL 隐式提交、MERGE 分支、ALTER COLUMN 与生成列 VALUES 写入验证。 | H2 Legacy JDBC URL 与脚本可选择 Regular、Oracle 和 STRICT。补其他兼容模式、读取普通 H2 连接的实际模式和运行时约束验证。 |
@@ -261,7 +261,7 @@
 | Db2 for i | 151 | 系统命名字符、库路径、物理名称、记录格式、VOLATILE、脚本绑定和替换、RRN、SET SCHEMA DEFAULT、库列表、对象和列标签 |
 | Db2 for z/OS | 285 | 数据库、缓冲池、CCSID、存储组、卷集合、加密标签、UTS 分区、页号、工作文件、表位置、删除保护、表选项与物理脚本依赖 |
 | MariaDB Oracle 模式 | 148 | 引号、DUAL、MINUS、类型重映射、脚本目录、函数、过程、局部作用域、循环、游标及异常处理 |
-| Microsoft Fabric Warehouse | 137 | 表与类型、CTAS、聚簇、列扩宽、FROM-first、QUALIFY、窗口、GROUP／ORDER BY ALL 及嵌套 CTE |
+| Microsoft Fabric Warehouse | 171 | 表与类型、CTAS、聚簇、列扩宽、FROM-first、QUALIFY、窗口、GROUP／ORDER BY ALL、嵌套 CTE、SELECT INTO 与时间旅行 |
 | EDB Postgres Advanced Server | 176 | 兼容类型及函数、DUAL、MINUS、Redwood 事务作用域、词法差异、RETURN、同义词、数据库链接和层级查询版本 |
 | MySQL NDB Cluster | 128 | 显式存储引擎、注释、分区、索引、自动增长、外键、加列和默认值、改名、CREATE LIKE、分区 DML 及 Disk Data |
 | DuckDB | 98 | 列选择器、Lambda、宏、`FROM` 优先与通配符修饰 |
@@ -665,3 +665,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · MySQL NDB 新增日志文件组、表空间、撤销文件和数据文件的语法与 IR，并跟踪脚本内名称、所属关系和删除顺序。显式磁盘列不能建索引，继承表存储的列仍可建索引。28 条本地用例涵盖大小后缀和 8.0／8.4 的 `DROP TABLESPACE` 差异，其中 25 条通过 8.4.11 临时集群对照。 [Disk Data 对象](https://dev.mysql.com/doc/refman/8.4/en/mysql-cluster-disk-data-objects.html) · [8.4 DROP TABLESPACE](https://dev.mysql.com/doc/refman/8.4/en/drop-tablespace.html)
 
 - 2026-12-06 · H2 新增 PostgreSQL 兼容模式。AST 保留类型原文和模式切换，IR 按 H2 实际语义推导 MONEY、JSONB、OID、无精度 NUMERIC 及部分函数。37 条用例通过 H2 2.5.252 原生对照。全库 12,379 条。 [兼容模式](https://h2database.com/html/features.html#compatibility) · [模式定义](https://github.com/h2database/h2database/blob/version-2.5.252/h2/src/main/org/h2/engine/Mode.java)
+
+- 2026-12-06 · Microsoft Fabric Warehouse 支持 SELECT INTO 建表及后续脚本对象解析。集合查询中的唯一 INTO 接收整个结果，列名沿用首个分支。查询尾部解析 FOR TIMESTAMP AS OF，检查 UTC 时间字面量和允许出现的语句位置，AST 与 IR 保留时间与源码范围。新增 34 条用例，依据 Microsoft 文档完成本地验收。 [SELECT INTO](https://learn.microsoft.com/en-us/fabric/data-warehouse/ingest-data-tsql) · [集合运算](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/set-operators-union-transact-sql) · [时间旅行](https://learn.microsoft.com/en-us/fabric/data-warehouse/how-to-query-using-time-travel)

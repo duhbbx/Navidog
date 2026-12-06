@@ -1059,6 +1059,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     table->storage = source.storage;
     table->clusteringColumns = qualified(source.clusteringColumns);
     table->clusteringOrigins = source.clusteringOrigins;
+    table->selectInto = source.selectInto;
     table->options = source.options;
     out.fabricWarehouseTable = std::move(table);
   }

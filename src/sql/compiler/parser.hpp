@@ -766,7 +766,8 @@ protected:
   };
   Statement select(bool nested = false, bool embedded = false,
                    bool setOperand = false, bool mysqlParenthesizedResult = false,
-                   std::size_t mySqlCteBase = std::string::npos, std::optional<SelectWith> prefix = {});
+                   std::size_t mySqlCteBase = std::string::npos, std::optional<SelectWith> prefix = {},
+                   bool setDestinationAllowed = false);
   QueryId storeQuery(Statement);
   bool queryAhead(std::size_t ahead = 0) const;
   bool mysqlParenthesizedScalarQueryAhead();
@@ -839,7 +840,7 @@ private:
   bool valuesQueryAhead(std::size_t ahead = 0) const;
   void valueRows(Statement &);
   int setPrecedence() const;
-  Statement setTail(Statement, int, bool mysqlOuterResult, std::size_t mySqlCteBase);
+  Statement setTail(Statement, int, bool mysqlOuterResult, std::size_t mySqlCteBase, bool setDestinationAllowed);
   Statement ddl();
   void duckDbCreateMacro(Statement &, DdlSyntax &);
   void duckDbDropMacro(DdlSyntax &);

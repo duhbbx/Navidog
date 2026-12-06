@@ -2721,6 +2721,7 @@ public:
     m.systemTime = ids[s.systemTime];
     m.fabricWarehouseFromFirst = s.fabricWarehouseFromFirst;
     m.fabricWarehouseOrderAll = s.fabricWarehouseOrderAll;
+    m.fabricWarehouseSnapshot = s.fabricWarehouseSnapshot;
     m.groupByAll = s.groupByAll;
     m.groupQuantifier = s.groupQuantifier;
     if (s.cqlRead) {

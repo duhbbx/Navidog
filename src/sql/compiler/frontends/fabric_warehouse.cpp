@@ -1,6 +1,7 @@
 #include "frontends.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <map>
 #include <set>
@@ -255,11 +256,90 @@ void FabricWarehouseParser::customConstraintTail(BasicConstraint<NamePart, Quali
   constraint.notEnforced = true;
 }
 
+void FabricWarehouseParser::selectAfterProjections(SelectStatement &query, bool embedded) {
+  if (!eat("INTO")) return;
+  const auto begin = previous().range.begin;
+  if (embedded)
+    fail("Fabric Warehouse SELECT INTO requires the outer SELECT statement", DiagnosticCode::UnsupportedSyntax);
+  auto &ddl = query.ddl.emplace();
+  ddl.object = ObjectKind::Table;
+  ddl.name = referencedName(NameCompletionKind::Table);
+  if (ddl.name.size() > 3) fail("Fabric Warehouse SELECT INTO allows up to three destination name parts");
+  const auto &name = context_.ast.identifier(ddl.name.back().identifier);
+  ddl.temporary = !name.empty() && name.front() == '#';
+  if (ddl.temporary && (name.compare(0, 2, "##") == 0 || ddl.name.size() != 1))
+    fail("Fabric Warehouse supports only unqualified session-scoped #temp table names");
+  auto layout = std::make_shared<BasicFabricWarehouseTable<NamePart>>();
+  layout->storage = ddl.temporary ? Storage::LocalTemporary : Storage::Warehouse;
+  layout->selectInto = SourceRange{begin, previous().range.end};
+  ddl.fabricWarehouseTable = std::move(layout);
+}
+
+void FabricWarehouseParser::finishDialectStatement(Statement &statement) {
+  if (statement.kind != StatementKind::Select || !statement.ddl || !statement.ddl->fabricWarehouseTable ||
+      !statement.ddl->fabricWarehouseTable->selectInto) return;
+  auto target = std::move(statement.ddl);
+  statement.ddl.reset();
+  Statement result;
+  result.kind = StatementKind::Create;
+  result.range = statement.range;
+  result.source = storeQuery(std::move(statement));
+  result.ddl = std::move(target);
+  statement = std::move(result);
+}
+
+namespace {
+bool fabricUtcTimestamp(std::string_view time) {
+  if (time.size() < 19 || time.size() > 23 || time[4] != '-' || time[7] != '-' ||
+      time[10] != 'T' || time[13] != ':' || time[16] != ':') return false;
+  const auto number = [&](std::size_t begin, std::size_t size) {
+    int value = 0;
+    for (const auto ch : time.substr(begin, size)) {
+      if (ch < '0' || ch > '9') return -1;
+      value = value * 10 + (ch - '0');
+    }
+    return value;
+  };
+  const int year = number(0, 4), month = number(5, 2), day = number(8, 2);
+  if (year <= 0 || month < 1 || month > 12 || day < 1) return false;
+  constexpr std::array monthLengths{31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  const bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+  if (day > monthLengths[month - 1] + (month == 2 && leap)) return false;
+  const int hour = number(11, 2), minute = number(14, 2), second = number(17, 2);
+  if (hour < 0 || hour >= 24 || minute < 0 || minute >= 60 || second < 0 || second >= 60) return false;
+  return time.size() == 19 || (time.size() >= 21 && time[19] == '.' && number(20, time.size() - 20) >= 0);
+}
+}
+
 void FabricWarehouseParser::queryTail(SelectStatement &query) {
   SQLServerParser::queryTail(query);
   if (query.sqlServerOutput && query.sqlServerOutput->mode != SqlServerOutputMode::Browse &&
       !isSqlServerJsonOutput(query.sqlServerOutput->mode))
     fail("FOR XML is unavailable in Fabric Warehouse", DiagnosticCode::UnsupportedSyntax);
+  if (!eat("OPTION")) return;
+  const auto begin = previous().range.begin;
+  expect("(");
+  const auto offer = [&](std::string_view keyword) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back(keyword);
+  };
+  offer("FOR TIMESTAMP AS OF");
+  expect("FOR");
+  offer("TIMESTAMP AS OF");
+  expect("TIMESTAMP");
+  offer("AS OF");
+  expect("AS");
+  expect("OF");
+  if (current().kind != TokenKind::String)
+    fail("Fabric Warehouse FOR TIMESTAMP AS OF requires a constant UTC timestamp string");
+  const auto value = take();
+  if (!fabricUtcTimestamp(value.value)) {
+    context_.report(DiagnosticCode::InvalidQueryShape, value.range,
+                    "expected a Fabric Warehouse UTC timestamp in yyyy-MM-ddTHH:mm:ss[.fff] format");
+    throw ParseFailure{};
+  }
+  expect(")");
+  query.fabricWarehouseSnapshot = std::make_shared<const FabricWarehouseSnapshot>(
+      FabricWarehouseSnapshot{value.value, {begin, previous().range.end}, value.range});
 }
 
 void FabricWarehouseParser::validateDialectStatement(const Statement &statement) {
@@ -281,6 +361,9 @@ void FabricWarehouseParser::validateDialectStatement(const Statement &statement)
     reject(statement.range, "Fabric Warehouse manual statistics support one column");
   if (!statement.ddl) return;
   const auto &ddl = *statement.ddl;
+  if (ddl.object == ObjectKind::View && statement.source)
+    if (const auto &snapshot = context_.ast.query(statement.source).fabricWarehouseSnapshot)
+      reject(snapshot->origin, "Fabric Warehouse view definitions cannot include time travel");
   if (ddl.object == ObjectKind::MaterializedView)
     reject(statement.range, "materialized views are unavailable in Fabric Warehouse");
   if (ddl.object == ObjectKind::Database || ddl.object == ObjectKind::Type)

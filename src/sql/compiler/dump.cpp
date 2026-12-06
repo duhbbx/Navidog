@@ -4315,6 +4315,16 @@ void tiDbAdvisorJson(std::ostream &out, const std::shared_ptr<const TiDbIndexAdv
   }
   out << "]}";
 }
+void fabricWarehouseSnapshotJson(std::ostream &out, const std::shared_ptr<const FabricWarehouseSnapshot> &snapshot) {
+  if (!snapshot) return;
+  out << ",\"fabricWarehouseSnapshot\":{\"utcTimestamp\":" << json(snapshot->utcTimestamp)
+      << ",\"range\":";
+  range(out, snapshot->origin);
+  out << ",\"timestampRange\":";
+  range(out, snapshot->timestampOrigin);
+  out << '}';
+}
+
 void h2ModeJson(std::ostream &out, const std::optional<SqlExtension> &active,
                 const std::optional<H2ModeSetting> &setting, SqlExtension original) {
   if (active && *active != original)
@@ -4851,6 +4861,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   out << "],\"prewhere\":" << s.prewhere << ",\"where\":" << s.where
       << ",\"qualify\":" << s.qualify;
   if (s.systemTime) out << ",\"systemTime\":" << s.systemTime;
+  fabricWarehouseSnapshotJson(out, s.fabricWarehouseSnapshot);
   if (s.fabricWarehouseFromFirst) out << ",\"fromFirst\":true";
   if (s.fabricWarehouseOrderAll)
     out << ",\"orderByAll\":\"" << (s.fabricWarehouseOrderAll->descending == true ? "DESC" : "ASC") << '"';
@@ -5431,6 +5442,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     out << "]},\"prewhere\":" << m.prewhere << ",\"where\":" << m.where
         << ",\"qualify\":" << m.qualify;
     if (m.systemTime) out << ",\"systemTime\":" << m.systemTime;
+    fabricWarehouseSnapshotJson(out, m.fabricWarehouseSnapshot);
     if (m.fabricWarehouseFromFirst) out << ",\"fromFirst\":true";
     if (m.fabricWarehouseOrderAll)
       out << ",\"orderByAll\":\"" << (m.fabricWarehouseOrderAll->descending == true ? "DESC" : "ASC") << '"';

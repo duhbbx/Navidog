@@ -1537,7 +1537,9 @@ private:
   void validateDialectStatement(const Statement &) override;
   void validateColumnType(const BasicTypeSpec<QualifiedName> &) override;
   void validateColumn(const BasicColumnSpec<NamePart, QualifiedName> &, bool adding);
+  void selectAfterProjections(SelectStatement &, bool embedded) override;
   void queryTail(SelectStatement &) override;
+  void finishDialectStatement(Statement &) override;
 };
 // Distinct product frontends share the supported MySQL-compatible grammar.
 class MariaDBParser : public MySQLParser {

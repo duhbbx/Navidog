@@ -4281,6 +4281,11 @@ template<class Name> struct BasicFabricWarehouseTable {
   std::vector<Name> clusteringColumns;
   std::vector<SourceRange> clusteringOrigins;
   SourceRange options;
+  std::optional<SourceRange> selectInto;
+};
+struct FabricWarehouseSnapshot {
+  std::string utcTimestamp;
+  SourceRange origin, timestampOrigin;
 };
 struct FabricWarehouseOrderAll {
   std::optional<bool> descending;
@@ -5327,6 +5332,7 @@ struct Statement {
   std::optional<TdengineWindow> tdengineWindow;
   std::optional<SourceRange> fabricWarehouseFromFirst;
   std::optional<FabricWarehouseOrderAll> fabricWarehouseOrderAll;
+  std::shared_ptr<const FabricWarehouseSnapshot> fabricWarehouseSnapshot;
   bool groupByAll = false;
   std::optional<GroupingSetQuantifier> groupQuantifier;
   std::vector<ExprId> groupBy;
@@ -6208,6 +6214,7 @@ struct ModelStatement {
   std::optional<TdengineWindow> tdengineWindow;
   std::optional<SourceRange> fabricWarehouseFromFirst;
   std::optional<FabricWarehouseOrderAll> fabricWarehouseOrderAll;
+  std::shared_ptr<const FabricWarehouseSnapshot> fabricWarehouseSnapshot;
   bool groupByAll = false;
   std::optional<GroupingSetQuantifier> groupQuantifier;
   bool groupingSetMultiplicityResolved = false;

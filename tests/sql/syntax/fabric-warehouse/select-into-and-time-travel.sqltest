@@ -1,0 +1,118 @@
+case fabric-select-into-scope script-valid <<SQL
+CREATE TABLE dbo.source_rows (id BIGINT NOT NULL, note VARCHAR(20));
+SELECT id, note INTO dbo.copied_rows FROM dbo.source_rows;
+SELECT copied_rows.id, copied_rows.note FROM dbo.copied_rows;
+SQL
+case fabric-select-into-type-and-name-binding script-valid <<SQL
+SELECT CAST(1 AS BIGINT) AS customer_id, CAST('a' AS VARCHAR(20)) AS customer_name INTO dbo.customers;
+SELECT customer_id, customer_name FROM dbo.customers;
+SQL
+case fabric-select-into-unknown-destination-column script-error UnknownColumn <<SQL
+SELECT CAST(1 AS BIGINT) AS id INTO dbo.warehouse_copy;
+SELECT missing FROM dbo.warehouse_copy;
+SQL
+case fabric-select-into-existing-destination script-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.existing (id BIGINT);
+SELECT CAST(1 AS BIGINT) AS id INTO dbo.existing;
+SQL
+case fabric-select-into-nameless-expression semantic-error InvalidQueryShape <<SQL
+SELECT 100 INTO dbo.copy;
+SQL
+case fabric-select-into-repeated-column semantic-error DuplicateAlias <<SQL
+SELECT CAST(1 AS INT) AS id, CAST(2 AS INT) AS id INTO dbo.copy;
+SQL
+case fabric-select-into-supports-local-temporary-schema script-valid <<SQL
+SELECT CAST(1 AS INT) AS id INTO #copied_rows;
+SELECT id FROM #copied_rows;
+SQL
+case fabric-select-into-global-temporary-table-unavailable syntax-error ExpectedToken <<SQL
+SELECT 1 AS id INTO ##global_rows;
+SQL
+case fabric-select-into-schema-qualified-temp-unavailable syntax-error ExpectedToken <<SQL
+SELECT 1 AS id INTO dbo.#private_rows;
+SQL
+case fabric-select-into-no-filegroup-option unsupported <<SQL
+SELECT 1 AS id INTO dbo.copy ON [PRIMARY];
+SQL
+case fabric-select-into-cannot-nest-as-derived-table unsupported <<SQL
+SELECT id FROM (SELECT 1 AS id INTO dbo.staging) AS q;
+SQL
+case fabric-select-into-case-sensitive-names script-valid <<SQL
+SELECT 1 AS id, 2 AS ID INTO dbo.case_sensitive_columns;
+SELECT id, ID FROM dbo.case_sensitive_columns;
+SQL
+case fabric-select-into-qualified-destination valid <<SQL
+SELECT id INTO warehouse.dbo.staging FROM dbo.source_rows;
+SQL
+case fabric-select-into-first-set-operand script-valid <<SQL
+SELECT 1 AS id INTO dbo.selected_ids UNION ALL SELECT 2;
+SELECT id FROM dbo.selected_ids;
+SQL
+case fabric-select-into-second-set-operand-uses-first-names script-valid <<SQL
+SELECT 1 AS id UNION ALL SELECT 2 AS alternate INTO dbo.selected_ids;
+SELECT id FROM dbo.selected_ids;
+SQL
+case fabric-select-into-second-set-operand-alias-unavailable script-error UnknownColumn <<SQL
+SELECT 1 AS id UNION ALL SELECT 2 AS alternate INTO dbo.selected_ids;
+SELECT alternate FROM dbo.selected_ids;
+SQL
+case fabric-select-into-duplicate-set-destination syntax-error InvalidQueryShape <<SQL
+SELECT 1 AS id INTO dbo.first_copy UNION ALL SELECT 2 INTO dbo.second_copy;
+SQL
+case fabric-select-into-not-in-nested-set unsupported <<SQL
+SELECT id FROM (SELECT 1 AS id UNION ALL SELECT 2 INTO dbo.selected_ids) AS q;
+SQL
+case fabric-time-travel-timestamp-with-milliseconds valid <<SQL
+SELECT id FROM dbo.orders OPTION (FOR TIMESTAMP AS OF '2024-05-02T20:44:13.700');
+SQL
+case fabric-time-travel-timestamp-without-fraction valid <<SQL
+SELECT id FROM dbo.orders OPTION (FOR TIMESTAMP AS OF '2025-06-18T19:55:13');
+SQL
+case fabric-time-travel-valid-leap-date valid <<SQL
+SELECT 1 OPTION (FOR TIMESTAMP AS OF '2024-02-29T19:39:35.28');
+SQL
+case fabric-time-travel-invalid-leap-date syntax-error InvalidQueryShape <<SQL
+SELECT id FROM dbo.orders OPTION (FOR TIMESTAMP AS OF '2025-02-29T20:44:13.700');
+SQL
+case fabric-time-travel-invalid-hour syntax-error InvalidQueryShape <<SQL
+SELECT id FROM dbo.orders OPTION (FOR TIMESTAMP AS OF '2025-06-18T24:55:13');
+SQL
+case fabric-time-travel-offset-not-the-documented-utc-format syntax-error InvalidQueryShape <<SQL
+SELECT id FROM dbo.orders OPTION (FOR TIMESTAMP AS OF '2025-06-18T19:55:13+08:00');
+SQL
+case fabric-time-travel-no-variable syntax-error ExpectedToken <<SQL
+SELECT id FROM dbo.orders OPTION (FOR TIMESTAMP AS OF @requested_time);
+SQL
+case fabric-time-travel-no-function-call syntax-error ExpectedToken <<SQL
+SELECT id FROM dbo.orders OPTION (FOR TIMESTAMP AS OF SYSUTCDATETIME());
+SQL
+case fabric-time-travel-no-nested-source unsupported <<SQL
+SELECT id FROM (SELECT id FROM dbo.orders OPTION (FOR TIMESTAMP AS OF '2024-05-02T20:44:13.700')) AS historical;
+SQL
+case fabric-time-travel-no-view-definition unsupported <<SQL
+CREATE VIEW dbo.history AS SELECT id FROM dbo.orders OPTION (FOR TIMESTAMP AS OF '2024-05-02T20:44:13.700');
+SQL
+case fabric-time-travel-applies-to-set-expression valid <<SQL
+SELECT id FROM dbo.orders UNION ALL SELECT id FROM dbo.archived_orders OPTION (FOR TIMESTAMP AS OF '2024-05-02T20:44:13.700');
+SQL
+case fabric-time-travel-insert-select script-valid <<SQL
+CREATE TABLE dbo.orders (id INT);
+CREATE TABLE dbo.copied_orders (id INT);
+INSERT INTO dbo.copied_orders (id) SELECT id FROM dbo.orders OPTION (FOR TIMESTAMP AS OF '2024-05-02T20:44:13.700');
+SQL
+case fabric-time-travel-ctas script-valid <<SQL
+CREATE TABLE dbo.orders (id INT);
+CREATE TABLE dbo.copied_orders AS SELECT id FROM dbo.orders OPTION (FOR TIMESTAMP AS OF '2024-05-02T20:44:13.700');
+SELECT id FROM dbo.copied_orders;
+SQL
+case fabric-time-travel-select-into script-valid <<SQL
+CREATE TABLE dbo.orders (id INT);
+SELECT id INTO dbo.copied_orders FROM dbo.orders OPTION (FOR TIMESTAMP AS OF '2024-05-02T20:44:13.700');
+SELECT id FROM dbo.copied_orders;
+SQL
+case fabric-time-travel-direct-delete-unsupported unsupported <<SQL
+DELETE FROM dbo.orders WHERE id = 1 OPTION (FOR TIMESTAMP AS OF '2024-05-02T20:44:13.700');
+SQL
+case fabric-time-travel-duplicate-hint syntax-error ExpectedToken <<SQL
+SELECT id FROM dbo.orders OPTION (FOR TIMESTAMP AS OF '2024-05-02T20:44:13.700', FOR TIMESTAMP AS OF '2024-05-03T20:44:13.700');
+SQL

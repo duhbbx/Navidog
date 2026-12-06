@@ -2932,6 +2932,7 @@ public:
       key("fabricWarehouseTable"); out << "{\"storage\":";
       value(std::string(storage[static_cast<std::size_t>(table.storage)]));
       key("clusteringColumns"); list(table.clusteringColumns);
+      if (table.selectInto) { key("selectInto"); range(*table.selectInto); }
       key("range"); range(table.options);
       out << '}';
     }

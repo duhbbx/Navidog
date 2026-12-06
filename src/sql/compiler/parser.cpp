@@ -2398,7 +2398,7 @@ QueryId Parser::nestedCteBody() {
   return storeQuery(std::move(body));
 }
 SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool mysqlParenthesizedResult,
-                               std::size_t mySqlCteBase, std::optional<SelectWith> prefix) {
+                               std::size_t mySqlCteBase, std::optional<SelectWith> prefix, bool setDestinationAllowed) {
   if (depth_ >= context_.options.limits.nesting)
     fail("query nesting limit exceeded", DiagnosticCode::ResourceLimit);
   DepthGuard guard(depth_);
@@ -2524,7 +2524,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
          at("INTERSECT") || at("EXCEPT") || at(";") || (nested && at(")")) ||
          current().kind==TokenKind::End);
       if (!emptyPostgresTarget) projections(s.projections,true);
-      selectAfterProjections(s, nested || embedded || setOperand);
+      selectAfterProjections(s, nested || ((embedded || setOperand) && !setDestinationAllowed));
       if (oracleBulkSelectAhead()) {
         if (nested || embedded || setOperand)
           fail("SELECT BULK COLLECT INTO requires the outer PL/SQL query", DiagnosticCode::InvalidQueryShape);
@@ -2603,7 +2603,8 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     fail("TOP WITH TIES in a set operand requires its own ORDER BY");
   if (compound) {
     resolveWindows(s);
-    s = setTail(std::move(s), 0, mysqlOuterResult, mySqlCteBase);
+    const bool allowDestination = !nested && !embedded && context_.options.extension == SqlExtension::FabricWarehouse;
+    s = setTail(std::move(s), 0, mysqlOuterResult, mySqlCteBase, allowDestination);
   }
   if (!outerCtes.empty()) {
     if (!s.ctes.empty())
@@ -2670,6 +2671,11 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     pagination(s); // An INSERT source's isolation suffix belongs to the INSERT.
   } else {
     queryTail(s);
+  }
+  if (s.fabricWarehouseSnapshot && (nested || setOperand || setPrecedence() != 0)) {
+    context_.report(DiagnosticCode::UnsupportedSyntax, s.fabricWarehouseSnapshot->origin,
+                    "Fabric Warehouse time travel requires the outer query");
+    throw ParseFailure{};
   }
   if (s.db2Read && (nested || embedded || setPrecedence() != 0)) {
     context_.report(DiagnosticCode::UnsupportedSyntax, s.db2Read->origin,

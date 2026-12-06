@@ -971,7 +971,8 @@ int Parser::setPrecedence() const {
     return 10;
   return 0;
 }
-Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, std::size_t mySqlCteBase) {
+Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, std::size_t mySqlCteBase,
+                          bool setDestinationAllowed) {
   while (setPrecedence() && setPrecedence() >= minimum) {
     const auto precedence = setPrecedence();
     const auto token = take();
@@ -1063,17 +1064,30 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, st
     } else {
       if (!at("SELECT") && !tableQueryAhead() && !valuesQueryAhead())
         fail("expected query operand after set operator");
-      right = select(false, true, true, false, mySqlCteBase);
+      right = select(false, true, true, false, mySqlCteBase, {}, setDestinationAllowed);
     }
     if ((right.mysqlFileOutput || right.mysqlSelectInto) && setPrecedence())
       fail("INTO belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
     if (setPrecedence() > precedence)
-      right = setTail(std::move(right), precedence + 1, mysqlOuterResult, mySqlCteBase);
+      right = setTail(std::move(right), precedence + 1, mysqlOuterResult, mySqlCteBase, setDestinationAllowed);
     Statement parent;
     parent.kind = StatementKind::Select;
     parent.range = {left.range.begin, right.range.end};
     parent.mysqlSelectInto = std::move(right.mysqlSelectInto);
     parent.mysqlFileOutput = std::move(right.mysqlFileOutput);
+    if (setDestinationAllowed) {
+      const bool leftDestination = left.ddl && left.ddl->fabricWarehouseTable &&
+                                   left.ddl->fabricWarehouseTable->selectInto;
+      const bool rightDestination = right.ddl && right.ddl->fabricWarehouseTable &&
+                                    right.ddl->fabricWarehouseTable->selectInto;
+      if (leftDestination && rightDestination) {
+        context_.report(DiagnosticCode::InvalidQueryShape, *right.ddl->fabricWarehouseTable->selectInto,
+                        "Fabric Warehouse set queries allow only one SELECT INTO destination");
+        throw ParseFailure{};
+      }
+      if (leftDestination) parent.ddl = std::exchange(left.ddl, std::nullopt);
+      if (rightDestination) parent.ddl = std::exchange(right.ddl, std::nullopt);
+    }
     if (left.ddl && left.ddl->sapAseSelectInto) {
       parent.ddl = std::move(left.ddl);
       left.ddl.reset();
