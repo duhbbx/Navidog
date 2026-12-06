@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 · 0.57.65 新增 51 条方言用例，涵盖 H2 Legacy、DB2、Derby 和 HSQLDB 模式。当前累计 12,702 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 · 0.57.66 新增 56 条方言用例，涵盖 Snowflake FLATTEN 以及 SQL Server 和 Microsoft Fabric Warehouse 的 BULK INSERT。当前累计 12,758 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -16,7 +16,7 @@
 | 4 | Firebird、Trino 与 PrestoSQL 的方言前端 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数、二进制数组及由这些字面量组成的 `ROW` 数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、嵌套复合字段及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 17.12.1.0 已实测分区挂载、会话开关、`ALTER SYSTEM` 的集群与重载选项。其他产品继续使用现有兼容前端。 | 补 PolarDB 15 的实库回归和多节点配置传播验证。其他产品按各自版本和兼容模式验证语法差异。 |
 | 6 | GoogleSQL 与 Spark SQL 家族 | BigQuery、Spanner GoogleSQL、Hive、Spark SQL 和 Databricks SQL 已接入本地 Lexer、Parser、目录绑定及 IR。GoogleSQL 字面量、显式数组、结构体元素类型及有符号 INT64 边界已对照两个模拟器。 | GoogleSQL 已覆盖显式和同一 FROM 作用域内的隐式 `UNNEST WITH OFFSET` 以及 `IN UNNEST`。值表投影已覆盖 `AS STRUCT` 与 `AS VALUE`，继续补多层结构体字段路径及集合修饰。Spanner 已覆盖表级主键、交错表和行删除策略，继续补列选项、索引和依赖的目录校验。Spark、Hive、Databricks 已覆盖 `LATERAL VIEW` 的 `EXPLODE`、`POSEXPLODE` 与 `INLINE`。已接入 `STACK`、`JSON_TUPLE` 和 Hive 的 `PARSE_URL_TUPLE`，Spark 与 Databricks 已覆盖 FROM 表值函数、显式 LATERAL 与版本边界。继续补命名窗口、分区写入和数据源 DDL。 |
-| 7 | Spanner PostgreSQL、Redshift、Snowflake | 三个本地前端已接入。Spanner PostgreSQL 支持交错表、交错索引、TTL、主键和 UPSERT 检查。Redshift 支持表分布和排序键以及窗口过滤。Snowflake 支持标识符大小写、半结构化路径、窗口过滤、动态表和显式事务。 | Spanner PostgreSQL 补提交时间戳、从服务器目录读取 TTL、生成列依赖及系统函数。Redshift 补列级编码和布局、SUPER 路径及大小写会话设置。Snowflake 补 `FLATTEN`、`VARIANT` 函数、Time Travel、Stage、脚本语言及动态表的增量定义和云端对照。 |
+| 7 | Spanner PostgreSQL、Redshift、Snowflake | 三个本地前端已接入。Spanner PostgreSQL 支持交错表、交错索引、TTL、主键和 UPSERT 检查。Redshift 支持表分布和排序键以及窗口过滤。Snowflake 支持标识符大小写、半结构化路径、窗口过滤、动态表、显式事务及半结构化 FLATTEN 和链式 LATERAL。 | Spanner PostgreSQL 补提交时间戳、从服务器目录读取 TTL、生成列依赖及系统函数。Redshift 补列级编码和布局、SUPER 路径及大小写会话设置。Snowflake 补结构化 ARRAY／MAP 的 FLATTEN 类型、VARIANT 函数、Time Travel、Stage、脚本语言及动态表的增量定义和云端对照。 |
 | 8 | Impala、Dremio、Databend | 三个本地前端已接入。Impala 支持分区列、排序键、存储子句和 CTAS 分区顺序。Dremio 支持 Iceberg 分区变换及本地排序。Databend 支持两种聚簇策略、限定标识符、美元引号及 `QUALIFY`。 | Impala 补 Kudu、外部表和复杂行源。Dremio 补 Nessie 版本引用、`UNNEST` 及嵌套类型。Databend 补按版本与目录类型识别分区能力、半结构化取值及 Stage。 |
 | 9 | Kylin、SAP HANA、Phoenix | 三个前端已接入。Kylin 支持只读查询、分组和窗口。SAP HANA 支持行列存储表、装载粒度及 UPSERT。Phoenix 支持原子 UPSERT、预分区和无符号整型。 | Kylin 待验证 Kylin 服务端及 Kylin 特有函数。HANA 待验证 SQLScript、临时表和实际目录。Phoenix 待验证 HBase 集群的列族和原子写入。 |
 | 10 | Informix、Vertica、Teradata、Exasol | 已接入本地前端。Informix 支持前置分页与无日志临时表。Vertica 支持分区限行和表分段。Teradata 支持 QUALIFY、TOP 和主分布索引。Exasol 支持表分布和分区键。 | 补 Informix SPL 和分布式限定名、Vertica 投影对象、Teradata SAMPLE 与 CTAS、Exasol PREFERRING。四种数据库的服务端验收待做。 |
@@ -77,7 +77,7 @@
 | 56 | Db2 for i | 独立 db2i 与 db2i-system 配置，支持 SQL 和系统库名限定、FOR SYSTEM NAME、FOR COLUMN、RCDFMT 与 VOLATILE。脚本目录将 SQL 名和物理名绑定到同一对象，跟踪删除与替换。RRN 绑定行源并保留 DECIMAL(15,0)。SET SCHEMA DEFAULT 恢复 SQL 默认模式或系统库列表。LABEL 绑定对象、字段文本和批量列标题。151 条用例依据 IBM i 文档通过本地回归。 | 补成员别名、其他对象标签与 IBM i 实机验收。 |
 | 57 | Db2 for z/OS | 独立 db2-zos 前端，识别 z/OS 标识符与 CREATE／ALTER／DROP DATABASE、STOGROUP。AST 和 IR 保留缓冲池、存储类、磁盘卷、加密密钥标签及 CCSID，按脚本中已知的存储对象诊断。表空间支持现代 UTS 的增长和范围分区、页号、分区存储、物理依赖和工作文件用途。支持显式数据库／表空间位置、删除保护、编码、日志与 DATA CAPTURE 校验。285 条文档对照用例。 | 补 CREATE INDEX 的物理布局、非 UTS、未限定位置的目录解析及实机验收。 |
 | 58 | MariaDB Oracle 模式 | 独立 mariadb-oracle 配置，覆盖查询、声明类型和 SQL/PL 函数、过程及匿名块。建立参数、局部变量、游标参数、循环记录和异常处理作用域，IR 保留游标实参与行类型、SELECT INTO 和异常条件。 | 继续验证包、触发器和用户定义异常。接入连接模式和脚本 SQL_MODE 切换。 |
-| 59 | Microsoft Fabric Warehouse | 独立 fabric-warehouse 配置，已覆盖持久化类型、CTAS、聚簇、两种临时表、标识列、非强制键、ALTER COLUMN 扩宽、FROM-first、QUALIFY、GROUP／ORDER BY ALL、命名窗口和嵌套 CTE。 | 已补 SELECT INTO、查询时间旅行和 COPY INTO。补 BULK INSERT、平台函数及云端验收。 |
+| 59 | Microsoft Fabric Warehouse | 独立 fabric-warehouse 配置，已覆盖持久化类型、CTAS、聚簇、两种临时表、标识列、非强制键、ALTER COLUMN 扩宽、FROM-first、QUALIFY、GROUP／ORDER BY ALL、命名窗口和嵌套 CTE。 | 已补 SELECT INTO、查询时间旅行、COPY INTO 和 BULK INSERT。继续补 OPENROWSET 的平台选项、平台函数及云端验收。 |
 | 60 | EDB Postgres Advanced Server | 独立 edb-postgres-advanced 配置，覆盖 Oracle 兼容类型、DUAL、SYSDATE、NVL、NVL2、DECODE、MINUS、带 # 的标识符、指数、RETURN 签名、同义词、数据库链接和版本化层级查询。脚本分析记录 Redwood 设置及其事务作用域。SPL 已支持过程体、匿名块、词法作用域、显式游标、游标属性、游标 FOR、游标 %ROWTYPE、SELECT INTO 和 EXECUTE IMMEDIATE。 | 已补 12+ 显式及默认 ROWID。补类型与过程的同义词绑定、SPL 包与集合语法、旧版 OID 兼容、外表 ROWIDS 及实库验收。 |
 | 61 | MySQL NDB Cluster | 独立 mysql-ndb 配置。分析显式 NDB 表的表／列注释选项、分区键、索引、缺省值、自动增长和外键操作。 | 已补表空间、磁盘列和 Disk Data 生命周期。补原生集群元数据、磁盘容量和多表重命名。 |
 | 62 | H2 2.x Oracle / STRICT | 独立 h2-oracle 和 h2-strict 编译配置。覆盖 H2 原生字面量、Oracle 兼容类型和空字符串语义、序列、当前 schema、DDL 隐式提交、MERGE 分支、ALTER COLUMN 与生成列 VALUES 写入验证。 | H2 Legacy JDBC URL 与脚本可选择 Regular、Oracle 和 STRICT。其余兼容模式已登记在第 63–66 项。补读取普通 H2 连接的实际模式和运行时约束验证。 |
@@ -159,7 +159,7 @@
 | PolarDB PostgreSQL | 36 | PostgreSQL 基线语法继承、分区挂载、`NOCHECK_CONSTRAINT`、会话开关、`ALTER SYSTEM FOR CLUSTER RELOAD FORCE` 及其版本与转换限制 |
 | TimescaleDB | 12 | PostgreSQL 基线、连续聚合选项、`WITH NO DATA`、按表达式、别名或列位置分组的语义校验，以及两实参 `time_bucket` 的返回类型推导 |
 | Oracle | 987 | `MERGE`、23ai 行版本返回、层次查询、分区维护、包与包体、局部非空约束及 `%TYPE` 继承、记录、游标及限定名 `%ROWTYPE`、游标字段锚定的集合、多层下标与记录字段、方法和键值构造、静态和动态 `FORALL`、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、批量行数与异常状态、21c 扩展迭代器，以及从数值范围、集合、静态和动态查询、显式游标和 REF CURSOR 构造关联数组 |
-| SQL Server | 884 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、带 `GO` 边界的独立控制流批次、`WHILE` 与循环跳转、`EXEC … WITH RESULT SETS`、动态参数绑定与分支、循环和异常处理结果列、表类型目录与表值参数调用校验、表类型和表变量的内联索引、内存优化表类型与哈希索引 |
+| SQL Server | 902 | `OUTPUT`、分页、表提示、DDL、JSON/XML、游标、存储过程、带 `GO` 边界的独立控制流批次、`WHILE` 与循环跳转、`EXEC … WITH RESULT SETS`、动态参数绑定与分支、循环和异常处理结果列、表类型目录与表值参数调用校验、表类型和表变量的内联索引、内存优化表类型与哈希索引、BULK INSERT 的选项及版本边界 |
 | SQLite | 259 | UPSERT、分页、维护语句、JSON 表值函数、JOIN 及优先级 |
 | Turso / libSQL | 4 | SQLite 基线、具名参数、`RETURNING`、向量构造、提取和距离函数的类型 |
 | Cloudflare D1 | 8 | SQLite 基线、`?` 和 `?NNN`，按 D1 接口限制诊断具名参数与 SQL 事务控制 |
@@ -204,7 +204,7 @@
 | Spanner GoogleSQL | 149 | 命名参数、字节文字、数组和结构体、`UNNEST WITH OFFSET`、值表投影、表级主键及排序、交错表、行删除策略、列类型与长度、派生表列绑定及 `QUALIFY` 方言边界 |
 | Spanner PostgreSQL | 68 | PostgreSQL 参数与名称解析、UPSERT、交错表与交错索引、索引过滤谓词、TTL 时长求值及脚本内策略生命周期 |
 | Redshift | 16 | `QUALIFY` 别名、`TOP` 与分页、默认引号大小写行为、`DISTSTYLE`／`DISTKEY`／`SORTKEY`、`BACKUP` 和 `ENCODE AUTO` |
-| Snowflake | 65 | 大小写、半结构化路径、窗口、动态表列绑定和生命周期、刷新延迟、显式事务和 DDL 隐式提交 |
+| Snowflake | 88 | 大小写、半结构化路径、窗口、动态表列绑定和生命周期、刷新延迟、显式事务和 DDL 隐式提交、FLATTEN 参数与链式作用域 |
 | Impala | 13 | 反引号和名称大小写、字符串列别名、复合列类型、`LIMIT … OFFSET`、分区列、文件格式、存储路径、排序键和 CTAS 分区列顺序 |
 | Dremio | 16 | 按路径绑定表、`QUALIFY` 窗口过滤、Iceberg 分区变换和参数类型、`LOCALSORT BY`、CTAS 布局字段 |
 | Databend | 19 | 引号和大小写、美元引号字符串、`UINT64`／`VARIANT`、分页和 `QUALIFY`、`LINEAR`／`HILBERT` 聚簇键与 CTAS 字段绑定 |
@@ -271,7 +271,7 @@
 | Db2 for i | 151 | 系统命名字符、库路径、物理名称、记录格式、VOLATILE、脚本绑定和替换、RRN、SET SCHEMA DEFAULT、库列表、对象和列标签 |
 | Db2 for z/OS | 285 | 数据库、缓冲池、CCSID、存储组、卷集合、加密标签、UTS 分区、页号、工作文件、表位置、删除保护、表选项与物理脚本依赖 |
 | MariaDB Oracle 模式 | 148 | 引号、DUAL、MINUS、类型重映射、脚本目录、函数、过程、局部作用域、循环、游标及异常处理 |
-| Microsoft Fabric Warehouse | 202 | 表与类型、CTAS、聚簇、列扩宽、FROM-first、QUALIFY、窗口、GROUP／ORDER BY ALL、嵌套 CTE、SELECT INTO、时间旅行、COPY INTO |
+| Microsoft Fabric Warehouse | 217 | 表与类型、CTAS、聚簇、列扩宽、FROM-first、QUALIFY、窗口、GROUP／ORDER BY ALL、嵌套 CTE、SELECT INTO、时间旅行、COPY INTO 和 BULK INSERT |
 | EDB Postgres Advanced Server | 251 | 兼容类型及函数、Redwood 事务作用域、同义词、数据库链接、层级查询、ROWID、SPL 过程与匿名块、游标行类型和循环作用域 |
 | MySQL NDB Cluster | 128 | 显式存储引擎、注释、分区、索引、自动增长、外键、加列和默认值、改名、CREATE LIKE、分区 DML 及 Disk Data |
 | DuckDB | 98 | 列选择器、Lambda、宏、`FROM` 优先与通配符修饰 |
@@ -686,3 +686,7 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · Fabric Warehouse COPY INTO 支持 CSV、JSONL、Parquet、Azure Storage 与 OneLake。解析字段序号、JSON 路径、默认值、凭据类型与装载选项，校验目标字段和 IDENTITY 映射。凭据文本和带签名的存储路径只保留源码范围，AST 和 IR 导出时隐藏。新增 31 条本地用例，云端执行待验收。 [Fabric COPY INTO](https://learn.microsoft.com/en-us/sql/t-sql/statements/copy-into-transact-sql?preserve-view=true&view=fabric)
 
 - 2026-12-06 · H2 增加 Legacy、DB2、Derby、HSQLDB 模式，按同一能力表分派各模式语法和类型。DB2／Derby 兼容读取后缀保留在 AST 和 IR 中，其中锁选项由 H2 接受并忽略。51 条用例全部对照 H2 2.5.252；本地 SQL 用例累计 12,702 条。 [H2 兼容模式](https://h2database.com/html/features.html#compatibility)
+
+- 2026-12-06 · Snowflake 半结构化 FLATTEN 接入语法、AST/IR、参数、六列输出、链式 LATERAL 的绑定和补全。增加 23 条本地用例。结构化 ARRAY／MAP 的输出类型、云端行为仍待验证。 [FLATTEN](https://docs.snowflake.com/en/sql-reference/functions/flatten) · [LATERAL](https://docs.snowflake.com/en/sql-reference/constructs/join-lateral)
+
+- 2026-12-06 · SQL Server 与 Fabric Warehouse 共用 BULK INSERT 语法入口，按产品和版本分析来源、文件格式、错误文件和 ORDER 等选项。AST/IR 保留源位置并隐藏文件和存储地址的文本。Fabric 接受但不执行的选项标记为忽略。新增 33 条本地用例及选项补全，待实库导入对照。 [BULK INSERT](https://learn.microsoft.com/en-us/sql/t-sql/statements/bulk-insert-transact-sql)
