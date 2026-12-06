@@ -855,6 +855,13 @@ void derbyCursorJson(std::ostream &out, const std::optional<BasicDerbyCursorClau
   out << '}';
 }
 
+void db2BusinessPortionJson(std::ostream &out, const std::optional<Db2BusinessPortion> &portion) {
+  if (!portion) return;
+  out << ",\"db2BusinessPortion\":{\"from\":" << portion->from << ",\"to\":" << portion->to
+      << ",\"range\":";
+  range(out, portion->origin);
+  out << '}';
+}
 void db2ReadJson(std::ostream &out, const std::optional<Db2ReadOptions> &read) {
   if (!read) return;
   out << ",\"db2Read\":{\"range\":";
@@ -3811,6 +3818,7 @@ void mergeJson(std::ostream &out, ExprId on, RelationId source,
         << ",\"defaultValues\":" << (clause.defaultValues ? "true" : "false")
         << ",\"origin\":";
     range(out, clause.origin);
+    db2BusinessPortionJson(out, clause.db2BusinessPortion);
     if (clause.db2Signal) {
       out << ",\"db2Signal\":{\"sqlState\":" << json(clause.db2Signal->sqlState)
           << ",\"stateOrigin\":";
@@ -5133,6 +5141,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
                 [&](const auto &path) { names(out, c, path); });
   rowLocksJson(out, s.rowLocks, [&](const auto &target) { names(out, c, target); });
   db2ReadJson(out, s.db2Read);
+  db2BusinessPortionJson(out, s.db2BusinessPortion);
   derbyCursorJson(out, s.derbyCursor, [&](const auto &columns) { names(out, c, columns); });
   sapAseIsolationJson(out, s.sapAseIsolation);
   db2IsolationJson(out, "db2SetIsolation", s.db2SetIsolation);
@@ -5736,6 +5745,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
                   [&](const auto &path) { strings(out, path); });
     rowLocksJson(out, m.rowLocks, [&](const auto &target) { strings(out, target); });
     db2ReadJson(out, m.db2Read);
+    db2BusinessPortionJson(out, m.db2BusinessPortion);
     derbyCursorJson(out, m.derbyCursor, [&](const auto &columns) { strings(out, columns); });
     sapAseIsolationJson(out, m.sapAseIsolation);
     db2IsolationJson(out, "db2SetIsolation", m.db2SetIsolation);

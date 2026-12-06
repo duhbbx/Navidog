@@ -368,6 +368,7 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     child(excerpt(shifted(sql.db2SetLockTimeout->origin, shift)), sql.db2SetLockTimeout->origin);
   if (sql.firebirdSession)
     child(excerpt(shifted(sql.firebirdSession->origin, shift)), sql.firebirdSession->origin);
+  if (sql.db2BusinessPortion) child("FOR PORTION OF BUSINESS_TIME", sql.db2BusinessPortion->origin);
   if (sql.db2WriteIsolation && sql.db2WriteIsolation->level)
     child("WITH " + std::string(db2IsolationName(*sql.db2WriteIsolation->level)), sql.db2WriteIsolation->origin);
   if (sql.transaction && sql.transaction->action == TransactionAction::OracleSet)
@@ -429,6 +430,8 @@ void OutlineBuilder::syntax(Node &root, const Compilation &parsed, const Stateme
     expressions.push_back(branch.condition);
     expressions.push_back(branch.deleteWhere);
     if (branch.db2Signal) expressions.push_back(branch.db2Signal->message);
+    if (branch.db2BusinessPortion)
+      child("FOR PORTION OF BUSINESS_TIME", branch.db2BusinessPortion->origin);
     expressions.insert(expressions.end(), branch.values.begin(), branch.values.end());
     for (const auto &assignment : branch.assignments) expressions.push_back(assignment.value);
   }

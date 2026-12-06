@@ -2969,6 +2969,14 @@ public:
       key("range"); range(clone.origin);
       out << '}';
     }
+    if (d.db2BusinessPeriod) {
+      const auto &period = *d.db2BusinessPeriod;
+      key("db2BusinessPeriod"); out << "{\"start\":";
+      value(period.start);
+      key("end"); value(period.end);
+      key("range"); range(period.origin);
+      out << '}';
+    }
     if (d.snowflakeDynamicTable) {
       const auto &table = *d.snowflakeDynamicTable;
       constexpr const char *actions[] = {"define", "drop", "suspend", "resume", "refresh", "rename", "set"};

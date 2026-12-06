@@ -338,6 +338,10 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.mysqlAlterDirectives = in.mysqlAlterDirectives;
   out.name = qualified(in.name);
   out.edbTableRowIds = in.edbTableRowIds;
+  if (in.db2BusinessPeriod) {
+    const auto &period = *in.db2BusinessPeriod;
+    out.db2BusinessPeriod = BasicDb2BusinessPeriod<std::string>{name(period.start), name(period.end), period.origin};
+  }
   if (in.postgresForeignTable) {
     auto table = std::make_shared<BasicPgForeignTable<std::string, std::vector<std::string>>>();
     if (in.postgresForeignTable->server) table->server = name(*in.postgresForeignTable->server);

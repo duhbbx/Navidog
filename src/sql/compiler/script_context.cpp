@@ -5419,6 +5419,11 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     table.schema = key.schema;
     table.name = ddl.name.back();
     table.kind = ddl.object;
+    if (d->dialect == Dialect::Db2 && program.sourceExtension == SqlExtension::None &&
+        ddl.object == ObjectKind::Table) {
+      table.db2BusinessPeriodKnown = true;
+      table.db2BusinessPeriod = ddl.db2BusinessPeriod;
+    }
     if (program.sourceExtension == SqlExtension::Athena && table.kind == ObjectKind::Table)
       table.athenaLayout = athenaCatalogLayout(q);
     table.sessionTemporary = d->dialect == Dialect::SqlAnywhere ? key.localTemporary : ddl.temporary;
@@ -5826,6 +5831,18 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         if (const auto error = checkSpannerGeneratedColumnChange(table, action)) return error;
       updateSpannerGeneratedDependencies(table, q);
     }
+    if (table.db2BusinessPeriod)
+      for (const auto &action : ddl.actions) {
+        auto &period = *table.db2BusinessPeriod;
+        if (!action.name || (*action.name != period.start && *action.name != period.end)) continue;
+        if (action.kind == AlterKind::RenameColumn && action.newName) {
+          (*action.name == period.start ? period.start : period.end) = *action.newName;
+        } else if (action.kind == AlterKind::DropColumn || action.kind == AlterKind::AlterType ||
+                   action.kind == AlterKind::DropNotNull) {
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin,
+                            "Db2 cannot drop or change a BUSINESS_TIME period boundary"};
+        }
+      }
     if (auto error = applyTableAlterations(table, ddl, program.sourceProfile(q),
           [this](auto left, auto right) { return columnNameEquals(left, right); }))
       return error;

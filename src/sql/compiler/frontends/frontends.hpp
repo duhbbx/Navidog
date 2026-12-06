@@ -1289,6 +1289,7 @@ private:
   void writeStatementTail(Statement &) override;
   void pagination(SelectStatement &) override;
   std::optional<Db2Isolation> isolationLevel();
+  bool customTableElement(DdlSyntax &) override;
   Statement setIsolation();
   Statement setPath();
   Statement setLockTimeout();

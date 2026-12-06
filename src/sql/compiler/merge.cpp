@@ -274,6 +274,12 @@ Statement Parser::merge() {
       fail("expected Db2 MERGE UPDATE, DELETE, INSERT or SIGNAL");
     else
       fail("expected MERGE UPDATE, DELETE, INSERT or DO NOTHING");
+    if (db2 && context_.options.extension == SqlExtension::None) {
+      if (clause.action == MergeAction::Update || clause.action == MergeAction::Delete)
+        clause.db2BusinessPortion = db2WritePortion();
+      else if (at("FOR") && at("PORTION", 1))
+        fail("Db2 MERGE period clauses apply to UPDATE and DELETE actions");
+    }
     if (grammar.h2) {
       const bool matchedWrite = clause.match == MergeMatch::Matched &&
           (clause.action == MergeAction::Update || clause.action == MergeAction::Delete);

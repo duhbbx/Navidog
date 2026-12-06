@@ -12630,6 +12630,32 @@ void db2IsolationSettings() {
        "SELECT id FROM (SELECT id FROM orders WITH RR) d;"})
     CHECK(!compile(d, source)->syntaxValid);
 }
+void db2BusinessTimeModel() {
+  constexpr auto dialect = Dialect::Db2;
+  const std::string sql = "CREATE TABLE policies (id INT, premium INT, first_day DATE NOT NULL, "
+      "last_day DATE NOT NULL, PERIOD BUSINESS_TIME(first_day,last_day)); "
+      "UPDATE policies FOR PORTION OF BUSINESS_TIME FROM ? TO ? SET premium=240 WHERE id=1;";
+  const auto compiled = compile(dialect, sql);
+  success(*compiled);
+  const auto &ddl = *compiled->model.at(0).ddl;
+  CHECK(ddl.db2BusinessPeriod && ddl.db2BusinessPeriod->start == "FIRST_DAY");
+  const auto &write = compiled->model.at(1);
+  CHECK(write.db2BusinessPortion && write.target->definition->db2BusinessPeriodKnown);
+  const auto &portion = *write.db2BusinessPortion;
+  CHECK(compiled->source.slice(portion.origin) == "FOR PORTION OF BUSINESS_TIME FROM ? TO ?");
+  CHECK(write.expressions.at(portion.from).kind == ExprKind::Parameter);
+  CHECK(compiled->model.types.get(write.expressions.at(portion.from).sqlType).family == TypeFamily::Date);
+  CHECK(dumpAST(*compiled).find("\"db2BusinessPeriod\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"db2BusinessPortion\"") != std::string::npos);
+  const auto formatted = formatSql(dialect, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  success(*compile(dialect, formatted.sql));
+  const auto generated = generateSql(compiled->model, dialect);
+  CHECK(generated.ok());
+  success(*compile(dialect, generated.sql));
+  CHECK(!generateSql(compiled->model, Dialect::PostgreSQL).ok());
+}
+
 void db2Frontend() {
   const auto d = Dialect::Db2;
   CHECK(parseDialectProfile("Db2")->dialect == d);
@@ -13010,6 +13036,7 @@ int main() {
       {"MariaDB sequence storage facts follow declaration scope and conditional DDL", mariaDbSequenceContextTypes},
       {"visible columns follow each dialect's ordering rules", invisibleColumnOrdinals},
       {"Db2 frontend preserves native identifiers and read semantics", db2Frontend},
+      {"Db2 BUSINESS_TIME retains period columns and infers typed write bounds", db2BusinessTimeModel},
       {"PostgreSQL generated columns preserve storage and expression constraints", postgresVirtualGeneratedColumns},
       {"PostgreSQL only permits DEFAULT writes into verified generated columns", postgresGeneratedWrites},
       {"PostgreSQL ALTER generation expressions bind against the updated table", postgresAlterGenerationExpression},

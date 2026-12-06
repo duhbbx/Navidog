@@ -1,0 +1,137 @@
+catalog coverage <<SQL
+CREATE TABLE policies (
+  policy_id INT NOT NULL, premium INT,
+  coverage_start DATE NOT NULL, coverage_end DATE NOT NULL,
+  PERIOD BUSINESS_TIME (coverage_start, coverage_end)
+);
+CREATE TABLE ordinary (policy_id INT NOT NULL, premium INT);
+CREATE TABLE adjustments (policy_id INT, adjusted_premium INT, applies_from DATE);
+SQL
+case declares-date-period valid <<SQL
+CREATE TABLE pricing (id INT, a DATE NOT NULL, b DATE NOT NULL, PERIOD BUSINESS_TIME (a, b));
+SQL
+case declares-quoted-timestamp-period valid <<SQL
+CREATE TABLE pricing (id INT, "From" TIMESTAMP(12) NOT NULL, "To" TIMESTAMP(12) NOT NULL,
+  PERIOD BUSINESS_TIME ("From", "To"));
+SQL
+case cannot-reuse-period-boundary semantic-error DuplicateAlias <<SQL
+CREATE TABLE pricing (a DATE NOT NULL, PERIOD BUSINESS_TIME (a, a));
+SQL
+case absent-period-column semantic-error UnknownColumn <<SQL
+CREATE TABLE pricing (a DATE NOT NULL, PERIOD BUSINESS_TIME (a, b));
+SQL
+case nullable-period-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE pricing (a DATE, b DATE NOT NULL, PERIOD BUSINESS_TIME (a, b));
+SQL
+case unsupported-period-column-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE pricing (a INTEGER NOT NULL, b INTEGER NOT NULL, PERIOD BUSINESS_TIME (a, b));
+SQL
+case type-mismatch-in-period semantic-error InvalidQueryShape <<SQL
+CREATE TABLE pricing (a DATE NOT NULL, b TIMESTAMP NOT NULL, PERIOD BUSINESS_TIME (a, b));
+SQL
+case precision-mismatch-in-period semantic-error InvalidQueryShape <<SQL
+CREATE TABLE pricing (a TIMESTAMP(3) NOT NULL, b TIMESTAMP(6) NOT NULL, PERIOD BUSINESS_TIME (a, b));
+SQL
+case period-punctuation-required syntax-error ExpectedToken <<SQL
+CREATE TABLE pricing (a DATE NOT NULL, b DATE NOT NULL, PERIOD BUSINESS_TIME (a b));
+SQL
+case duplicate-period-specification syntax-error ExpectedToken <<SQL
+CREATE TABLE pricing (a DATE NOT NULL, b DATE NOT NULL,
+  PERIOD BUSINESS_TIME (a, b), PERIOD BUSINESS_TIME (a, b));
+SQL
+case table-column-cannot-match-period-name semantic-error DuplicateAlias <<SQL
+CREATE TABLE pricing (BUSINESS_TIME INTEGER, a DATE NOT NULL, b DATE NOT NULL, PERIOD BUSINESS_TIME (a, b));
+SQL
+case cannot-claim-implicit-period-check-name semantic-error DuplicateAlias <<SQL
+CREATE TABLE pricing (a DATE NOT NULL, b DATE NOT NULL, PERIOD BUSINESS_TIME (a, b),
+  CONSTRAINT db2_generated_check_constraint_for_business_time CHECK (a < b));
+SQL
+case period-update-with-where-and-isolation valid catalog=coverage <<SQL
+UPDATE policies FOR PORTION OF BUSINESS_TIME FROM '2024-01-01' TO '2024-03-01'
+  SET premium = 240 WHERE policy_id = 1 WITH RS;
+SQL
+case period-delete valid catalog=coverage <<SQL
+DELETE FROM policies FOR PORTION OF BUSINESS_TIME FROM '2024-01-01' TO '2024-03-01'
+  WHERE policy_id = 1;
+SQL
+case period-update-with-alias valid catalog=coverage <<SQL
+UPDATE policies AS p FOR PORTION OF BUSINESS_TIME FROM '2024-01-01' TO '2024-03-01'
+  SET premium = 240 WHERE p.policy_id = 1;
+SQL
+case period-update-with-parameters valid catalog=coverage <<SQL
+UPDATE policies FOR PORTION OF BUSINESS_TIME FROM ? TO ? SET premium = 240;
+SQL
+case period-delete-with-special-registers valid catalog=coverage <<SQL
+DELETE FROM policies FOR PORTION OF BUSINESS_TIME FROM CURRENT DATE TO CURRENT TIMESTAMP;
+SQL
+case null-bound-produces-no-rows valid catalog=coverage <<SQL
+DELETE FROM policies FOR PORTION OF BUSINESS_TIME FROM NULL TO '2024-03-01';
+SQL
+case reverse-bound-produces-no-rows valid catalog=coverage <<SQL
+DELETE FROM policies FOR PORTION OF BUSINESS_TIME FROM '2024-03-01' TO '2024-01-01';
+SQL
+case missing-period-leaves-external-catalog-open valid <<SQL
+UPDATE policies FOR PORTION OF BUSINESS_TIME FROM ? TO ? SET premium = 240;
+SQL
+case ordinary-table-has-no-business-time semantic-error InvalidQueryShape catalog=coverage <<SQL
+DELETE FROM ordinary FOR PORTION OF BUSINESS_TIME FROM ? TO ?;
+SQL
+case period-update-cannot-assign-start semantic-error InvalidQueryShape catalog=coverage <<SQL
+UPDATE policies FOR PORTION OF BUSINESS_TIME FROM '2024-01-01' TO '2024-03-01'
+  SET coverage_start = '2024-01-02';
+SQL
+case period-update-bounds-cannot-depend-on-target-row semantic-error InvalidQueryShape catalog=coverage <<SQL
+UPDATE policies FOR PORTION OF BUSINESS_TIME FROM coverage_start TO '2024-03-01' SET premium = 240;
+SQL
+case period-update-bounds-cannot-be-subselect semantic-error InvalidQueryShape catalog=coverage <<SQL
+UPDATE policies FOR PORTION OF BUSINESS_TIME FROM (SELECT a.applies_from FROM adjustments a) TO '2024-03-01'
+  SET premium = 240;
+SQL
+case period-delete-bounds-must-be-compatible semantic-error InvalidQueryShape catalog=coverage <<SQL
+DELETE FROM policies FOR PORTION OF BUSINESS_TIME FROM 7 TO '2024-03-01';
+SQL
+case period-delete-requires-both-bounds syntax-error ExpectedToken catalog=coverage <<SQL
+DELETE FROM policies FOR PORTION OF BUSINESS_TIME FROM '2024-01-01' WHERE policy_id = 1;
+SQL
+case general-table-update-does-not-need-business-time valid catalog=coverage <<SQL
+UPDATE ordinary SET premium = 235 WHERE policy_id = 1;
+SQL
+case merge-matched-update-and-delete-periods valid catalog=coverage <<SQL
+MERGE INTO policies p USING adjustments a ON p.policy_id = a.policy_id
+WHEN MATCHED AND a.adjusted_premium > 0 THEN
+  UPDATE SET premium = a.adjusted_premium FOR PORTION OF BUSINESS_TIME FROM '2024-01-01' TO '2024-03-01'
+WHEN MATCHED THEN DELETE FOR PORTION OF BUSINESS_TIME FROM '2024-03-01' TO '2024-04-01'
+ELSE IGNORE WITH RS;
+SQL
+case merge-period-and-insert-branch valid catalog=coverage <<SQL
+MERGE INTO policies p USING adjustments a ON p.policy_id = a.policy_id
+WHEN MATCHED THEN UPDATE SET premium = a.adjusted_premium FOR PORTION OF BUSINESS_TIME FROM ? TO ?
+WHEN NOT MATCHED THEN INSERT (policy_id, premium, coverage_start, coverage_end)
+  VALUES (a.policy_id, a.adjusted_premium, '2024-01-01', '2024-04-01');
+SQL
+case merge-period-bounds-do-not-bind-to-source-row semantic-error InvalidQueryShape catalog=coverage <<SQL
+MERGE INTO policies p USING adjustments a ON p.policy_id = a.policy_id
+WHEN MATCHED THEN UPDATE SET premium = a.adjusted_premium FOR PORTION OF BUSINESS_TIME FROM a.applies_from TO ?;
+SQL
+case merge-regular-target-lacks-business-time semantic-error InvalidQueryShape catalog=coverage <<SQL
+MERGE INTO ordinary p USING adjustments a ON p.policy_id = a.policy_id
+WHEN MATCHED THEN DELETE FOR PORTION OF BUSINESS_TIME FROM ? TO ?;
+SQL
+case merge-period-update-cannot-assign-boundaries semantic-error InvalidQueryShape catalog=coverage <<SQL
+MERGE INTO policies p USING adjustments a ON p.policy_id = a.policy_id
+WHEN MATCHED THEN UPDATE SET coverage_end = a.applies_from FOR PORTION OF BUSINESS_TIME FROM ? TO ?;
+SQL
+case merge-insert-does-not-accept-portion syntax-error ExpectedToken catalog=coverage <<SQL
+MERGE INTO policies p USING adjustments a ON p.policy_id = a.policy_id
+WHEN NOT MATCHED THEN INSERT (policy_id) VALUES (a.policy_id) FOR PORTION OF BUSINESS_TIME FROM ? TO ?;
+SQL
+case merge-period-position-follows-assignment syntax-error ExpectedToken catalog=coverage <<SQL
+MERGE INTO policies p USING adjustments a ON p.policy_id = a.policy_id
+WHEN MATCHED THEN UPDATE FOR PORTION OF BUSINESS_TIME FROM ? TO ? SET premium = a.adjusted_premium;
+SQL
+case alter-cannot-drop-period-column semantic-error InvalidQueryShape catalog=coverage <<SQL
+ALTER TABLE policies DROP COLUMN coverage_end;
+SQL
+case quoted-column-keeps-exact-case semantic-error UnknownColumn <<SQL
+CREATE TABLE pricing ("From" DATE NOT NULL, "End" DATE NOT NULL, PERIOD BUSINESS_TIME ("From", "END"));
+SQL

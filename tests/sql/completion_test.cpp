@@ -205,6 +205,14 @@ int main() {
              "offset_col", CompletionKind::Column);
     }
     {
+      constexpr auto db2 = Dialect::Db2;
+      expect(complete(db2, "UPDATE policies FOR PORT|"), "PORTION OF BUSINESS_TIME", CompletionKind::Keyword);
+      expect(complete(db2, "DELETE FROM policies FOR PORTION OF BUS|"), "BUSINESS_TIME", CompletionKind::Keyword);
+      expect(complete(db2, "UPDATE policies FOR PORTION OF BUSINESS_TIME FR|"), "FROM", CompletionKind::Keyword);
+      expect(complete(db2, "DELETE FROM policies FOR PORTION OF BUSINESS_TIME FROM '2024-01-01' T|"), "TO",
+             CompletionKind::Keyword);
+    }
+    {
       constexpr auto snow = Dialect::Snowflake;
       expect(complete(snow, "SELECT * FROM TAB|"), "TABLE", CompletionKind::Function);
       expect(complete(snow, "SELECT * FROM (SELECT [1] items) d, LATERAL FLA|"),

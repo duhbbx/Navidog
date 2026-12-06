@@ -1259,6 +1259,14 @@ struct Db2IsolationSetting {
   std::optional<Db2Isolation> level;
   SourceRange origin;
 };
+struct Db2BusinessPortion {
+  ExprId from = 0, to = 0;
+  SourceRange origin;
+};
+template<class Name> struct BasicDb2BusinessPeriod {
+  Name start, end;
+  SourceRange origin;
+};
 struct Db2LockTimeoutSetting {
   std::optional<int> seconds; // -1 waits indefinitely, 0 returns immediately.
   std::string hostVariable; // An empty value with no seconds uses the database default.
@@ -2494,6 +2502,7 @@ template<class Name>struct BasicMergeClause {
   bool defaultValues=false;
   IdentityOverride identityOverride = IdentityOverride::None;
   std::optional<Db2MergeSignal> db2Signal;
+  std::optional<Db2BusinessPortion> db2BusinessPortion;
   SourceRange origin;
 };
 using MergeClause=BasicMergeClause<NamePart>;
@@ -5030,6 +5039,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicSnowflakeClone<Qualified>> snowflakeClone;
   std::shared_ptr<const Db2iObjectOptions> db2iObject = {};
   std::shared_ptr<const Db2zTableOptions> db2zTable = {};
+  std::optional<BasicDb2BusinessPeriod<Name>> db2BusinessPeriod;
   std::optional<BasicCouchbaseNamespace<Name>> couchbaseNamespace;
   std::optional<BasicCouchbaseIndex<Name>> couchbaseIndex;
   std::optional<BasicCqlLayout<Name>> cqlLayout;
@@ -5588,6 +5598,7 @@ struct Statement {
   std::optional<BasicDerbyCursorClause<NamePart>> derbyCursor;
   std::optional<SapAseIsolation> sapAseIsolation;
   std::optional<Db2IsolationSetting> db2WriteIsolation;
+  std::optional<Db2BusinessPortion> db2BusinessPortion;
   std::optional<Db2IsolationSetting> db2SetIsolation;
   std::optional<Db2LockTimeoutSetting> db2SetLockTimeout;
   std::optional<FirebirdSessionSyntax> firebirdSession;
@@ -5742,6 +5753,8 @@ struct TableDefinition {
   std::shared_ptr<const SnowflakeDynamicTableCatalog> snowflakeDynamicTable;
   // True for an explicit NDB engine, false for another explicit engine.
   std::optional<bool> mysqlNdbEngine;
+  bool db2BusinessPeriodKnown = false;
+  std::optional<BasicDb2BusinessPeriod<std::string>> db2BusinessPeriod;
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;
@@ -6503,6 +6516,7 @@ struct ModelStatement {
   std::optional<BasicDerbyCursorClause<std::string>> derbyCursor;
   std::optional<SapAseIsolation> sapAseIsolation;
   std::optional<Db2IsolationSetting> db2WriteIsolation;
+  std::optional<Db2BusinessPortion> db2BusinessPortion;
   std::optional<Db2IsolationSetting> db2SetIsolation;
   std::optional<Db2LockTimeoutSetting> db2SetLockTimeout;
   std::optional<FirebirdSessionSyntax> firebirdSession;

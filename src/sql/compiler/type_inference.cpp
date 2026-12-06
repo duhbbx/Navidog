@@ -2493,7 +2493,8 @@ class Inference {
         type.unsignedInteger = false;
         type.nullability = Nullability::NotNull;
       }
-      if ((c.dialect == Dialect::Ydb || c.dialect == Dialect::Netezza || isTimesTenFamily(c.options.extension)) && e.sqlType)
+      if ((c.dialect == Dialect::Ydb || c.dialect == Dialect::Db2 || c.dialect == Dialect::Netezza ||
+           isTimesTenFamily(c.options.extension)) && e.sqlType)
         type = c.model.types.get(e.sqlType);
       if (c.dialect == Dialect::SQLite && q.sqliteMaintenance && q.sqliteMaintenance->filename == id)
         type = categoryType(ValueType::String);
@@ -4743,6 +4744,23 @@ public:
     for(std::size_t i=0;i<c.model.queries.size();++i) {
       auto &q=c.model.queries[i];states[i].resize(q.expressions.size());
       declarations(q);outerNullable(i);
+      if (q.target && q.target->definition && q.target->definition->db2BusinessPeriod) {
+        const auto &table = *q.target->definition;
+        const auto column = std::find_if(table.columns.begin(), table.columns.end(), [&](const auto &entry) {
+          return entry.name == table.db2BusinessPeriod->start;
+        });
+        if (column != table.columns.end() && column->sqlType) {
+          auto timestamp = *column->sqlType;
+          timestamp.nullability = Nullability::Unknown;
+          const auto seed = [&](const std::optional<Db2BusinessPortion> &portion) {
+            if (!portion) return;
+            for (auto id : {portion->from, portion->to})
+              if (q.expressions.at(id).kind == ExprKind::Parameter) q.expressions.at(id).sqlType = intern(timestamp);
+          };
+          seed(q.db2BusinessPortion);
+          for (const auto &clause : q.mergeClauses) seed(clause.db2BusinessPortion);
+        }
+      }
       if (c.dialect == Dialect::Netezza) {
         SqlType timestamp;
         timestamp.family = TypeFamily::Timestamp;

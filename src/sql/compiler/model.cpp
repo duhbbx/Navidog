@@ -2950,6 +2950,7 @@ public:
             c.report(DiagnosticCode::InvalidQueryShape, origin, "Snowflake table clones require a source table");
         }
       }
+      if (ddl.db2BusinessPeriod) validateDb2BusinessPeriod(c, *s.ddl, ddl);
       if (ddl.athenaTable) validateAthenaTable(c, ddl);
       if (ddl.athenaPartitionChange) validateAthenaPartitionChange(c, m, catalog);
       if (ddl.sapAseTableLock && s.kind == StatementKind::Alter && catalog) {
@@ -3905,6 +3906,14 @@ public:
       }
     };
     lowerAssignments(s.assignments, m.assignments);
+    const auto lowerPortion = [&](std::optional<Db2BusinessPortion> portion) {
+      if (portion) {
+        portion->from = ids.at(portion->from);
+        portion->to = ids.at(portion->to);
+      }
+      return portion;
+    };
+    m.db2BusinessPortion = lowerPortion(s.db2BusinessPortion);
     m.mergeOn = ids.at(s.mergeOn);
     m.db2MergeElseIgnore = s.db2MergeElseIgnore;
     for (const auto &in : s.mergeClauses) {
@@ -3916,6 +3925,7 @@ public:
       out.defaultValues = in.defaultValues;
       out.identityOverride = in.identityOverride;
       out.db2Signal = in.db2Signal;
+      out.db2BusinessPortion = lowerPortion(in.db2BusinessPortion);
       if (out.db2Signal) out.db2Signal->message = ids.at(out.db2Signal->message);
       out.origin = in.origin;
       for (const auto &col : in.columns)
@@ -4783,6 +4793,14 @@ public:
                  rhsShape, std::max<std::size_t>(1, a.targets.size()));
           }
         };
+    const auto bindPortion = [&](const std::optional<Db2BusinessPortion> &portion,
+                                 const std::vector<Assignment> &assignments, const Visible &scope,
+                                 const std::shared_ptr<const Shape> &relationShape) {
+      if (!portion) return;
+      bind(m, portion->from, scope, false, ctes, outer, pendingQueries, relationShape);
+      bind(m, portion->to, scope, false, ctes, outer, pendingQueries, relationShape);
+      validateDb2BusinessPortion(c, m, *portion, assignments);
+    };
     if (m.kind == StatementKind::Merge) {
       bind(m, m.mergeOn, visible, false, ctes, outer, pendingQueries,
            visibleShape);
@@ -4809,6 +4827,7 @@ public:
           bind(m, clause.db2Signal->message, branchVisible, false, ctes, outer,
                pendingQueries, branchShape);
         bindAssignments(clause.assignments, branchVisible, branchShape, false);
+        bindPortion(clause.db2BusinessPortion, clause.assignments, branchVisible, branchShape);
         for (auto id : clause.values)
           bind(m, id, branchVisible, false, ctes, outer, pendingQueries,
                branchShape);
@@ -4855,6 +4874,7 @@ public:
         m.kind == StatementKind::Insert ? std::make_shared<const Shape>()
                                         : visibleShape,
         s.targetInTables && s.kind == StatementKind::Update);
+    bindPortion(m.db2BusinessPortion, m.assignments, targetVisible, targetShape);
     for (const auto &row : m.rows)
       for (auto e : row)
         bind(m, e, {}, false, ctes, outer, pendingQueries,
@@ -6377,8 +6397,15 @@ private:
         for (const auto &target : branch.targets)
           work.insert(work.end(), target.values.begin(), target.values.end());
       }
+    const auto collectPortion = [&](const std::optional<Db2BusinessPortion> &portion) {
+      if (!portion) return;
+      work.push_back(portion->from);
+      work.push_back(portion->to);
+    };
+    collectPortion(s.db2BusinessPortion);
     work.push_back(s.mergeOn);
     for (const auto &clause : s.mergeClauses) {
+      collectPortion(clause.db2BusinessPortion);
       work.push_back(clause.condition);
       work.push_back(clause.deleteWhere);
       if (clause.db2Signal) work.push_back(clause.db2Signal->message);
@@ -11430,6 +11457,8 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
   }
   validateModelSemantics(c, bindingOrder);
   inferSqlTypes(c, bindingOrder);
+  if (c.dialect == Dialect::Db2 && c.options.extension == SqlExtension::None)
+    validateDb2BusinessPortionTypes(c);
   if (c.options.extension == SqlExtension::FabricWarehouse)
     for (auto &query : c.model.queries) {
       checkStop(c);

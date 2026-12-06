@@ -220,6 +220,10 @@ TableDefinition inspectionOutput(const ModelInspection &, const NameResolutionCo
 struct ParseFailure {};
 struct CompilationAborted {};
 void checkStop(Compilation &);
+void validateDb2BusinessPeriod(Compilation &, const DdlSyntax &, const ModelDdl &);
+void validateDb2BusinessPortion(Compilation &, const ModelStatement &, const Db2BusinessPortion &,
+                               const std::vector<Assignment> &);
+void validateDb2BusinessPortionTypes(Compilation &);
 std::optional<std::size_t> postgresParameterOrdinal(std::string_view);
 
 enum class NameCompletionKind {
@@ -492,6 +496,7 @@ protected:
   ExprId sqlServerFullTextPredicate(QualifiedName, std::size_t begin);
   ExprId sqlServerStringAgg(QualifiedName, std::size_t begin);
   std::optional<ExprId> readDb2Register();
+  std::optional<Db2BusinessPortion> db2WritePortion();
   ExprId sqlServerFullTextSearchTerm();
   ExprId sqlServerFullTextLanguageTerm();
   void sqlServerFullTextTableArguments(SqlServerTableFunctionSyntax &);

@@ -4822,6 +4822,15 @@ class Printer {
     else if (mode == IdentityOverride::User) put(" OVERRIDING USER VALUE");
     else fail("unknown identity override mode", DiagnosticCode::InvalidQueryShape);
   }
+  void db2BusinessPortion(const ModelStatement &q, const std::optional<Db2BusinessPortion> &portion) {
+    if (!portion) return;
+    if (!db2() || targetExtension != SqlExtension::None)
+      fail("Db2 BUSINESS_TIME period writes require native application-time semantics");
+    put(" FOR PORTION OF BUSINESS_TIME FROM ");
+    expr(q, portion->from);
+    put(" TO ");
+    expr(q, portion->to);
+  }
   void update(const ModelStatement &q) {
     put("UPDATE ");
     for (const auto &modifier : q.modifiers) {
@@ -4836,6 +4845,7 @@ class Printer {
       relation(q, q.sourceFrom);
     else
       target(q, !mssql());
+    db2BusinessPortion(q, q.db2BusinessPortion);
     put(" SET ");
     assignments(q, q.assignments);
     if (mssql())
@@ -4891,6 +4901,7 @@ class Printer {
     } else {
       put("FROM ");
       target(q);
+      db2BusinessPortion(q, q.db2BusinessPortion);
       if (mssql())
         returning(q);
       if (q.sourceFrom) {
@@ -5027,11 +5038,13 @@ class Printer {
       case MergeAction::Update:
         put("UPDATE SET ");
         assignments(q, clause.assignments);
+        db2BusinessPortion(q, clause.db2BusinessPortion);
         break;
       case MergeAction::Delete:
         if (oracle())
           fail("Oracle MERGE DELETE must follow UPDATE");
         put("DELETE");
+        db2BusinessPortion(q, clause.db2BusinessPortion);
         break;
       case MergeAction::Nothing:
         if (dialect != Dialect::PostgreSQL)
@@ -9507,6 +9520,8 @@ void Printer::ddl(const ModelStatement &q) {
          DiagnosticCode::InvalidQueryShape);
   const auto &d = *q.ddl;
   if (d.snowflakeClone) fail("Snowflake CLONE requires the original statement");
+  if (d.db2BusinessPeriod && (!db2() || targetExtension != SqlExtension::None))
+    fail("Db2 BUSINESS_TIME period declarations require native application-time semantics");
   if ((!d.sqlServerLocalIndexes.empty() || d.sqlServerMemoryOptimization) && (!mssql() || program.sourceDialect != Dialect::SQLServer))
     fail("inline indexes on table types require native Transact-SQL");
   if (d.postgresNamespace) {
@@ -9834,6 +9849,14 @@ void Printer::ddl(const ModelStatement &q) {
               tableIndex(q, d.tableIndexes[index++]);
             }
           }
+        }
+        if (d.db2BusinessPeriod) {
+          separator();
+          put("PERIOD BUSINESS_TIME (");
+          identifier(d.db2BusinessPeriod->start);
+          put(", ");
+          identifier(d.db2BusinessPeriod->end);
+          put(")");
         }
         put(")");
       }

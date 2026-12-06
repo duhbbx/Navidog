@@ -1,5 +1,7 @@
 #include "frontends.hpp"
 #include "../db2_registers.hpp"
+#include "../conversion_internal.hpp"
+#include <algorithm>
 #include <charconv>
 
 namespace navidog::sql::compiler {
@@ -86,6 +88,140 @@ Parser::DmlGrammar Db2Parser::dmlGrammar() const {
 
 bool Db2Parser::nameToken() const {
   return !(at("OPTIMIZE") && at("FOR", 1)) && Parser::nameToken();
+}
+
+std::optional<Db2BusinessPortion> Parser::db2WritePortion() {
+  if (context_.dialect != Dialect::Db2 || context_.options.extension != SqlExtension::None) return {};
+  const auto offer = [&](std::string_view keyword) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back(keyword);
+  };
+  if (!at("FOR")) {
+    offer("FOR PORTION OF BUSINESS_TIME");
+    return {};
+  }
+  Db2BusinessPortion portion;
+  portion.origin.begin = take().range.begin;
+  offer("PORTION OF BUSINESS_TIME");
+  expect("PORTION");
+  offer("OF BUSINESS_TIME");
+  expect("OF");
+  offer("BUSINESS_TIME");
+  expect("BUSINESS_TIME");
+  offer("FROM");
+  expect("FROM");
+  portion.from = expression();
+  requireScalar(portion.from);
+  offer("TO");
+  expect("TO");
+  portion.to = expression();
+  requireScalar(portion.to);
+  portion.origin.end = previous().range.end;
+  return portion;
+}
+
+bool Db2Parser::customTableElement(DdlSyntax &ddl) {
+  if (context_.options.extension != SqlExtension::None) return false;
+  if (completionNameAhead() && !ddl.db2BusinessPeriod)
+    nameCompletionProbe_->keywords.emplace_back("PERIOD BUSINESS_TIME");
+  if (!at("PERIOD") || (!at("BUSINESS_TIME", 1) && !at("SYSTEM_TIME", 1))) return false;
+  const auto begin = take().range.begin;
+  if (!eat("BUSINESS_TIME"))
+    fail("Db2 system-period table definitions are unavailable in this parser profile", DiagnosticCode::UnsupportedSyntax);
+  if (ddl.db2BusinessPeriod) fail("a Db2 table can only declare one BUSINESS_TIME period");
+  expect("(");
+  auto start = namePart();
+  expect(",");
+  auto end = namePart();
+  expect(")");
+  ddl.db2BusinessPeriod = BasicDb2BusinessPeriod<NamePart>{start, end, {begin, previous().range.end}};
+  return true;
+}
+
+void validateDb2BusinessPeriod(Compilation &c, const DdlSyntax &syntax, const ModelDdl &ddl) {
+  const auto &period = *ddl.db2BusinessPeriod;
+  const auto &source = *syntax.db2BusinessPeriod;
+  if (period.start == period.end)
+    c.report(DiagnosticCode::DuplicateAlias, source.end.range, "Db2 BUSINESS_TIME requires two distinct columns");
+  const auto check = [&](const std::string &name, SourceRange origin) {
+    const auto position = std::find_if(ddl.definitions.begin(), ddl.definitions.end(), [&](const auto &column) {
+      return column.name == name;
+    });
+    if (position == ddl.definitions.end()) {
+      c.report(DiagnosticCode::UnknownColumn, origin, "Db2 BUSINESS_TIME column was not declared: " + name);
+      return SqlType{};
+    }
+    const auto type = resolveDeclaredType(position->type, c.dialect, TypeUse::Declaration).type;
+    if ((type.family != TypeFamily::Date && type.family != TypeFamily::Timestamp) ||
+        (type.family == TypeFamily::Timestamp && type.precision && *type.precision > 12) ||
+        position->type.arrayDimensions || position->nullable != false || position->generated ||
+        position->identity != IdentityKind::None)
+      c.report(DiagnosticCode::InvalidQueryShape, origin, "Db2 BUSINESS_TIME needs a non-generated DATE or TIMESTAMP(0–12) NOT NULL column");
+    return type;
+  };
+  const auto start = check(period.start, source.start.range);
+  const auto end = check(period.end, source.end.range);
+  if (start.family != TypeFamily::Unknown && end.family != TypeFamily::Unknown &&
+      (start.family != end.family ||
+       (start.family == TypeFamily::Timestamp && start.precision.value_or(6) != end.precision.value_or(6))))
+    c.report(DiagnosticCode::InvalidQueryShape, source.end.range, "Db2 BUSINESS_TIME columns must have matching datetime types");
+  for (const auto &column : ddl.definitions)
+    if (column.name == "BUSINESS_TIME")
+      c.report(DiagnosticCode::DuplicateAlias, column.origin, "Db2 table column conflicts with its BUSINESS_TIME period");
+  for (const auto &constraint : ddl.constraints)
+    if (constraint.name == "DB2_GENERATED_CHECK_CONSTRAINT_FOR_BUSINESS_TIME")
+      c.report(DiagnosticCode::DuplicateAlias, constraint.origin, "Db2 BUSINESS_TIME implicit check constraint name is reserved");
+}
+
+void validateDb2BusinessPortion(Compilation &c, const ModelStatement &query,
+                              const Db2BusinessPortion &portion, const std::vector<Assignment> &assignments) {
+  if (query.target && query.target->definition && query.target->definition->db2BusinessPeriodKnown) {
+    const auto &period = query.target->definition->db2BusinessPeriod;
+    if (!period)
+      c.report(DiagnosticCode::InvalidQueryShape, portion.origin, "Db2 period write requires the target to have BUSINESS_TIME");
+    else
+      for (const auto &assignment : assignments)
+        for (const auto id : assignment.targets) {
+          const auto &target = query.expressions.at(id);
+          if (!target.name.empty() && (target.name.back() == period->start || target.name.back() == period->end))
+            c.report(DiagnosticCode::InvalidQueryShape, target.origin, "Db2 period writes cannot assign BUSINESS_TIME boundary columns");
+        }
+  }
+  for (const auto bound : {portion.from, portion.to}) {
+    std::vector<ExprId> pending{bound};
+    while (!pending.empty()) {
+      checkStop(c);
+      const auto &value = query.expressions.at(pending.back());
+      pending.pop_back();
+      if (value.binding || value.rowBinding || value.query || value.kind == ExprKind::Star ||
+          value.kind == ExprKind::Window || value.routineKind == RoutineKind::Aggregate ||
+          value.routineKind == RoutineKind::Window || value.routineVolatility == FunctionVolatility::Volatile) {
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin, "Db2 BUSINESS_TIME bounds require row-independent datetime expressions");
+        break;
+      }
+      pending.insert(pending.end(), value.operands.begin(), value.operands.end());
+    }
+  }
+}
+
+void validateDb2BusinessPortionTypes(Compilation &c) {
+  const auto validate = [&](const ModelStatement &query, const std::optional<Db2BusinessPortion> &portion) {
+    if (!portion) return;
+    for (const auto id : {portion->from, portion->to}) {
+      const auto &value = query.expressions.at(id);
+      const auto &type = c.model.types.get(value.sqlType);
+      if (type.arrayDimensions || type.structured ||
+          (type.family != TypeFamily::Unknown && type.family != TypeFamily::Null &&
+           type.family != TypeFamily::Date && type.family != TypeFamily::Timestamp &&
+           type.family != TypeFamily::String && type.family != TypeFamily::Character &&
+           type.family != TypeFamily::VarCharacter))
+        c.report(DiagnosticCode::InvalidQueryShape, value.origin, "Db2 BUSINESS_TIME bound must be a date, timestamp or datetime string");
+    }
+  };
+  for (const auto &query : c.model.queries) {
+    checkStop(c);
+    validate(query, query.db2BusinessPortion);
+    for (const auto &branch : query.mergeClauses) validate(query, branch.db2BusinessPortion);
+  }
 }
 
 bool Db2Parser::sessionStatementAhead() const {

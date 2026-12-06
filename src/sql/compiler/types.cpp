@@ -805,7 +805,8 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     else {
       type.family=name=="TIME" || name=="TIMETZ"?TypeFamily::Time:TypeFamily::Timestamp;
       const auto maxPrecision = dialect == Dialect::SQLServer ? 7 :
-          (dialect == Dialect::Oracle || dialect == Dialect::H2) ? 9 : 6;
+          (dialect == Dialect::Oracle || dialect == Dialect::H2) ? 9 :
+          dialect == Dialect::Db2 && name == "TIMESTAMP" ? 12 : 6;
       count(1);if(!syntax.arguments.empty()){type.precision=arg(0);if(!type.precision || *type.precision<0 || *type.precision>maxPrecision)error("fractional-second precision is outside this dialect's supported range");}
       if (dialect == Dialect::H2 && !type.precision)
         type.precision = use == TypeUse::Literal ? 9 : type.family == TypeFamily::Time ? 0 : 6;

@@ -237,7 +237,7 @@ void planRelationalProbe(QuerySafetyFinding& finding, std::string_view source,
                          const sc::Compilation& parsed, const sc::Statement& stmt) {
     if (!stmt.target || stmt.target->name.empty() || stmt.target->query ||
         !stmt.ctes.empty() || !stmt.deleteTargets.empty() || stmt.limit.offset ||
-        stmt.limit.withTies || stmt.limit.rowNumberRange || stmt.outputInto ||
+        stmt.limit.withTies || stmt.limit.rowNumberRange || stmt.outputInto || stmt.db2BusinessPortion ||
         (stmt.targetInTables ? stmt.tables.size() != 1 : !stmt.tables.empty())) return;
     const auto& target = *stmt.target;
     if (target.oracleDatabaseLink) {
