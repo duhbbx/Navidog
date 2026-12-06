@@ -59,7 +59,7 @@ const QVector<HttpServiceInfo> services{
     {K::PubSub,"pubsub","Google Cloud Pub/Sub",443,Auth::Bearer,
      "https://docs.cloud.google.com/pubsub/docs/reference/rest","项目 ID："},
     {K::Consul,"consul","Consul",8500,Auth::ConsulToken,"https://developer.hashicorp.com/consul/api-docs/agent"},
-    {K::VictoriaMetrics,"victoriametrics","VictoriaMetrics",8428,Auth::Basic,"https://docs.victoriametrics.com/victoriametrics/"},
+    {K::VictoriaMetrics,"victoriametrics","VictoriaMetrics",8428,Auth::Basic,"https://docs.victoriametrics.com/victoriametrics/url-examples/","租户 ID："},
     {K::Nacos,"nacos","Nacos",8848,Auth::Nacos,"https://nacos.io/en/docs/latest/manual/admin/admin-api/"},
     {K::InfluxDb,"influxdb","InfluxDB",8086,Auth::Influx,"https://docs.influxdata.com/influxdb/v2/api/query/","组织 / 数据库："},
     {K::InfluxDb3,"influxdb3","InfluxDB 3.x",8181,Auth::Bearer,"https://docs.influxdata.com/influxdb3/core/api/query-data/","数据库："},
@@ -1217,6 +1217,9 @@ public:
             if (info_.kind == K::InfluxDb3 && operation != "info")
                 return timeSeriesQuery(native::influxV3Query(script, profile_.database, profile_.readOnly), limits,
                                        cancel, native::decodeInfluxV3);
+            if (info_.kind == K::VictoriaMetrics && operation != "info")
+                return timeSeriesQuery(native::victoriaMetricsQuery(script, profile_.database), limits,
+                                       cancel, native::decodeVictoriaMetrics);
             if (isHttpDocumentOperation(operation)) return documentOperation(command,limits,cancel);
             if (info_.kind==K::CouchDb && operation!="info") {
                 couchDbOperation(command,out,cancel);
@@ -1490,7 +1493,7 @@ const HttpServiceInfo *httpServiceInfo(DatabaseKind kind) {
 const QVector<HttpServiceInfo> &httpServiceInfos() { return services; }
 
 bool usesTimeSeriesHttpQuery(DatabaseKind kind) {
-    return kind == K::InfluxDb || kind == K::InfluxDb3;
+    return kind == K::InfluxDb || kind == K::InfluxDb3 || kind == K::VictoriaMetrics;
 }
 
 void validateHttpService(const ConnectionProfile &profile) {

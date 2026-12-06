@@ -279,6 +279,7 @@ void QueryPane::updateEditorContext(const navidog::ConnectionProfile &profile) {
             kind == navidog::DatabaseKind::NebulaGraph ? QString("输入 nGQL 查询") :
             kind == navidog::DatabaseKind::InfluxDb ? QString("输入查询 · InfluxQL（1.x）或 Flux（2.x）") :
             kind == navidog::DatabaseKind::InfluxDb3 ? QString("输入 SQL 查询") :
+            kind == navidog::DatabaseKind::VictoriaMetrics ? QString("输入 MetricsQL 查询，例如 up") :
             ((navidog::isHttpMetadataService(kind) && !navidog::usesRemoteSqliteDialect(kind)) || kind==navidog::DatabaseKind::Mqtt || kind==navidog::DatabaseKind::Nats) ? QString(R"({"operation":"info"})") : QString{});
     }
     if (kind == navidog::WorkspaceTabKind::Query)

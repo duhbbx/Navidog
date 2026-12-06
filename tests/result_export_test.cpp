@@ -1050,6 +1050,60 @@ private slots:
         QVERIFY(decodeInfluxV3(lines, {}, cancel).cancelled);
     }
 
+    void victoriaMetricsQueryAndSampleFilters() {
+        using namespace navidog::native;
+        const auto instant = victoriaMetricsQuery("sum(up{job=\"a&b\"})", {});
+        QCOMPARE(instant.target, QByteArray("/prometheus/api/v1/query"));
+        QCOMPARE(instant.method, QByteArray("POST"));
+        QCOMPARE(instant.contentType, QByteArray("application/x-www-form-urlencoded"));
+        QCOMPARE(instant.body, QByteArray("query=sum%28up%7Bjob%3D%22a%26b%22%7D%29"));
+        const auto range = victoriaMetricsQuery(
+            "{\"operation\":\"queryRange\",\"query\":\"up\",\"start\":\"-1h\",\"step\":30}", "42:7");
+        QCOMPARE(range.target, QByteArray("/select/42:7/prometheus/api/v1/query_range"));
+        QCOMPARE(range.body, QByteArray("query=up&start=-1h&step=30"));
+        QVERIFY_EXCEPTION_THROWN(victoriaMetricsQuery("up", "4294967296"), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(victoriaMetricsQuery("up", "0/../2"), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(victoriaMetricsQuery("{\"operation\":\"queryRange\",\"query\":\"up\"}", {}),
+                                 std::runtime_error);
+        const QByteArray response =
+            "{\"status\":\"success\",\"data\":{\"resultType\":\"matrix\",\"result\":["
+            "{\"metric\":{\"__name__\":\"up\",\"job\":\"node-a\"},\"values\":[[1720000000.001,\"2.5\"],[1720000001,\"-Inf\"]]},"
+            "{\"metric\":{\"instance\":\"eu\"},\"values\":[[1720000002,\"0\"]],"
+            "\"histograms\":[[1720000003,{\"count\":\"12\",\"sum\":\"8\",\"buckets\":[]}]]}]}}";
+        const auto cancel = cancellation();
+        const auto result = decodeVictoriaMetrics(response, {}, cancel);
+        QCOMPARE(result.columns, (QStringList{"timestamp","value","metric","label_job","non_finite",
+                                              "label_instance","histogram"}));
+        QCOMPARE(result.rows.size(), 4);
+        QCOMPARE(result.rows[0][0].toString(), "1720000000.001");
+        QCOMPARE(result.rows[0][2].toString(), "up");
+        QVERIFY(!result.rows[1][1].isValid());
+        QCOMPARE(result.rows[1][4].toString(), "-Inf");
+        QVERIFY(!result.rows[2][3].isValid());
+        QVERIFY(result.rows[3][6].toString().contains("\"count\":\"12\""));
+        QCOMPARE(filterCachedResult(result, DatabaseKind::VictoriaMetrics,
+            "WHERE value > 1 AND label_job = 'node-a' AND timestamp > 1720000000", cancel), QVector<int>{0});
+        QCOMPARE(filterCachedResult(result, DatabaseKind::VictoriaMetrics,
+            "value IS NULL AND non_finite = '-Inf'", cancel), QVector<int>{1});
+        const auto vector = decodeVictoriaMetrics(
+            "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[10,\"1\"]}]}}",
+            {}, cancel);
+        QCOMPARE(vector.rows.front()[1].toString(), "1");
+        const auto scalar = decodeVictoriaMetrics(
+            "{\"status\":\"success\",\"data\":{\"resultType\":\"scalar\",\"result\":[10,\"NaN\"]}}", {}, cancel);
+        QCOMPARE(scalar.rows.front()[2].toString(), "NaN");
+        const auto string = decodeVictoriaMetrics(
+            "{\"status\":\"success\",\"data\":{\"resultType\":\"string\",\"result\":[10,\"test\"]}}", {}, cancel);
+        QCOMPARE(string.rows.front()[1].toString(), "test");
+        QVERIFY_EXCEPTION_THROWN(decodeVictoriaMetrics(
+            "{\"status\":\"error\",\"error\":\"parse failed\"}", {}, cancel), std::runtime_error);
+        QueryLimits limits;
+        limits.maxRows = 2;
+        const auto capped = decodeVictoriaMetrics(response, limits, cancel);
+        QCOMPARE(capped.rows.size(), 2);
+        QVERIFY(capped.truncated);
+    }
+
     void httpDocumentsUseNativeConditionalWrites() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::CosmosDb;

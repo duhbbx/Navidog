@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QSet>
 #include <QUrl>
 #include <cmath>
@@ -71,6 +72,20 @@ QString fluxColumnType(const QByteArray& type) {
     return "TEXT";
 }
 
+QString boundedSeriesText(const QByteArray& bytes, const QueryLimits& limits, bool& cellTruncated) {
+    auto size = bytes.size();
+    if (size > limits.maxCellBytes) {
+        size = limits.maxCellBytes;
+        while (size > 0 && (static_cast<unsigned char>(bytes.at(size)) & 0xc0) == 0x80) --size;
+        cellTruncated = true;
+    }
+    auto value = QString::fromUtf8(bytes.constData(), size);
+    if (limits.rejectInvalidTextEncoding && size == bytes.size() && value.toUtf8() != bytes)
+        fail("时序查询结果包含无效的 UTF-8 文本");
+    if (value.isNull()) value = QStringLiteral("");
+    return value;
+}
+
 QVariant fluxValue(const CsvField& field, const QByteArray& type, const QueryLimits& limits,
                    bool& cellTruncated) {
     if (field.value.isEmpty() && !field.quoted) return {};
@@ -106,17 +121,7 @@ QVariant fluxValue(const CsvField& field, const QByteArray& type, const QueryLim
         }
         return value.decoded;
     }
-    auto size = bytes.size();
-    if (size > limits.maxCellBytes) {
-        size = limits.maxCellBytes;
-        while (size > 0 && (static_cast<unsigned char>(bytes.at(size)) & 0xc0) == 0x80) --size;
-        cellTruncated = true;
-    }
-    auto value = QString::fromUtf8(bytes.constData(), size);
-    if (limits.rejectInvalidTextEncoding && size == bytes.size() && value.toUtf8() != bytes)
-        fail("时序查询结果包含无效的 UTF-8 文本");
-    if (value.isNull()) value = QStringLiteral("");
-    return value;
+    return boundedSeriesText(bytes, limits, cellTruncated);
 }
 
 QString stringOption(const QJsonObject& command, const char* key) {
@@ -169,6 +174,23 @@ QJsonDocument jsonNumberLexemes(const QByteArray& json, QStringList* fieldOrder 
     return QJsonDocument::fromJson(preserved);
 }
 
+bool addSeriesColumn(Collector& out, QHash<QString,int>& indexes, const QString& name, const QString& type = {}) {
+    if (indexes.contains(name)) return true;
+    if (out.result.columns.size() >= 4096) fail("时序查询返回过多字段");
+    // Charge the new column's NULL cells to already cached rows.
+    const auto backfill = qint64(out.result.rows.size()) * 48;
+    if (out.result.cachedBytes + backfill > out.limits.maxBytes) {
+        out.result.truncated = true;
+        return false;
+    }
+    indexes.insert(name, int(out.result.columns.size()));
+    out.result.columns << name;
+    out.result.columnTypes << type;
+    for (auto& existing : out.result.rows) existing.append(QVariant{});
+    out.result.cachedBytes += backfill;
+    return true;
+}
+
 QVariant jsonSeriesCell(const QJsonValue& value, const QJsonValue& lexeme, const QueryLimits& limits,
                         QString& type, bool& cellTruncated) {
     if (value.isNull() || value.isUndefined()) return {};
@@ -180,7 +202,7 @@ QVariant jsonSeriesCell(const QJsonValue& value, const QJsonValue& lexeme, const
     const auto text = value.isDouble() ? lexeme.toString() : value.isString() ? value.toString() :
         QString::fromUtf8((value.isArray() ? QJsonDocument(value.toArray()) : QJsonDocument(value.toObject()))
             .toJson(QJsonDocument::Compact));
-    return fluxValue({text.toUtf8(),true}, {}, limits, cellTruncated);
+    return boundedSeriesText(text.toUtf8(), limits, cellTruncated);
 }
 
 }
@@ -394,9 +416,10 @@ QueryResult decodeInfluxQlV1(const QByteArray& body, QueryLimits limits, const C
                 for (qsizetype column = 0; column < columns.size(); ++column)
                     values << jsonSeriesCell(cells.at(column), exactCells.at(column), limits,
                                              current.result.columnTypes[column], current.result.cellTruncated);
-                values << fluxValue({name.toUtf8(),true}, {}, limits, current.result.cellTruncated);
+                values << boundedSeriesText(name.toUtf8(), limits, current.result.cellTruncated);
                 if (!tags.isEmpty())
-                    values << fluxValue({QJsonDocument(tags).toJson(QJsonDocument::Compact),true}, {}, limits, current.result.cellTruncated);
+                    values << boundedSeriesText(QJsonDocument(tags).toJson(QJsonDocument::Compact), limits,
+                                                current.result.cellTruncated);
                 if (!current.add(std::move(values))) { stopped = true; break; }
             }
             totalRows += current.result.rows.size();
@@ -483,21 +506,8 @@ QueryResult decodeInfluxV3(const QByteArray& body, QueryLimits limits, const Can
         const auto exact = jsonNumberLexemes(line, &names).object();
         if (names.size() != object.size() || object.size() != exact.size())
             fail("InfluxDB 3.x 返回了重复字段名或无效的数字");
-        for (const auto& name : names) {
-            if (indexes.contains(name)) continue;
-            if (out.result.columns.size() >= 4096) fail("InfluxDB 3.x 返回过多字段");
-            // JSONL can omit null fields. Charge backfilled NULL cells to the same cache.
-            const auto backfill = qint64(out.result.rows.size()) * 48;
-            if (out.result.cachedBytes + backfill > limits.maxBytes) {
-                out.result.truncated = true;
-                break;
-            }
-            indexes.insert(name, int(out.result.columns.size()));
-            out.result.columns << name;
-            out.result.columnTypes << QString{};
-            for (auto& existing : out.result.rows) existing.append(QVariant{});
-            out.result.cachedBytes += backfill;
-        }
+        for (const auto& name : names)
+            if (!addSeriesColumn(out, indexes, name)) break;
         if (out.result.truncated) break;
         QVector<QVariant> row(out.result.columns.size());
         for (const auto& name : names) {
@@ -506,6 +516,148 @@ QueryResult decodeInfluxV3(const QByteArray& body, QueryLimits limits, const Can
                                         out.result.columnTypes[index], out.result.cellTruncated);
         }
         if (!out.add(std::move(row))) break;
+    }
+    out.result.cancelled = cancel->load();
+    return std::move(out.result);
+}
+
+
+TimeSeriesHttpQuery victoriaMetricsQuery(const QString& script, const QString& defaultTenant) {
+    auto query = script;
+    auto tenant = defaultTenant.trimmed();
+    auto range = false;
+    QJsonObject command;
+    if (script.trimmed().startsWith('{')) {
+        const auto document = QJsonDocument::fromJson(script.toUtf8());
+        if (!document.isObject()) fail("MetricsQL 查询命令需要有效的 JSON 对象");
+        command = document.object();
+        const auto operation = stringOption(command, "operation");
+        range = operation == "queryRange";
+        if (!range && operation != "query") fail("MetricsQL 查询支持 query 或 queryRange");
+        const auto keys = range ? QSet<QString>{"operation", "query", "tenant", "start", "end", "step"}
+                                : QSet<QString>{"operation", "query", "tenant", "time"};
+        for (const auto& key : command.keys())
+            if (!keys.contains(key)) fail("未知的 MetricsQL 查询参数：" + key);
+        query = stringOption(command, "query");
+        if (command.contains("tenant")) tenant = stringOption(command, "tenant").trimmed();
+    }
+    if (query.trimmed().isEmpty() || query.contains(QChar(0))) fail("请输入有效的 MetricsQL 查询");
+    QByteArray prefix = "/prometheus";
+    if (!tenant.isEmpty()) {
+        static const QRegularExpression tenantPattern(R"(^[0-9]{1,10}(?::[0-9]{1,10})?$)");
+        if (!tenantPattern.match(tenant).hasMatch()) fail("租户 ID 需要 accountID 或 accountID:projectID");
+        for (const auto& part : tenant.split(':')) {
+            bool valid = false;
+            part.toUInt(&valid);
+            if (!valid) fail("租户 ID 超过 32 位无符号整数范围");
+        }
+        prefix = "/select/" + tenant.toLatin1() + "/prometheus";
+    }
+    auto body = QByteArray("query=") + QUrl::toPercentEncoding(query);
+    const auto add = [&](const char* key, bool required) {
+        const auto field = command.value(key);
+        if (!field.isUndefined() && !field.isString() && !field.isDouble())
+            fail(QString("查询参数 %1 需要时间或数字").arg(key));
+        const auto value = (field.isString() ? field.toString() : field.toVariant().toString()).trimmed();
+        if (value.isEmpty() && required) fail(QString("范围查询需要 %1").arg(key));
+        if (value.contains(QChar(0))) fail(QString("查询参数 %1 无效").arg(key));
+        if (!value.isEmpty()) body += QByteArray("&") + key + "=" + QUrl::toPercentEncoding(value);
+    };
+    if (range) {
+        add("start", true);
+        add("end", false);
+        add("step", true);
+    } else add("time", false);
+    return {prefix + (range ? "/api/v1/query_range" : "/api/v1/query"), body,
+            "application/x-www-form-urlencoded", "application/json"};
+}
+
+QueryResult decodeVictoriaMetrics(const QByteArray& body, QueryLimits limits, const Cancellation& cancel) {
+    Collector out(limits);
+    const auto root = QJsonDocument::fromJson(body).object();
+    if (root.value("status") != "success") {
+        const auto error = root.value("error").toString();
+        fail(error.isEmpty() ? QString("VictoriaMetrics 返回了无效的查询结果") : error.left(2048));
+    }
+    const auto data = root.value("data").toObject();
+    const auto type = data.value("resultType").toString();
+    const bool scalar = type == "scalar" || type == "string";
+    if ((!scalar && type != "vector" && type != "matrix") || !data.value("result").isArray())
+        fail("VictoriaMetrics 返回了未知的结果类型");
+    const auto samples = data.value("result").toArray();
+    const auto exact = jsonNumberLexemes(body).object().value("data").toObject().value("result").toArray();
+    if (exact.size() != samples.size()) fail("VictoriaMetrics 没有返回完整的结果");
+    out.result.columns = scalar ? QStringList{"timestamp","value"} : QStringList{"timestamp","value","metric"};
+    out.result.columnTypes = scalar ? QStringList{"NUMERIC",type == "string" ? "TEXT" : "NUMERIC"}
+                                    : QStringList{"NUMERIC","NUMERIC","TEXT"};
+    QHash<QString,int> indexes;
+    for (int i = 0; i < out.result.columns.size(); ++i) indexes.insert(out.result.columns[i], i);
+    const auto sampleRow = [&](const QJsonArray& sample, const QJsonArray& raw, const QJsonObject& labels,
+                               bool histogram) {
+        if (cancel->load()) return false;
+        if (out.result.rows.size() >= limits.maxRows) { out.result.truncated = true; return false; }
+        if (sample.size() != 2 || raw.size() != 2 || !sample.at(0).isDouble() || !raw.at(0).isString())
+            fail("VictoriaMetrics 返回了无效的采样值");
+        for (auto it = labels.constBegin(); it != labels.constEnd(); ++it) {
+            if (!it.value().isString()) fail("VictoriaMetrics 返回了无效的标签值");
+            if (it.key() != "__name__" && !addSeriesColumn(out, indexes, "label_" + it.key(), "TEXT")) return false;
+        }
+        QString representation;
+        if (histogram) {
+            if (!sample.at(1).isObject()) fail("VictoriaMetrics 返回了无效的直方图");
+            if (!addSeriesColumn(out, indexes, "histogram", "TEXT")) return false;
+            representation = QString::fromUtf8(QJsonDocument(sample.at(1).toObject()).toJson(QJsonDocument::Compact));
+        } else {
+            if (!sample.at(1).isString()) fail("VictoriaMetrics 返回了无效的样本值");
+            representation = sample.at(1).toString();
+        }
+        const bool special = !histogram && type != "string" &&
+            (representation == "NaN" || representation == "+Inf" || representation == "-Inf");
+        if (special && !addSeriesColumn(out, indexes, "non_finite", "TEXT")) return false;
+        if (!special && !histogram && type != "string") {
+            bool valid = false;
+            representation.toDouble(&valid);
+            if (!valid) fail("VictoriaMetrics 返回了无效的数值");
+        }
+        QVector<QVariant> row(out.result.columns.size());
+        const auto text = [&](const QString& value) {
+            return boundedSeriesText(value.toUtf8(), limits, out.result.cellTruncated);
+        };
+        row[0] = text(raw.at(0).toString());
+        if (histogram) row[indexes.value("histogram")] = text(representation);
+        else if (special) row[indexes.value("non_finite")] = text(representation);
+        else row[1] = text(representation);
+        for (auto it = labels.constBegin(); it != labels.constEnd(); ++it) {
+            const auto index = it.key() == "__name__" ? 2 : indexes.value("label_" + it.key());
+            row[index] = text(it.value().toString());
+        }
+        return out.add(std::move(row));
+    };
+    if (scalar) {
+        sampleRow(samples, exact, {}, false);
+    } else {
+        for (qsizetype i = 0; i < samples.size() && !cancel->load() && !out.result.truncated; ++i) {
+            const auto series = samples.at(i).toObject();
+            const auto raw = exact.at(i).toObject();
+            if (!series.value("metric").isObject()) fail("VictoriaMetrics 返回了无效的序列标签");
+            const auto labels = series.value("metric").toObject();
+            if (type == "vector") {
+                const bool histogram = series.contains("histogram");
+                const auto key = histogram ? QStringLiteral("histogram") : QStringLiteral("value");
+                if (!sampleRow(series.value(key).toArray(), raw.value(key).toArray(), labels, histogram)) break;
+            } else {
+                for (const auto histogram : {false,true}) {
+                    const auto key = histogram ? QStringLiteral("histograms") : QStringLiteral("values");
+                    const auto values = series.value(key).toArray();
+                    const auto exactValues = raw.value(key).toArray();
+                    if (values.size() != exactValues.size()) fail("VictoriaMetrics 返回了不完整的区间样本");
+                    for (qsizetype j = 0; j < values.size(); ++j) {
+                        if (!sampleRow(values.at(j).toArray(), exactValues.at(j).toArray(), labels, histogram)) break;
+                    }
+                    if (out.result.truncated || cancel->load()) break;
+                }
+            }
+        }
     }
     out.result.cancelled = cancel->load();
     return std::move(out.result);

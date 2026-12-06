@@ -15,5 +15,7 @@ TimeSeriesHttpQuery influxQlV1Query(const QString& script, const QString& databa
 QueryResult decodeInfluxQlV1(const QByteArray& body, QueryLimits limits, const Cancellation& cancel);
 TimeSeriesHttpQuery influxV3Query(const QString& script, const QString& database, bool readOnly);
 QueryResult decodeInfluxV3(const QByteArray& body, QueryLimits limits, const Cancellation& cancel);
+TimeSeriesHttpQuery victoriaMetricsQuery(const QString& script, const QString& defaultTenant);
+QueryResult decodeVictoriaMetrics(const QByteArray& body, QueryLimits limits, const Cancellation& cancel);
 QueryResult decodeInfluxFlux(const QByteArray& body, QueryLimits limits, const Cancellation& cancel);
 }
