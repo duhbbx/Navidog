@@ -4101,6 +4101,47 @@ void synapseCompatibilityJson(std::ostream &out, const std::optional<SynapseComp
   out << '}';
 }
 
+void drillFileReadJson(std::ostream &out, const Compilation &c, const std::shared_ptr<const DrillFileRead> &read) {
+  if (!read) return;
+  const auto options = [&](const auto &list) {
+    out << '[';
+    for (std::size_t index = 0; index < list.size(); ++index) {
+      if (index) out << ',';
+      const auto &option = list[index];
+      out << "{\"name\":" << json(option.name) << ",\"value\":" << json(option.value)
+          << ",\"kind\":" << int(option.kind) << ",\"range\":";
+      range(out, option.valueOrigin);
+      out << '}';
+    }
+    out << ']';
+  };
+  const char *schema = read->schemaKind == DrillFileRead::SchemaKind::Inline ? "inline" :
+                       read->schemaKind == DrillFileRead::SchemaKind::Path ? "path" : "none";
+  out << ",\"drillFileRead\":{\"schema\":" << json(schema) << ",\"strict\":" << (read->strict ? "true" : "false")
+      << ",\"options\":";
+  options(read->options);
+  out << ",\"properties\":";
+  options(read->schemaProperties);
+  out << ",\"fields\":[";
+  for (std::size_t index = 0; index < read->fields.size(); ++index) {
+    if (index) out << ',';
+    const auto &field = read->fields[index];
+    out << "{\"name\":" << json(field.name) << ",\"notNull\":" << (field.notNull ? "true" : "false")
+        << ",\"type\":";
+    dumpTypeSpec(out, c, *field.type);
+    if (field.format) out << ",\"format\":" << json(*field.format);
+    if (field.defaultValue) out << ",\"default\":" << json(*field.defaultValue);
+    out << ",\"properties\":";
+    options(field.properties);
+    out << ",\"range\":";
+    range(out, field.origin);
+    out << '}';
+  }
+  out << "],\"range\":";
+  range(out, read->origin);
+  out << '}';
+}
+
 template <class Qualified, class Print>
 void drillCommandJson(std::ostream &out, const std::optional<BasicDrillCommand<Qualified>> &command, Print writeNames) {
   if (!command) return;
@@ -5218,6 +5259,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     out << "{\"name\":";
     names(out, c, t.name);
     couchbaseSourceJson(out, t.couchbaseSource, [&](const auto &name) { namePartJson(out, c, name); });
+    drillFileReadJson(out, c, t.drillFileRead);
     if (t.xuguSubpartition) out << ",\"xuguSubpartition\":true";
     if (!t.iotDbWildcards.empty()) {
       out << ",\"iotDbWildcards\":";
@@ -5809,6 +5851,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       out << "{\"name\":";
       strings(out, t.name);
       couchbaseSourceJson(out, t.couchbaseSource, [&](const auto &name) { out << json(name); });
+      drillFileReadJson(out, c, t.drillFileRead);
       if (t.xuguSubpartition) out << ",\"xuguSubpartition\":true";
       if (!t.iotDbWildcards.empty()) {
         out << ",\"iotDbWildcards\":";

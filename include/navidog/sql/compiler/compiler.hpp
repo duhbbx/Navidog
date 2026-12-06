@@ -1127,6 +1127,28 @@ struct HsqlDbHistoricalRead {
   SourceRange origin;
 };
 
+struct DrillFileRead {
+  enum class SchemaKind { None, Inline, Path };
+  struct Option {
+    std::string name, value;
+    TokenKind kind = TokenKind::String;
+    SourceRange origin, valueOrigin;
+  };
+  struct Field {
+    std::string name;
+    std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> type;
+    bool notNull = false;
+    std::optional<std::string> format, defaultValue;
+    std::vector<Option> properties;
+    SourceRange origin;
+  };
+  std::vector<Option> options, schemaProperties;
+  SchemaKind schemaKind = SchemaKind::None;
+  std::vector<Field> fields;
+  bool strict = false;
+  SourceRange origin;
+};
+
 struct TableSource {
   QualifiedName name;
   bool xuguSubpartition = false;
@@ -1179,6 +1201,7 @@ struct TableSource {
   std::optional<BasicCouchbaseSource<NamePart>> couchbaseSource;
   std::optional<FirebirdProcedureSource> firebirdProcedure = {};
   ExprId derbyTableFunction = 0;
+  std::shared_ptr<const DrillFileRead> drillFileRead;
   std::shared_ptr<const BasicInformixRelationLocation<NamePart>> informixLocation;
 };
 struct ClickHouseOrderFill {
@@ -6480,6 +6503,7 @@ struct ModelTable {
   std::optional<BasicCouchbaseSource<std::string>> couchbaseSource;
   std::optional<FirebirdProcedureSource> firebirdProcedure = {};
   ExprId derbyTableFunction = 0;
+  std::shared_ptr<const DrillFileRead> drillFileRead;
   std::shared_ptr<const BasicInformixRelationLocation<std::string>> informixLocation;
 };
 struct ScopeSymbol {

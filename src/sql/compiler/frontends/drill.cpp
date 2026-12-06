@@ -1,5 +1,6 @@
 #include "frontends.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
+#include "../sql_literal.hpp"
 
 #include <set>
 
@@ -154,6 +155,168 @@ std::optional<Statement> DrillParser::dialectStatement() {
     fail("expected an Apache Drill storage plugin or plugin.workspace");
   command.origin.end = previous().range.end;
   return result;
+}
+
+TableSource DrillParser::dialectRowSource() {
+  TableSource source;
+  expect("TABLE");
+  source.range.begin = previous().range.begin;
+  expect("(");
+  source.name = referencedName(NameCompletionKind::Relation);
+  if (source.name.size() > 3) fail("expected an Apache Drill file or plugin.workspace.file");
+  expect("(");
+  auto read = std::make_shared<DrillFileRead>();
+  std::set<std::string> names;
+  if (!eat(")")) {
+    do {
+      if (read->options.size() >= context_.options.limits.columnsPerQuery)
+        fail("Apache Drill file option count exceeds the column limit", DiagnosticCode::ResourceLimit);
+      DrillFileRead::Option option;
+      option.origin.begin = current().range.begin;
+      if (at("=>", 1)) {
+        const auto keyRange = current().range;
+        if (at("TYPE") || at("SCHEMA")) {
+          // File options admit these contextual names without identifier quotes.
+          context_.identifierRanges.push_back(keyRange);
+          option.name = take().value;
+        } else {
+          option.name = context_.ast.identifier(namePart().identifier);
+        }
+        if (!names.insert(option.name).second) {
+          context_.report(DiagnosticCode::DuplicateAlias, keyRange, "duplicate Apache Drill file option: " + option.name);
+          throw ParseFailure{};
+        }
+        expect("=>");
+      }
+      option.valueOrigin.begin = current().range.begin;
+      std::string sign;
+      if (at("-") || at("+")) sign = take().value;
+      const auto token = current();
+      if ((!sign.empty() && token.kind != TokenKind::Number) ||
+          (token.kind != TokenKind::Number && token.kind != TokenKind::String &&
+           !at("TRUE") && !at("FALSE") && !at("NULL")))
+        fail("Apache Drill file options require literal values");
+      take();
+      option.kind = token.kind;
+      option.value = sign + token.value;
+      option.valueOrigin.end = option.origin.end = token.range.end;
+      if (asciiUpper(option.name) == "SCHEMA" && option.name != "schema") {
+        context_.report(DiagnosticCode::InvalidQueryShape, option.origin, "Apache Drill file option names are case-sensitive; use schema");
+        throw ParseFailure{};
+      }
+      if (option.name == "schema") {
+        if (option.kind != TokenKind::String) {
+          context_.report(DiagnosticCode::InvalidQueryShape, option.valueOrigin, "Apache Drill schema requires a string");
+          throw ParseFailure{};
+        }
+        inlineFileSchema(*read, option);
+      }
+      read->options.push_back(std::move(option));
+    } while (eat(","));
+    expect(")");
+  }
+  expect(")");
+  read->origin = {source.range.begin, previous().range.end};
+  source.drillFileRead = std::move(read);
+  source.alias = alias(true);
+  if (source.alias && at("(")) {
+    columnList(source.columnAliases);
+    if (source.columnAliases.size() != 1)
+      fail("Apache Drill file macros expose one dynamic placeholder for a column alias list");
+  }
+  source.range.end = previous().range.end;
+  return source;
+}
+
+void DrillParser::inlineFileSchema(DrillFileRead &read, const DrillFileRead::Option &option) {
+  const auto reject = [&](SourceRange range, std::string message, DiagnosticCode code = DiagnosticCode::InvalidQueryShape) {
+    context_.report(code, range, std::move(message));
+    throw ParseFailure{};
+  };
+  const auto equals = option.value.find('=');
+  if (equals == std::string::npos) reject(option.valueOrigin, "Apache Drill schema requires inline= or path=");
+  const auto prefix = asciiUpper(std::string_view(option.value).substr(0, equals));
+  if (prefix == "PATH") {
+    if (equals + 1 == option.value.size()) reject(option.valueOrigin, "Apache Drill schema path cannot be empty");
+    read.schemaKind = DrillFileRead::SchemaKind::Path;
+    return;
+  }
+  if (prefix != "INLINE") reject(option.valueOrigin, "Apache Drill schema requires inline= or path=");
+  if (option.value.size() > 64 * 1024)
+    reject(option.valueOrigin, "Apache Drill inline schema exceeds the byte limit", DiagnosticCode::ResourceLimit);
+  read.schemaKind = DrillFileRead::SchemaKind::Inline;
+
+  const auto map = SqlLiteralMap::create(context_.dialect, context_.options, context_.source.text(), option.valueOrigin,
+                                        option.value.size(), [&]{ checkStop(context_); });
+  const auto origin = [&](SourceRange range) {
+    return map ? map->sourceRange({equals + 1 + range.begin, equals + 1 + range.end}).value_or(option.valueOrigin) :
+                 option.valueOrigin;
+  };
+  auto options = context_.options;
+  options.drillIdentifierQuote = DrillIdentifierQuote::Backtick;
+  options.drillQuotingState = {};
+  Compilation schema(Dialect::Drill, option.value.substr(equals + 1), options, "<drill inline schema>");
+  lex(schema);
+  if (!schema.diagnostics.empty())
+    reject(origin(schema.diagnostics.front().range), schema.diagnostics.front().message);
+  DrillParser parser(schema);
+  const auto propertyValue = [&] {
+    const auto token = parser.current();
+    if (token.kind != TokenKind::Word && token.kind != TokenKind::Identifier &&
+        token.kind != TokenKind::String && token.kind != TokenKind::Number)
+      parser.fail("expected an Apache Drill schema property value");
+    parser.take();
+    return token;
+  };
+  const auto properties = [&](std::vector<DrillFileRead::Option> &result) {
+    if (!parser.eat("PROPERTIES")) return;
+    parser.expect("{");
+    std::set<std::string> keys;
+    do {
+      const auto key = propertyValue();
+      if (!keys.insert(key.value).second)
+        reject(origin(key.range), "duplicate Apache Drill schema property: " + key.value, DiagnosticCode::DuplicateAlias);
+      parser.expect("=");
+      const auto value = propertyValue();
+      result.push_back({key.value, value.value, value.kind, origin({key.range.begin, value.range.end}), origin(value.range)});
+    } while (parser.eat(","));
+    parser.expect("}");
+  };
+  try {
+    parser.expect("(");
+    std::set<std::string> names;
+    if (!parser.at(")"))
+      do {
+        if (read.fields.size() >= context_.options.limits.columnsPerQuery)
+          reject(origin(parser.current().range), "Apache Drill inline schema exceeds the column limit", DiagnosticCode::ResourceLimit);
+        const auto field = parser.namePart();
+        DrillFileRead::Field column;
+        column.name = schema.ast.identifier(field.identifier);
+        if (!names.insert(asciiUpper(column.name)).second)
+          reject(origin(field.range), "duplicate Apache Drill schema field: " + column.name, DiagnosticCode::DuplicateAlias);
+        auto type = lowerTypeSpec(schema, parser.typeSpec());
+        type.origin = origin(type.origin);
+        column.type = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
+        if (parser.eat("NOT")) {
+          parser.expect("NULL");
+          column.notNull = true;
+        } else parser.eat("NULL");
+        if (parser.eat("FORMAT")) column.format = propertyValue().value;
+        if (parser.eat("DEFAULT")) column.defaultValue = propertyValue().value;
+        properties(column.properties);
+        column.origin = origin({field.range.begin, parser.previous().range.end});
+        read.fields.push_back(std::move(column));
+      } while (parser.eat(","));
+    parser.expect(")");
+    properties(read.schemaProperties);
+    if (parser.current().kind != TokenKind::End) parser.fail("unexpected Apache Drill inline schema option");
+  } catch (const ParseFailure &) {
+    if (!schema.diagnostics.empty())
+      reject(origin(schema.diagnostics.front().range), schema.diagnostics.front().message);
+    throw;
+  }
+  for (const auto &property : read.schemaProperties)
+    if (property.name == "drill.strict") read.strict = asciiUpper(property.value) == "TRUE";
 }
 
 ExprId DrillParser::postfix(ExprId base) {

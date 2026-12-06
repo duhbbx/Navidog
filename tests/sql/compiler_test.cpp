@@ -3017,6 +3017,40 @@ void drillQuoteModesFollowTheScript() {
   CHECK(dumpModel(*script).find("\"scope\":\"system\"") != std::string::npos);
   CHECK(dumpModel(*script).find("\"mode\":\"bracket\"") != std::string::npos);
 }
+void drillFileTableRetainsInlineTypes() {
+  const auto dialect = Dialect::Drill;
+  const std::string sql =
+      "select t.account, t.amount, t.extra from table(dfs.tmp.`sample.csv`(type=>'text', extractHeader=>true, "
+      "schema=>'inline=(account VARCHAR NOT NULL, amount DECIMAL(8,2)) "
+      "PROPERTIES {`drill.strict`=`true`}')) t;";
+  const auto verify = [dialect](const std::string &source) {
+    const auto parsed = compile(dialect, source);
+    success(*parsed);
+    const auto &read = parsed->model.front();
+    const auto &table = read.tables.front();
+    CHECK(table.name == (std::vector<std::string>{"dfs", "tmp", "sample.csv"}));
+    CHECK(table.drillFileRead && table.drillFileRead->strict);
+    CHECK(table.drillFileRead->schemaKind == DrillFileRead::SchemaKind::Inline);
+    CHECK(table.drillFileRead->options.size() == 3);
+    CHECK(table.drillFileRead->fields.at(0).notNull);
+    const auto &amount = table.drillFileRead->fields.at(1);
+    CHECK(parsed->source.slice(amount.origin) == "amount DECIMAL(8,2)");
+    CHECK(!table.definition->complete && table.definition->columns.size() == 2);
+    const auto &projection = read.expressions.at(read.projections.at(1).expression);
+    CHECK(projection.binding.has_value());
+    const auto &type = parsed->model.types.get(projection.sqlType);
+    CHECK(type.family == TypeFamily::Decimal && type.precision == 8 && type.scale == 2);
+    CHECK(dumpModel(*parsed).find("\"drillFileRead\":") != std::string::npos);
+  };
+  verify(sql);
+  const auto formatted = formatSql(dialect, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  verify(formatted.sql);
+  const auto malformed = compile(dialect,
+      "SELECT * FROM TABLE(dfs.tmp.`file.csv`(schema=>'inline=(account VARCHAR total INT)'));");
+  CHECK(!malformed->diagnostics.empty());
+  CHECK(malformed->source.slice(malformed->diagnostics.front().range) == "total");
+}
 void crateDbTableModel() {
   LanguageOptions options;
   options.extension = SqlExtension::CrateDb;
@@ -13701,6 +13735,7 @@ int main() {
       {"MySQL NDB binds engine options and distinguishes physical index prefixes", mysqlNdbStorageModel},
       {"Drill workspace scopes, file names and metadata filters are modeled", drillWorkspaceAndFilesModel},
       {"Drill quote options affect script lexing, formatting and resumed sessions", drillQuoteModesFollowTheScript},
+      {"Drill file macro schema types and source ranges reach the model", drillFileTableRetainsInlineTypes},
       {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},
       {"CrateDB object fields, projected arrays and the effective key policy reach the model", crateDbObjectExpressionModel},
       {"YDB parameters and table layout retain their types", ydbTableAndParameterModel},

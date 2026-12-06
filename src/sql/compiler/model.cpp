@@ -2264,6 +2264,24 @@ public:
         m.catalogChecked = false;
       } else if (out.couchbaseSource && out.couchbaseSource->nameSpace == "system") {
         m.catalogChecked = false;
+      } else if (t.drillFileRead) {
+        out.drillFileRead = t.drillFileRead;
+        TableDefinition file;
+        file.name = out.alias.empty() ? out.name.back() : out.alias;
+        // The file can supply further columns even when conversion properties
+        // are strict. Inline types establish only the written fields.
+        file.complete = file.arityKnown = false;
+        for (const auto &field : t.drillFileRead->fields) {
+          const auto resolved = resolveDeclaredType(*field.type, activeProfile(), TypeUse::Declaration);
+          if (!resolved.error.empty()) c.report(DiagnosticCode::InvalidQueryShape, field.type->origin, resolved.error);
+          auto type = resolved.type;
+          type.nullability = field.notNull ? Nullability::NotNull : Nullability::Nullable;
+          file.columns.push_back({field.name, valueCategory(type), std::make_shared<const SqlType>(std::move(type)),
+                                  field.notNull, true});
+        }
+        chargeColumns(file.columns.size());
+        out.definition = std::make_shared<const TableDefinition>(std::move(file));
+        m.catalogChecked = false;
       } else if (t.spannerChangeRead) {
         auto read = std::make_shared<SpannerChangeRead>(*t.spannerChangeRead);
         const auto postgres = c.options.extension == SqlExtension::SpannerPostgres;
@@ -10643,6 +10661,9 @@ private:
           }
         if (matches) result.bindings.push_back(binding);
       }
+      if (result.bindings.size() == 1 && frame.visible.size() == 1 &&
+          m.tables.at(frame.visible.front()).drillFileRead)
+        result.complete = true; // An inline declaration establishes this field on the only source.
       if (!rowid || !result.bindings.empty()) return result;
     }
     std::vector<ColumnBinding> hiddenRowids;
@@ -10651,10 +10672,12 @@ private:
       if (qualified && !matchesTable(m, i, prefix, e.informixLocation.get()))
         continue;
       result.qualifier |= qualified;
-      if (!t.definition || !t.definition->complete) {
+      const bool inlineDrillField = qualified && bool(t.drillFileRead);
+      if (!t.definition || (!t.definition->complete && !inlineDrillField)) {
         result.complete = false;
         continue;
       }
+      const auto before = result.bindings.size();
       for (std::size_t j = 0; j < t.definition->columns.size(); ++j) {
         const auto &column = t.definition->columns[j];
         if (qualified && t.googleSqlUnnest &&
@@ -10665,6 +10688,8 @@ private:
           result.bindings.push_back({i, j, m.id});
         }
       }
+      if (inlineDrillField && !t.definition->complete && result.bindings.size() == before)
+        result.complete = false;
       if (qualified && rowid && t.pseudo && (m.trigger || t.alias == "excluded") && result.bindings.empty())
         result.complete = false; // SQLite implicit row identity is not published by all catalogs.
     }

@@ -434,6 +434,9 @@ private:
   std::optional<Statement> dialectStatement() override;
   void validateDialectStatement(const Statement &) override;
   ExprId postfix(ExprId) override;
+  bool dialectRowSourceAhead() const override { return at("TABLE") && at("(", 1); }
+  TableSource dialectRowSource() override;
+  void inlineFileSchema(DrillFileRead &, const DrillFileRead::Option &);
   bool customAliasBoundary() const override;
 };
 class AlloyDbParser final : public PostgreSQLParser {

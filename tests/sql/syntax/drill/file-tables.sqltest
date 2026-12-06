@@ -1,0 +1,99 @@
+case text-file-options valid <<SQL
+SELECT account, points FROM TABLE(dfs.tmp.`example.csv`(type => 'text', fieldDelimiter => ',', extractHeader => true));
+SQL
+case source-alias-valid valid <<SQL
+SELECT t.points FROM TABLE(dfs.tmp.`example.csv`(type => 'text', extractHeader => true)) AS t;
+SQL
+case source-with-implicit-alias valid <<SQL
+SELECT t.account FROM TABLE(dfs.tmp.`example.csv`(type => 'text')) t;
+SQL
+case native-json-read valid <<SQL
+SELECT * FROM TABLE(cp.`employee.json`(type => 'json')) LIMIT 1;
+SQL
+case infer-format-from-extension valid <<SQL
+SELECT * FROM TABLE(dfs.tmp.`example.csv`()) LIMIT 1;
+SQL
+case option-numeric-value valid <<SQL
+SELECT * FROM TABLE(dfs.tmp.`example.csv`(type => 'text', skipFirstLine => false, maxRecords => 5));
+SQL
+case quoted-file-option-names valid <<SQL
+SELECT * FROM TABLE(dfs.tmp.`example.csv`(`type` => 'text', `extractHeader` => true));
+SQL
+case inline-schema-typed-fields valid <<SQL
+SELECT account, amount FROM TABLE(dfs.tmp.`example.csv`(
+  type => 'text', extractHeader => true, schema => 'inline=(account VARCHAR NOT NULL, amount DECIMAL(8,2))'));
+SQL
+case schema-with-file-properties valid <<SQL
+SELECT account FROM TABLE(dfs.tmp.`example.csv`(
+  type => 'text', extractHeader => true, schema => 'inline=(account VARCHAR) PROPERTIES {`drill.strict`=`true`}'));
+SQL
+case extra-physical-file-column-can-still-resolve valid <<SQL
+SELECT extra FROM TABLE(dfs.tmp.`example.csv`(
+  type => 'text', extractHeader => true, schema => 'inline=(account VARCHAR) PROPERTIES {`drill.strict`=`true`}'));
+SQL
+case inline-schema-per-field-properties valid <<SQL
+SELECT account FROM TABLE(dfs.tmp.`example.csv`(
+  type => 'text', extractHeader => true, schema => 'inline=(account VARCHAR PROPERTIES {`hint`=`value`})'));
+SQL
+case external-schema-path-valid valid <<SQL
+SELECT points FROM TABLE(dfs.tmp.`example.csv`(
+  type => 'text', extractHeader => true, schema => 'path=`/tmp/navidog-schema.json`'));
+SQL
+case inline-keyword-case-insensitive valid <<SQL
+SELECT * FROM TABLE(dfs.tmp.`example.csv`(
+  type => 'TEXT', extractHeader => 'true', schema => 'INLINE=(account VARCHAR, points INT)'));
+SQL
+case inline-schema-may-be-empty valid <<SQL
+SELECT * FROM TABLE(dfs.tmp.`example.csv`(type => 'text', extractHeader => true, schema => 'inline=()'));
+SQL
+case inline-field-names-with-backticks valid <<SQL
+SELECT `account id` FROM TABLE(dfs.tmp.`example.csv`(schema => 'inline=(`account id` VARCHAR)'));
+SQL
+case duplicate-options-rejected syntax-error DuplicateAlias <<SQL
+SELECT * FROM TABLE(dfs.tmp.`example.csv`(type => 'text', type => 'text'));
+SQL
+case option-key-spelling-is-case-sensitive syntax-error InvalidQueryShape <<SQL
+SELECT * FROM TABLE(dfs.tmp.`example.csv`(SCHEMA => 'inline=(account VARCHAR)', type => 'text'));
+SQL
+case expression-argument-rejected syntax-error ExpectedToken <<SQL
+SELECT * FROM TABLE(dfs.tmp.`example.csv`(type => CONCAT('te','xt')));
+SQL
+case schema-requires-string syntax-error InvalidQueryShape <<SQL
+SELECT * FROM TABLE(dfs.tmp.`example.csv`(schema => 1));
+SQL
+case missing-schema-source-prefix syntax-error InvalidQueryShape <<SQL
+SELECT * FROM TABLE(dfs.tmp.`example.csv`(schema => '(account VARCHAR)'));
+SQL
+case schema-path-must-be-nonempty syntax-error InvalidQueryShape <<SQL
+SELECT * FROM TABLE(dfs.tmp.`example.csv`(schema => 'path='));
+SQL
+case malformed-inline-declaration syntax-error InvalidQueryShape <<SQL
+SELECT * FROM TABLE(dfs.tmp.`example.csv`(schema => 'inline=(account VARCHAR points INT)'));
+SQL
+case wrong-quote-in-inline-schema syntax-error InvalidQueryShape <<SQL
+SELECT * FROM TABLE(dfs.tmp.`example.csv`(schema => 'inline=("account" VARCHAR)'));
+SQL
+case inline-schema-duplicate-field syntax-error DuplicateAlias <<SQL
+SELECT * FROM TABLE(dfs.tmp.`example.csv`(schema => 'inline=(a VARCHAR, A INT)'));
+SQL
+case inline-schema-duplicate-property syntax-error DuplicateAlias <<SQL
+SELECT * FROM TABLE(dfs.tmp.`example.csv`(schema => 'inline=(a INT) PROPERTIES {`p`=`x`,`p`=`y`}'));
+SQL
+case file-macro-has-one-placeholder-for-alias-count syntax-error ExpectedToken <<SQL
+SELECT x.first FROM TABLE(dfs.tmp.`example.csv`(schema => 'inline=(account VARCHAR, points INT)')) x(first,second);
+SQL
+case qualified-name-limit syntax-error ExpectedToken <<SQL
+SELECT * FROM TABLE(one.two.three.`example.csv`(type => 'text'));
+SQL
+case mismatched-file-call-parenthesis syntax-error ExpectedToken <<SQL
+SELECT * FROM TABLE(dfs.tmp.`example.csv`(type => 'text');
+SQL
+case joining-two-file-macro-sources valid <<SQL
+SELECT a.id, b.note
+FROM TABLE(dfs.tmp.`example.csv`(schema => 'inline=(id INT)')) a
+JOIN TABLE(dfs.tmp.`notes.csv`(schema => 'inline=(id INT, note VARCHAR)')) b ON a.id = b.id;
+SQL
+case inline-schema-keeps-its-own-quotes valid <<SQL
+ALTER SESSION SET `planner.parser.quoting_identifiers` = '"';
+SELECT t."account id" FROM TABLE(dfs.tmp."example.csv"(schema => 'inline=(`account id` VARCHAR)')) t;
+SQL
