@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <map>
 namespace navidog {
+enum class DerbyColumnGeneration { Unknown = 0, Expression = 1, IdentityAlways = 2, IdentityByDefault = 3 };
 struct MetadataColumn {
   QString name, type, mode;
   int ordinal = 0;
@@ -16,6 +17,7 @@ struct MetadataColumn {
   sql::compiler::PostgresGeneratedStorage postgresGenerated = sql::compiler::PostgresGeneratedStorage::Unknown;
   bool hidden = false;
   QString comments{};
+  DerbyColumnGeneration derbyGeneration = DerbyColumnGeneration::Unknown;
 };
 struct MetadataOracleSynonym {
   QString schema, name;

@@ -569,6 +569,10 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
       definition.nonNullKnown = object.kind == "table" && (column.nonNullKnown ||
           (table.damengGeneratedColumn && definition.name == table.damengGeneratedColumn->name));
       definition.postgresGenerated = column.postgresGenerated;
+      if (snapshot_->driver == DatabaseKind::Derby && object.kind == "table") {
+        definition.derbyGeneratedExpression = column.derbyGeneration == DerbyColumnGeneration::Expression;
+        definition.derbyIdentityAlways = column.derbyGeneration == DerbyColumnGeneration::IdentityAlways;
+      }
       definition.hidden = column.hidden;
       if(auto type=lookup_->types.find(column.type.toStdString());type!=lookup_->types.end())definition.sqlType=type->second;
       if (table.hsqlDbTemporal && table.hsqlDbTemporal->period) {

@@ -609,9 +609,25 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     for (const auto& row : columns.result.rows) {
         const auto location = relations.constFind({columns.get(row, "TABLE_SCHEM").toString(),
                                                    columns.get(row, "TABLE_NAME").toString()});
-        if (location != relations.cend())
-            out.objects[*location].columns << MetadataColumn{columns.get(row, "COLUMN_NAME").toString(),
+        if (location != relations.cend()) {
+            auto &object = out.objects[*location];
+            MetadataColumn field{columns.get(row, "COLUMN_NAME").toString(),
                 columnType(columns, row), {}, columns.get(row, "ORDINAL_POSITION").toInt()};
+            if (p.driver == DatabaseKind::Derby && object.kind == "table") {
+                field.nonNullKnown = columns.get(row, "IS_NULLABLE").toString() == "NO";
+                if (columns.get(row, "IS_GENERATEDCOLUMN").toString() == "YES") {
+                    field.derbyGeneration = DerbyColumnGeneration::Expression;
+                } else if (columns.get(row, "IS_AUTOINCREMENT").toString() == "YES") {
+                    const auto defaultValue = columns.get(row, "COLUMN_DEF").toString();
+                    // Derby's JDBC driver reports a descriptor only for identity columns.
+                    if (defaultValue.startsWith("AUTOINCREMENT:"))
+                        field.derbyGeneration = DerbyColumnGeneration::IdentityAlways;
+                    else if (defaultValue == "GENERATED_BY_DEFAULT")
+                        field.derbyGeneration = DerbyColumnGeneration::IdentityByDefault;
+                }
+            }
+            object.columns.push_back(std::move(field));
+        }
     }
     if (p.driver == DatabaseKind::HsqlDb && !cancel->load()) {
         try {

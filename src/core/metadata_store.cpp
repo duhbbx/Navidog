@@ -200,6 +200,9 @@ MetadataStore::MetadataStore(const QString &path)
           "CREATE TABLE IF NOT EXISTS member_generation(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
           "storage TEXT NOT NULL CHECK(storage IN('stored','virtual')),PRIMARY KEY(scope,object_key,ordinal),"
           "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
+          "CREATE TABLE IF NOT EXISTS derby_member_generation(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
+          "kind INTEGER NOT NULL CHECK(kind IN(1,2,3)),PRIMARY KEY(scope,object_key,ordinal),"
+          "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
           "CREATE TABLE IF NOT EXISTS invisible_members(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
           "PRIMARY KEY(scope,object_key,ordinal),FOREIGN KEY(scope,object_key,ordinal) "
           "REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
@@ -376,10 +379,11 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
   }
   Stmt members(
       d->db,
-      "SELECT m.object_key,m.ordinal,m.name,m.type,m.mode,m.is_input,m.has_default,m.variadic,COALESCE(c.not_null_known,0),g.storage,i.ordinal IS NOT NULL,s.content "
+      "SELECT m.object_key,m.ordinal,m.name,m.type,m.mode,m.is_input,m.has_default,m.variadic,COALESCE(c.not_null_known,0),g.storage,i.ordinal IS NOT NULL,s.content,dg.kind "
       "FROM members m LEFT JOIN member_constraints c ON c.scope=m.scope AND c.object_key=m.object_key AND c.ordinal=m.ordinal "
       "LEFT JOIN member_generation g ON g.scope=m.scope AND g.object_key=m.object_key AND g.ordinal=m.ordinal "
       "LEFT JOIN invisible_members i ON i.scope=m.scope AND i.object_key=m.object_key AND i.ordinal=m.ordinal "
+      "LEFT JOIN derby_member_generation dg ON dg.scope=m.scope AND dg.object_key=m.object_key AND dg.ordinal=m.ordinal "
       "LEFT JOIN search_member_comments s ON s.scope=m.scope AND s.object_key=m.object_key AND s.ordinal=m.ordinal "
       "WHERE m.scope=? ORDER BY m.object_key,m.ordinal");
   members.bind(1, key);
@@ -405,6 +409,12 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
       c.postgresGenerated = sql::compiler::PostgresGeneratedStorage::Virtual;
     c.hidden = members.number(10) == 1;
     c.comments = members.text(11);
+    if (out->driver == DatabaseKind::Derby && out->objects[*found].kind == "table") {
+      const auto generation = members.number(12);
+      if (generation >= int(DerbyColumnGeneration::Expression) &&
+          generation <= int(DerbyColumnGeneration::IdentityByDefault))
+        c.derbyGeneration = static_cast<DerbyColumnGeneration>(generation);
+    }
     loadedBytes += 2LL * (c.name.size() + c.type.size() + c.mode.size() + c.comments.size());
     if (loadedBytes > 16 * 1024 * 1024)
       throw std::runtime_error("metadata cache snapshot byte limit exceeded");
@@ -634,6 +644,7 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         property(d->db,"INSERT INTO routine_properties VALUES(?,?,?,?)"),
         constraint(d->db,"INSERT INTO member_constraints VALUES(?,?,?,1)"),
         generation(d->db, "INSERT INTO member_generation VALUES(?,?,?,?)"),
+        derbyGeneration(d->db, "INSERT INTO derby_member_generation VALUES(?,?,?,?)"),
         invisibleMember(d->db, "INSERT INTO invisible_members VALUES(?,?,?)"),
         tableProof(d->db,"INSERT INTO table_proofs VALUES(?,?,?,?)"),
         rowSecurity(d->db,"INSERT INTO row_security_disabled VALUES(?,?)"),
@@ -778,6 +789,14 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
           generation.bind(4, c.postgresGenerated == sql::compiler::PostgresGeneratedStorage::Stored
                                  ? QString("stored") : QString("virtual"));
           generation.done();
+        }
+        if (s.driver == DatabaseKind::Derby && o.kind == "table" &&
+            c.derbyGeneration != DerbyColumnGeneration::Unknown) {
+          derbyGeneration.bind(1, s.key);
+          derbyGeneration.bind(2, o.key);
+          derbyGeneration.bind(3, c.ordinal);
+          derbyGeneration.bind(4, static_cast<int>(c.derbyGeneration));
+          derbyGeneration.done();
         }
       }
       for (const auto &column : o.resultColumns) {
