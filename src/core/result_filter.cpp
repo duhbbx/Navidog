@@ -365,7 +365,7 @@ QVector<int> filterCachedDocuments(const QueryResult& result, const QString& fil
 }
 
 bool supportsCachedSqlWhere(DatabaseKind driver) {
-    return driver==DatabaseKind::SQLite || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return driver==DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
@@ -373,7 +373,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     if (!supportsCachedSqlWhere(driver) || result.columns.isEmpty()) fail("此结果无法使用离线 WHERE 筛选");
     if (result.cellTruncated) fail("结果中有截断的单元格，请重新读取完整字段后筛选");
     if (result.rows.size() > 50000) fail("离线 WHERE 最多筛选 50,000 个缓存行");
-    if (driver == DatabaseKind::SQLite)
+    if (driver == DatabaseKind::SQLite || usesRemoteSqliteDialect(driver))
         return filterSQLiteRows(result, dataWhereExpression(driver, where), cancel);
     const bool mysql = isMySqlFamily(driver);
     const bool sqlServer = driver == DatabaseKind::SQLServer;

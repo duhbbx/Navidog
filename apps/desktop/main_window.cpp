@@ -1040,7 +1040,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 status_->setText("请等待当前操作完成");
                 return;
             }
-            if (definition && p.driver==navidog::DatabaseKind::Kylin &&
+            if (definition && (p.driver==navidog::DatabaseKind::Kylin || navidog::usesRemoteSqliteDialect(p.driver)) &&
                 navidog::supportsObjectProperties(p.driver,node.kind)) {
                 showObjectProperties(id,node);
                 return;
@@ -1068,7 +1068,8 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
             if (navidog::isRedisFamily(p.driver))
                 currentPane()->setProperty("redisPreviewKey", node.key);
             tabs_->setTabText(tabs_->currentIndex(),
-                              node.name + (navidog::isHttpMetadataService(p.driver) ? " · 连接" : p.driver == navidog::DatabaseKind::RabbitMq ? " · 管理指标" : definition ? " · 定义" : " · 数据"));
+                              node.name + ((navidog::isHttpMetadataService(p.driver) &&
+                                  (!navidog::usesRemoteSqliteDialect(p.driver) || node.kind=="httpServiceInfo")) ? " · 连接" : p.driver == navidog::DatabaseKind::RabbitMq ? " · 管理指标" : definition ? " · 定义" : " · 数据"));
             tabs_->setTabToolTip(tabs_->currentIndex(),
                                  p.name + " · " + node.database + " · " +
                                      node.schema);

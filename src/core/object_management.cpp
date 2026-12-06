@@ -775,6 +775,7 @@ QString catalogObjectTypeName(const QString& kind) {
     return names.value(kind, kind);
 }
 bool supportsObjectProperties(K driver, const QString& kind) {
+    if (usesRemoteSqliteDialect(driver) && QStringList{"table","view","index","trigger"}.contains(kind)) return true;
     if (driver==K::Kylin)
         return QStringList{"database","schema","table","view","column","kylinLogicalView","kylinInternalTable",
             "kylinUser","kylinGroup","kylinAccess"}.contains(kind);
@@ -1139,6 +1140,31 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                                               const CatalogNode& node, const Cancellation& cancel) {
     if (node.kind == "tablespace")
         return readTablespaceDetails(db, original, node, cancel);
+    if (usesRemoteSqliteDialect(original.driver) &&
+        QStringList{"table","view","index","trigger"}.contains(node.kind)) {
+        CatalogObjectDetails details;
+        const auto name = node.kind=="table" || node.kind=="view" ? node.object : node.name;
+        try {
+            const auto definition = db.executeBound(
+                "SELECT name,tbl_name,CAST(rowid AS TEXT),sql FROM main.sqlite_schema WHERE type=? AND name=?",
+                {node.kind,name}, {2,1024*1024,512*1024},cancel);
+            if (definition.cancelled || cancel->load()) { details.cancelled = true; return details; }
+            if (!definition.error.isEmpty()) fail(definition.error);
+            if (definition.truncated || definition.cellTruncated || definition.rows.size()!=1)
+                fail("SQLite 目录对象已变化或定义不完整。");
+            const auto& row = definition.rows.front();
+            if ((!node.key.isEmpty() && row.value(2).toString()!=node.key) ||
+                ((node.kind=="index" || node.kind=="trigger") && row.value(1).toString()!=node.object))
+                fail("SQLite 目录对象已变化，请刷新后重试。");
+            details.properties = {{"名称",name},{"所属对象",row.value(1).toString()},
+                                  {"对象类型",catalogObjectTypeName(node.kind)},{"Schema","main"}};
+            details.sql = row.value(3).toString();
+            if (details.sql.isEmpty()) details.warning = "此索引由表约束自动生成。";
+        } catch (const std::exception& error) {
+            details.error = QString::fromUtf8(error.what());
+        }
+        return details;
+    }
     if (isCqlFamily(original.driver)) {
         if (node.kind == "index") return readCqlIndexDetails(db, node, cancel);
         if (node.kind == "table" || node.kind == "view") {

@@ -879,6 +879,8 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
     if (node.kind == "searchIndex" || node.kind == "searchAlias")
       return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","search"},{"index",node.object}}).toJson(QJsonDocument::Compact));
   }
+  if (usesRemoteSqliteDialect(p.driver) && (node.kind=="table" || node.kind=="view"))
+    return "SELECT * FROM main." + quoteIdentifier(node.object, p.driver) + " LIMIT 200";
   if (isHttpMetadataService(p.driver) || p.driver==DatabaseKind::Mqtt) return R"({"operation":"info"})";
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(node);
   if (isEtcd(p.driver)) return etcdCommand(node);

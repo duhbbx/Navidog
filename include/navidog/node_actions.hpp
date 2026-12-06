@@ -99,6 +99,17 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala || driver==DatabaseKind::Kylin || usesTranswarpWarehouse(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) && !isTrinoFamily(driver) && (!isHiveThrift(driver) || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql) && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Access && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
     }
+    if (usesRemoteSqliteDialect(driver)) {
+        if (kind == "table")
+            return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
+                    A::ExportTable,A::Dictionary,A::MaintainTable,A::Refresh,A::CopyName};
+        if (kind == "view")
+            return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
+        if (kind == "index" || kind == "trigger")
+            return {A::Definition,A::ObjectProperties,A::CopyName};
+        if (kind == "tables" || kind == "views" || kind == "columns" || kind == "indexes" || kind == "triggers")
+            return {A::Refresh,A::CopyName};
+    }
     if(driver==DatabaseKind::SQLite && kind=="builtin")return {A::ObjectProperties,A::Separator,A::Refresh,A::CopyName};
     if(supportsSourceDesign(driver,"trigger")) {
         if(kind=="triggers")return {A::NewSource,A::Separator,A::Refresh,A::CopyName};

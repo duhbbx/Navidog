@@ -4,6 +4,7 @@
 #include "navidog/cql_values.hpp"
 #include "navidog/cql_views.hpp"
 #include "navidog/sqlite_view_rename.hpp"
+#include "navidog/rqlite.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
 #include "../src/core/jdbc_catalog.hpp"
@@ -705,6 +706,57 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void rqliteSqlEncodesBinaryAndInt64() {
+        constexpr auto driver = DatabaseKind::Rqlite;
+        QVERIFY(!isCommandDatabase(driver));
+        QVERIFY(isRqliteInfoCommand(R"({"operation":"info"})"));
+        QVERIFY(supportsCachedSqlWhere(driver));
+        const auto read = rqliteSqlRequest("WITH sample(x) AS (SELECT ?) SELECT x FROM sample",
+            {QVariant::fromValue<qint64>(9007199254740993LL)}, true, 15);
+        QVERIFY(read.path.startsWith("/db/query?level=strong"));
+        QVERIFY(read.path.endsWith("15s"));
+        QVERIFY(read.body.contains("9007199254740993"));
+        const auto write = rqliteSqlRequest("INSERT INTO example(id,b) VALUES(?,?)",
+            {3, QByteArray::fromHex("00ff")}, false, 15);
+        QVERIFY(write.path.startsWith("/db/request?blob_array"));
+        QCOMPARE(QJsonDocument::fromJson(write.body).array().size(), 1);
+        QCOMPARE(QJsonDocument::fromJson(write.body).array().first().toArray().at(2).toArray(), QJsonArray({0,255}));
+        QVERIFY_EXCEPTION_THROWN(rqliteSqlRequest("DELETE FROM example", {}, true, 5), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(rqliteSqlRequest("ATTACH ':memory:' AS x", {}, false, 5), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(rqliteSqlRequest("BEGIN IMMEDIATE", {}, false, 5), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(rqliteSqlRequest("PRAGMA query_only=OFF", {}, true, 5), std::runtime_error);
+        QVERIFY(rqliteSqlRequest("PRAGMA main.table_info('items')",{},true,5).path.startsWith("/db/query"));
+    }
+
+    void rqliteSqlDecodesRowsAndDedicatedErrors() {
+        const auto body = R"({"results":[{"columns":["id","data","text"],"types":["integer","blob","text"],"values":[[9007199254740993,[0,255],"x"],[null,[],"y"]]}]})";
+        const auto rows = decodeRqliteResult(body, {}, cancellation());
+        QCOMPARE(rows.rows.size(), 2);
+        QCOMPARE(rows.rows[0][0].toLongLong(), 9007199254740993LL);
+        QCOMPARE(rows.rows[0][1].toByteArray(), QByteArray::fromHex("00ff"));
+        QVERIFY(rows.rows[1][1].isValid());
+        QVERIFY(rows.rows[1][1].toByteArray().isEmpty());
+        QVERIFY(!rows.rows[1][0].isValid());
+        const auto script = exportInsertRows(rows, DatabaseKind::Rqlite, "main", "items", cancellation());
+        QVERIFY(script.contains("9007199254740993"));
+        QVERIFY(script.contains("X'00ff'"));
+        const auto sqlError = decodeRqliteResult(R"({"results":[{"error_v2":{"message":"no such table"}}]})", {}, cancellation());
+        QCOMPARE(sqlError.error, QString("no such table"));
+        const auto limited = decodeRqliteResult(body, {1,65536,256}, cancellation());
+        QVERIFY(limited.truncated);
+        QVERIFY_EXCEPTION_THROWN(decodeRqliteResult(R"({"results":[{"columns":["a"],"values":[[]]}]})",{},cancellation()),
+                                 std::runtime_error);
+        CatalogNode table;
+        table.kind = "table";
+        table.schema = "main";
+        table.object = "items";
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Rqlite;
+        QVERIFY(previewSql(profile, table).contains("SELECT * FROM main."));
+        QVERIFY(nodeActions(table,true,profile.driver).contains(NodeAction::Definition));
+        QVERIFY(!supportsTableAction(profile.driver,TableAction::ImportCsv));
+    }
+
     void sqliteCacheGuardsAndExactInsert() {
         constexpr auto kind = DatabaseKind::SQLite;
         QVERIFY(supportsCachedSqlWhere(kind));

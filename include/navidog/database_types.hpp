@@ -60,9 +60,12 @@ constexpr bool isMongoFamily(DatabaseKind kind) {
 constexpr bool isCqlFamily(DatabaseKind kind) {
     return kind == DatabaseKind::Cassandra || kind == DatabaseKind::ScyllaDb;
 }
+constexpr bool usesRemoteSqliteDialect(DatabaseKind kind) {
+    return kind == DatabaseKind::Rqlite;
+}
 constexpr bool isCommandDatabase(DatabaseKind kind) {
     return isRedisFamily(kind) || isMongoFamily(kind) || kind == DatabaseKind::RabbitMq || kind == DatabaseKind::Kafka || kind == DatabaseKind::Nats ||
-        kind == DatabaseKind::ZooKeeper || kind == DatabaseKind::RocketMq || isGraphDatabase(kind) || isEtcd(kind) || isHttpMetadataService(kind) || kind == DatabaseKind::Mqtt;
+        kind == DatabaseKind::ZooKeeper || kind == DatabaseKind::RocketMq || isGraphDatabase(kind) || isEtcd(kind) || (isHttpMetadataService(kind) && !usesRemoteSqliteDialect(kind)) || kind == DatabaseKind::Mqtt;
 }
 constexpr bool usesExtendedCatalog(DatabaseKind kind) {
     return isAnalyticalMySql(kind) || isDistributedPostgres(kind) ||

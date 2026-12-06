@@ -390,15 +390,15 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         write((headers.join(',') + "\r\n").toUtf8());
     } else {
         if (tableName.trimmed().isEmpty()) fail("SQL 导出需要目标表名");
-        if ((kind==DatabaseKind::SQLite || isMySqlFamily(kind) || isCqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
+        if ((kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
              usesPostgresResultValues(kind)) && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
         QSet<QString> columnNames;
         for (const auto& name : result.columns) {
-            if (kind==DatabaseKind::SQLite || isMySqlFamily(kind) || isCqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
+            if (kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
                 usesPostgresResultValues(kind)) {
-                const auto folded = kind==DatabaseKind::SQLite ? QString::fromUtf8(name.toUtf8().toLower()) :
+                const auto folded = kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) ? QString::fromUtf8(name.toUtf8().toLower()) :
                     usesPostgresResultValues(kind) || isCqlFamily(kind) || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
@@ -472,7 +472,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                 }
                 else if (usesPostgresResultValues(kind))
                     fields << postgresInsertValue(value, result.columnTypes.value(column));
-                else if (kind==DatabaseKind::SQLite)
+                else if (kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind))
                     fields << sqliteInsertValue(value);
                 else if (kind==DatabaseKind::Db2)
                     fields << db2InsertValue(value,result.columnTypes.value(column));

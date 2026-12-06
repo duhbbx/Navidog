@@ -1,5 +1,6 @@
 #include "navidog/catalog.hpp"
 #include "navidog/http_services.hpp"
+#include "navidog/rqlite.hpp"
 #include "collector.hpp"
 #include "http_json.hpp"
 #include "http_service_probes.hpp"
@@ -472,6 +473,66 @@ class HttpServiceDatabase final : public Database {
                                 payload.value("_shards").toObject().value("failed").toInt() > 0;
     }
 
+    CatalogResult remoteSqliteCatalog(const CatalogNode& parent, const Cancellation& cancel) {
+        CatalogResult out;
+        if (cancel->load()) { out.cancelled = true; return out; }
+        const auto folder = [&](const QString& kind, const QString& label) {
+            auto node = parent;
+            node.schema = "main";
+            node.kind = kind;
+            node.name = label;
+            node.expandable = true;
+            out.nodes << std::move(node);
+        };
+        if (parent.kind == "table" || parent.kind == "view") {
+            folder("columns", "字段与主键");
+            if (parent.kind == "table") folder("indexes", "索引");
+            folder("triggers", "触发器");
+            return out;
+        }
+        QString statement, kind;
+        QVector<QVariant> parameters;
+        if (parent.kind == "tables" || parent.kind == "views") {
+            kind = parent.kind == "tables" ? "table" : "view";
+            statement = "SELECT name, CAST(rowid AS TEXT), '' FROM main.sqlite_schema "
+                        "WHERE type=? AND name NOT GLOB 'sqlite_*' ORDER BY name";
+            parameters << kind;
+        } else if (parent.kind == "columns") {
+            kind = "column";
+            statement = "SELECT name, CAST(cid AS TEXT), type || CASE WHEN pk THEN ' · PRIMARY KEY' ELSE '' END "
+                        "FROM pragma_table_xinfo(?, 'main') ORDER BY cid";
+            parameters << parent.object;
+        } else if (parent.kind == "indexes") {
+            kind = "index";
+            statement = "SELECT name, '', CASE WHEN [unique] THEN 'UNIQUE' ELSE '' END "
+                        "FROM pragma_index_list(?, 'main') ORDER BY name";
+            parameters << parent.object;
+        } else if (parent.kind == "triggers") {
+            kind = "trigger";
+            statement = "SELECT name, CAST(rowid AS TEXT), '' FROM main.sqlite_schema "
+                        "WHERE type='trigger' AND tbl_name=? ORDER BY name";
+            parameters << parent.object;
+        } else return out;
+        const auto result = executeBound(statement, parameters, {2000, 8*1024*1024, 16384}, cancel);
+        out.error = result.error;
+        out.cancelled = result.cancelled;
+        out.truncated = result.truncated || result.cellTruncated;
+        if (out.cancelled || !out.error.isEmpty()) return out;
+        for (const auto& row : result.rows) {
+            if (row.size()!=3 || row[0].toString().isEmpty()) { out.truncated = true; continue; }
+            auto node = parent;
+            node.kind = kind;
+            node.schema = "main";
+            node.name = row[0].toString();
+            node.key = row[1].toString();
+            node.detail = row[2].toString();
+            node.expandable = kind == "table" || kind == "view";
+            if (node.expandable) node.object = node.name;
+            out.nodes << std::move(node);
+        }
+        return out;
+    }
+
     QString detect(const Cancellation &cancel) {
         if (isHttpMessageBrowser(info_.kind)) {
             native::Collector probe({1, 4096, 512});
@@ -556,7 +617,33 @@ public:
     QStringList tables() override { return {}; }
     QString serverVersion() override { return version_; }
     TransactionState transactionState() const override { return TransactionState::Unavailable; }
+    QueryResult executeBound(const QString& sql, const QVector<QVariant>& parameters, QueryLimits limits,
+                             const Cancellation& cancel) override {
+        if (info_.kind != K::Rqlite) return Database::executeBound(sql, parameters, limits, cancel);
+        QueryResult result;
+        try {
+            if (cancel->load()) throw Interrupted{};
+            const auto seconds = qBound(1, profile_.advanced.readTimeout > 0 ?
+                profile_.advanced.readTimeout : profile_.advanced.writeTimeout, 300);
+            const auto request = rqliteSqlRequest(sql, parameters, profile_.readOnly, seconds, definitionMode_);
+            auto headers = headers_;
+            headers << qMakePair(QByteArray("Content-Type"), QByteArray("application/json"));
+            const auto response = transport_.request("POST", request.path, request.body, headers, cancel, 1000*seconds+2000);
+            if (response.cancelled || cancel->load()) throw Interrupted{};
+            if (response.status != 200)
+                fail(QString("rqlite SQL 请求返回 HTTP %1").arg(response.status));
+            result = decodeRqliteResult(response.body, limits, cancel);
+        } catch (const Interrupted&) {
+            result.cancelled = true;
+        } catch (const std::exception& e) {
+            result.error = QString::fromUtf8(e.what());
+        }
+        return result;
+    }
+
     QueryResult execute(const QString &script,QueryLimits limits,const Cancellation &cancel) override {
+        if (info_.kind == K::Rqlite && !isRqliteInfoCommand(script))
+            return executeBound(script, {}, limits, cancel);
         native::Collector out(limits);
         try {
             if (cancel->load()) throw Interrupted{};
@@ -602,6 +689,8 @@ public:
     CatalogResult nativeCatalog(const CatalogNode &parent,const Cancellation &cancel) override {
         CatalogResult out;
         out.cancelled = cancel->load();
+        if (usesRemoteSqliteDialect(info_.kind) && parent.kind != "connection")
+            return remoteSqliteCatalog(parent, cancel);
         if (!out.cancelled && parent.kind == "connection") {
             auto node = parent;
             node.kind = "httpServiceInfo";
@@ -609,6 +698,17 @@ public:
             node.detail = version_;
             node.expandable = false;
             out.nodes << node;
+            if (usesRemoteSqliteDialect(info_.kind)) {
+                node.schema = "main";
+                node.detail.clear();
+                node.expandable = true;
+                node.kind = "tables";
+                node.name = "表";
+                out.nodes << node;
+                node.kind = "views";
+                node.name = "视图";
+                out.nodes << node;
+            }
             if (isHttpMessageBrowser(info_.kind)) {
                 for (const auto &group : messageGroups()) {
                     node.kind = "messageGroup";

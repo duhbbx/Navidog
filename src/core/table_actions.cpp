@@ -517,6 +517,7 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if (usesRemoteSqliteDialect(k)) return a==A::CountRows || a==A::ExportCsv || a==A::Dictionary;
     if (k==K::Db2) return a!=A::Repair;
     if (k==K::DatabricksSql || k==K::Hive) return a!=A::Check;
     if (usesTranswarpWarehouse(k)) return a!=A::Check && a!=A::Repair;
@@ -556,6 +557,8 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     if (p.driver==K::Db2 && p.readOnly && task.action==A::ExportSql && !task.withData)
         fail("Db2 原生结构导出需要可写的诊断目录会话。");
     const bool preview = task.action == A::GenerateData && task.generation.preview;
+    if (usesRemoteSqliteDialect(p.driver) && task.node.schema != "main")
+        fail("请选择 main 中的 SQLite 表。");
     if (p.driver == K::ScyllaDb && task.node.tableProperties.value("scyllaCdcLog").toBool() &&
         (tableActionWrites(task.action) || task.action == A::ExportSql))
         fail("ScyllaDB CDC 日志由源表生成，可导出已读取的数据。");
@@ -945,6 +948,22 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 fail("CSV 批量导入适用于 Firebird 的普通持久表。");
             return definition;
         };
+        if (usesRemoteSqliteDialect(p.driver) && a==A::ExportCsv) {
+            auto snapshot = db->execute("SELECT * FROM " + tableQualifiedName(connection, task.node),
+                                        {std::clamp(task.maxRows, 1, 100000),32*1024*1024,1024*1024}, cancel);
+            if (snapshot.cancelled || cancel->load()) { out.cancelled=true; return out; }
+            if (!snapshot.error.isEmpty()) fail(snapshot.error);
+            if (snapshot.truncated || snapshot.cellTruncated)
+                fail("整表超过单次 HTTP 导出上限。请在查询页缩小范围后导出。");
+            const auto exported = exportResultFile(task.path, snapshot, ResultExportFormat::Csv, p.driver, {},
+                                                   {cancel, backgroundProgress});
+            out.applied = exported.error.isEmpty() && !exported.cancelled;
+            out.cancelled = exported.cancelled;
+            out.error = exported.error;
+            out.rows = out.applied ? snapshot.rows.size() : 0;
+            out.report = QString("已导出 %1 行。").arg(out.rows);
+            return out;
+        }
         if (p.driver==K::ScyllaDb && a==A::Check) {
             const auto table = readCqlDataSchema(*db, connection, task.node, cancel);
             const auto details = readCatalogObjectDetails(*db, connection, table.node, cancel);
