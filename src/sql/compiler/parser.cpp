@@ -874,8 +874,8 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
         }
         std::vector<ExprId> args{left};
         const bool emptyAllowed = context_.dialect == Dialect::SQLite ||
-            (context_.dialect == Dialect::H2 && !restrictedH2Mode(context_.options.extension) &&
-             !h2MySqlFamilyMode(context_.options.extension) && context_.options.extension != SqlExtension::H2MsSqlServer);
+            (context_.dialect == Dialect::H2 &&
+             supportsH2ModeFeature(context_.options.extension, H2ModeFeature::EmptyIn));
         if (!emptyAllowed || !at(")"))
           do { args.push_back(expression()); } while (eat(","));
         expect(")");

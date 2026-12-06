@@ -678,6 +678,9 @@ private:
   void pagination(SelectStatement &) override;
   ExprId limitValue() override;
   void lockingRead(SelectStatement &) override;
+  void queryTail(SelectStatement &) override;
+  void writeStatementTail(Statement &) override;
+  void isolationSuffix(Statement &);
   bool fullJoin() const override { return false; }
   bool nullOrdering() const override { return true; }
   ExprId specializedValue() override;
@@ -686,6 +689,7 @@ private:
   bool customInlineIndexAhead(std::size_t) const override;
   BasicTableIndex<NamePart> customInlineIndex(const DdlSyntax &) override;
   bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &) override;
+  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
   bool allowsNumericTypeModifier(const BasicTypeSpec<QualifiedName> &, std::string_view) const override;
   std::pair<std::string, int> binaryOperator() const override;
 };

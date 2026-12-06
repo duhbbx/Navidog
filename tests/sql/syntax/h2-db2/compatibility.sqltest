@@ -1,0 +1,49 @@
+case db2mode-dummy-sysibm valid <<SQL
+SELECT 1 FROM SYSIBM.SYSDUMMY1;
+SQL
+case db2mode-dummy-unqualified valid <<SQL
+SELECT 1 FROM SYSDUMMY1;
+SQL
+case db2mode-dummy-has-no-implicit-columns semantic-error UnknownColumn <<SQL
+SELECT IBMREQD FROM SYSIBM.SYSDUMMY1;
+SQL
+case db2mode-typed-bit-data script-valid <<SQL
+CREATE TABLE files (signature CHAR(2) FOR BIT DATA, bytes VARCHAR(10) FOR BIT DATA);
+INSERT INTO files VALUES (X'ABCD', X'BADA55');
+SELECT signature, bytes FROM files;
+SQL
+case db2mode-bit-data-invalid-type syntax-error ExpectedToken <<SQL
+CREATE TABLE files (signature INTEGER FOR BIT DATA);
+SQL
+case db2mode-query-isolation-with-locks valid <<SQL
+SELECT 1 FROM SYSIBM.SYSDUMMY1 WITH RR USE AND KEEP EXCLUSIVE LOCKS;
+SQL
+case db2mode-query-isolation-ur valid <<SQL
+SELECT 1 WITH UR;
+SQL
+case db2mode-query-isolation-invalid-tail syntax-error <<SQL
+SELECT 1 WITH CS USE AND KEEP EXCLUSIVE LOCKS;
+SQL
+case db2mode-insert-isolation script-valid <<SQL
+CREATE TABLE records (id INT);
+INSERT INTO records VALUES(123) WITH RS USE AND KEEP UPDATE LOCKS;
+SQL
+case db2mode-sequence-pseudocolumns script-valid <<SQL
+CREATE SEQUENCE seq5 AS SMALLINT START WITH 7;
+SELECT seq5.NEXTVAL, seq5.CURRVAL;
+SQL
+case db2mode-minus-and-limit valid <<SQL
+SELECT 1 MINUS SELECT 2 LIMIT 1;
+SQL
+case db2mode-top-unavailable unsupported <<SQL
+SELECT TOP 1 2;
+SQL
+case db2mode-auto-increment-unavailable unsupported <<SQL
+CREATE TABLE records (id INT AUTO_INCREMENT);
+SQL
+case db2mode-serial-unavailable semantic-error InvalidQueryShape <<SQL
+CREATE TABLE records (id SERIAL);
+SQL
+case db2mode-h2-versus-db2-date-literal valid <<SQL
+SELECT TIMESTAMP '2026-12-06-09.54.12.123';
+SQL

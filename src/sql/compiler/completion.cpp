@@ -10263,9 +10263,8 @@ class Completer {
         words.emplace_back("REPLACE INTO");
         words.emplace_back("INSERT IGNORE INTO");
       }
-      if (!restrictedH2Mode(mode) && mode != SqlExtension::H2Postgres && !h2MySqlFamilyMode(mode)) words.emplace_back("TOP");
-      if (mode != SqlExtension::H2Strict && mode != SqlExtension::H2Postgres && mode != SqlExtension::H2MsSqlServer &&
-          !h2MySqlFamilyMode(mode)) words.emplace_back("MINUS");
+      if (supportsH2ModeFeature(mode, H2ModeFeature::SelectTop)) words.emplace_back("TOP");
+      if (supportsH2ModeFeature(mode, H2ModeFeature::Minus)) words.emplace_back("MINUS");
     }
     if (dialect == Dialect::SQLServer)
       for (auto w : {"TOP", "OUTPUT", "GO", "MERGE", "CROSS APPLY",

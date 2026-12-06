@@ -73,7 +73,7 @@ Statement Parser::merge() {
   const auto grammar = ddlGrammar();
   const bool db2 = context_.dialect == Dialect::Db2;
   const bool postgresModern = grammar.postgres && usesCoreSqlGrammar(context_.options.extension);
-  const bool h2Oracle = context_.options.extension == SqlExtension::H2Oracle;
+  const bool h2MergeWhere = grammar.h2 && supportsH2ModeFeature(context_.options.extension, H2ModeFeature::MergeWhere);
   if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver && !grammar.h2 && !db2)
     fail("MERGE is unavailable in this dialect baseline");
   Statement s;
@@ -277,9 +277,9 @@ Statement Parser::merge() {
     if (grammar.h2) {
       const bool matchedWrite = clause.match == MergeMatch::Matched &&
           (clause.action == MergeAction::Update || clause.action == MergeAction::Delete);
-      if (h2Oracle && matchedWrite && !clause.condition) offer({"WHERE"});
+      if (h2MergeWhere && matchedWrite && !clause.condition) offer({"WHERE"});
       if (at("WHERE")) {
-        if (!h2Oracle || !matchedWrite)
+        if (!h2MergeWhere || !matchedWrite)
           fail("H2 MERGE permits an action WHERE only for matched UPDATE or DELETE in Oracle mode",
                DiagnosticCode::UnsupportedSyntax);
         if (clause.condition) fail("use either WHEN MATCHED AND or an action WHERE in H2 Oracle mode");

@@ -80,10 +80,11 @@
 | 59 | Microsoft Fabric Warehouse | 独立 fabric-warehouse 配置，已覆盖持久化类型、CTAS、聚簇、两种临时表、标识列、非强制键、ALTER COLUMN 扩宽、FROM-first、QUALIFY、GROUP／ORDER BY ALL、命名窗口和嵌套 CTE。 | 已补 SELECT INTO、查询时间旅行和 COPY INTO。补 BULK INSERT、平台函数及云端验收。 |
 | 60 | EDB Postgres Advanced Server | 独立 edb-postgres-advanced 配置，覆盖 Oracle 兼容类型、DUAL、SYSDATE、NVL、NVL2、DECODE、MINUS、带 # 的标识符、指数、RETURN 签名、同义词、数据库链接和版本化层级查询。脚本分析记录 Redwood 设置及其事务作用域。SPL 已支持过程体、匿名块、词法作用域、显式游标、游标属性、游标 FOR、游标 %ROWTYPE、SELECT INTO 和 EXECUTE IMMEDIATE。 | 已补 12+ 显式及默认 ROWID。补类型与过程的同义词绑定、SPL 包与集合语法、旧版 OID 兼容、外表 ROWIDS 及实库验收。 |
 | 61 | MySQL NDB Cluster | 独立 mysql-ndb 配置。分析显式 NDB 表的表／列注释选项、分区键、索引、缺省值、自动增长和外键操作。 | 已补表空间、磁盘列和 Disk Data 生命周期。补原生集群元数据、磁盘容量和多表重命名。 |
-| 62 | H2 2.x Oracle / STRICT | 独立 h2-oracle 和 h2-strict 编译配置。覆盖 H2 原生字面量、Oracle 兼容类型和空字符串语义、序列、当前 schema、DDL 隐式提交、MERGE 分支、ALTER COLUMN 与生成列 VALUES 写入验证。 | H2 Legacy JDBC URL 与脚本可选择 Regular、Oracle 和 STRICT。补其他兼容模式、读取普通 H2 连接的实际模式和运行时约束验证。 |
+| 62 | H2 2.x Oracle / STRICT | 独立 h2-oracle 和 h2-strict 编译配置。覆盖 H2 原生字面量、Oracle 兼容类型和空字符串语义、序列、当前 schema、DDL 隐式提交、MERGE 分支、ALTER COLUMN 与生成列 VALUES 写入验证。 | H2 Legacy JDBC URL 与脚本可选择 Regular、Oracle 和 STRICT。其余兼容模式已登记在第 63–66 项。补读取普通 H2 连接的实际模式和运行时约束验证。 |
 | 63 | H2 2.x PostgreSQL 模式 | 独立 h2-postgresql 配置，支持模式切换、ON CONFLICT DO NOTHING、UPDATE FROM、分组序号和 H2 兼容类型。 | 补基于实际模式和标识符大小写的系统列绑定，其余 PostgreSQL 扩展逐项核对。 |
 | 64 | H2 2.x MySQL 和 MariaDB 模式 | 独立 h2-mysql 和 h2-mariadb 配置，脚本和 JDBC URL 可选。覆盖 0x 二进制、INSERT IGNORE、INSERT SET、ON DUPLICATE KEY UPDATE、REPLACE INTO、内联索引、命名唯一约束及数值显示宽度。 | 待补两种模式各自的外键唯一性规则、字符集表选项、TRUNCATE 自增行为和实际列目录大小写。 |
 | 65 | H2 2.x SQL Server 模式 | 独立 h2-mssqlserver 配置，覆盖模式切换、方括号标识符、0x 二进制、MONEY 和日期类型、IDENTITY、表提示以及带 TOP 的 UPDATE 和 DELETE。 | 继续补原生 LOG 与 CONVERT 参数规则、IDENTITY 序列行为，以及桌面执行的模式化分句和参数识别。 |
+| 66 | H2 2.x Legacy、DB2、Derby、HSQLDB 模式 | 四套独立编译配置与脚本模式，已对照 51 条 H2 2.5.252 用例。覆盖兼容分页、声明类型、自增列、空 IN、系统虚表、读取隔离子句、序列及字符串拼接。 | 补 DB2 时间格式边界及 HSQLDB 存储选项，核对会话模式切换后的目录大小写与序列行为。 |
 
 ## 待接入的 SQL 前端
 
@@ -262,6 +263,10 @@
 | H2 MySQL 模式 | 50 | 写入分支、冲突列绑定、二进制字面量、数值及时间类型、索引与唯一约束 |
 | H2 MariaDB 模式 | 8 | 写入冲突、类型参数和命名唯一约束 |
 | H2 SQL Server 模式 | 28 | 词法模式切换、方括号、二进制、写入 TOP、表提示、类型和标量表达式 |
+| H2 Legacy 模式 | 12 | 兼容分页和写入 TOP、旧版 MERGE、IDENTITY 序列与类型边界 |
+| H2 DB2 模式 | 15 | 读取隔离后缀、虚表、带模式名的序列、位字符类型和兼容分页 |
+| H2 Derby 模式 | 12 | 隔离级别与 JOIN 尾部限制、虚表、标准自增和分页 |
+| H2 HSQLDB 模式 | 12 | LIMIT、MINUS、日期函数、文字加法和声明类型 |
 | Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
 | Db2 for i | 151 | 系统命名字符、库路径、物理名称、记录格式、VOLATILE、脚本绑定和替换、RRN、SET SCHEMA DEFAULT、库列表、对象和列标签 |
 | Db2 for z/OS | 285 | 数据库、缓冲池、CCSID、存储组、卷集合、加密标签、UTS 分区、页号、工作文件、表位置、删除保护、表选项与物理脚本依赖 |
@@ -679,3 +684,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · EDB Postgres Advanced Server 12+ 支持 WITH (ROWIDS) 与 default_with_rowids 会话设置，包括事务内 SET LOCAL、保存点回滚和 RESET。脚本元数据绑定隐藏的 ROWID 域列，星号展开跳过系统列，显式投影可以在视图中使用。新增 28 条本地用例，尚待商业实例对照。 [CREATE TABLE](https://www.enterprisedb.com/docs/epas/latest/reference/oracle_compatibility_reference/epas_compat_sql/36_create_table/) · [兼容配置](https://www.enterprisedb.com/docs/epas/latest/database_administration/01_configuration_parameters/03_configuration_parameters_by_functionality/11_compatibility_options/)
 
 - 2026-12-06 · Fabric Warehouse COPY INTO 支持 CSV、JSONL、Parquet、Azure Storage 与 OneLake。解析字段序号、JSON 路径、默认值、凭据类型与装载选项，校验目标字段和 IDENTITY 映射。凭据文本和带签名的存储路径只保留源码范围，AST 和 IR 导出时隐藏。新增 31 条本地用例，云端执行待验收。 [Fabric COPY INTO](https://learn.microsoft.com/en-us/sql/t-sql/statements/copy-into-transact-sql?preserve-view=true&view=fabric)
+
+- 2026-12-06 · H2 增加 Legacy、DB2、Derby、HSQLDB 模式，按同一能力表分派各模式语法和类型。DB2／Derby 兼容读取后缀保留在 AST 和 IR 中，其中锁选项由 H2 接受并忽略。51 条用例全部对照 H2 2.5.252；本地 SQL 用例累计 12,702 条。 [H2 兼容模式](https://h2database.com/html/features.html#compatibility)

@@ -68,6 +68,6 @@ SQLEND
 case h2-mode-unknown syntax-error InvalidQueryShape <<SQLEND
 SET MODE MISSING;
 SQLEND
-case h2-mode-known-but-unimplemented unsupported <<SQLEND
+case h2-mode-legacy-is-registered valid <<SQLEND
 SET MODE LEGACY;
 SQLEND

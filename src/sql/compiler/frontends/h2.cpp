@@ -305,29 +305,54 @@ ExprId H2Parser::postfix(ExprId base) {
   return base;
 }
 
+namespace {
+using H2Feature = H2ModeFeature;
+template<class... Flags> constexpr std::uint32_t h2Flags(Flags... flags) {
+  return (0u | ... | static_cast<std::uint32_t>(flags));
+}
+constexpr auto regularH2 = h2Flags(H2Feature::SelectTop, H2Feature::Limit, H2Feature::Minus, H2Feature::EmptyIn,
+                                  H2Feature::AutoIncrement, H2Feature::IdentityType, H2Feature::SerialTypes);
+constexpr auto db2FamilyH2 = h2Flags(H2Feature::BitData, H2Feature::IsolationSuffix, H2Feature::DummyTable);
+struct H2Mode {
+  const char *name;
+  SqlExtension extension;
+  std::uint32_t features;
+};
+constexpr H2Mode h2Modes[] = {
+  {"REGULAR", SqlExtension::None, regularH2},
+  {"STRICT", SqlExtension::H2Strict, 0},
+  {"ORACLE", SqlExtension::H2Oracle, h2Flags(H2Feature::Minus, H2Feature::SequencePseudoColumn, H2Feature::MergeWhere)},
+  {"POSTGRESQL", SqlExtension::H2Postgres, h2Flags(H2Feature::Limit, H2Feature::SerialTypes, H2Feature::IgnoreNullExtremes)},
+  {"MYSQL", SqlExtension::H2MySql, h2Flags(H2Feature::Limit, H2Feature::AutoIncrement)},
+  {"MARIADB", SqlExtension::H2MariaDb, h2Flags(H2Feature::Limit, H2Feature::AutoIncrement)},
+  {"MSSQLSERVER", SqlExtension::H2MsSqlServer, h2Flags(H2Feature::SelectTop, H2Feature::ModifyTop, H2Feature::IdentityClause,
+       H2Feature::TextPlus, H2Feature::IgnoreNullExtremes, H2Feature::LegacyTimestampTypes)},
+  {"LEGACY", SqlExtension::H2LegacyMode, regularH2 | h2Flags(H2Feature::ModifyTop, H2Feature::IdentityClause,
+       H2Feature::SequencePseudoColumn, H2Feature::MergeWhere, H2Feature::IgnoreNullExtremes,
+       H2Feature::LegacyTimestampTypes)},
+  {"DB2", SqlExtension::H2Db2, db2FamilyH2 | h2Flags(H2Feature::Limit, H2Feature::Minus, H2Feature::SequencePseudoColumn)},
+  {"DERBY", SqlExtension::H2Derby, db2FamilyH2},
+  {"HSQLDB", SqlExtension::H2HsqlDb, h2Flags(H2Feature::SelectTop, H2Feature::Limit, H2Feature::Minus, H2Feature::TextPlus)}
+};
+}
+
 std::optional<SqlExtension> h2ModeExtension(std::string_view name) {
-  const auto mode = asciiUpper(name);
-  if (mode == "REGULAR") return SqlExtension::None;
-  if (mode == "ORACLE") return SqlExtension::H2Oracle;
-  if (mode == "STRICT") return SqlExtension::H2Strict;
-  if (mode == "POSTGRESQL") return SqlExtension::H2Postgres;
-  if (mode == "MYSQL") return SqlExtension::H2MySql;
-  if (mode == "MARIADB") return SqlExtension::H2MariaDb;
-  if (mode == "MSSQLSERVER") return SqlExtension::H2MsSqlServer;
+  const auto upper = asciiUpper(name);
+  for (const auto &mode : h2Modes)
+    if (upper == mode.name) return mode.extension;
   return {};
 }
 
 std::string_view h2ModeName(SqlExtension extension) {
-  switch (extension) {
-  case SqlExtension::None: return "REGULAR";
-  case SqlExtension::H2Oracle: return "ORACLE";
-  case SqlExtension::H2Strict: return "STRICT";
-  case SqlExtension::H2Postgres: return "POSTGRESQL";
-  case SqlExtension::H2MySql: return "MYSQL";
-  case SqlExtension::H2MariaDb: return "MARIADB";
-  case SqlExtension::H2MsSqlServer: return "MSSQLSERVER";
-  default: return {};
-  }
+  for (const auto &mode : h2Modes)
+    if (extension == mode.extension) return mode.name;
+  return {};
+}
+
+bool supportsH2ModeFeature(SqlExtension extension, H2ModeFeature feature) {
+  for (const auto &mode : h2Modes)
+    if (extension == mode.extension) return (mode.features & static_cast<std::uint32_t>(feature)) != 0;
+  return false;
 }
 
 std::optional<Statement> H2Parser::dialectStatement() {
@@ -338,16 +363,13 @@ std::optional<Statement> H2Parser::dialectStatement() {
     take();
     if (!eat("=")) eat("TO");
     if (completionNameAhead()) {
-      nameCompletionProbe_->keywords = {"REGULAR", "ORACLE", "STRICT", "POSTGRESQL", "MYSQL", "MARIADB", "MSSQLServer"};
+      for (const auto &mode : h2Modes) nameCompletionProbe_->keywords.emplace_back(mode.name);
     }
     const auto name = namePart();
     const auto mode = asciiUpper(context_.ast.identifier(name.identifier));
     const auto extension = h2ModeExtension(mode);
     if (!extension) {
-      const bool known = mode == "LEGACY" || mode == "DB2" || mode == "DERBY" || mode == "HSQLDB";
-      context_.report(known ? DiagnosticCode::UnsupportedSyntax : DiagnosticCode::InvalidQueryShape,
-                      name.range, known ? "H2 mode is recognized but has no local profile: " + mode
-                                        : "unknown H2 compatibility mode: " + mode);
+      context_.report(DiagnosticCode::InvalidQueryShape, name.range, "unknown H2 compatibility mode: " + mode);
       throw ParseFailure{};
     }
     Statement statement;
@@ -419,13 +441,16 @@ ExprId H2Parser::specializedValue() {
     return node({ExprKind::SequenceValue, {start, previous().range.end},
                  next ? "NEXT VALUE FOR" : "CURRENT VALUE FOR", std::move(sequence), {}});
   }
-  if (context_.options.extension != SqlExtension::H2Oracle ||
-      (!at("SYSDATE") && !at("SYSTIMESTAMP")) || at(".", 1)) return 0;
+  const auto mode = context_.options.extension;
+  const bool oracleClock = mode == SqlExtension::H2Oracle || mode == SqlExtension::H2LegacyMode;
+  const bool today = at("TODAY") && (mode == SqlExtension::H2LegacyMode || mode == SqlExtension::H2HsqlDb);
+  const bool sysdate = at("SYSDATE") && (oracleClock || mode == SqlExtension::H2HsqlDb);
+  if ((!today && !sysdate && !(oracleClock && at("SYSTIMESTAMP"))) || at(".", 1)) return 0;
   const auto token = take();
   const auto name = asciiUpper(token.value);
   std::vector<ExprId> operands;
   if (eat("(") && !eat(")")) {
-    if (name == "SYSDATE") fail("H2 SYSDATE does not accept arguments");
+    if (name != "SYSTIMESTAMP") fail("H2 " + name + " does not accept arguments");
     const auto origin = current().range.begin;
     const bool negative = eat("-");
     if (!negative) eat("+");
@@ -519,6 +544,61 @@ bool H2Parser::customConstraintColumns(BasicConstraint<NamePart, QualifiedName> 
   return true;
 }
 
+void H2Parser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
+  if (!supportsH2ModeFeature(context_.options.extension, H2Feature::BitData) || !at("FOR") || !at("BIT", 1))
+    return;
+  if (type.name.size() != 1 || type.name.front().quoted || type.arrayDimensions)
+    fail("H2 FOR BIT DATA requires CHAR, CHARACTER or VARCHAR");
+  const auto name = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  if (name != "CHAR" && name != "CHARACTER" && name != "VARCHAR")
+    fail("H2 FOR BIT DATA requires CHAR, CHARACTER or VARCHAR");
+  take();
+  expect("BIT");
+  expect("DATA");
+  type.modifiers.emplace_back("FOR BIT DATA");
+  type.origin.end = previous().range.end;
+}
+
+void H2Parser::isolationSuffix(Statement &statement) {
+  if (!supportsH2ModeFeature(context_.options.extension, H2Feature::IsolationSuffix)) return;
+  if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("WITH");
+  if (!eat("WITH")) return;
+  auto &read = statement.db2Read.emplace();
+  read.origin.begin = previous().range.begin;
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"UR", "CS", "RS", "RR"};
+  if (eat("UR")) read.isolation = Db2Isolation::UncommittedRead;
+  else if (eat("CS")) read.isolation = Db2Isolation::CursorStability;
+  else if (eat("RS")) read.isolation = Db2Isolation::ReadStability;
+  else if (eat("RR")) read.isolation = Db2Isolation::RepeatableRead;
+  else fail("expected UR, CS, RS or RR after H2 WITH");
+  if (read.isolation == Db2Isolation::RepeatableRead || read.isolation == Db2Isolation::ReadStability) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"USE AND KEEP"};
+    if (eat("USE")) {
+      expect("AND");
+      expect("KEEP");
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"SHARE", "UPDATE", "EXCLUSIVE"};
+      if (eat("SHARE")) read.keepLocks = Db2KeepLocks::Share;
+      else if (eat("UPDATE")) read.keepLocks = Db2KeepLocks::Update;
+      else if (eat("EXCLUSIVE")) read.keepLocks = Db2KeepLocks::Exclusive;
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"LOCKS"};
+      expect("LOCKS");
+    }
+  } else if (at("USE")) {
+    fail("H2 USE AND KEEP LOCKS needs RR or RS isolation");
+  }
+  read.origin.end = previous().range.end;
+}
+
+void H2Parser::writeStatementTail(Statement &statement) {
+  if (statement.kind == StatementKind::Insert) isolationSuffix(statement);
+}
+
+void H2Parser::queryTail(SelectStatement &statement) {
+  pagination(statement);
+  lockingRead(statement);
+  isolationSuffix(statement);
+}
+
 bool H2Parser::allowsNumericTypeModifier(const BasicTypeSpec<QualifiedName> &type, std::string_view modifier) const {
   if (!h2MySqlFamilyMode(context_.options.extension) || modifier != "UNSIGNED" ||
       type.name.size() != 1 || type.name.front().quoted) return false;
@@ -535,7 +615,8 @@ bool H2Parser::allowsNumericTypeModifier(const BasicTypeSpec<QualifiedName> &typ
 }
 
 void H2Parser::dmlTop(Statement &statement) {
-  if (context_.options.extension != SqlExtension::H2MsSqlServer || statement.kind == StatementKind::Insert ||
+  if (!supportsH2ModeFeature(context_.options.extension, H2Feature::ModifyTop) ||
+      statement.kind == StatementKind::Insert ||
       !eat("TOP")) return;
   if (statement.kind == StatementKind::Update) {
     expect("(");
@@ -570,8 +651,7 @@ void H2Parser::dialectTableHints() {
 void H2Parser::selectPrefix(SelectStatement &statement) {
   distinctOnClause(statement);
   if (!at("TOP")) return;
-  if (restrictedH2Mode(context_.options.extension) || context_.options.extension == SqlExtension::H2Postgres ||
-      h2MySqlFamilyMode(context_.options.extension))
+  if (!supportsH2ModeFeature(context_.options.extension, H2Feature::SelectTop))
     fail("TOP is unavailable in this H2 compatibility mode; use FETCH", DiagnosticCode::UnsupportedSyntax);
   take();
   statement.limit.count = limitValue();
@@ -583,7 +663,7 @@ void H2Parser::pagination(SelectStatement &statement) {
   if (statement.limit.syntax == LimitSyntax::Top)
     fail("TOP cannot be combined with another row limit");
   if (at("LIMIT")) {
-    if (restrictedH2Mode(context_.options.extension) || context_.options.extension == SqlExtension::H2MsSqlServer)
+    if (!supportsH2ModeFeature(context_.options.extension, H2Feature::Limit))
       fail("LIMIT is unavailable in this H2 compatibility mode; use FETCH", DiagnosticCode::UnsupportedSyntax);
     if (at("ALL", 1)) fail("H2 LIMIT requires a row count expression");
     limitOffset(statement, true, false);

@@ -1,0 +1,45 @@
+case legacy-empty-in-and-top valid <<SQL
+SELECT TOP 1 4 IN ();
+SQL
+case legacy-limit-and-minus valid <<SQL
+SELECT 5 MINUS SELECT 2 LIMIT 1;
+SQL
+case legacy-positional-identity script-valid <<SQL
+CREATE TABLE generated_items (id INTEGER IDENTITY(20,2), amount INTEGER);
+INSERT INTO generated_items (amount) VALUES (3);
+SELECT id FROM generated_items;
+SQL
+case legacy-serial-and-auto-increment script-valid <<SQL
+CREATE TABLE first_counter (value_id SERIAL);
+CREATE TABLE second_counter (value_id INT AUTO_INCREMENT);
+INSERT INTO first_counter DEFAULT VALUES;
+INSERT INTO second_counter DEFAULT VALUES;
+SQL
+case legacy-time-types script-valid <<SQL
+CREATE TABLE events (old_stamp DATETIME, new_stamp DATETIME2(4), legacy_stamp SMALLDATETIME);
+SELECT old_stamp, new_stamp, legacy_stamp FROM events;
+SQL
+case legacy-next-and-current-sequence script-valid <<SQL
+CREATE SEQUENCE reports AS SMALLINT START WITH 3;
+SELECT reports.NEXTVAL, reports.CURRVAL;
+SQL
+case legacy-top-update valid <<SQL
+UPDATE TOP (1) target SET v=3;
+SQL
+case legacy-top-delete valid <<SQL
+DELETE TOP 2 FROM target;
+SQL
+case legacy-merge-action-where valid <<SQL
+MERGE INTO target t USING source s ON t.id = s.id
+WHEN MATCHED THEN UPDATE SET v=s.score WHERE s.score > 1
+WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.score);
+SQL
+case legacy-clock-function-names valid <<SQL
+SELECT SYSDATE, SYSTIMESTAMP, TODAY;
+SQL
+case legacy-bit-data-not-available syntax-error <<SQL
+CREATE TABLE files (encoded VARCHAR(50) FOR BIT DATA);
+SQL
+case legacy-timestamp-precision-validation semantic-error InvalidQueryShape <<SQL
+CREATE TABLE invoice (made_at DATETIME2(8));
+SQL

@@ -989,9 +989,7 @@ Statement Parser::setTail(Statement left, int minimum, bool mysqlOuterResult, st
     if (dialect == Dialect::Firebird && op != "UNION")
       indicate("Firebird set queries support UNION only", DiagnosticCode::ExpectedToken);
     if (op == "MINUS") {
-      if (profile.extension == SqlExtension::H2Strict || profile.extension == SqlExtension::H2Postgres ||
-          profile.extension == SqlExtension::H2MsSqlServer ||
-          h2MySqlFamilyMode(profile.extension))
+      if (profile.dialect == Dialect::H2 && !supportsH2ModeFeature(profile.extension, H2ModeFeature::Minus))
         indicate("this H2 mode uses EXCEPT in place of MINUS", DiagnosticCode::UnsupportedSyntax);
       if (profile.extension == SqlExtension::MariaDbOracle) {
         if (!context_.options.mariaDbAtLeast(10, 6))

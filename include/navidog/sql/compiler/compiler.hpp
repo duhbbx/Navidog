@@ -142,7 +142,7 @@ enum class SqlExtension {
   None, DuckDb, ClickHouse, CockroachDb, Doris, StarRocks, YugabyteDb, OceanBaseOracle,
   OpenGauss, Dameng, PrestoSql, PolarDbPostgres, Dolt, GreatSql, PolarDbMySql,
   TimescaleDb, SelectDb, Turso, CloudflareD1, Rqlite, Hive, DatabricksSql,
-  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Db2ForZos, MariaDbOracle, FabricWarehouse, EdbAdvancedServer, MySqlNdb, H2Oracle, H2Strict, H2Postgres, H2MySql, H2MariaDb, H2MsSqlServer, Count
+  BigQuery, Spanner, SpannerPostgres, Redshift, Cloudberry, RisingWave, Materialize, YashanDb, KwDb, TdSql, OpenTenBase, PolarDbX, GBase8a, GBase8s, GBase8c, XuguDb, GoldenDb, ManticoreSearch, Inceptor, ArgoDb, Doltgres, IvorySql, SunDb, Oscar, Vastbase, HighGo, HighGoMySql, ScyllaDb, SingleStore, Hologres, CrateDb, SynapseDedicated, Firebolt, Greenplum, FireboltCore, AlloyDb, TimesTen, TimesTenScaleout, Athena, SapAse, Yellowbrick, Babelfish, SapIq, AuroraDsql, Vitess, Db2ForI, Db2ForISystem, Db2ForZos, MariaDbOracle, FabricWarehouse, EdbAdvancedServer, MySqlNdb, H2Oracle, H2Strict, H2Postgres, H2MySql, H2MariaDb, H2MsSqlServer, H2LegacyMode, H2Db2, H2Derby, H2HsqlDb, Count
 };
 constexpr bool isGreenplumFamily(SqlExtension extension) {
   return extension == SqlExtension::Greenplum || extension == SqlExtension::Cloudberry;
@@ -159,9 +159,15 @@ constexpr bool isDb2ForI(SqlExtension extension) {
 constexpr bool h2MySqlFamilyMode(SqlExtension extension) {
   return extension == SqlExtension::H2MySql || extension == SqlExtension::H2MariaDb;
 }
-constexpr bool restrictedH2Mode(SqlExtension extension) {
-  return extension == SqlExtension::H2Oracle || extension == SqlExtension::H2Strict;
-}
+enum class H2ModeFeature : std::uint32_t {
+  SelectTop = 1u << 0, ModifyTop = 1u << 1, Limit = 1u << 2, Minus = 1u << 3,
+  EmptyIn = 1u << 4, AutoIncrement = 1u << 5, IdentityType = 1u << 6, SerialTypes = 1u << 7,
+  IdentityClause = 1u << 8, SequencePseudoColumn = 1u << 9, MergeWhere = 1u << 10,
+  BitData = 1u << 11, IsolationSuffix = 1u << 12, DummyTable = 1u << 13,
+  TextPlus = 1u << 14, IgnoreNullExtremes = 1u << 15, LegacyTimestampTypes = 1u << 16
+};
+bool supportsH2ModeFeature(SqlExtension extension, H2ModeFeature feature);
+
 constexpr bool usesCoreSqlGrammar(SqlExtension extension) {
   switch (extension) {
   case SqlExtension::None:
@@ -243,8 +249,7 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
          profile.extension == SqlExtension::Db2ForZos ||
          profile.extension == SqlExtension::MariaDbOracle || profile.extension == SqlExtension::FabricWarehouse ||
          profile.extension == SqlExtension::EdbAdvancedServer || profile.extension == SqlExtension::MySqlNdb ||
-         restrictedH2Mode(profile.extension) || profile.extension == SqlExtension::H2Postgres ||
-         h2MySqlFamilyMode(profile.extension) || profile.extension == SqlExtension::H2MsSqlServer ||
+         (profile.dialect == Dialect::H2 && profile.extension != SqlExtension::None) ||
          profile.dialect == Dialect::CouchbaseSql ||
          isFireboltFamily(profile.extension) || isTimesTenFamily(profile.extension);
 }

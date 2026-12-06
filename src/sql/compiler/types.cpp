@@ -1100,15 +1100,24 @@ std::optional<TypeResolution> h2Type(const BasicTypeSpec<std::vector<std::string
   const bool oracle = profile.extension == SqlExtension::H2Oracle;
   const bool postgres = profile.extension == SqlExtension::H2Postgres;
   const auto original = upper(syntax.name.front());
-  if (profile.extension == SqlExtension::H2MsSqlServer) {
+  const auto feature = [&](H2ModeFeature f) { return supportsH2ModeFeature(profile.extension, f); };
+  if (feature(H2ModeFeature::BitData) &&
+      std::find(syntax.modifiers.begin(), syntax.modifiers.end(), "FOR BIT DATA") != syntax.modifiers.end()) {
     auto canonical = syntax;
-    if (original == "MONEY" || original == "SMALLMONEY") {
+    canonical.name.front() = original == "VARCHAR" ? "VARBINARY" : "BINARY";
+    canonical.modifiers.erase(std::remove(canonical.modifiers.begin(), canonical.modifiers.end(), "FOR BIT DATA"),
+                              canonical.modifiers.end());
+    return resolveDeclaredType(canonical, Dialect::H2, use);
+  }
+  if (feature(H2ModeFeature::LegacyTimestampTypes)) {
+    auto canonical = syntax;
+    if (profile.extension == SqlExtension::H2MsSqlServer && (original == "MONEY" || original == "SMALLMONEY")) {
       if (!syntax.arguments.empty()) return TypeResolution{{}, original + " does not take type arguments in H2"};
       canonical.name.front() = "NUMERIC";
       canonical.arguments = {{TokenKind::Number, original == "MONEY" ? "19" : "10"}, {TokenKind::Number, "4"}};
       return resolveDeclaredType(canonical, Dialect::H2, use);
     }
-    if (original == "UNIQUEIDENTIFIER") {
+    if (profile.extension == SqlExtension::H2MsSqlServer && original == "UNIQUEIDENTIFIER") {
       if (!syntax.arguments.empty()) return TypeResolution{{}, "UNIQUEIDENTIFIER does not take type arguments"};
       canonical.name.front() = "UUID";
       return resolveDeclaredType(canonical, Dialect::H2, use);
@@ -1181,7 +1190,8 @@ std::optional<TypeResolution> h2Type(const BasicTypeSpec<std::vector<std::string
       return resolveDeclaredType(canonical, Dialect::H2, use);
     }
   }
-  if (restrictedH2Mode(profile.extension) && (original == "SERIAL" || original == "BIGSERIAL" || original == "IDENTITY"))
+  if (((original == "SERIAL" || original == "BIGSERIAL") && !feature(H2ModeFeature::SerialTypes)) ||
+      (original == "IDENTITY" && !feature(H2ModeFeature::IdentityType)))
     return TypeResolution{{}, "legacy identity types are unavailable in this H2 mode"};
   if (original == "DATE") {
     if (!syntax.arguments.empty())

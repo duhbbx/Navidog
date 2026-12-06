@@ -1364,7 +1364,7 @@ public:
         out.nameQuoted.push_back(part.quoted);
       if (c.dialect == Dialect::H2) {
         const bool explicitSequence = out.kind == ExprKind::SequenceValue;
-        const bool qualifiedSequence = c.options.extension == SqlExtension::H2Oracle &&
+        const bool qualifiedSequence = supportsH2ModeFeature(c.options.extension, H2ModeFeature::SequencePseudoColumn) &&
             out.kind == ExprKind::Name && out.name.size() >= 2 && out.name.size() <= 3 &&
             !out.nameQuoted.back() && (out.name.back() == "NEXTVAL" || out.name.back() == "CURRVAL");
         if (explicitSequence || qualifiedSequence)
@@ -2501,9 +2501,16 @@ public:
           definition->name = "dual";
           definition->columns.push_back({"dummy", ValueType::String});
         }
-        if (!definition && c.dialect == Dialect::H2 && out.name.size() == 1 && out.name.front() == "DUAL") {
-          definition.emplace();
-          definition->name = "DUAL";
+        if (!definition && c.dialect == Dialect::H2 && !out.name.empty()) {
+          const bool dual = out.name.size() == 1 && out.name.front() == "DUAL";
+          const bool db2Dummy = supportsH2ModeFeature(c.options.extension, H2ModeFeature::DummyTable) &&
+              out.name.back() == "SYSDUMMY1" &&
+              (out.name.size() == 1 || (out.name.size() == 2 && out.name.front() == "SYSIBM"));
+          if (dual || db2Dummy) {
+            definition.emplace();
+            if (out.name.size() == 2) definition->schema = out.name.front();
+            definition->name = out.name.back();
+          }
         }
         if (!definition && c.options.extension == SqlExtension::Dameng &&
             out.name.size() == 1 && out.name.front() == "DUAL") {

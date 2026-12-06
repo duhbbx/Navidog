@@ -3075,7 +3075,7 @@ class Inference {
           break;
         }
       }
-      if (q.h2ActiveMode == SqlExtension::H2MsSqlServer && e.value == "+" &&
+      if (q.h2ActiveMode && supportsH2ModeFeature(*q.h2ActiveMode, H2ModeFeature::TextPlus) && e.value == "+" &&
           !a.arrayDimensions && !b.arrayDimensions) {
         const auto text = [](const SqlType &value) {
           return value.family == TypeFamily::Character || value.family == TypeFamily::VarCharacter ||
@@ -4117,7 +4117,7 @@ class Inference {
           }
           if(ora && name=="SYSDATE")type.flavor="oracle-date";
           type.nullability=Nullability::NotNull;
-        } else if(name=="CURRENT_DATE" || (my && (name=="CURDATE" || name=="UTC_DATE"))) {
+        } else if(name=="CURRENT_DATE" || (h2 && name=="TODAY") || (my && (name=="CURDATE" || name=="UTC_DATE"))) {
           type={};type.family=ora?TypeFamily::Timestamp:TypeFamily::Date;if(ora)type.flavor="oracle-date";
           type.nullability=Nullability::NotNull;
         } else if(name=="CURRENT_TIME" || name=="LOCALTIME" || (my && (name=="CURTIME" || name=="UTC_TIME"))) {
@@ -4215,7 +4215,8 @@ class Inference {
         else results.push_back(categoryType(ValueType::Null, Nullability::Nullable));
         type = commonResult(results, e.origin);
         if (q.context.edbCompatibility) e.type = valueCategory(type);
-      } else if ((pg || q.h2ActiveMode == SqlExtension::H2Postgres) && (name=="GREATEST" || name=="LEAST")) {
+      } else if ((pg || (q.h2ActiveMode && supportsH2ModeFeature(*q.h2ActiveMode, H2ModeFeature::IgnoreNullExtremes))) &&
+                 (name=="GREATEST" || name=="LEAST")) {
         type = commonResult(operands, e.origin);
         if (q.context.edbCompatibility && q.context.edbCompatibility->greatestLeastPropagateNull) {
           type.nullability = combined(operands);
