@@ -4,6 +4,7 @@
 #include "navidog/view_design.hpp"
 #include "navidog/query_context.hpp"
 #include "jdbc_catalog.hpp"
+#include "postgres_catalog_names.hpp"
 #include "navidog/sql.hpp"
 #include "table_design_internal.hpp"
 #include "dolt_catalog.hpp"
@@ -199,8 +200,8 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
             target.schema = checked(db, sql, cancel).rows.value(0).value(0).toString();
             if (target.schema.isEmpty()) fail("无法读取当前 Schema");
         }
-        if (hasGaussDatabaseNode(p.driver))
-            target.database=requireGaussDatabase(db,target.database,cancel);
+        if (hasGaussDatabaseNode(p.driver) || p.driver==K::Kingbase)
+            target.database=requirePostgresJdbcDatabase(db,target.database,cancel,p.driver);
         auto table = readJdbcTable(db,target,cancel);
         if (hasJdbcTableObjects(p.driver) && node.kind!="view") table.detailsLoaded=false;
         if (details && hasJdbcTableObjects(p.driver) && node.kind!="view")
@@ -665,14 +666,14 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
                 connection.advanced.initialSql.clear();
             if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
-                (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || hasGaussDatabaseNode(p.driver))) {
+                (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || hasGaussDatabaseNode(p.driver) || p.driver==K::Kingbase)) {
                 if (!after.node.database.isEmpty()) connection.database = after.node.database;
                 connection.advanced.initialSql.clear();
             }
             db = connectDatabase(connection);
             if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
-            if (hasGaussDatabaseNode(p.driver)) {
-                after.node.database=requireGaussDatabase(*db,after.node.database,cancel);
+            if (hasGaussDatabaseNode(p.driver) || p.driver==K::Kingbase) {
+                after.node.database=requirePostgresJdbcDatabase(*db,after.node.database,cancel,p.driver);
                 if (before.exists && before.node.database!=after.node.database)
                     fail("当前 JDBC 表设计需要原始数据库身份，请重新读取。");
             }
@@ -760,11 +761,12 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             executeTableDdl(*db,p,after.node,sql,cancel);
             ++result.appliedStatements;
         }
-        if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || hasGaussDatabaseNode(p.driver)) &&
+        if ((p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || hasGaussDatabaseNode(p.driver) || p.driver==K::Kingbase) &&
             after.tablespace!=before.tablespace && !after.tablespace.isEmpty()) {
-            const auto placement=checked(*db,"SELECT s.spcname FROM pg_catalog.pg_class c "
-                "JOIN pg_catalog.pg_database d ON d.datname=current_database() "
-                "JOIN pg_catalog.pg_tablespace s ON s.oid=COALESCE(NULLIF(c.reltablespace,0),d.dattablespace) "
+            const PostgresCatalogNames names(p.driver);
+            const auto placement=checked(*db,"SELECT s.spcname FROM "+names.object("class")+" c "
+                "JOIN "+names.object("database")+" d ON d.datname=current_database() "
+                "JOIN "+names.object("tablespace")+" s ON s.oid=COALESCE(NULLIF(c.reltablespace,0),d.dattablespace) "
                 "WHERE c.oid="+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(after.node) : tableQualifiedName(p,after.node),p.driver)+"::regclass",cancel);
             if (placement.rows.value(0).value(0).toString()!=after.tablespace)
                 fail("服务器未采用指定表空间。已取消本次保存，请确认部署支持自定义表空间。");

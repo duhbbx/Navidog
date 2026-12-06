@@ -1,4 +1,5 @@
 #include "table_design_internal.hpp"
+#include "postgres_catalog_names.hpp"
 #include "navidog/goldendb.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/database_sql.hpp"
@@ -658,20 +659,19 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
                 if (cancel->load()) throw;
             }
         }
-        const QString prefix = k==K::Kingbase ? "sys_catalog.sys_" :
-                               k==K::UxDb ? "ux_catalog.ux_" : "pg_catalog.pg_";
-        const auto catalog = [&prefix](const QString& name) { return prefix+name; };
-        const auto function = [&prefix](const QString& name) { return prefix+"get_"+name; };
+        const PostgresCatalogNames names(k);
+        const auto catalog = [&names](const QString& name) { return names.object(name); };
+        const auto function = [&names](const QString& name) { return names.object("get_"+name); };
         const auto classes = catalog("class");
         const auto namespaces = catalog("namespace");
         const auto descriptions = catalog("description");
         const auto constraints = catalog("constraint");
         const auto attributes = catalog("attribute");
-        const bool useDatabaseDefault = hasGaussDatabaseNode(k);
+        const bool useDatabaseDefault = hasGaussDatabaseNode(k) || k==K::Kingbase;
         const auto defaultTablespace = useDatabaseDefault ? QString(",default_space.spcname") : QString{};
-        const auto defaultJoin = useDatabaseDefault ? QString(
-            " LEFT JOIN pg_catalog.pg_database database_entry ON database_entry.datname=pg_catalog.current_database() "
-            "LEFT JOIN pg_catalog.pg_tablespace default_space ON default_space.oid=database_entry.dattablespace") : QString{};
+        const auto defaultJoin = useDatabaseDefault ?
+            " LEFT JOIN "+catalog("database")+" database_entry ON database_entry.datname="+names.builtin("current_database")+"() "
+            "LEFT JOIN "+catalog("tablespace")+" default_space ON default_space.oid=database_entry.dattablespace" : QString{};
         const auto scope = q("SELECT c.oid,COALESCE(d.description,''),COALESCE(t.spcname"+defaultTablespace+",'') FROM "+classes+
             " c JOIN "+namespaces+" n ON n.oid=c.relnamespace LEFT JOIN "+catalog("tablespace")+
             " t ON t.oid=c.reltablespace"+defaultJoin+" LEFT JOIN "+descriptions+" d ON d.objoid=c.oid "

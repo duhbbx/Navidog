@@ -10,6 +10,8 @@
 #include "navidog/goldendb.hpp"
 #include "navidog/native_wire_profiles.hpp"
 #include "jdbc_catalog.hpp"
+#include "navidog/postgres_routine.hpp"
+#include "postgres_catalog_names.hpp"
 #include "extended_catalog.hpp"
 #include "navidog/redis_commands.hpp"
 #include "navidog/table_design.hpp"
@@ -926,6 +928,15 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     return "SELECT c.create_statement FROM crdb_internal.create_"+type+"_statements c JOIN pg_proc p ON p.oid::INT8=c."+type+"_id+100000 WHERE p.oid="+n.key+
         " AND c.database_name=current_database() AND c.schema_name="+sqlLiteral(n.schema,p)+" AND c."+type+"_name="+sqlLiteral(n.object,p);
   }
+  if (p.driver==DatabaseKind::Kingbase && isRoutineObject(n.kind)) {
+    if (!QRegularExpression("^[1-9][0-9]{0,9}$").match(n.key).hasMatch())
+      throw std::runtime_error("请从目录重新选择带精确签名的例程");
+    const PostgresCatalogNames names(p.driver);
+    return "SELECT "+names.object("get_functiondef")+"(p.oid) FROM "+names.object("proc")+" p "
+      "JOIN "+names.object("namespace")+" s ON s.oid=p.pronamespace WHERE p.oid="+n.key+
+      " AND s.nspname="+sqlLiteral(n.schema,p)+" AND p.proname="+sqlLiteral(n.object,p)+
+      " AND p.prokind="+QString(n.kind=="procedure"?"'p'":"'f'");
+  }
   if(usesGaussRoutines(p.driver) && isRoutineObject(n.kind)) {
     if(!QRegularExpression("^[1-9][0-9]{0,9}$").match(n.key).hasMatch())throw std::runtime_error("请刷新目录并选择带精确 OID 的例程");
     return "SELECT definition FROM pg_get_functiondef("+n.key+") WHERE EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE p.oid="+n.key+" AND s.nspname="+sqlLiteral(n.schema,p)+" AND p.proname="+sqlLiteral(n.object,p)+" AND p.prokind="+QString(n.kind=="procedure"?"'p'":"'f'")+")";
@@ -947,6 +958,8 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
       return "SELECT DBMS_METADATA.GET_DDL('VIEW',"+name+","+schema+") FROM dual";
     if(p.driver==DatabaseKind::CockroachDb)
       return "SHOW CREATE VIEW "+qualified(p,n);
+    if (p.driver==DatabaseKind::Kingbase)
+      return "SELECT sys_catalog.sys_get_viewdef("+sqlLiteral(qualified(p,n),p)+"::regclass,true) AS definition";
     if(usesPostgresCompatibleSql(p.driver) && !usesNativePostgres(p.driver))
       return "SELECT pg_get_viewdef("+sqlLiteral(qualified(p,n),p)+"::regclass, true) AS definition";
   }
@@ -973,11 +986,12 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
              "DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE "
              "SCHEMA_NAME = " +
              name + ";";
-    if (usesNativePostgres(p.driver) || hasGaussDatabaseNode(p.driver))
-      return "SELECT datname, pg_get_userbyid(datdba) AS owner, "
-             "pg_encoding_to_char(encoding) AS encoding, datcollate, datctype, "
-             "datconnlimit FROM pg_database WHERE datname = " +
-             name + ";";
+    if (usesNativePostgres(p.driver) || usesPostgresJdbcBindings(p.driver)) {
+      const PostgresCatalogNames names(p.driver);
+      return "SELECT datname, " + names.object("get_userbyid") + "(datdba) AS owner, " +
+             names.object("encoding_to_char") + "(encoding) AS encoding, datcollate, datctype, "
+             "datconnlimit FROM " + names.object("database") + " WHERE datname = " + name + ";";
+    }
     if (p.driver == DatabaseKind::SQLServer)
       return "SELECT name, state_desc, collation_name, recovery_model_desc, "
              "compatibility_level, is_read_only FROM sys.databases WHERE name "
@@ -986,10 +1000,11 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   }
   if (n.kind == "schema") {
     const auto name = literal(n.schema);
-    if (usesNativePostgres(p.driver) || hasGaussDatabaseNode(p.driver))
-      return "SELECT nspname, pg_get_userbyid(nspowner) AS owner FROM "
-             "pg_namespace WHERE nspname = " +
-             name + ";";
+    if (usesNativePostgres(p.driver) || usesPostgresJdbcBindings(p.driver)) {
+      const PostgresCatalogNames names(p.driver);
+      return "SELECT nspname, " + names.object("get_userbyid") + "(nspowner) AS owner FROM " +
+             names.object("namespace") + " WHERE nspname = " + name + ";";
+    }
     if (p.driver == DatabaseKind::SQLServer)
       return "SELECT name, USER_NAME(principal_id) AS owner FROM sys.schemas "
              "WHERE name = " +
@@ -1087,6 +1102,39 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         auto item=child(n,n.kind=="procedures"?"procedure":"function",row[0].toString());item.key=row[1].toString();item.detail=types[item.key].join(", ");out.nodes<<item;
     }
     return out;
+  }
+  if (p.driver==DatabaseKind::Kingbase && (n.kind=="functions" || n.kind=="procedures")) {
+    const bool procedure=n.kind=="procedures";
+    const auto rows=db.executeBound("SELECT p.proname,p.oid::text,sys_catalog.sys_get_function_identity_arguments(p.oid) "
+      "FROM sys_catalog.sys_proc p JOIN sys_catalog.sys_namespace s ON s.oid=p.pronamespace "
+      "WHERE s.nspname=? AND p.prokind=? AND NOT EXISTS(SELECT 1 FROM sys_catalog.sys_package k "
+      "WHERE k.pkgnamespace=s.oid AND (p.oid=ANY(k.pkgspecfuncs) OR p.oid=ANY(k.pkgbodyfuncs))) ORDER BY p.proname,p.oid",
+      {n.schema,procedure?"p":"f"},{1000,4*1024*1024,32768},cancel);
+    CatalogResult result;
+    result.error=rows.error; result.cancelled=rows.cancelled; result.truncated=rows.truncated||rows.cellTruncated;
+    for (const auto& row:rows.rows) {
+      auto node=child(n,procedure?"procedure":"function",row.value(0).toString(),true,row.value(2).toString());
+      node.key=row.value(1).toString();
+      result.nodes<<node;
+    }
+    return result;
+  }
+  if (p.driver==DatabaseKind::Kingbase && n.kind=="parameters") {
+    auto routine=n;
+    routine.kind=n.tableProperties.value("routineKind").toString();
+    if (routine.kind.isEmpty()) {
+      const auto type=db.executeBound("SELECT prokind::text FROM sys_catalog.sys_proc WHERE oid=CAST(? AS oid)",
+                                      {n.key},{2,8192,1024},cancel);
+      if (!type.error.isEmpty() || type.cancelled || type.rows.size()!=1)
+        throw std::runtime_error("未能定位例程参数目录");
+      routine.kind=type.rows.front().value(0).toString()=="p" ? "procedure" : "function";
+    }
+    SourceDefinition source;
+    source.node=routine;
+    readPostgresRoutineCall(db,p,source,cancel);
+    CatalogResult result;
+    result.nodes=source.parameters;
+    return result;
   }
   if (usesGaussRoutines(p.driver) &&
       (n.kind=="functions" || n.kind=="procedures")) {

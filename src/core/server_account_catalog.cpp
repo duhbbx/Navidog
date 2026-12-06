@@ -1,3 +1,4 @@
+#include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
 #include <QRegularExpression>
 #include <QJsonDocument>
@@ -56,10 +57,11 @@ void catalogPg(Database &db, const ConnectionProfile &p, const Cancellation &can
         }
         return;
     }
+    const PostgresCatalogNames names(p.driver);
     const auto result = read(db,
         "SELECT rolname,CASE WHEN rolcanlogin THEN 1 ELSE 0 END,CASE WHEN rolsuper THEN 1 ELSE 0 END,"
         "CASE WHEN rolcreaterole THEN 1 ELSE 0 END,CASE WHEN rolcreatedb THEN 1 ELSE 0 END,CASE WHEN rolname=current_user THEN 1 ELSE 0 END "
-        "FROM pg_catalog.pg_roles ORDER BY rolname LIMIT 5001", cancel);
+        "FROM " + names.object("roles") + " ORDER BY rolname LIMIT 5001", cancel);
     for (const auto &row : result.rows) {
         const auto name = row.value(0).toString();
         QStringList status;
@@ -69,7 +71,7 @@ void catalogPg(Database &db, const ConnectionProfile &p, const Cancellation &can
         if (row.value(3).toBool()) status << "CREATEROLE";
         if (row.value(4).toBool()) status << "CREATEDB";
         out.principals << ServerPrincipal{name, {}, canLogin ? P::User : P::Role, status.join(" · "),
-                                          name.startsWith("pg_") || row.value(5).toBool()};
+                                          name.startsWith(names.prefix) || row.value(5).toBool()};
     }
 }
 
@@ -204,22 +206,23 @@ void detailsPg(Database &db, const ConnectionProfile &p, const ServerPrincipal &
             });
         return;
     }
-    const auto grantee = "=(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=" + pgLiteral(principal.name) + ")";
+    const PostgresCatalogNames names(p.driver);
+    const auto grantee = "=(SELECT oid FROM " + names.object("roles") + " WHERE rolname=" + pgLiteral(principal.name) + ")";
     readSection(details.notice, cancel, "角色成员", [&] {
-        appendRows(details, read(db, "SELECT r.rolname,CASE WHEN m.admin_option THEN 'ADMIN OPTION' END,g.rolname "
+        appendRows(details, read(db, names.qualifyCatalogSql("SELECT r.rolname,CASE WHEN m.admin_option THEN 'ADMIN OPTION' END,g.rolname "
             "FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles r ON r.oid=m.roleid "
-            "LEFT JOIN pg_catalog.pg_roles g ON g.oid=m.grantor WHERE m.member" + grantee +
+            "LEFT JOIN pg_catalog.pg_roles g ON g.oid=m.grantor WHERE m.member") + grantee +
             " ORDER BY r.rolname,g.rolname LIMIT 5001", cancel), "角色");
     });
     if (principal.kind==P::Role)
         readSection(details.notice,cancel,"角色成员列表",[&] {
-            appendRows(details,read(db,"SELECT member.rolname,CASE WHEN m.admin_option THEN 'ADMIN OPTION' END "
+            appendRows(details,read(db,names.qualifyCatalogSql("SELECT member.rolname,CASE WHEN m.admin_option THEN 'ADMIN OPTION' END "
                 "FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles member ON member.oid=m.member "
-                "WHERE m.roleid"+grantee+" ORDER BY member.rolname LIMIT 5001",cancel),"成员");
+                "WHERE m.roleid")+grantee+" ORDER BY member.rolname LIMIT 5001",cancel),"成员");
         });
     readSection(details.notice, cancel, "直接权限", [&] {
         try {
-            const auto result = read(db,
+            const auto result = read(db, names.qualifyCatalogSql(
                 "SELECT source, target,privilege_type,CASE WHEN is_grantable THEN 'GRANT OPTION' END, "
                 "pg_catalog.pg_get_userbyid(grantor) FROM ("
                 "SELECT '数据库' AS source, quote_ident(d.datname) AS target,a.* FROM pg_catalog.pg_database d "
@@ -231,7 +234,7 @@ void detailsPg(Database &db, const ConnectionProfile &p, const ServerPrincipal &
                 "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a "
                 "UNION ALL SELECT '例程',p.oid::regprocedure::text,a.* FROM pg_catalog.pg_proc p "
                 "CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a"
-                ") grants WHERE grantee" + grantee + " ORDER BY source,target,privilege_type LIMIT 5001", cancel);
+                ") grants WHERE grantee") + grantee + " ORDER BY source,target,privilege_type LIMIT 5001", cancel);
             appendRows(details,result);
         } catch (const std::exception &) {
             if (cancel->load()) throw;

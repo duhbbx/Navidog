@@ -1,3 +1,4 @@
+#include "postgres_catalog_names.hpp"
 #include "navidog/routine_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/iris_sources.hpp"
@@ -396,9 +397,10 @@ QString triggerDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     if (usesPostgresTriggers(k)) {
         if (n.key.isEmpty())
             fail("请选择带有所属表的触发器");
-        return "SELECT pg_get_triggerdef(t.oid,false) FROM pg_trigger t JOIN pg_class c ON "
-               "c.oid=t.tgrelid JOIN pg_namespace s ON s.oid=c.relnamespace WHERE NOT "
-               "t.tgisinternal AND s.nspname=" +
+        return PostgresCatalogNames(k).qualifyCatalogSql(
+               "SELECT pg_catalog.pg_get_triggerdef(t.oid,false) FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON "
+               "c.oid=t.tgrelid JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace WHERE NOT "
+               "t.tgisinternal AND s.nspname=") +
                lit(scope, k) + " AND c.relname=" + lit(n.key, k) +
                " AND t.tgname=" + lit(n.object, k);
     }
@@ -449,9 +451,10 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
     if(k==K::SapHana)
         sql="SELECT TRIGGER_NAME,SUBJECT_TABLE_NAME,SCHEMA_NAME,CASE WHEN IS_ENABLED='FALSE' THEN 'D' ELSE 'O' END FROM SYS.TRIGGERS WHERE SCHEMA_NAME="+lit(scope,k)+(table.isEmpty()?QString{}:" AND SUBJECT_TABLE_NAME="+lit(table,k))+" ORDER BY SUBJECT_TABLE_NAME,TRIGGER_NAME";
     else if (usesPostgresTriggers(k))
-        sql = "SELECT t.tgname,c.relname,s.nspname,t.tgenabled FROM pg_trigger t JOIN pg_class c "
-              "ON c.oid=t.tgrelid JOIN pg_namespace s ON s.oid=c.relnamespace WHERE NOT "
-              "t.tgisinternal AND s.nspname=" +
+        sql = PostgresCatalogNames(k).qualifyCatalogSql(
+              "SELECT t.tgname,c.relname,s.nspname,t.tgenabled FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c "
+              "ON c.oid=t.tgrelid JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace WHERE NOT "
+              "t.tgisinternal AND s.nspname=") +
               lit(scope, k) + (table.isEmpty() ? QString{} : " AND c.relname=" + lit(table, k)) +
               " ORDER BY c.relname,t.tgname";
     else if(k==K::Firebird)
@@ -630,13 +633,13 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
     }
     if (usesPostgresTriggers(k)) {
         const auto result =
-            run(db,
+            run(db, PostgresCatalogNames(k).qualifyCatalogSql(
                 "SELECT "
                 "c.relname,t.tgenabled,t.oid::text,t.tgfoid::text,ns.nspname,pr.proname,COALESCE("
-                "obj_description(t.oid,'pg_trigger'),'') FROM pg_trigger t JOIN pg_class c ON "
-                "c.oid=t.tgrelid JOIN pg_namespace s ON s.oid=c.relnamespace JOIN pg_proc pr ON "
-                "pr.oid=t.tgfoid JOIN pg_namespace ns ON ns.oid=pr.pronamespace WHERE NOT "
-                "t.tgisinternal AND s.nspname=" +
+                "pg_catalog.obj_description(t.oid,'pg_trigger'),'') FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON "
+                "c.oid=t.tgrelid JOIN pg_catalog.pg_namespace s ON s.oid=c.relnamespace JOIN pg_catalog.pg_proc pr ON "
+                "pr.oid=t.tgfoid JOIN pg_catalog.pg_namespace ns ON ns.oid=pr.pronamespace WHERE NOT "
+                "t.tgisinternal AND s.nspname=") +
                     lit(scope, k) + " AND c.relname=" + lit(input.key, k) +
                     " AND t.tgname=" + lit(input.object, k),
                 c, 2);
@@ -865,7 +868,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
         db = connectDatabase(connection);
         if (hasGaussDatabaseNode(k)) {
             if (isSystemCatalogNode(k,n)) fail("系统触发器仅供查看。");
-            n.database=requireGaussDatabase(*db,n.database,c);
+            n.database=requirePostgresJdbcDatabase(*db,n.database,c);
         }
         // CockroachDB trigger DDL requires autocommit; YugabyteDB DDL is
         // independently committed unless its optional server feature is enabled.

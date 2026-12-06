@@ -2,6 +2,7 @@
 #include "navidog/package_design.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/source_design.hpp"
+#include "postgres_catalog_names.hpp"
 #include <QRegularExpression>
 #include <algorithm>
 
@@ -42,10 +43,10 @@ QString oidText(const QString& key) {
     return QString::number(id);
 }
 
-QString valueSql(QVariant value) {
+QString valueSql(const QVariant& value, DatabaseKind driver) {
     if (!value.isValid() || value.isNull()) return "NULL";
     if (value.userType() == QMetaType::QByteArray)
-        return "pg_catalog.decode('" + QString::fromLatin1(value.toByteArray().toHex()) + "','hex')";
+        return PostgresCatalogNames(driver).builtin("decode") + "('" + QString::fromLatin1(value.toByteArray().toHex()) + "','hex')";
     auto text = value.toString();
     text.replace("\\","\\\\").replace("'","''");
     return "E'" + text + "'";
@@ -59,13 +60,15 @@ struct Call {
 Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgument>& arguments) {
     const auto& node = definition.node;
     const auto procedure = node.kind == "procedure";
-    const auto openGauss=definition.creationContext.value("openGaussCall").toBool();
+    const auto jdbc=definition.creationContext.value("openGaussCall").toBool() ||
+        definition.creationContext.value("kingbaseCall").toBool();
     if (definition.creationContext.contains("pgCallUnavailable"))
         fail(definition.creationContext.value("pgCallUnavailable").toString());
     if (!definition.exists || (!procedure && node.kind != "function") ||
         isSystemCatalogNode(engine,node) || !definition.creationContext.contains("pgCallOverloaded"))
         fail("请选择已读取完整 PostgreSQL 参数签名的用户例程。");
-    const auto driver = definition.creationContext.value("ivoryCallIdentifiers").toBool() ? DatabaseKind::IvorySql : engine;
+    const auto driver = definition.creationContext.value("ivoryCallIdentifiers").toBool() ? DatabaseKind::IvorySql :
+        definition.creationContext.value("kingbaseCall").toBool() ? DatabaseKind::Kingbase : engine;
     const auto target=isPackageMember(node)
         ? quoted(node.schema,node.tableProperties.value("packageName").toString(),driver)+'.'+ident(node.object,driver)
         : quoted(node.schema,node.object,driver);
@@ -111,7 +114,7 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
             bytes += length;
             if (length > 1024*1024 || bytes > 4*1024*1024 || text.contains(QChar(0)))
                 fail("参数包含空字符或超过调用大小上限。");
-            if (schema == "pg_catalog" && name == "bytea" && !parameter.tableProperties.value("pgArgArray").toBool()) {
+            if ((schema == "pg_catalog" || schema == "sys_catalog") && name == "bytea" && !parameter.tableProperties.value("pgArgArray").toBool()) {
                 static const QRegularExpression hex(R"(\A(?:[0-9a-fA-F]{2})*\z)");
                 if (!hex.match(text).hasMatch()) fail("bytea 参数需要偶数位十六进制字符。");
                 value = text.isEmpty() ? QByteArray("") : QByteArray::fromHex(text.toLatin1());
@@ -123,8 +126,8 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
             continue;
         }
         result.values << value;
-        bound << prefix + (openGauss ? QString("?") : "$" + QString::number(result.values.size())) + cast;
-        preview << prefix + valueSql(value) + cast;
+        bound << prefix + (jdbc ? QString("?") : "$" + QString::number(result.values.size())) + cast;
+        preview << prefix + valueSql(value,driver) + cast;
     }
     const auto command = (procedure ? QString("CALL ") : QString("SELECT * FROM ")) + target + '(';
     result.boundSql = command + bound.join(", ") + ")";
@@ -135,22 +138,30 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
 
 void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, SourceDefinition& definition,
                              const Cancellation& cancel) {
-    const auto openGauss=usesGaussJdbc(profile.driver);
-    if (!usesTypedPgwireValues(profile.driver) && !openGauss) return;
+    const bool openGauss=usesGaussJdbc(profile.driver);
+    const bool kingbase=profile.driver==DatabaseKind::Kingbase;
+    const bool jdbc=usesPostgresJdbcBindings(profile.driver);
+    if (!usesTypedPgwireValues(profile.driver) && !jdbc) return;
+    const PostgresCatalogNames names(profile.driver);
     auto& node = definition.node;
     const auto id = oidText(node.key);
     const auto readBound=[&](QString sql,int maxRows=2) {
-        if (openGauss) sql.replace("$1","?");
-        return read(db,sql,cancel,{id},maxRows);
+        if (jdbc) sql.replace("$1","?");
+        return read(db,names.qualifyCatalogSql(sql),cancel,{id},maxRows);
     };
     const auto package=isPackageMember(node);
+    const auto memberPredicate = kingbase ?
+        QString(package ? " AND EXISTS" : " AND NOT EXISTS")+
+            "(SELECT 1 FROM sys_catalog.sys_package k WHERE k.pkgnamespace=p.pronamespace AND (p.oid=ANY(k.pkgspecfuncs)"+
+            QString(package ? "" : " OR p.oid=ANY(k.pkgbodyfuncs)") + "))"
+        : openGauss ? QString(package ? " AND p.propackageid<>0 AND NOT p.proisprivate" : " AND p.propackageid=0") : QString{};
     const auto identity = readBound("SELECT pg_catalog.current_database(),n.nspname,p.proname,p.prokind,"
         "l.lanname,p.pronargdefaults,EXISTS(SELECT 1 FROM pg_catalog.pg_proc q WHERE q.pronamespace=p.pronamespace "
         "AND q.proname=p.proname AND q.oid<>p.oid" +
         QString(openGauss ? " AND q.propackageid=p.propackageid AND NOT q.proisprivate" : "") +
         "),p.prosrc FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
         "JOIN pg_catalog.pg_language l ON l.oid=p.prolang WHERE p.oid=CAST($1 AS oid)" +
-        QString(openGauss ? (package ? " AND p.propackageid<>0 AND NOT p.proisprivate" : " AND p.propackageid=0") : ""));
+        memberPredicate);
     const auto row = identity.rows.value(0);
     const QString kind = node.kind == "procedure" ? "p" : "f";
     const auto database = targetsDatabase(profile,node);
@@ -162,6 +173,7 @@ void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, Sou
     definition.creationContext["pgCallOverloaded"] = overloaded;
     if (profile.driver == DatabaseKind::IvorySql) definition.creationContext["ivoryCallIdentifiers"] = true;
     if (openGauss) definition.creationContext["openGaussCall"]=true;
+    if (kingbase) definition.creationContext["kingbaseCall"]=true;
     definition.creationContext["pgRoutineLanguage"] = row.value(4).toString();
     definition.debugSql = row.value(7).toString();
     const QString position=openGauss ? "p.i" : "a.ordinality::integer";
@@ -210,7 +222,7 @@ QString postgresRoutineCallSql(const SourceDefinition& definition, const QHash<i
 
 QueryResult executePostgresRoutine(const ConnectionProfile& profile, const SourceDefinition& definition,
                                    const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel, bool trace) {
-    if ((!usesTypedPgwireValues(profile.driver) && !usesGaussJdbc(profile.driver)) || profile.readOnly || profile.http.enabled)
+    if ((!usesTypedPgwireValues(profile.driver) && !usesPostgresJdbcBindings(profile.driver)) || profile.readOnly || profile.http.enabled)
         fail("调用需要可写的 PostgreSQL 直连或 SSH 连接。");
     const auto call = plan(definition,args);
     auto target = scopeDatabase(profile,definition.node);
@@ -244,7 +256,8 @@ QueryResult executePostgresRoutine(const ConnectionProfile& profile, const Sourc
 }
 
 QString postgresRoutineValidationPreview(const ConnectionProfile& profile, const CatalogNode& node) {
-    if ((!usesPostgresCatalogDdl(profile.driver) && profile.driver!=DatabaseKind::YugabyteDb && !usesGaussJdbc(profile.driver)) || profile.readOnly || profile.http.enabled ||
+    if ((!usesPostgresCatalogDdl(profile.driver) && profile.driver!=DatabaseKind::YugabyteDb &&
+         !usesPostgresJdbcBindings(profile.driver)) || profile.readOnly || profile.http.enabled ||
         isSystemCatalogNode(profile.driver,node) || node.schema.isEmpty() || node.object.isEmpty())
         fail("请选择可写的 PostgreSQL 用户例程。");
     if (node.kind == "trigger") return "-- 验证触发器绑定的 PostgreSQL 触发函数 " + quoted(node.schema,node.object);
@@ -255,11 +268,30 @@ void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, con
                              const Cancellation& cancel) {
     postgresRoutineValidationPreview(profile,node);
     const auto database = targetsDatabase(profile,node);
-    const bool openGauss=usesGaussJdbc(profile.driver);
     const auto lookup=[&](QString sql,const QVector<QVariant>& args) {
-        if (openGauss) sql.replace(QRegularExpression("\\$[1-4]"),"?");
-        return read(db,sql,cancel,args);
+        if (usesPostgresJdbcBindings(profile.driver)) sql.replace(QRegularExpression("\\$[1-4]"),"?");
+        return read(db,PostgresCatalogNames(profile.driver).qualifyCatalogSql(sql),cancel,args);
     };
+    if (profile.driver==DatabaseKind::Kingbase) {
+        const bool trigger=node.kind=="trigger";
+        if (trigger && node.key.isEmpty()) fail("请选择带宿主表的触发器。");
+        const auto exact = trigger ?
+            lookup("SELECT pg_catalog.current_database(),c.relname,t.oid::text FROM pg_catalog.pg_trigger t "
+                   "JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+                   "WHERE n.nspname=$1 AND t.tgname=$2 AND NOT t.tgisinternal",{node.schema,node.object}) :
+            lookup("SELECT pg_catalog.current_database(),pg_catalog.pg_get_function_identity_arguments(p.oid),p.oid::text "
+                   "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
+                   "WHERE p.oid=CAST($1 AS oid) AND n.nspname=$2 AND p.proname=$3 AND p.prokind::text=$4",
+                   {oidText(node.key),node.schema,node.object,node.kind=="procedure"?"p":"f"});
+        const auto row=exact.rows.value(0);
+        if (exact.rows.size()!=1 || (!database.isEmpty() && database!=row.value(0).toString()) ||
+            !row.value(2).toUInt() || (trigger && row.value(1).toString()!=node.key))
+            fail("无法唯一确认待编译对象。请刷新目录。");
+        const auto command = "ALTER "+node.kind.toUpper()+' '+quoted(node.schema,node.object,profile.driver)+
+            (trigger ? QString{} : '('+row.value(1).toString()+')')+" COMPILE";
+        read(db,command,cancel);
+        return;
+    }
     QueryResult result;
     if (node.kind == "trigger") {
         if (node.key.isEmpty()) fail("请重新选择有宿主表的触发器。");

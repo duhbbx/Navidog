@@ -407,11 +407,11 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
     }return out;}
 bool supportsIndexTablespace(DatabaseKind kind) {
     return usesPostgresCatalogDdl(kind) || kind == K::YugabyteDb ||
-        usesGaussJdbc(kind) || usesOracleSql(kind) || kind == K::YashanDb;
+        usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || kind == K::YashanDb;
 }
 bool supportsTableTablespace(DatabaseKind kind, bool existing) {
     if (kind == K::Db2 || kind == K::YashanDb) return !existing;
-    return (usesNativePostgres(kind) && kind != K::CockroachDb) || usesGaussJdbc(kind) ||
+    return (usesNativePostgres(kind) && kind != K::CockroachDb) || usesPostgresJdbcBindings(kind) ||
         usesOracleSql(kind) || kind == K::Dameng || usesStandardMySqlDialect(kind) || kind == K::OceanBase ||
         kind == K::PolarDbMySql || kind == K::PolarDbXStandard || kind == K::GreatSql;
 }

@@ -278,9 +278,11 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         comment->setMaximumHeight(105);
         fields->addRow("注释", comment);
     }
-    auto* maxSize = navidog::hasGaussDatabaseNode(target->driver) && (create || action == Action::ResizeMaxSize)
+    auto* maxSize = (action == Action::ResizeMaxSize || (create && navidog::hasGaussDatabaseNode(target->driver)))
         ? input("容量上限", "tablespaceMaxSize", node.tableProperties.value("maxSize").toString()) : nullptr;
     if (maxSize) maxSize->setPlaceholderText("例如 10GB，留空表示不限");
+    if (target->driver==navidog::DatabaseKind::Kingbase && maxSize)
+        maxSize->setToolTip("使用 sys_spacequota。由数据库配置决定超限时警告或终止操作。");
     auto* planner=action==Action::SetPlannerCost ? new ui::Select(form) : nullptr;
     auto* plannerValue=planner ? input("参数值","tablespacePlannerCost") : nullptr;
     if (planner) {

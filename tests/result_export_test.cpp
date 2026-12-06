@@ -317,9 +317,11 @@ public:
     }
     QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits,const Cancellation&) override {
         statements << sql;
-        if (sql.startsWith("SELECT datname,oid::text FROM pg_catalog.pg_database"))
+        if (sql.startsWith("SELECT datname,oid::text FROM pg_catalog.pg_database") ||
+            sql.startsWith("SELECT datname,oid::text FROM sys_catalog.sys_database"))
             return mockRows({{"sample","42"},{"analytics","73"}});
-        if (sql=="SELECT pg_catalog.current_database()") return mockRows({{"sample"}});
+        if (sql=="SELECT pg_catalog.current_database()" || sql=="SELECT sys_catalog.current_database()")
+            return mockRows({{"sample"}});
         if (sql=="BEGIN" || sql=="COMMIT" || sql=="ROLLBACK") return {};
         if (sql.startsWith("SELECT d.oid::text,n.oid::text,c.oid::text") &&
             args==QVector<QVariant>{"sample","public","items"})
@@ -799,7 +801,7 @@ private slots:
         QCOMPARE(schemas.nodes.back().database,QString("sample"));
         QVERIFY(nodeActions(schemas.nodes.back(),true,driver).contains(NodeAction::DatabaseConsole));
         QVERIFY(nodeActions(root.nodes.front(),true,driver).contains(NodeAction::SetDatabaseTablespace));
-        QVERIFY_EXCEPTION_THROWN(requireGaussDatabase(catalog,"wrong_database",cancellation()),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(requirePostgresJdbcDatabase(catalog,"wrong_database",cancellation()),std::runtime_error);
 
         QVERIFY(supportsSourceDesign(driver,"materializedView"));
         QVERIFY(supportsObjectCompile(driver,"function"));
@@ -901,6 +903,64 @@ private slots:
         quota.maxSize="2TB";
         QCOMPARE(tablespaceSql(profile,tablespace,quota),QString(R"(ALTER TABLESPACE "archive" RESIZE MAXSIZE E'2TB')"));
         QVERIFY(!tablespacePlannerOptions(driver).contains("effective_io_concurrency"));
+    }
+
+    void kingbaseUsesNativeJDBCObjectsAndSpaceQuota() {
+        ConnectionProfile profile;
+        const auto driver=profile.driver=DatabaseKind::Kingbase;
+        profile.database="sample";
+        QVERIFY(supportsCachedQueryEditing(driver));
+        QVERIFY(supportsDataBrowsing(driver));
+        QVERIFY(supportsDatabaseSqlDump(driver,false));
+        QVERIFY(supportsDatabaseSqlDump(driver,true));
+        QCOMPARE(debugCapabilities(driver).backend,DebugBackend::Postgres);
+
+        PostgresOperationsCatalog catalog;
+        const auto databases=loadCatalog(catalog,profile,CatalogNode{},cancellation());
+        QCOMPARE(databases.nodes.size(),3);
+        const auto database=databases.nodes.front();
+        QCOMPARE(database.key,QString("42"));
+        QVERIFY(nodeActions(database,true,driver).contains(NodeAction::DropNamespace));
+        QVERIFY(definitionSql(profile,database).contains("sys_catalog.sys_database"));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,"sample"),QString(R"(DROP DATABASE "sample";)"));
+        const auto schemas=loadCatalog(catalog,profile,database,cancellation());
+        QCOMPARE(schemas.nodes.front().database,database.database);
+        QVERIFY_EXCEPTION_THROWN(loadCatalog(catalog,profile,databases.nodes.at(1),cancellation()),std::runtime_error);
+        auto schema=schemas.nodes.front();
+        QVERIFY(definitionSql(profile,schema).contains("sys_catalog.sys_namespace"));
+        const auto dump=pgwireDumpArguments(driver,schema,false);
+        QVERIFY(dump.contains("--strict-names"));
+        QVERIFY(dump.contains("--schema-only"));
+
+        CatalogNode space;
+        space.kind="tablespace";
+        space.name=space.object="archive";
+        space.key="18771";
+        space.tableProperties["status"]="ONLINE";
+        TablespaceRequest change;
+        change.action=TablespaceAction::Offline;
+        QCOMPARE(tablespaceSql(profile,space,change),QString(R"(ALTER TABLESPACE "archive" OFFLINE)"));
+        change.action=TablespaceAction::ResizeMaxSize;
+        change.maxSize="2MB";
+        QVERIFY_EXCEPTION_THROWN(tablespaceSql(profile,space,change),std::runtime_error);
+        space.tableProperties["quotaSchema"]="admin tools";
+        QCOMPARE(tablespaceSql(profile,space,change),
+            QString(R"(SELECT "admin tools".set_space_quota(18771::oid,2097152))"));
+        change.maxSize.clear();
+        QCOMPARE(tablespaceSql(profile,space,change),QString(R"(CALL "admin tools".remove_space_quota(18771::oid))"));
+        QVERIFY(tablespacePlannerOptions(driver).contains("effective_io_concurrency"));
+
+        auto trigger=schema;
+        trigger.kind="trigger";
+        trigger.name=trigger.object="check_amount";
+        trigger.key="payments";
+        QVERIFY(triggerDefinitionSql(profile,trigger).contains("sys_catalog.sys_trigger"));
+        QVERIFY(supportsObjectCompile(driver,"trigger"));
+        auto view=schema;
+        view.kind="materializedView";
+        view.name=view.object="daily_total";
+        QVERIFY(nodeActions(view,true,driver).contains(NodeAction::RefreshMaterializedView));
+        QCOMPARE(materializedViewRefreshSql(profile,view),QString(R"(REFRESH MATERIALIZED VIEW "public"."daily_total")"));
     }
 
     void polarPostgresUsesNativeStorageAndResults() {

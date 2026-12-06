@@ -1,3 +1,4 @@
+#include "postgres_catalog_names.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/sqlserver_dependency_drop.hpp"
 #include "navidog/database.hpp"
@@ -21,7 +22,7 @@ namespace {
 void require(bool condition,const QString& message) { if(!condition)throw std::runtime_error(message.toStdString()); }
 void identifier(const QString& name,DatabaseKind kind) {
     require(!name.trimmed().isEmpty() && !name.contains(QChar(0)),"请填写有效名称。");
-    const bool pgNames = usesNativePostgres(kind) || kind == DatabaseKind::GaussDb;
+    const bool pgNames = usesNativePostgres(kind) || usesPostgresDatabaseCatalogJdbc(kind);
     const bool bytes = pgNames || kind == DatabaseKind::Db2 || kind == DatabaseKind::Dameng;
     const int max = pgNames ? 63 : kind == DatabaseKind::H2 ? 256
         : kind == DatabaseKind::SQLServer || bytes ? 128 : 64;
@@ -190,11 +191,11 @@ static QString firebirdDatabaseCharset(QString input) {
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
     if(kind==NamespaceKind::Schema)return usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
-        driver==DatabaseKind::GaussDb ||
+        usesPostgresDatabaseCatalogJdbc(driver) ||
         driver==DatabaseKind::DuckDb || driver==DatabaseKind::SQLServer || usesOracleSql(driver) ||
         supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver);
     return driver==DatabaseKind::SQLite || isMySqlFamily(driver) || isAnalyticalMySql(driver) ||
-        usesNativePostgres(driver) || driver==DatabaseKind::GaussDb || driver==DatabaseKind::ClickHouse || driver==DatabaseKind::SQLServer ||
+        usesNativePostgres(driver) || usesPostgresDatabaseCatalogJdbc(driver) || driver==DatabaseKind::ClickHouse || driver==DatabaseKind::SQLServer ||
         driver==DatabaseKind::MongoDb || driver==DatabaseKind::Firebird;
 }
 bool supportsDb2SchemaCascade(const QString& name) {
@@ -225,7 +226,7 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
     }
     identifier(name,profile.driver);
     if ((profile.driver==DatabaseKind::TimescaleDb || profile.driver==DatabaseKind::OpenGauss ||
-        profile.driver==DatabaseKind::GaussDb) && kind==NamespaceKind::Schema) {
+        usesPostgresDatabaseCatalogJdbc(profile.driver)) && kind==NamespaceKind::Schema) {
         CatalogNode target;
         target.kind="schema";
         target.schema=name;
@@ -239,12 +240,12 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         require(!isSystemCatalogNode(profile.driver,node),"不能删除系统数据库。");
         return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + (cascade ? " CASCADE;" : " RESTRICT;");
     }
-    if (profile.driver == DatabaseKind::GaussDb && kind == NamespaceKind::Database) {
+    if (usesPostgresDatabaseCatalogJdbc(profile.driver) && kind == NamespaceKind::Database) {
         CatalogNode node;
         node.kind = "database";
         node.database = name;
         require(!cascade && !isSystemCatalogNode(profile.driver,node) && name != "postgres",
-                "请选择用户数据库；GaussDB 使用普通 DROP DATABASE。");
+                "请选择用户数据库并使用普通 DROP DATABASE。");
         return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + ";";
     }
     if ((usesPostgresCatalogDdl(profile.driver) || profile.driver==DatabaseKind::YugabyteDb) && kind == NamespaceKind::Database) {
@@ -343,7 +344,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
             return db->dropDb2Schema(name, cancel);
         }
         if (isCqlFamily(profile.driver)) administration.database.clear();
-        if (profile.driver == DatabaseKind::GaussDb)
+        if (usesPostgresDatabaseCatalogJdbc(profile.driver))
             administration.advanced.initialSql.clear();
         if (usesTypedPgwireValues(profile.driver) && kind == NamespaceKind::Database) {
             administration.advanced.initialSql.clear();
@@ -361,10 +362,11 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
                 administration.advanced.initialSql.clear();
             }
             else if(profile.driver==DatabaseKind::MongoDb)administration.database=name;
-            else if((usesNativePostgres(profile.driver) || profile.driver==DatabaseKind::GaussDb) &&
+            else if((usesNativePostgres(profile.driver) || usesPostgresDatabaseCatalogJdbc(profile.driver)) &&
                     (profile.database==name || profile.database.isEmpty())) {
                 const auto maintenance = profile.driver==DatabaseKind::CockroachDb ? QString("defaultdb") :
-                    profile.driver==DatabaseKind::YugabyteDb ? QString("yugabyte") : QString("postgres");
+                    profile.driver==DatabaseKind::YugabyteDb ? QString("yugabyte") :
+                    profile.driver==DatabaseKind::Kingbase ? QString("test") : QString("postgres");
                 administration.database = name==maintenance ?
                     (isDistributedPostgres(profile.driver) ? QString("postgres") : QString("template1")) : maintenance;
             } else if(isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver)) administration.database.clear();
@@ -373,12 +375,13 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
         }
         auto db=connectDatabase(administration);
         if(cancel->load()){result.cancelled=true;return result;}
-        if (profile.driver==DatabaseKind::GaussDb) {
-            const auto current = requireGaussDatabase(*db,kind==NamespaceKind::Schema ? profile.database : QString{},cancel);
+        if (usesPostgresDatabaseCatalogJdbc(profile.driver)) {
+            const auto current = requirePostgresJdbcDatabase(*db,kind==NamespaceKind::Schema ? profile.database : QString{},cancel,profile.driver);
             if (kind==NamespaceKind::Database) {
                 require(current!=name,"请从另一数据库连接执行删除。");
                 const auto identity=db->executeBound(
-                    "SELECT oid::text FROM pg_catalog.pg_database WHERE datname=? AND NOT datistemplate",
+                    "SELECT oid::text FROM " + PostgresCatalogNames(profile.driver).object("database") +
+                    " WHERE datname=? AND NOT datistemplate",
                     {name},{2,8192,1024},cancel);
                 require(identity.error.isEmpty(),identity.error);
                 if (identity.cancelled || cancel->load()) {result.cancelled=true;return result;}
@@ -435,13 +438,14 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     if(d.kind==NamespaceKind::Schema) {
         require(!p.database.isEmpty() || supportsRestrictedSchemaDdl(p.driver), "请先选择数据库。");
         require(!protectedSchema(p.driver, d.name), "此名称由数据库保留。");
-        if(navidog::usesNativePostgres(p.driver))require(!d.name.startsWith("pg_",Qt::CaseInsensitive),"pg_ 是 PostgreSQL 保留的 Schema 前缀。");
+        if (navidog::usesNativePostgres(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))
+            require(!d.name.startsWith(PostgresCatalogNames(p.driver).prefix,Qt::CaseInsensitive),"此 Schema 前缀由系统保留。");
         require(p.driver!=DatabaseKind::DuckDb || d.owner.isEmpty(),"DuckDB Schema 没有所有者选项。");
         return "CREATE SCHEMA "+q(d.name)+(d.owner.isEmpty()?QString{}:" AUTHORIZATION "+q(d.owner))+";";
     }
     QString sql="CREATE DATABASE "+q(d.name);
-    if(navidog::usesNativePostgres(p.driver) || p.driver==DatabaseKind::GaussDb) {
-        if (p.driver == DatabaseKind::GaussDb) {
+    if(navidog::usesNativePostgres(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver)) {
+        if (usesPostgresDatabaseCatalogJdbc(p.driver)) {
             const auto name=d.name.toCaseFolded();
             require(!QStringList{"postgres","template0","template1"}.contains(name), "此数据库名称由系统保留。");
         }
@@ -460,7 +464,10 @@ NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind k
         require(supportsNamespace(p.driver,kind),"此驱动不支持该操作。");
         auto administration = p;
         if (isCqlFamily(p.driver)) administration.database.clear();
+        if (usesPostgresDatabaseCatalogJdbc(p.driver)) administration.advanced.initialSql.clear();
         auto db=connectDatabase(administration);
+        if (usesPostgresDatabaseCatalogJdbc(p.driver))
+            requirePostgresJdbcDatabase(*db,administration.database,cancel,p.driver);
         auto read=[&](const QString& sql){QueryLimits limits;limits.maxRows=4096;limits.maxBytes=2*1024*1024;auto r=db->execute(sql,limits,cancel);require(r.error.isEmpty(),r.error);require(!r.cancelled,"选项加载已停止");require(!r.truncated,"选项过多，请直接输入名称");return r;};
         if (isCqlFamily(p.driver)) {
             if (!keyspace.isEmpty()) options.keyspace = readKeyspaceSettings(*db, keyspace, cancel);
@@ -471,8 +478,8 @@ NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind k
         } else if(navidog::isMySqlFamily(p.driver)) {
             for(const auto& row:read("SHOW CHARACTER SET").rows)options.charsets<<row[0].toString();
             for(const auto& row:read("SHOW COLLATION").rows){options.collations<<row[0].toString();options.collationCharsets<<row[1].toString();}
-        }else if(navidog::usesNativePostgres(p.driver) || usesGaussJdbc(p.driver)) {
-            for(const auto& row:read("SELECT rolname FROM pg_roles ORDER BY rolname").rows)options.owners<<row[0].toString();
+        }else if(navidog::usesNativePostgres(p.driver) || usesPostgresJdbcBindings(p.driver)) {
+            for(const auto& row:read("SELECT rolname FROM " + PostgresCatalogNames(p.driver).object("roles") + " ORDER BY rolname").rows)options.owners<<row[0].toString();
         } else if (supportsRestrictedSchemaDdl(p.driver)) {
             const auto owners = p.driver == DatabaseKind::Db2
                 ? "SELECT OWNER FROM SYSCAT.SCHEMATA WHERE OWNERTYPE='U' UNION SELECT RTRIM(CURRENT USER) FROM SYSIBM.SYSDUMMY1"
@@ -531,10 +538,10 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
             auto administration = p;
             if (isCqlFamily(p.driver)) administration.database.clear();
             if (p.driver == DatabaseKind::MongoDb) administration.database = d.name;
-            if (p.driver == DatabaseKind::GaussDb) administration.advanced.initialSql.clear();
+            if (usesPostgresDatabaseCatalogJdbc(p.driver)) administration.advanced.initialSql.clear();
             auto db=connectDatabase(administration);
-            if (p.driver == DatabaseKind::GaussDb)
-                requireGaussDatabase(*db,administration.database,cancel);
+            if (usesPostgresDatabaseCatalogJdbc(p.driver))
+                requirePostgresJdbcDatabase(*db,administration.database,cancel,p.driver);
             if (p.driver == DatabaseKind::MongoDb) {
                 const auto listed = db->execute(mongoDatabaseLookupCommand(d.name), {2, 8192, 4096}, cancel);
                 if (listed.cancelled || cancel->load()) { result.cancelled = true; return result; }

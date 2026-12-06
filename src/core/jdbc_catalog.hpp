@@ -5,7 +5,8 @@
 #include "navidog/table_design.hpp"
 
 namespace navidog {
-QString requireGaussDatabase(Database&, const QString& expected, const Cancellation&);
+QString requirePostgresJdbcDatabase(Database&, const QString& expected, const Cancellation&,
+                                    DatabaseKind = DatabaseKind::OpenGauss);
 void gaussTransaction(Database&, TransactionAction, const Cancellation&);
 CatalogResult loadJdbcCatalog(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 MetadataSnapshot collectJdbcMetadata(Database&, const ConnectionProfile&, const QString&, const Cancellation&, bool);

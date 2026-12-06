@@ -1,3 +1,4 @@
+#include "jdbc_catalog.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/sql.hpp"
@@ -1079,7 +1080,7 @@ void db2PackageContext(Database &db, const ConnectionProfile &p,
 bool usesOraclePackages(K k) { return oracle(k); }
 bool supportsPackageCompile(K k) {
     return (oracle(k) && k != K::Db2) ||
-           k == K::XuguDb || k == K::Vastbase || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss || k == K::GaussDb;
+           k == K::XuguDb || k == K::Vastbase || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss || k == K::GaussDb || k == K::Kingbase;
 }
 bool supportsPackageBodyDrop(K k) {
     // OpenTenBase 5.21's DROP PACKAGE BODY corrupts package collation metadata.
@@ -1106,6 +1107,8 @@ void verifyPackageWriteScope(Database &db, const ConnectionProfile &p,
                              const CatalogNode &n, const Cancellation &cancel) {
     identity(p, n);
     verifyOpenTenBaseMode(db, p, cancel);
+    if (p.driver == K::Kingbase)
+        requirePostgresJdbcDatabase(db, n.database.isEmpty() ? p.database : n.database, cancel, p.driver);
     if (p.driver == K::IvorySql && !ivorySqlPackageMode(db, cancel))
         fail("IvorySQL 包管理需要 UTF8、Oracle 模式和默认标识符大小写互换设置");
     if (p.driver == K::MogDb && !mogDbPackageMode(db, cancel))
@@ -1283,7 +1286,7 @@ QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
     if (p.driver == K::IvorySql)
         return "-- 通过事务内验证并回滚 " + packageKeyword(n.kind) + " " + qualified(p,n);
-    if (p.driver==K::OpenGauss || p.driver==K::GaussDb)
+    if (p.driver==K::OpenGauss || p.driver==K::GaussDb || p.driver==K::Kingbase)
         return "ALTER PACKAGE "+qualified(p,n)+" COMPILE"+
             (n.kind=="packageBody" ? " BODY" : n.kind=="packageSpec" ? " SPECIFICATION" : "");
     if (p.driver == K::XuguDb)

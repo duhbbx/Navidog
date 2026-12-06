@@ -89,8 +89,14 @@ constexpr bool usesGaussJdbc(DatabaseKind kind) {
 constexpr bool hasGaussDatabaseNode(DatabaseKind kind) {
     return kind == DatabaseKind::MogDb || kind == DatabaseKind::GaussDb;
 }
+constexpr bool usesPostgresDatabaseCatalogJdbc(DatabaseKind kind) {
+    return kind == DatabaseKind::GaussDb || kind == DatabaseKind::Kingbase;
+}
+constexpr bool usesPostgresJdbcBindings(DatabaseKind kind) {
+    return usesGaussJdbc(kind) || kind == DatabaseKind::Kingbase;
+}
 constexpr bool usesPostgresResultValues(DatabaseKind kind) {
-    return usesTypedPgwireValues(kind) || usesGaussJdbc(kind);
+    return usesTypedPgwireValues(kind) || usesPostgresJdbcBindings(kind);
 }
 constexpr bool usesNativePostgres(DatabaseKind kind) {
     return usesTypedPgwireValues(kind);
@@ -169,7 +175,7 @@ constexpr bool usesSchemaOnlyJdbc(DatabaseKind kind) {
 }
 constexpr bool usesSchemaAtConnection(DatabaseKind kind) {
     return usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) ||
-           (usesJdbcCatalog(kind) && kind != DatabaseKind::GaussDb) || kind == DatabaseKind::Ignite3 || isHiveThrift(kind) || isCqlFamily(kind) || kind == DatabaseKind::BigQuery;
+           (usesJdbcCatalog(kind) && !usesPostgresDatabaseCatalogJdbc(kind)) || kind == DatabaseKind::Ignite3 || isHiveThrift(kind) || isCqlFamily(kind) || kind == DatabaseKind::BigQuery;
 }
 // Version families are stable identifiers. Exact patch/build stays in serverVersion.
 enum class DatabaseVersion {

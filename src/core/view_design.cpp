@@ -238,7 +238,7 @@ bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
     return usesNativePostgres(k) || usesOracleSql(k) ||
-        k==K::Trino || k==K::OpenGauss || k==K::GaussDb || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
+        k==K::Trino || k==K::OpenGauss || k==K::GaussDb || k==K::Kingbase || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
         k==K::PolarDbMySql || k==K::PolarDbX || k==K::GoldenDb;
 }
 bool hasClickHouseMaterializedViewIdentity(const CatalogNode& n) {

@@ -455,12 +455,19 @@ CatalogResult openGaussMembers(Database& db,const ConnectionProfile& profile,con
     if (profile.driver==K::MogDb && !mogDbPackageMode(db,cancel))
         fail("公开包成员仅在 MogDB 的 A 兼容模式中可用。");
     CatalogResult result;
-    const auto members=run(db,"SELECT p.oid::text,p.proname,p.prokind::text,pg_get_function_identity_arguments(p.oid),"
+    const bool kingbase=profile.driver==K::Kingbase;
+    const auto sql=kingbase ?
+        "SELECT p.oid::text,p.proname,p.prokind::text,sys_catalog.sys_get_function_identity_arguments(p.oid),"
+        "sys_catalog.current_database(),k.oid::text FROM sys_catalog.sys_package k "
+        "JOIN sys_catalog.sys_namespace n ON n.oid=k.pkgnamespace "
+        "JOIN sys_catalog.sys_proc p ON p.oid=ANY(k.pkgspecfuncs) AND p.pronamespace=k.pkgnamespace "
+        "WHERE n.nspname=? AND k.pkgname=? AND p.prokind IN ('f','p') ORDER BY p.proname,p.oid" :
+        "SELECT p.oid::text,p.proname,p.prokind::text,pg_get_function_identity_arguments(p.oid),"
         "pg_catalog.current_database(),k.oid::text FROM pg_catalog.gs_package k "
         "JOIN pg_catalog.pg_namespace n ON n.oid=k.pkgnamespace "
         "JOIN pg_catalog.pg_proc p ON p.propackageid=k.oid AND p.pronamespace=k.pkgnamespace "
-        "WHERE n.nspname=? AND k.pkgname=? AND NOT p.proisprivate AND p.prokind IN ('f','p') ORDER BY p.proname,p.oid",
-        cancel,1000,{node.schema,packageName(node)});
+        "WHERE n.nspname=? AND k.pkgname=? AND NOT p.proisprivate AND p.prokind IN ('f','p') ORDER BY p.proname,p.oid";
+    const auto members=run(db,sql,cancel,1000,{node.schema,packageName(node)});
     for (const auto& row:members.rows) {
         auto member=node;
         member.database=row.value(4).toString();
@@ -505,14 +512,14 @@ SourceDefinition readOpenGaussMember(Database& db,const ConnectionProfile& profi
 }
 
 }
-bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || k==K::IvorySql || usesGaussJdbc(k) || usesSchemaOnlyJdbc(k);}
+bool supportsPackageMembers(K k){return usesOracleSql(k) || k==K::Firebird || k==K::MariaDB || k==K::GoldenDb || k==K::PolarDbPostgres || k==K::IvorySql || usesPostgresJdbcBindings(k) || usesSchemaOnlyJdbc(k);}
 CatalogNode packageMemberBody(const CatalogNode& n){auto body=n;body.kind="packageBody";body.object=body.name=packageName(n);body.key.clear();body.tableProperties.remove("packageName");body.tableProperties.remove("routineKind");return body;}
 CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     CatalogResult out;try{
         if(!supportsPackageMembers(p.driver))return out;
         if(n.kind=="parameters"){auto member=n;member.kind=n.tableProperties.value("routineKind").toString();out.nodes=readPackageMember(db,p,member,c).parameters;return out;}
         if(isPackageMember(n)){auto folder=n;folder.kind="parameters";folder.name="参数";folder.tableProperties["routineKind"]=n.kind;out.nodes<<folder;return out;}
-        if (usesGaussJdbc(p.driver)) return openGaussMembers(db,p,n,c);
+        if (usesPostgresJdbcBindings(p.driver)) return openGaussMembers(db,p,n,c);
         if (p.driver==K::IvorySql) {
             for (const auto& member:ivorySqlMembers(db,n,c)) out.nodes << member.node;
             return out;
@@ -536,7 +543,7 @@ CatalogResult loadPackageMembers(Database& db,const ConnectionProfile& p,const C
 SourceDefinition readPackageMember(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c){
     if(!supportsPackageMembers(p.driver) || !isPackageMember(n))fail("此数据库未提供独立包成员目录");
     if (p.driver==K::IvorySql) return readIvorySqlMember(db,p,n,c);
-    if (usesGaussJdbc(p.driver)) return readOpenGaussMember(db,p,n,c);
+    if (usesPostgresJdbcBindings(p.driver)) return readOpenGaussMember(db,p,n,c);
     if (p.driver == K::YashanDb || p.driver == K::MariaDB || p.driver == K::GoldenDb || p.driver==K::PolarDbPostgres) {
         const auto specification = publicPackageSpecification(db, p, n, c);
         const auto declarations = publicPackageMembers(specification,p.driver);

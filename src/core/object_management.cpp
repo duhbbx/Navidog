@@ -1,3 +1,4 @@
+#include "postgres_catalog_names.hpp"
 #include "navidog/postgres_routine.hpp"
 #include "navidog/postgres_materialized_view.hpp"
 #include "navidog/timescale_design.hpp"
@@ -283,10 +284,10 @@ void verifyMaterializedViewIdentity(Database& db, const ConnectionProfile& profi
         readClickHouseViewIdentity(db, profile, node, cancel);
         return;
     }
-    if (node.key.isEmpty() || (!usesNativePostgres(profile.driver) && !usesGaussJdbc(profile.driver)))
+    if (node.key.isEmpty() || (!usesNativePostgres(profile.driver) && !usesPostgresJdbcBindings(profile.driver)))
         return;
-    const auto row = read(db, "SELECT c.oid::text FROM pg_catalog.pg_class c "
-        "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='m' AND n.nspname=" +
+    const auto row = read(db, PostgresCatalogNames(profile.driver).qualifyCatalogSql("SELECT c.oid::text FROM pg_catalog.pg_class c "
+        "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='m' AND n.nspname=") +
         literal(node.schema, profile.driver) + " AND c.relname=" + literal(node.object, profile.driver), cancel, 2);
     if (row.rows.size() != 1 || row.rows.front().value(0).toString() != node.key)
         fail("物化视图已变化，请刷新目录后重新选择");
@@ -313,6 +314,10 @@ void verifyRoutineIdentity(Database& db, const ConnectionProfile& original, cons
     if(usesStandardRoutines(profile.driver) && routine(node.kind)){readStandardRoutine(db,profile,node,cancel);return;}
     if(profile.driver==K::Db2 && routine(node.kind)) {
         readRoutineDefinition(db,original,node,cancel);return;
+    }
+    if (original.driver==K::Kingbase && routine(node.kind)) {
+        readRoutineDefinition(db,original,node,cancel);
+        return;
     }
     if (!usesNativePostgres(profile.driver) || !routine(node.kind)) return;
     const auto identity = read(db, "SELECT pg_get_function_identity_arguments(p.oid) FROM pg_proc p "
@@ -757,7 +762,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if (driver == K::OceanBaseOracle || driver == K::YashanDb) return kind == "table";
     if (driver == K::Dameng) return kind == "schema" || kind == "view" || kind == "table";
     if (driver == K::SQLServer) return kind == "database" || kind == "table" || kind == "schema";
-    if (usesGaussJdbc(driver)) return QStringList{"schema","table","view","materializedView","function","procedure"}.contains(kind);
+    if (usesPostgresJdbcBindings(driver)) return QStringList{"schema","table","view","materializedView","function","procedure"}.contains(kind);
     if (usesTypedPgwireValues(driver) && kind == "database") return true;
     if (driver == K::H2 || driver == K::DuckDb || driver == K::Db2) return kind == "schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
@@ -765,7 +770,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
     if (driver==K::IvorySql && kind=="view") return true;
-    if ((driver == K::SQLServer || driver==K::YugabyteDb || usesGaussJdbc(driver) || usesPostgresCatalogDdl(driver)) && (routine(kind) || kind=="trigger")) return true;
+    if ((driver == K::SQLServer || driver==K::YugabyteDb || usesPostgresJdbcBindings(driver) || usesPostgresCatalogDdl(driver)) && (routine(kind) || kind=="trigger")) return true;
     if(driver==K::Oscar && kind=="trigger")return false;
     if (driver == K::GoldenDb && (routine(kind) || kind=="trigger")) return true;
     if((driver==K::SunDb || driver==K::Oscar || driver==K::XuguDb) && routine(kind))return true;
@@ -904,7 +909,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if (((usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind == K::TiDB || kind == K::PolarDbX || kind == K::Dolt || kind == K::TdSql) &&
          isSystemCatalogNode(kind, scopeNode)) ||
         ((kind == K::TimescaleDb || kind == K::CockroachDb) && isSystemCatalogNode(kind,scopeNode)) ||
-        ((usesNativePostgres(kind) || usesGaussJdbc(kind)) &&
+        ((usesNativePostgres(kind) || usesPostgresJdbcBindings(kind)) &&
             (schema.startsWith("pg_") || schema == "information_schema")) ||
         (isMySqlFamily(kind) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(db)) ||
         (kind == K::SQLServer && (schema == "sys" || schema == "information_schema")))
@@ -992,7 +997,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         if (isPackageObject(node.kind)) return packageCompileSql(original,node);
         if (original.driver==K::IvorySql && node.kind=="view")
             return "ALTER VIEW "+viewQualifiedName(original,node)+" COMPILE";
-        if (usesPostgresCatalogDdl(original.driver) || original.driver==K::YugabyteDb || usesGaussJdbc(original.driver)) return postgresRoutineValidationPreview(original,node);
+        if (usesPostgresCatalogDdl(original.driver) || original.driver==K::YugabyteDb || usesPostgresJdbcBindings(original.driver)) return postgresRoutineValidationPreview(original,node);
         if (original.driver == K::SQLServer)
             return "EXEC sys.sp_recompile @objname=" + literal(
                 quoteIdentifier(node.schema,K::SQLServer) + "." + quoteIdentifier(node.object,K::SQLServer),K::SQLServer);
@@ -1389,14 +1394,15 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 add(props,"定时刷新任务",stopped ? "已暂停" : "已启用");
                 add(props,"最近完成刷新",row.value(3).toString());
             }
-        } else if (node.kind == "materializedView" && (usesNativePostgres(profile.driver) || usesGaussJdbc(profile.driver))) {
-            const auto metadata = read(db, "SELECT pg_get_userbyid(c.relowner), COALESCE(t.spcname,dsp.spcname), "
-                "obj_description(c.oid,'pg_class') FROM pg_catalog.pg_class c "
+        } else if (node.kind == "materializedView" && (usesNativePostgres(profile.driver) || usesPostgresJdbcBindings(profile.driver))) {
+            const auto metadata = read(db, PostgresCatalogNames(profile.driver).qualifyCatalogSql(
+                "SELECT pg_catalog.pg_get_userbyid(c.relowner), COALESCE(t.spcname,dsp.spcname), "
+                "pg_catalog.obj_description(c.oid,'pg_class') FROM pg_catalog.pg_class c "
                 "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
                 "JOIN pg_catalog.pg_database d ON d.datname=current_database() "
                 "LEFT JOIN pg_catalog.pg_tablespace t ON t.oid=c.reltablespace "
                 "LEFT JOIN pg_catalog.pg_tablespace dsp ON dsp.oid=d.dattablespace "
-                "WHERE c.relkind='m' AND n.nspname=" + literal(node.schema, profile.driver) +
+                "WHERE c.relkind='m' AND n.nspname=") + literal(node.schema, profile.driver) +
                 " AND c.relname=" + literal(node.object, profile.driver), cancel, 2);
             if (metadata.rows.size() == 1) {
                 const auto& row = metadata.rows.front();
@@ -1531,7 +1537,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                     if (!details.warning.isEmpty()) details.warning += '\n';
                     details.warning += definition.creationContext.value("definitionNotice").toString();
                 }
-            } else if (usesNativePostgres(profile.driver) || usesGaussJdbc(profile.driver)) {
+            } else if (usesNativePostgres(profile.driver) || usesPostgresJdbcBindings(profile.driver)) {
                 add(props, "SQL 来源", "根据目录中的查询定义生成");
             }
         }
@@ -1611,13 +1617,13 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         if ((profile.driver == K::SQLServer && (change == Change::Compile || change == Change::DropCascade)) ||
             ((usesPostgresCatalogDdl(profile.driver) || profile.driver==K::YugabyteDb) && change == Change::Compile) ||
             (profile.driver == K::TimescaleDb && node.kind == "materializedView") ||
-            profile.driver==K::PolarDbPostgres || profile.driver==K::IvorySql || usesGaussJdbc(profile.driver) || isDistributedPostgres(profile.driver)) {
+            profile.driver==K::PolarDbPostgres || profile.driver==K::IvorySql || usesPostgresJdbcBindings(profile.driver) || isDistributedPostgres(profile.driver)) {
             targetProfile.advanced.initialSql.clear();
             if (!node.database.isEmpty()) targetProfile.database = node.database;
         }
         auto db = connectDatabase(targetProfile);
-        if (hasGaussDatabaseNode(profile.driver))
-            requireGaussDatabase(*db,node.database,cancel);
+        if (hasGaussDatabaseNode(profile.driver) || profile.driver==K::Kingbase)
+            requirePostgresJdbcDatabase(*db,node.database,cancel,profile.driver);
         if (profile.driver==K::CockroachDb && node.kind=="materializedView")
             readCockroachMaterializedView(*db,targetProfile,node,cancel);
         if (profile.driver==K::YugabyteDb && node.kind=="materializedView")
@@ -1651,6 +1657,15 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             result.applied=true;
             return result;
         }
+        if (profile.driver==K::Kingbase && change==Change::Compile &&
+            (isPackageObject(node.kind) || isPackageMember(node))) {
+            const auto target=isPackageMember(node) ? packageMemberBody(node) : node;
+            verifyPackageWriteScope(*db,targetProfile,target,cancel);
+            readPackageDefinition(*db,targetProfile,target,cancel);
+            read(*db,packageCompileSql(targetProfile,target),cancel);
+            result.applied=true;
+            return result;
+        }
         if ((profile.driver==K::IvorySql || profile.driver==K::OpenGauss || profile.driver==K::GaussDb) && change==Change::Compile &&
             (isPackageObject(node.kind) || isPackageMember(node))) {
             validateStoredPgPackage(*db,targetProfile,isPackageMember(node) ? packageMemberBody(node) : node,cancel);
@@ -1667,7 +1682,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             result.applied=true;
             return result;
         }
-        if ((usesPostgresCatalogDdl(profile.driver) || profile.driver==K::YugabyteDb || usesGaussJdbc(profile.driver)) && change == Change::Compile) {
+        if ((usesPostgresCatalogDdl(profile.driver) || profile.driver==K::YugabyteDb || usesPostgresJdbcBindings(profile.driver)) && change == Change::Compile) {
             validatePostgresRoutine(*db,targetProfile,node,cancel);
             result.applied = true;
             return result;

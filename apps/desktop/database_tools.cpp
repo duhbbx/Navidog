@@ -661,7 +661,7 @@ SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
     if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird ||
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
-    if (kind == K::GaussDb) return {true, true};
+    if (usesPostgresDatabaseCatalogJdbc(kind)) return {true, true};
     if (kind == K::DuckDb || kind == K::YashanDb || kind == K::MogDb) return {false, true};
     if (isFileDatabase(kind)) return {};
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind) || isRedisFamily(kind) || isMongoFamily(kind))
@@ -762,7 +762,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (scope.database) kinds << "database";
     if (scope.schema || driver == K::SQLite) kinds << "schema";
     if (isMySqlFamily(driver) || driver == K::SQLite || driver == K::DuckDb || driver == K::Firebird ||
-        driver == K::SQLServer || usesNativePostgres(driver) || usesSchemaAtConnection(driver) || driver==K::GaussDb)
+        driver == K::SQLServer || usesNativePostgres(driver) || usesSchemaAtConnection(driver) || usesPostgresDatabaseCatalogJdbc(driver))
         kinds << "index";
     if (driver != K::SQLite && (supportsSourceDesign(driver, "function") || usesJdbcCatalog(driver) ||
         usesExtendedCatalog(driver) || driver == K::SQLServer))
@@ -773,7 +773,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (usesNativePostgres(driver) || usesOracleSql(driver) || driver == K::DuckDb ||
         driver == K::Firebird || driver == K::SQLServer)
         kinds << "sequence" << "type";
-    if (driver == K::MariaDB || driver == K::GaussDb) kinds << "sequence";
+    if (driver == K::MariaDB || usesPostgresDatabaseCatalogJdbc(driver)) kinds << "sequence";
     if (driver == K::DuckDb || driver == K::Firebird || driver == K::SQLServer) kinds << "constraint";
     if (usesOracleSql(driver)) kinds << "synonym";
     if (supportsPackages(driver)) kinds << "package";
@@ -1578,7 +1578,7 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
                                           [&](const auto& p) { return p.id == id; });
         if (profile == profiles_.cend()) return;
         auto target = hit.node;
-        const bool overloaded = (usesNativePostgres(profile->driver) || hasGaussDatabaseNode(profile->driver)) &&
+        const bool overloaded = (usesNativePostgres(profile->driver) || hasGaussDatabaseNode(profile->driver) || profile->driver==DatabaseKind::Kingbase) &&
             isRoutineObject(target.kind);
         const auto matches = [target, overloaded, file = isFileDatabase(profile->driver),
                               fingerprint = hit.objectFingerprint](const CatalogNode& candidate) {
@@ -1605,7 +1605,7 @@ void MainWindow::openDatabaseSearch(const QString& id, const navidog::CatalogNod
             auto scoped = databaseToolProfile(id, target);
             if (!scoped || !pane) return;
             scoped->advanced.initialSql.clear();
-            if (!hasGaussDatabaseNode(scoped->driver)) scoped->readOnly = true;
+            if (!hasGaussDatabaseNode(scoped->driver) && scoped->driver!=DatabaseKind::Kingbase) scoped->readOnly = true;
             auto folder = target;
             folder.kind = target.kind == "procedure" ? "procedures" : "functions";
             folder.name.clear();

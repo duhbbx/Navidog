@@ -125,6 +125,8 @@ bool isSystemSchema(K driver, const QString& schema) {
             schema.startsWith("pg_temp_") || schema.startsWith("pg_toast_temp_") ||
             (driver == K::CockroachDb && schema == "crdb_internal") ||
             (driver == K::IvorySql && schema == "sys") ||
+            (driver == K::Kingbase && (schema == "sys" || schema == "sys_catalog" ||
+                schema == "plsql_debug" || schema.startsWith("sys_temp_") || schema.startsWith("sys_toast"))) ||
             (hasGaussDatabaseNode(driver) && (schema == "db4ai" || schema == "snapshot" || schema == "sys" ||
                 schema == "sqladvisor" || schema == "blockchain" || schema.startsWith("dbe_") ||
                 schema.startsWith("pg_") || schema.startsWith("gs_"))) ||
@@ -282,7 +284,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
-    if (kind == K::GaussDb) return true;
+    if (usesPostgresDatabaseCatalogJdbc(kind)) return true;
     if (usesGaussJdbc(kind)) return schema;
     if (withData)
         return kind == K::SQLServer || usesTypedPgwireValues(kind) || (schema ? kind == K::Oracle : kind == K::SQLite || isMySqlFamily(kind));

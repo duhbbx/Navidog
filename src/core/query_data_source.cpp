@@ -8,6 +8,7 @@
 #include "navidog/goldendb.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
 #include "dolt_catalog.hpp"
+#include "postgres_catalog_names.hpp"
 #include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QSet>
@@ -228,14 +229,15 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
         }
         return verified.join('/');
     }
-    if (usesGaussJdbc(driver) || usesPostgresCatalogDdl(driver)) {
+    if (usesPostgresJdbcBindings(driver) || usesPostgresCatalogDdl(driver)) {
         if (node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty() ||
             isSystemCatalogNode(driver,node)) return {};
+        const PostgresCatalogNames names(driver);
         const auto result = database.executeBound(
-            "SELECT d.oid::text,n.oid::text,c.oid::text,pg_catalog.pg_relation_filenode(c.oid)::text,c.reltype::text "
-            "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
-            "JOIN pg_catalog.pg_database d ON d.datname=pg_catalog.current_database() " +
-            QString(usesGaussJdbc(driver)
+            "SELECT d.oid::text,n.oid::text,c.oid::text,"+names.object("relation_filenode")+"(c.oid)::text,c.reltype::text "
+            "FROM "+names.object("class")+" c JOIN "+names.object("namespace")+" n ON n.oid=c.relnamespace "
+            "JOIN "+names.object("database")+" d ON d.datname="+names.builtin("current_database")+"() " +
+            QString(usesPostgresJdbcBindings(driver)
                 ? "WHERE d.datname=? AND n.nspname=? AND c.relname=? AND c.relkind='r' "
                 : "WHERE d.datname=$1 AND n.nspname=$2 AND c.relname=$3 AND c.relkind='r' ") +
             "AND c.relpersistence IN ('p','u') " +
@@ -243,9 +245,8 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
                 ? "AND c.parttype='n' AND NOT c.relisshared "
                   "AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(c.reloptions) AS setting(value) "
                   "WHERE setting.value LIKE 'orientation=%' AND setting.value<>'orientation=row') "
-                : "") +
-            "AND (NOT EXISTS "
-            "(SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent=c.oid OR i.inhrelid=c.oid)" +
+                : driver == DatabaseKind::Kingbase ? "AND NOT c.relisshared AND NOT c.relispartition " : "") +
+            "AND (NOT EXISTS (SELECT 1 FROM "+names.object("inherits")+" i WHERE i.inhparent=c.oid OR i.inhrelid=c.oid)" +
             QString(driver == DatabaseKind::TimescaleDb ? " OR EXISTS (SELECT 1 FROM timescaledb_information.hypertables h "
                 "WHERE h.hypertable_schema=n.nspname AND h.hypertable_name=c.relname)" : "") + ")",
             {node.database,node.schema,node.object}, {2,8192,1024}, cancel);
@@ -516,7 +517,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         (supportsCachedQueryEditing(kind) && !isMySqlFamily(kind) && kind != K::SQLServer && !usesPostgresResultValues(kind));
     if (profile.readOnly || cancel->load() ||
         (kind != K::SQLite && kind != K::SQLServer && !isMySqlFamily(kind) &&
-         !usesGaussJdbc(kind) && !directCatalog && !usesNativePostgres(kind)))
+         !usesPostgresJdbcBindings(kind) && !directCatalog && !usesNativePostgres(kind)))
         return {};
     try {
         const auto relation = simpleSelect(text, kind);
@@ -599,12 +600,16 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 "WHERE t.object_id = OBJECT_ID(CAST(? AS nvarchar(776)), 'U') AND t.is_ms_shipped = 0",
                 {target}, limits, cancel);
         } else {
-            const QString catalog =
-                "SELECT pg_catalog.current_database(), n.nspname, c.relname FROM pg_catalog.pg_class c "
-                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+            const PostgresCatalogNames names(kind);
+            const auto catalog =
+                "SELECT "+names.builtin("current_database")+"(), n.nspname, c.relname FROM "+names.object("class")+" c "
+                "JOIN "+names.object("namespace")+" n ON n.oid = c.relnamespace "
                 "WHERE c.relkind IN ('r','p') AND c.relpersistence IN ('p','u') "
-                "AND n.nspname NOT IN ('pg_catalog','information_schema')";
-            if (usesGaussJdbc(kind)) {
+                "AND n.nspname NOT IN ('pg_catalog','sys_catalog','information_schema')";
+            if (kind == K::Kingbase) {
+                match = database.executeBound(catalog+" AND c.oid = CAST(? AS regclass)",
+                                              {target},limits,cancel);
+            } else if (usesGaussJdbc(kind)) {
                 const auto identifier = [&](int index) {
                     const auto name = relation->names[index];
                     return relation->identifiers[index].startsWith('"') ? name

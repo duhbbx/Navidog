@@ -1,3 +1,4 @@
+#include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/tablespaces.hpp"
@@ -278,7 +279,7 @@ bool credentialChange(E engine, const ServerAccountChange &change) {
 }
 
 QStringList pgwireRoleTablespaces(const ConnectionProfile& profile,const ServerAccountChange& change) {
-    if ((profile.driver!=DatabaseKind::PolarDbPostgres && profile.driver!=DatabaseKind::IvorySql && !hasGaussDatabaseNode(profile.driver)) || change.action!=A::Create || change.principal.kind!=P::User)
+    if ((profile.driver!=DatabaseKind::PolarDbPostgres && profile.driver!=DatabaseKind::IvorySql && !usesPostgresJdbcBindings(profile.driver)) || change.action!=A::Create || change.principal.kind!=P::User)
         return {};
     if ((!hasGaussDatabaseNode(profile.driver) && change.tablespaceQuotaMiB) || !change.defaultIndexTablespace.isEmpty())
         fail("此连接的角色支持默认和临时表空间设置。");
@@ -288,7 +289,8 @@ QStringList pgwireRoleTablespaces(const ConnectionProfile& profile,const ServerA
     spaces.removeDuplicates();
     QStringList statements;
     for (const auto& space:spaces) {
-        if (space=="pg_global") fail("角色不能使用 pg_global 作为默认表空间。");
+        if (space==PostgresCatalogNames(profile.driver).prefix+"global")
+            fail("角色不能使用全局系统表空间作为默认表空间。");
         statements << "GRANT CREATE ON TABLESPACE "+identifier(space,profile.driver)+" TO "+role;
     }
     if (!change.defaultTablespace.isEmpty())
@@ -310,9 +312,11 @@ QString previewServerAccountChange(const ConnectionProfile &p, const ServerAccou
 
 AccountTablespaces accountTablespaces(Database& db, const ConnectionProfile& profile, const Cancellation& cancel) {
     if (profile.driver==DatabaseKind::PolarDbPostgres || profile.driver==DatabaseKind::IvorySql ||
-        hasGaussDatabaseNode(profile.driver)) {
-        const auto choices=read(db,"SELECT spcname FROM pg_catalog.pg_tablespace WHERE spcname<>'pg_global' "
-            "AND pg_catalog.has_tablespace_privilege(oid,'CREATE WITH GRANT OPTION') ORDER BY spcname",cancel);
+        usesPostgresJdbcBindings(profile.driver)) {
+        const PostgresCatalogNames catalog(profile.driver);
+        const auto choices=read(db,"SELECT spcname FROM " + catalog.object("tablespace") +
+            " WHERE spcname<>'" + catalog.prefix + "global' AND " + catalog.builtin("has_tablespace_privilege") +
+            "(oid,'CREATE WITH GRANT OPTION') ORDER BY spcname",cancel);
         const auto names=firstColumn(choices);
         return {names,{},names};
     }
@@ -377,7 +381,7 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
             fail(exists ? "ACL 用户已经存在。" : "ACL 用户已不存在。请刷新列表。");
     }
     if ((usesSchemaOnlyJdbc(p.driver) || p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::IvorySql ||
-         hasGaussDatabaseNode(p.driver)) &&
+         usesPostgresJdbcBindings(p.driver)) &&
         change.action == A::Create && change.principal.kind == P::User &&
         (!change.defaultTablespace.isEmpty() || !change.defaultIndexTablespace.isEmpty() || !change.temporaryTablespace.isEmpty())) {
         const auto spaces = accountTablespaces(db, p, cancel);

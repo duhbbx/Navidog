@@ -1,6 +1,7 @@
 #include "navidog/trigger_design.hpp"
 #include "navidog/db2_materialized_query.hpp"
 #include "jdbc_catalog.hpp"
+#include "postgres_catalog_names.hpp"
 #include <QHash>
 #include <QSet>
 #include <algorithm>
@@ -100,8 +101,9 @@ Rows query(Database& db, JdbcMetadata kind, const QString& schema, const QString
 }
 }
 
-QString requireGaussDatabase(Database& db,const QString& expected,const Cancellation& cancel) {
-    const auto result=db.execute("SELECT pg_catalog.current_database()",{2,8192,1024},cancel);
+QString requirePostgresJdbcDatabase(Database& db,const QString& expected,const Cancellation& cancel,DatabaseKind kind) {
+    const PostgresCatalogNames names(kind);
+    const auto result=db.execute("SELECT "+names.builtin("current_database")+"()",{2,8192,1024},cancel);
     if (cancel->load() || result.cancelled) throw std::runtime_error("操作已停止");
     if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
     const auto database=result.rows.value(0).value(0).toString();
@@ -158,9 +160,10 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
     if (parent.kind == "connection" && profile.driver == DatabaseKind::Access) {
         add("tables","表");
         add("views","视图");
-    } else if (parent.kind == "connection" && profile.driver == DatabaseKind::GaussDb) {
-        const auto databases = db.execute("SELECT datname,oid::text FROM pg_catalog.pg_database "
-            "WHERE datallowconn AND NOT datistemplate AND pg_catalog.has_database_privilege(datname,'CONNECT') "
+    } else if (parent.kind == "connection" && usesPostgresDatabaseCatalogJdbc(profile.driver)) {
+        const PostgresCatalogNames names(profile.driver);
+        const auto databases = db.execute("SELECT datname,oid::text FROM "+names.object("database")+
+            " WHERE datallowconn AND NOT datistemplate AND "+names.builtin("has_database_privilege")+"(datname,'CONNECT') "
             "ORDER BY datname", {1000,1048576,2048}, cancel);
         out.error=databases.error;
         out.cancelled=databases.cancelled;
@@ -173,23 +176,24 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             out.nodes.last().key=row.value(1).toString();
         }
     } else if (parent.kind == "connection" && profile.driver == DatabaseKind::MogDb) {
-        const auto database=requireGaussDatabase(db,{},cancel);
+        const auto database=requirePostgresJdbcDatabase(db,{},cancel);
         add("database",database);
         out.nodes.last().database=database;
     } else if (parent.kind == "connection" ||
-               (parent.kind == "database" && hasGaussDatabaseNode(profile.driver))) {
-        const auto database = hasGaussDatabaseNode(profile.driver)
-            ? requireGaussDatabase(db,parent.database,cancel) : parent.database;
+               (parent.kind == "database" && (hasGaussDatabaseNode(profile.driver) || profile.driver==DatabaseKind::Kingbase))) {
+        const bool scoped = hasGaussDatabaseNode(profile.driver) || profile.driver==DatabaseKind::Kingbase;
+        const auto database = scoped
+            ? requirePostgresJdbcDatabase(db,parent.database,cancel,profile.driver) : parent.database;
         const auto rows = load(JdbcMetadata::Schemas);
         for (const auto& row : rows.result.rows) {
             const auto name = rows.get(row, "TABLE_SCHEM").toString();
-            if (hasGaussDatabaseNode(profile.driver) && name.isEmpty()) continue;
+            if (scoped && name.isEmpty()) continue;
             if ((isSpanner(profile.driver) || profile.driver==DatabaseKind::Phoenix) && name.isEmpty()) {
                 add("schema","默认 Schema");
                 out.nodes.last().schema.clear();
             } else {
                 add("schema",name);
-                if (hasGaussDatabaseNode(profile.driver)) out.nodes.last().database=database;
+                if (scoped) out.nodes.last().database=database;
             }
             if((profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::XuguDb || profile.driver==DatabaseKind::Inceptor || profile.driver==DatabaseKind::ArgoDb) && !out.nodes.isEmpty() && out.nodes.last().schema==name) {
                 const auto catalog=rows.get(row,"TABLE_CATALOG").toString();
@@ -205,12 +209,23 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
         if(profile.driver==DatabaseKind::Spanner && !parent.schema.isEmpty())add("functions","函数");
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
-        if (usesGaussJdbc(profile.driver))
+        if (usesPostgresJdbcBindings(profile.driver))
             add("materializedViews", "物化视图");
         else if (profile.driver == DatabaseKind::Db2)
             add("materializedViews", "物化查询表");
     } else if (parent.kind == "materializedViews" && profile.driver == DatabaseKind::Db2) {
         return loadDb2Mqts(db, parent, cancel);
+    } else if (parent.kind == "materializedViews" && profile.driver == DatabaseKind::Kingbase) {
+        const auto views=db.executeBound("SELECT c.relname,c.oid::text,obj_description(c.oid,'sys_class') "
+            "FROM sys_catalog.sys_class c JOIN sys_catalog.sys_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname=? AND c.relkind='m' ORDER BY c.relname",{parent.schema},
+            {1000,2097152,8192},cancel);
+        out.error=views.error;out.cancelled=views.cancelled;out.truncated=views.truncated||views.cellTruncated;
+        for (const auto& row:views.rows) {
+            if (row.value(0).toString().isEmpty() || !row.value(1).toUInt()) continue;
+            add("materializedView",row.value(0).toString(),{},true,row.value(2).toString());
+            out.nodes.last().key=row.value(1).toString();
+        }
     } else if (parent.kind == "materializedViews" && usesGaussJdbc(profile.driver)) {
         const auto objects = db.executeBound(
             "SELECT c.relname, c.oid::text, CASE WHEN m.ivm THEN 1 ELSE 0 END, CASE WHEN m.needrefresh THEN 1 ELSE 0 END, obj_description(c.oid,'pg_class') "
@@ -263,7 +278,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
                 continue;
             const auto nativeType = rows.get(row, "TABLE_TYPE").toString();
             if (queryTables.contains(rows.get(row, "TABLE_NAME").toString()) ||
-                (usesGaussJdbc(profile.driver) && nativeType.contains("MATERIALIZED", Qt::CaseInsensitive)))
+                (usesPostgresJdbcBindings(profile.driver) && nativeType.contains("MATERIALIZED", Qt::CaseInsensitive)))
                 continue;
             const auto type = tableType(nativeType);
             if ((type == "table" && parent.kind == "tables") || (type == "view" && parent.kind == "views")) {
@@ -275,7 +290,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             }
         }
     } else if (parent.kind == "materializedView" &&
-               (usesGaussJdbc(profile.driver) || profile.driver == DatabaseKind::Db2)) {
+               (usesPostgresJdbcBindings(profile.driver) || profile.driver == DatabaseKind::Db2)) {
         add("columns", "字段");
     } else if (parent.kind == "table" || parent.kind == "view") {
         add("columns", "字段");
@@ -526,13 +541,14 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     MetadataSnapshot out;
     out.profileId = p.id;
     out.identity = metadataIdentity(p);
-    const bool scopedGauss=hasGaussDatabaseNode(p.driver);
-    out.database = scopedGauss ? requireGaussDatabase(db,p.database,cancel) : p.database;
+    const bool scopedPostgres=hasGaussDatabaseNode(p.driver) || p.driver==DatabaseKind::Kingbase;
+    const PostgresCatalogNames names(p.driver);
+    out.database = scopedPostgres ? requirePostgresJdbcDatabase(db,p.database,cancel,p.driver) : p.database;
     out.schema = schema;
     out.driver = p.driver;
     out.key = metadataKey(p, p.database, schema);
     out.serverVersion = db.serverVersion();
-    const bool manualSearch=allSchemas && (isManualJdbc(p.driver) || scopedGauss);
+    const bool manualSearch=allSchemas && (isManualJdbc(p.driver) || scopedPostgres);
     const auto current = schema.isEmpty() && !manualSearch ? activeSchema(db, p.driver, cancel) : schema;
     if ((current.isEmpty() && !manualSearch && !isSpanner(p.driver)) || cancel->load())
         return out;
@@ -553,7 +569,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
             if (cancel->load()) throw;
         }
     }
-    if (p.driver == DatabaseKind::Db2 || scopedGauss) {
+    if (p.driver == DatabaseKind::Db2 || scopedPostgres) {
         const auto addSchema = [&](const QString& name) {
             MetadataObject object;
             object.database = out.database;
@@ -564,7 +580,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
         };
         if (!current.isEmpty()) addSchema(current);
         try {
-            if (!scopedGauss) out.db2Aggregates = db2AggregateOptions(db, cancel);
+            if (!scopedPostgres) out.db2Aggregates = db2AggregateOptions(db, cancel);
             const auto schemas = query(db, JdbcMetadata::Schemas, {}, {}, 5000, cancel);
             for (const auto& row : schemas.result.rows) {
                 const auto name = schemas.get(row, "TABLE_SCHEM").toString();
@@ -591,16 +607,17 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
             continue;
         object.name = tables.get(row, "TABLE_NAME").toString();
         const auto nativeType=tables.get(row,"TABLE_TYPE").toString();
-        object.kind = scopedGauss && nativeType.contains("MATERIALIZED",Qt::CaseInsensitive)
+        object.kind = scopedPostgres && nativeType.contains("MATERIALIZED",Qt::CaseInsensitive)
             ? QString("materializedView") : tableType(nativeType);
         object.key = object.kind + ":" + object.schema + ":" + object.name;
         relations.insert({object.schema, object.name}, out.objects.size());
         out.objects << std::move(object);
     }
-    if (scopedGauss) {
+    if (scopedPostgres) {
         const auto views=db.executeBound(
-            "SELECT n.nspname,c.relname FROM pg_catalog.gs_matview m JOIN pg_catalog.pg_class c ON c.oid=m.matviewid "
-            "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='m'"+
+            "SELECT n.nspname,c.relname FROM " +
+            (hasGaussDatabaseNode(p.driver) ? "pg_catalog.gs_matview m JOIN pg_catalog.pg_class c ON c.oid=m.matviewid" : names.object("class") + " c") +
+            " JOIN " + names.object("namespace") + " n ON n.oid=c.relnamespace WHERE c.relkind='m'" +
             QString(scope.isEmpty() ? "" : " AND n.nspname=?")+" ORDER BY n.nspname,c.relname",
             scope.isEmpty() ? QVector<QVariant>{} : QVector<QVariant>{scope},{2000,2097152,2048},cancel);
         if (!views.error.isEmpty() || views.truncated || views.cellTruncated) out.tablesComplete=false;
@@ -635,13 +652,17 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     // Driver support for routine metadata varies. Include positive results without
     // making missing-routine claims in an incomplete catalog.
     QSet<QString> routineKeys;
-    if (scopedGauss) {
+    if (scopedPostgres) {
         const auto routines=db.executeBound(
             "SELECT n.nspname,p.proname,p.prokind::text,p.oid::text,p.pronargs,p.pronargdefaults,"
-            "CASE WHEN p.provariadic<>0 THEN 1 ELSE 0 END FROM pg_catalog.pg_proc p "
-            "JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
-            "WHERE p.propackageid=0 AND p.prokind IN ('f','p') "
-            "AND n.nspname NOT IN ('pg_catalog','information_schema')"+
+            "CASE WHEN p.provariadic<>0 THEN 1 ELSE 0 END FROM " + names.object("proc") + " p "
+            "JOIN " + names.object("namespace") + " n ON n.oid=p.pronamespace "
+            "WHERE p.prokind IN ('f','p') AND " +
+            (p.driver==DatabaseKind::Kingbase
+                ? "NOT EXISTS(SELECT 1 FROM sys_catalog.sys_package k WHERE k.pkgnamespace=n.oid "
+                  "AND (p.oid=ANY(k.pkgspecfuncs) OR p.oid=ANY(k.pkgbodyfuncs)))"
+                : "p.propackageid=0") +
+            " AND n.nspname NOT IN ('" + names.schema + "','information_schema')" +
             QString(scope.isEmpty() ? "" : " AND n.nspname=?")+" ORDER BY n.nspname,p.proname,p.oid",
             scope.isEmpty() ? QVector<QVariant>{} : QVector<QVariant>{scope},{5000,4194304,2048},cancel);
         out.routinesComplete=routines.error.isEmpty() && !routines.truncated && !routines.cellTruncated && !routines.cancelled;
