@@ -1,3 +1,4 @@
+#include "h2_objects.hpp"
 #include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "teradata_source.hpp"
@@ -998,6 +999,8 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     if (n.kind=="schema") return "SELECT * FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME="+dremioString(dremioPathParts(n.schema).join('.'));
   }
   if (p.driver == DatabaseKind::QuestDb) return questDbDefinitionSql(n);
+  if (p.driver==DatabaseKind::H2 && (n.kind=="table" || n.kind=="materializedView"))
+    return h2ScriptSql(p,n,false);
   if (p.driver==DatabaseKind::Phoenix && n.kind=="function") {
     auto name=n.object;
     name.replace("'","''");

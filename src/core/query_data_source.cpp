@@ -1,3 +1,4 @@
+#include "h2_objects.hpp"
 #include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
@@ -250,7 +251,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
         if (databricks ? !databricksManagedTable(object) : !snowflakeWritableTable(object)) return {};
         return QueryDataSource{object.database,object.schema,object.object,relation.filter};
     }
-    if (profile.database.isEmpty() && !usesInformixObjectCatalog(kind) && kind != K::OceanBaseOracle && !usesVerifiedJdbcBaseTables(kind) && !usesSchemaOnlyJdbc(kind)) return {};
+    if (profile.database.isEmpty() && kind!=K::H2 && !usesInformixObjectCatalog(kind) && kind != K::OceanBaseOracle && !usesVerifiedJdbcBaseTables(kind) && !usesSchemaOnlyJdbc(kind)) return {};
     const bool qualified = relation.names.size() == 2;
     constexpr QueryLimits limits{3, 16384, 4096};
     bool foldLower = usesInformixObjectCatalog(kind) || kind==K::Redshift;
@@ -327,6 +328,11 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
         const auto& row = result.rows.front();
         const auto storage = row.value(3).toString();
         if (row.value(2).toString() != "BASE TABLE" || (storage != "MEMORY" && storage != "CACHED")) return {};
+        CatalogNode base;
+        base.kind="table";
+        base.schema=row.value(0).toString();
+        base.object=row.value(1).toString();
+        if (!h2WritableBaseTable(database,base,cancel)) return {};
     } else if (kind == K::Dameng) {
         result = database.executeBound(QString("SELECT t.owner,t.table_name FROM SYS.ALL_TABLES t "
             "JOIN SYS.ALL_OBJECTS o ON o.owner=t.owner AND o.object_name=t.table_name AND o.object_type='TABLE' "

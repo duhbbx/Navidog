@@ -559,6 +559,17 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields<<cnosDbLiteral(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::QuestDb) {
                     fields<<questDbInsertLiteral(value,result.columnTypes.value(column));
+                } else if (kind==DatabaseKind::H2) {
+                    const auto type=result.columnTypes.value(column).trimmed().toUpper();
+                    if (!value.isValid() || value.isNull()) fields<<"NULL";
+                    else if (type=="JSON") {
+                        const auto bytes=value.userType()==QMetaType::QByteArray ? value.toByteArray() : value.toString().toUtf8();
+                        fields<<"X'"+QString::fromLatin1(bytes.toHex())+"' FORMAT JSON";
+                    } else if (type.contains("ARRAY") || type.startsWith("ROW") || type=="JAVA_OBJECT") {
+                        fail("H2 缓存 SQL 导出需要标量列。复杂类型请使用原生 SCRIPT 导出。");
+                    } else if (value.userType()!=QMetaType::QByteArray && value.toString().contains(QChar::Null)) {
+                        fields<<"UTF8TOSTRING(X'"+QString::fromLatin1(value.toString().toUtf8().toHex())+"')";
+                    } else fields<<literal(value,kind);
                 } else if (kind==DatabaseKind::Dremio) {
                     fields<<dremioScalarSql(value,result.columnTypes.value(column));
                 } else if (isTrinoFamily(kind)) {

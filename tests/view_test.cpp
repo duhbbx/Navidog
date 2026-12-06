@@ -814,6 +814,46 @@ private slots:
         }
         QVERIFY(!nodeActions(n,true,DatabaseKind::SQLite).contains(NodeAction::RefreshMaterializedView));
     }
+    void h2MaterializedCatalogHidesBackingTablesAndUsesNativeScript() {
+        ConnectionProfile p; p.driver=DatabaseKind::H2;
+        ViewCatalog db;
+        db.version="2.3.232 (2024-08-11)";
+        db.answer=[](const QString& sql) {
+            if (sql.startsWith("SELECT TABLE_NAME,TABLE_TYPE,TABLE_CLASS"))
+                return rows({{"readings","BASE TABLE","org.h2.mvstore.db.MVTable","raw"},
+                             {"rollup","VIEW","org.h2.table.MaterializedView","daily"},
+                             {"rollup$1","BASE TABLE","org.h2.mvstore.db.MVTable",""},
+                             {"other$1","BASE TABLE","org.h2.mvstore.db.MVTable",""}});
+            if (sql==R"(SCRIPT NODATA NOPASSWORDS NOSETTINGS NOVERSION SCHEMA "owned")")
+                return rows({{"CREATE USER IF NOT EXISTS A PASSWORD '' ADMIN;"},
+                             {R"(CREATE FORCE MATERIALIZED VIEW "owned"."rollup" AS SELECT 1 AS ID;)"},
+                             {R"(CREATE TABLE "owned"."rollup$1"(ID INTEGER);)"}});
+            if (sql==R"(SELECT * FROM "owned"."rollup" FETCH FIRST 0 ROWS ONLY)") {
+                QueryResult r; r.columns={"ID"};r.columnTypes={"INTEGER"};return r;
+            }
+            QueryResult result;result.error="unexpected query: "+sql;return result;
+        };
+        CatalogNode folder;folder.kind="tables";folder.schema="owned";
+        const auto tables=loadCatalog(db,p,folder,cancellation());
+        QCOMPARE(tables.nodes.size(),2);
+        QCOMPARE(tables.nodes.last().object,QString("other$1"));
+        folder.kind="views";
+        QVERIFY(loadCatalog(db,p,folder,cancellation()).nodes.isEmpty());
+        folder.kind="materializedViews";
+        const auto listed=loadCatalog(db,p,folder,cancellation());
+        QCOMPARE(listed.nodes.size(),1);
+        const auto view=listed.nodes.front();
+        const auto d=readSourceDefinition(db,p,view,cancellation());
+        QCOMPARE(d.sql,QString(R"(CREATE MATERIALIZED VIEW "owned"."rollup" AS SELECT 1 AS ID;)"));
+        QVERIFY(d.creationContext.value("readOnlyDefinition").toBool());
+        QCOMPARE(readTableDefinition(db,p,view,cancellation(),false).columns.front().name,QString("ID"));
+        QCOMPARE(materializedViewRefreshSql(p,view),QString(R"(REFRESH MATERIALIZED VIEW "owned"."rollup")"));
+        const auto ordinary=viewNode("owned","normal");
+        QCOMPARE(catalogObjectChangeSql(p,ordinary,CatalogObjectChange::Compile),QString(R"(ALTER VIEW "owned"."normal" RECOMPILE)"));
+        QCOMPARE(catalogObjectChangeSql(p,ordinary,CatalogObjectChange::DropCascade),QString(R"(DROP VIEW "owned"."normal" CASCADE)"));
+        db.version="2.1.214";
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,p,view,cancellation()),std::runtime_error);
+    }
     void h2DefinitionPreservesColumnAliasesAndRejectsTruncation() {
         ConnectionProfile p; p.driver=DatabaseKind::H2;
         auto n=viewNode("PUBLIC","VIEW_OWNED"); ViewCatalog db;

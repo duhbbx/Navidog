@@ -1,3 +1,4 @@
+#include "h2_objects.hpp"
 #include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
@@ -292,6 +293,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
     if (p.driver==K::Dremio) return readDremioTable(db,node,cancel,details);
+    if (p.driver==K::H2 && node.kind=="materializedView") return readH2MaterializedColumns(db,p,node,cancel);
     if (isTrinoFamily(p.driver)) {
         auto target = node;
         if (target.database.isEmpty()) target.database = p.database;

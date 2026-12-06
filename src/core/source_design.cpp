@@ -1,3 +1,4 @@
+#include "h2_objects.hpp"
 #include "dremio.hpp"
 #include "navidog/redshift_catalog.hpp"
 #include "navidog/sundb.hpp"
@@ -504,7 +505,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return kind==K::Teradata || (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql && kind!=K::GBase8a) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
-    if (object=="materializedView") return isTrinoFamily(kind) || kind==K::Redshift || kind==K::Oscar || kind==K::BigQuery || kind==K::Databend || hasOlapWorkbench(kind) || (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind);
+    if (object=="materializedView") return kind==K::H2 || isTrinoFamily(kind) || kind==K::Redshift || kind==K::Oscar || kind==K::BigQuery || kind==K::Databend || hasOlapWorkbench(kind) || (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind);
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -828,6 +829,7 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?qualified(original,n):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && p.driver==K::H2?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
+    if (original.driver==K::H2 && node.kind=="materializedView") return readH2MaterializedSource(db,original,node,cancel);
     if (original.driver==K::Dremio && node.kind=="function") return readDremioFunction(db,node,cancel);
     if ((usesInformixObjectCatalog(original.driver) && (node.kind=="view" || node.kind=="trigger")) ||
         (original.driver==K::GBase8s && node.kind=="materializedView"))
@@ -1330,6 +1332,11 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     if(node.kind=="trigger" && before.exists && !before.creationContext["charset"].toString().isEmpty())connection.advanced.charset=before.creationContext["charset"].toString();
     if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && mysql(p.driver) && before.exists && !before.creationContext["character_set_client"].toString().isEmpty())connection.advanced.charset=before.creationContext["character_set_client"].toString();
     try{if(!supportsSourceDesign(original.driver,node.kind))fail("不支持此对象类型");if(p.readOnly)fail("只读连接不能修改对象");if(p.http.enabled)fail("HTTP 隧道不支持对象设计会话，请使用直连或 SSH");if(!supportsSourceDesign(p.driver,node.kind))fail("不支持此对象类型");if(remove && !before.exists)fail("对象尚未创建");
+        if (p.driver==K::H2 && node.kind=="materializedView") {
+            if (node.schema.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(p.driver,node))
+                fail("请选择 H2 用户物化视图。");
+            connection.advanced.initialSql.clear();
+        }
         if (p.driver==K::Dremio) {
             if (isSystemCatalogNode(p.driver,node) || (node.schema.isEmpty() && node.kind!="function"))
                 fail("请选择 Dremio 用户路径。");
@@ -1512,6 +1519,11 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         }
         if (p.driver==K::Exasol) connection.advanced.initialSql.clear();
         db=connectDatabase(connection);
+        if (p.driver==K::H2 && node.kind=="materializedView") {
+            if (!h2MaterializedViews(db->serverVersion())) fail("当前 H2 版本不支持物化视图。");
+            if (before.exists && readH2MaterializedSource(*db,p,before.node,cancel).sql!=before.sql)
+                fail("H2 物化视图定义已变化，请刷新。");
+        }
         if ((p.driver==K::Dremio || isTrinoFamily(p.driver)) && isSourceRelation(node.kind))
             applyQuerySchema(*db, connection, node.schema, cancel);
         if (p.driver==K::Redshift && isSourceRelation(node.kind)) {

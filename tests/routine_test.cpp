@@ -342,7 +342,14 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(sourceTemplate(profile(DatabaseKind::Dolt),node()),std::runtime_error);
         QVERIFY(!applySourceChanges(profile(DatabaseKind::Dolt),{},node(),"CREATE FUNCTION f() RETURNS INT RETURN 1",false,cancellation()).error.isEmpty());
         QVERIFY(!supportsSourceDesign(DatabaseKind::TiDB,"procedure"));
-        QVERIFY(!supportsSourceDesign(DatabaseKind::H2,"procedure"));
+        QVERIFY(supportsSourceDesign(DatabaseKind::H2,"procedure"));
+        auto h2Procedure=node();
+        h2Procedure.kind="procedure";
+        const auto h2Profile=profile(DatabaseKind::H2);
+        QVERIFY(sourceTemplate(h2Profile,h2Procedure).contains("void navidogProcedure()"));
+        SourceDefinition h2Definition;
+        h2Definition.node=h2Procedure;
+        QCOMPARE(sourceCallSql(h2Profile,h2Definition),QString(R"(CALL "owned"."owned_routine"();)"));
         auto n=node();n.key="123";n.detail="integer";
         QCOMPARE(sourceDropSql(profile(DatabaseKind::TimescaleDb),n),
             QString("DROP FUNCTION \"owned\".\"owned_routine\"(integer)"));

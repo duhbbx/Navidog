@@ -263,7 +263,7 @@ bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel
 }
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
-    if (k==K::KwDb || k==K::GBase8s || k==K::Oscar || k==K::Redshift) return true;
+    if (k==K::KwDb || k==K::GBase8s || k==K::Oscar || k==K::Redshift || k==K::H2) return true;
     if (k==K::QuestDb) return true;
     if (hasOlapWorkbench(k) || k==K::BigQuery || k==K::Databend || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k)) return true;
     return (usesNativePostgres(k) && k!=K::Doltgres) || usesOracleSql(k) ||
@@ -339,6 +339,11 @@ QString clickHouseMaterializedViewAlterSql(const ConnectionProfile& p, const Cat
 QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode& n) {
     if(n.kind!="materializedView" || !supportsMaterializedViewRefresh(p.driver))fail("此对象不支持刷新物化视图数据");
     if (p.driver==K::Oscar) return oscarMaterializedViewRefreshSql(p,n);
+    if (p.driver==K::H2) {
+        if (p.readOnly || p.http.enabled || n.schema.isEmpty() || n.object.isEmpty() ||
+            isSystemCatalogNode(p.driver,n)) fail("请选择 H2 用户物化视图。");
+        return "REFRESH MATERIALIZED VIEW "+viewQualifiedName(p,n);
+    }
     if (isTrinoFamily(p.driver)) {
         if (p.readOnly || p.http.enabled || n.database.isEmpty() || n.schema.isEmpty() ||
             n.object.isEmpty() || n.schema.compare("system", Qt::CaseInsensitive)==0 || isSystemCatalogNode(p.driver,n))

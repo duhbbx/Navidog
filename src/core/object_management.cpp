@@ -1,3 +1,4 @@
+#include "h2_objects.hpp"
 #include "navidog/redshift_catalog.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/oscar.hpp"
@@ -850,11 +851,13 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if (usesPostgresJdbcBindings(driver)) return QStringList{"schema","table","view","materializedView","function","procedure"}.contains(kind);
     if (usesTypedPgwireValues(driver) && kind == "database") return driver!=K::HighGo && !usesGaussWireCatalog(driver) && !usesPostgresCoordinator(driver);
     if (driver == K::DuckDb) return kind=="schema" || kind=="view" || kind=="table";
-    if (driver == K::H2 || driver == K::Db2) return kind == "schema";
+    if (driver==K::H2) return kind=="schema" || kind=="table" || kind=="view";
+    if (driver==K::Db2) return kind=="schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
+    if (driver==K::H2) return kind=="view";
     if (driver==K::Trino) return kind=="function";
     if (usesInformixObjectCatalog(driver)) return routine(kind) || (driver==K::GBase8s && isPackageObject(kind));
     if (driver==K::Firebird) return routine(kind) || kind=="trigger" || isPackageObject(kind);
@@ -1242,6 +1245,8 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         if(isPackageMember(node))return packageCompileSql(original,packageMemberBody(node));
         if(!supportsObjectCompile(original.driver,node.kind))fail("此对象不支持独立编译");
         if (isPackageObject(node.kind)) return packageCompileSql(original,node);
+        if (original.driver==K::H2 && node.kind=="view")
+            return "ALTER VIEW "+viewQualifiedName(original,node)+" RECOMPILE";
         if (original.driver==K::IvorySql && node.kind=="view")
             return "ALTER VIEW "+viewQualifiedName(original,node)+" COMPILE";
         if (usesPostgresCatalogDdl(original.driver) || original.driver==K::YugabyteDb || original.driver==K::Doltgres || usesPostgresJdbcBindings(original.driver)) return postgresRoutineValidationPreview(original,node);
@@ -1275,6 +1280,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     const bool cascade = change == Change::DropCascade;
     if (cascade && !supportsObjectCascade(kind, node.kind)) fail("此对象不支持级联删除");
     QString sql;
+    if (kind==K::H2 && cascade && node.kind=="view") return "DROP VIEW "+tableQualifiedName(profile,node)+" CASCADE";
     if (node.kind == "table") sql = "DROP TABLE " + tableQualifiedName(profile, node);
     else if (supportsSourceDesign(kind, node.kind)) sql = sourceDropSql(original, node);
     else fail("此对象不支持删除");
@@ -2294,6 +2300,21 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             target.advanced.initialSql.clear();
             auto database=connectDatabase(target);
             validateTrinoRoutine(*database,target,node,cancel);
+            result.applied=true;
+            return result;
+        }
+        if (profile.driver==K::H2 && node.kind=="materializedView" && change==Change::RefreshMaterializedView) {
+            const auto sql=materializedViewRefreshSql(profile,node);
+            auto target=profile;
+            target.advanced.initialSql.clear();
+            auto database=connectDatabase(target);
+            if (!h2MaterializedViews(database->serverVersion())) fail("当前 H2 版本不支持物化视图。");
+            auto scope=node;
+            scope.kind="materializedViews";
+            const auto catalog=readH2Relations(*database,scope,cancel);
+            if (catalog.truncated || !catalog.error.isEmpty() || std::none_of(catalog.nodes.cbegin(),catalog.nodes.cend(),
+                [&](const auto& view){return view.object==node.object;})) fail("物化视图已变化，请重新选择。");
+            read(*database,sql,cancel);
             result.applied=true;
             return result;
         }

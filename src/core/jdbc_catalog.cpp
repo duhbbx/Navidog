@@ -1,3 +1,4 @@
+#include "h2_objects.hpp"
 #include "navidog/redshift_catalog.hpp"
 #include "navidog/sundb.hpp"
 #include "navidog/oscar.hpp"
@@ -251,6 +252,20 @@ void gaussTransaction(Database& db,TransactionAction action,const Cancellation& 
 
 CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, const CatalogNode& parent, const Cancellation& cancel) {
     if (profile.driver==DatabaseKind::Access) return loadAccessCatalog(db,parent,cancel);
+    if (profile.driver==DatabaseKind::H2 && h2MaterializedViews(db.serverVersion()) &&
+        QStringList{"tables","views","materializedViews"}.contains(parent.kind))
+        return readH2Relations(db,parent,cancel);
+    if (profile.driver==DatabaseKind::H2 && parent.kind=="columns" &&
+        parent.tableProperties.value("h2MaterializedColumns").toBool()) {
+        CatalogResult out;
+        const auto fields=readH2MaterializedColumns(db,profile,parent,cancel);
+        for (const auto& field:fields.columns) {
+            auto node=parent;
+            node.kind="column"; node.name=field.name; node.detail=field.type; node.expandable=false;
+            out.nodes<<node;
+        }
+        return out;
+    }
     if (profile.driver==DatabaseKind::Teradata && parent.kind!="connection" && parent.schema.isEmpty() && !parent.database.isEmpty()) {
         auto scoped=parent;
         scoped.schema=parent.database;
@@ -392,11 +407,12 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         add("views", "视图");
         if (!isSpanner(profile.driver) && profile.driver!=DatabaseKind::Phoenix) {
             add("functions", "函数");
-            if(profile.driver!=DatabaseKind::H2 && profile.driver!=DatabaseKind::H2Legacy)add("procedures", "存储过程");
+            add("procedures", "存储过程");
         }
         if(profile.driver==DatabaseKind::Spanner && !parent.schema.isEmpty())add("functions","函数");
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
-        if (profile.driver==DatabaseKind::Redshift || (profile.driver==DatabaseKind::Oscar && oscarMaterializedCatalogAvailable(db,cancel)))
+        if ((profile.driver==DatabaseKind::H2 && h2MaterializedViews(db.serverVersion())) ||
+            profile.driver==DatabaseKind::Redshift || (profile.driver==DatabaseKind::Oscar && oscarMaterializedCatalogAvailable(db,cancel)))
             add("materializedViews","物化视图");
         if (usesPostgresJdbcBindings(profile.driver))
             add("materializedViews", "物化视图");
@@ -515,8 +531,9 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
     } else if (parent.kind == "materializedView" &&
                (usesPostgresJdbcBindings(profile.driver) || profile.driver == DatabaseKind::Db2 ||
-                profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql || profile.driver==DatabaseKind::Oscar || profile.driver==DatabaseKind::Redshift)) {
+                profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql || profile.driver==DatabaseKind::Oscar || profile.driver==DatabaseKind::Redshift || profile.driver==DatabaseKind::H2)) {
         add("columns", "字段");
+        if (profile.driver==DatabaseKind::H2) out.nodes.last().tableProperties["h2MaterializedColumns"]=true;
         if (profile.driver==DatabaseKind::DatabricksSql) out.nodes.last().tableProperties["databricksRelationKind"]=parent.kind;
     } else if (parent.kind == "table" || parent.kind == "view") {
         add("columns", "字段");
@@ -960,7 +977,24 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     }
     const auto scope = p.driver==DatabaseKind::Teradata && !p.database.isEmpty()?p.database:allSchemas ? QString{} : current;
     auto tables = query(db, JdbcMetadata::Tables, scope, {}, 20000, cancel);
-    auto columns = query(db, JdbcMetadata::Columns, scope, {}, 50000, cancel);
+    QSet<QPair<QString,QString>> h2Views,h2Storage;
+    if (p.driver==DatabaseKind::H2 && h2MaterializedViews(out.serverVersion)) {
+        const auto views=db.executeBound("SELECT TABLE_SCHEMA,TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
+            "WHERE TABLE_CLASS='org.h2.table.MaterializedView'"+QString(scope.isEmpty()?"":" AND TABLE_SCHEMA=?"),
+            scope.isEmpty()?QVector<QVariant>{}:QVector<QVariant>{scope},{10000,4*1024*1024,8192},cancel);
+        if (views.cancelled || cancel->load()) throw std::runtime_error("H2 metadata refresh cancelled");
+        if (!views.error.isEmpty() || views.truncated || views.cellTruncated)
+            throw std::runtime_error("无法完整区分 H2 表和物化视图。");
+        for (const auto& row:views.rows) {
+            const auto owner=row.value(0).toString(),name=row.value(1).toString();
+            h2Views.insert({owner,name});
+            h2Storage.insert({owner,name+"$1"});
+        }
+    }
+    // H2 2.3's broad JDBC getColumns dereferences a null column array
+    // for the wrapper. Read only exact relations when wrappers exist.
+    const auto columns = h2Views.isEmpty() ? query(db, JdbcMetadata::Columns, scope, {}, 50000, cancel) :
+        Rows{QueryResult{}};
     out.tablesComplete = !tables.result.truncated && !tables.result.cancelled && !tables.result.cellTruncated;
     out.columnsComplete = !columns.result.truncated && !columns.result.cancelled && !columns.result.cellTruncated;
     QHash<QPair<QString, QString>, int> relations;
@@ -974,7 +1008,9 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
             continue;
         object.name = tables.get(row, "TABLE_NAME").toString();
         const auto nativeType=tables.get(row,"TABLE_TYPE").toString();
-        object.kind = scopedPostgres && nativeType.contains("MATERIALIZED",Qt::CaseInsensitive)
+        if (h2Storage.contains({object.schema,object.name})) continue;
+        object.kind = h2Views.contains({object.schema,object.name}) ||
+            (scopedPostgres && nativeType.contains("MATERIALIZED",Qt::CaseInsensitive))
             ? QString("materializedView") : tableType(nativeType);
         object.key = object.kind + ":" + object.schema + ":" + object.name;
         object.comments = tables.get(row,"REMARKS").toString();
@@ -1032,6 +1068,24 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
             }
             field.comments=columns.get(row,"REMARKS").toString();
             object.columns.push_back(std::move(field));
+        }
+    }
+    if (!h2Views.isEmpty()) {
+        qsizetype count=0;
+        for (auto& object:out.objects) {
+            if (!(object.kind=="table" || object.kind=="view" || object.kind=="materializedView")) continue;
+            if (++count>2000) { out.columnsComplete=false; break; }
+            CatalogNode node;
+            node.kind=object.kind;node.object=object.name;node.schema=object.schema;
+            try {
+                const auto definition=object.kind=="materializedView" ?
+                    readH2MaterializedColumns(db,p,node,cancel) : readJdbcTable(db,node,cancel);
+                for (const auto& field:definition.columns)
+                    object.columns<<MetadataColumn{field.name,field.type,field.comment,int(object.columns.size())};
+            } catch (const std::exception&) {
+                if (cancel->load()) throw;
+                out.columnsComplete=false;
+            }
         }
     }
     if (p.driver == DatabaseKind::HsqlDb && !cancel->load()) {

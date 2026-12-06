@@ -1,3 +1,4 @@
+#include "h2_objects.hpp"
 #include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
@@ -1181,10 +1182,7 @@ QString firebirdEditRestriction(Database& db, const QString& name, const Cancell
 }
 
 QString h2EditRestriction(Database& db, const CatalogNode& table, const Cancellation& cancel) {
-    const auto result = check(db, "SELECT STORAGE_TYPE FROM INFORMATION_SCHEMA.TABLES "
-        "WHERE TABLE_SCHEMA=? AND TABLE_NAME=?", {table.schema, table.object}, cancel);
-    const auto storage = result.rows.value(0).value(0).toString();
-    if (result.rows.size() != 1 || (storage != "MEMORY" && storage != "CACHED"))
+    if (!h2WritableBaseTable(db,table,cancel))
         return "仅 H2 本地存储的普通表支持事务编辑";
     return {};
 }

@@ -71,7 +71,7 @@ Header header(const QString& sql,K k) {
     if(is(i,"OR") && (is(i+1,"REPLACE") || is(i+1,"ALTER")))i+=2;
     Header out;out.operationEnd=tokens.value(i-1).end;
     if(is(i,"FORCE") && h2(k)){out.operationEnd=tokens[i].end;++i;}
-    if(is(i,"ALIAS") && h2(k))out.kind="function";
+    if(is(i,"ALIAS") && h2(k))out.kind="alias";
     else if(is(i,"FUNCTION"))out.kind="function";
     else if(is(i,"PROCEDURE"))out.kind="procedure";
     else fail("定义中的例程类型不匹配");
@@ -93,7 +93,7 @@ Header header(const QString& sql,K k) {
 QString creationSql(const QString& input,const ConnectionProfile& p,const CatalogNode& n,bool replace) {
     if(input.contains(QChar(0)) || input.toUtf8().size()>4*1024*1024)fail("定义无效或超过 4 MB");
     auto found=header(input,p.driver);
-    if(found.name!=n.object || found.kind!=n.kind ||
+    if(found.name!=n.object || (h2(p.driver) ? found.kind!="alias" : found.kind!=n.kind) ||
        (!found.schema.isEmpty() && found.schema!=n.schema) ||
        (p.driver==K::Firebird && !found.schema.isEmpty()))
         fail("定义中的名称、类型或 Schema 与当前例程不一致");
@@ -258,8 +258,12 @@ CatalogResult loadRoutineCatalog(Database& db,const ConnectionProfile& p,const C
     const bool procedure=folder.kind=="procedures";
     QString sql;
     if(h2(p.driver)) {
-        if(procedure)return out; // H2 aliases are callable as functions and procedures; list once.
-        sql="SELECT DISTINCT ROUTINE_NAME,'' AS specific_name,REMARKS FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA="+lit(folder.schema)+" ORDER BY ROUTINE_NAME";
+        // Classify void aliases as procedures. If an alias binds mixed
+        // overloads, keep one editable definition under Functions.
+        sql="SELECT ROUTINE_NAME,'' AS specific_name,MAX(REMARKS) FROM INFORMATION_SCHEMA.ROUTINES "
+            "WHERE ROUTINE_TYPE IN ('FUNCTION','PROCEDURE') AND ROUTINE_SCHEMA="+lit(folder.schema)+
+            " GROUP BY ROUTINE_NAME HAVING MAX(CASE WHEN ROUTINE_TYPE='FUNCTION' THEN 1 ELSE 0 END)="+
+            (procedure?"0":"1")+" ORDER BY ROUTINE_NAME";
     } else if(p.driver==K::Db2) {
         sql="SELECT ROUTINENAME,SPECIFICNAME,REMARKS FROM SYSCAT.ROUTINES WHERE ROUTINESCHEMA="+lit(folder.schema)+
             " AND ROUTINETYPE="+lit(procedure?"P":"F")+" AND ROUTINEMODULEID IS NULL AND ORIGIN NOT IN ('S','B') ORDER BY ROUTINENAME,SPECIFICNAME";
@@ -292,7 +296,8 @@ QString routineTemplate(const ConnectionProfile& p,const CatalogNode& n) {
     if(usesExpressionRoutines(p.driver))return expressionRoutineTemplate(p,n);
     const auto name=qualified(p,n);
     if(h2(p.driver))
-        return "CREATE ALIAS "+name+" AS $$\nint navidogValue(int value) {\n    return value;\n}\n$$;";
+        return "CREATE ALIAS "+name+(n.kind=="procedure" ? " AS $$\nvoid navidogProcedure() {\n}\n$$;" :
+            " AS $$\nint navidogValue(int value) {\n    return value;\n}\n$$;");
     if(p.driver==K::Db2)
         return n.kind=="function" ? "CREATE FUNCTION "+name+"(p_value INTEGER)\nRETURNS INTEGER\nLANGUAGE SQL\nDETERMINISTIC\nRETURN p_value"
             : "CREATE PROCEDURE "+name+"(IN p_value INTEGER)\nLANGUAGE SQL\nBEGIN ATOMIC\n    DECLARE v_value INTEGER;\n    SET v_value=p_value;\nEND";
@@ -342,16 +347,19 @@ SourceDefinition readRoutineDefinition(Database& db,const ConnectionProfile& p,c
     if(usesExpressionRoutines(p.driver))return readExpressionRoutine(db,p,n,c);
     SourceDefinition d;d.node=n;d.exists=true;
     if(h2(p.driver)) {
-        const auto rows=run(db,"SCRIPT NODATA NOPASSWORDS NOSETTINGS",c,10000);
+        if (n.schema.isEmpty()) fail("请选择带 Schema 的 H2 别名。");
+        const auto rows=run(db,"SCRIPT NODATA NOPASSWORDS NOSETTINGS SCHEMA "+quoteIdentifier(n.schema,p.driver),c,10000);
         for(const auto& row:rows.rows) {
             const auto text=row.value(0).toString();
+            bool matches=false;
             try {
                 const auto found=header(text,p.driver);
-                if(found.name==n.object && (found.schema.isEmpty() || found.schema==n.schema)) {
-                    if(!d.sql.isEmpty())fail("例程身份不唯一");
-                    d.sql=text;
-                }
+                matches=found.kind=="alias" && found.name==n.object && (found.schema.isEmpty() || found.schema==n.schema);
             } catch(const std::exception&) { continue; }
+            if (matches) {
+                if (!d.sql.isEmpty()) fail("例程身份不唯一");
+                d.sql=text;
+            }
         }
         if(d.sql.isEmpty())fail("未能完整读取 H2 ALIAS 定义");
         const auto info=run(db,"SELECT REMARKS,COUNT(*) FROM INFORMATION_SCHEMA.ROUTINES WHERE ROUTINE_SCHEMA="+lit(n.schema)+" AND ROUTINE_NAME="+lit(n.object)+" GROUP BY REMARKS",c,2);
