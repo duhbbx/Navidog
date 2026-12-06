@@ -1,0 +1,91 @@
+case spl-package-private-variable-and-initialization routine-valid <<SQL
+CREATE OR REPLACE PACKAGE BODY public.inventory AS
+  counter integer := 1;
+  FUNCTION current_value RETURN integer AS
+    increment integer := 2;
+  BEGIN
+    RETURN counter + increment;
+  END current_value;
+BEGIN
+  counter := 4;
+END inventory;
+SQL
+case spl-package-cursor-record routine-valid <<SQL
+CREATE PACKAGE BODY inventory IS
+  CURSOR c IS SELECT 2 AS quantity;
+  FUNCTION current_value RETURN integer IS
+    result integer := 0;
+  BEGIN
+    FOR item IN c LOOP
+      result := result + item.quantity;
+    END LOOP;
+    RETURN result;
+  END;
+END;
+SQL
+case spl-package-private-procedure-invocation routine-valid <<SQL
+CREATE PACKAGE BODY inventory AS
+  counter integer := 0;
+  PROCEDURE adjust (delta IN integer) AS
+  BEGIN
+    counter := counter + delta;
+  END;
+  PROCEDURE initialize IS
+  BEGIN
+    adjust(2);
+  END initialize;
+END inventory;
+SQL
+case spl-package-member-options routine-valid <<SQL
+CREATE PACKAGE BODY inventory IS
+  FUNCTION twice (seed IN integer) RETURN integer
+    DETERMINISTIC STRICT LEAKPROOF PARALLEL SAFE COST 2.5
+    SET search_path TO public, pg_catalog
+    SET work_mem FROM CURRENT
+  AS
+  BEGIN
+    RETURN seed * 2;
+  END;
+END;
+SQL
+case spl-package-duplicate-strict-option routine-error ExpectedToken <<SQL
+CREATE PACKAGE BODY inventory IS
+  FUNCTION value_of (seed integer) RETURN integer STRICT STRICT AS
+  BEGIN
+    RETURN seed;
+  END;
+END;
+SQL
+case spl-package-cost-must-be-positive routine-error InvalidQueryShape <<SQL
+CREATE PACKAGE BODY inventory AS
+  FUNCTION value_of RETURN integer COST 0 IS
+  BEGIN
+    RETURN 1;
+  END;
+END;
+SQL
+case spl-package-invalid-parallelism routine-error ExpectedToken <<SQL
+CREATE PACKAGE BODY inventory AS
+  PROCEDURE configure PARALLEL YES IS BEGIN NULL; END;
+END;
+SQL
+case spl-package-scope-isolation routine-error UnknownColumn <<SQL
+CREATE PACKAGE BODY inventory AS
+  FUNCTION one RETURN integer IS
+    local_value integer := 1;
+  BEGIN RETURN local_value; END;
+  FUNCTION two RETURN integer IS
+  BEGIN RETURN local_value; END;
+END;
+SQL
+case spl-package-end-name-matches-quoted-name routine-error InvalidQueryShape <<SQL
+CREATE PACKAGE BODY "Inventory" AS
+  PROCEDURE configure IS BEGIN NULL; END;
+END inventory;
+SQL
+case spl-package-body-and-next-sql script-valid <<SQL
+CREATE PACKAGE BODY inventory IS
+  PROCEDURE configure IS BEGIN NULL; END;
+END inventory;
+SELECT 1;
+SQL

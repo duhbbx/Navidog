@@ -623,9 +623,34 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
     append(handlers->children, entry.handlers, depth + 2);
 }
 
+bool addEdbPackageBody(OutlineBuilder &builder, const RoutineAst &ast, std::size_t offset) {
+  const auto &package = *ast.oraclePackageBody;
+  auto *root = builder.add(builder.result.roots, withName("CREATE PACKAGE BODY", joinedName(ast.name)),
+                           shifted(ast.origin, offset));
+  if (!root) return true;
+  for (const auto &entry : package.declarations) {
+    if (const auto *declaration = std::get_if<std::uint32_t>(&entry)) {
+      routineNodes(builder, root->children, ast, *declaration, offset, 1);
+    } else {
+      const auto &member = std::get<OraclePackageMember>(entry);
+      auto *node = builder.add(root->children, withName(member.function ? "FUNCTION" : "PROCEDURE", member.name),
+                               shifted(member.origin, offset), 1);
+      if (!node) continue;
+      builder.add(node->children, "HEADER", shifted(member.header, offset), 2);
+      if (member.body) routineNodes(builder, node->children, ast, member.body, offset, 2);
+    }
+  }
+  if (package.initialization)
+    routineNodes(builder, root->children, ast, *package.initialization, offset, 1);
+  return true;
+}
+
 bool addRoutine(OutlineBuilder &out, const RoutineAst &ast, std::size_t offset,
                 const std::string &normalized, const std::vector<Token> &tokens,
                 std::size_t tokenIndex) {
+  if (ast.edbSpl && ast.oraclePackageBody && ast.origin.end && !ast.name.empty() &&
+      ast.origin.end <= normalized.size() - offset)
+    return addEdbPackageBody(out, ast, offset);
   const bool trigger = ast.mySqlTrigger || ast.damengTrigger || (ast.firebirdModule && ast.firebirdModule->trigger);
   if (ast.oraclePackageBody || (!ast.body && !ast.mysqlEvent && !trigger) ||
       (!ast.anonymousBlock && ast.name.empty()) || !ast.origin.end)

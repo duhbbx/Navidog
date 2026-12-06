@@ -14,6 +14,8 @@
 #include "navidog/sql/compiler/script_context.hpp"
 #include <algorithm>
 #include <charconv>
+#include <cmath>
+#include <cstdlib>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -3537,7 +3539,7 @@ class RoutineParser {
     }
   }
   bool oracleProcedureInvocation(ProceduralAstNode &n) {
-    if (lexed.dialect != Dialect::Oracle) return false;
+    if (lexed.dialect != Dialect::Oracle && !out.ast.edbSpl) return false;
     std::size_t part = 0;
     bool completingName = false;
     for (;;) {
@@ -4977,10 +4979,65 @@ class RoutineParser {
     }
   }
 
+  void edbPackageOptions(EdbPackageOptions &options) {
+    static const std::set<std::string> optionEnds{
+        ";", "AS", "IS", "STRICT", "LEAKPROOF", "PARALLEL", "COST", "ROWS", "SET"};
+    std::set<std::vector<std::string>> settingNames;
+    const auto duplicate = [&](bool present, std::string_view option) {
+      if (present) fail("duplicate EDB package member option: " + std::string(option));
+    };
+    while (token().kind != TokenKind::End) {
+      completionKeywords({"STRICT", "LEAKPROOF", "PARALLEL", "COST", "ROWS", "SET", "AS", "IS"});
+      if (is("STRICT") || is("LEAKPROOF")) {
+        const auto name = structuralSpelling(take());
+        auto &value = name == "STRICT" ? options.strict : options.leakproof;
+        duplicate(value, name);
+        value = true;
+      } else if (eat("PARALLEL")) {
+        duplicate(options.parallel.has_value(), "PARALLEL");
+        completionKeywords({"UNSAFE", "RESTRICTED", "SAFE"});
+        if (eat("UNSAFE")) options.parallel = EdbPackageParallelism::Unsafe;
+        else if (eat("RESTRICTED")) options.parallel = EdbPackageParallelism::Restricted;
+        else {
+          need("SAFE");
+          options.parallel = EdbPackageParallelism::Safe;
+        }
+      } else if (is("COST") || is("ROWS")) {
+        const auto name = structuralSpelling(take());
+        auto &bound = name == "COST" ? options.cost : options.rows;
+        duplicate(bound.has_value(), name);
+        if (token().kind != TokenKind::Number) fail("EDB package member " + name + " requires a positive number");
+        const auto number = take();
+        char *end = nullptr;
+        const auto value = std::strtod(number.value.c_str(), &end);
+        if (*end || !std::isfinite(value) || value <= 0)
+          failAt(number.range, "EDB package member " + name + " requires a positive number",
+                 DiagnosticCode::InvalidQueryShape);
+        bound = number.range;
+      } else if (eat("SET")) {
+        EdbPackageSetting setting;
+        setting.origin.begin = tokens[at - 1].range.begin;
+        setting.name = qualified();
+        if (!settingNames.insert(setting.name).second)
+          fail("duplicate configuration parameter in EDB package member SET");
+        if (eat("FROM")) need("CURRENT");
+        else {
+          if (!eat("TO")) need("=");
+          setting.value = expressionUntil(optionEnds);
+          if (setting.value->begin == setting.value->end) fail("EDB package member SET requires a value");
+        }
+        setting.origin.end = tokens[at - 1].range.end;
+        options.settings.push_back(std::move(setting));
+      } else {
+        break;
+      }
+    }
+  }
+
   void oraclePackageBody() {
     auto &package = out.ast.oraclePackageBody.emplace();
-    if (eat("EDITIONABLE")) package.edition = PackageEdition::Editionable;
-    else if (eat("NONEDITIONABLE")) package.edition = PackageEdition::NonEditionable;
+    if (!out.ast.edbSpl && eat("EDITIONABLE")) package.edition = PackageEdition::Editionable;
+    else if (!out.ast.edbSpl && eat("NONEDITIONABLE")) package.edition = PackageEdition::NonEditionable;
     need("PACKAGE");
     need("BODY");
     if (completionSite) {
@@ -4992,7 +5049,7 @@ class RoutineParser {
     }
     out.ast.name = qualified();
     if (out.ast.name.size() > 2)
-      fail("Oracle package names support a single schema qualifier");
+      fail("package names support a single schema qualifier");
     if (!eat("AS")) need("IS");
     package.scope = enter();
     out.ast.scopes.at(scope).label = out.ast.name.back();
@@ -5016,15 +5073,20 @@ class RoutineParser {
           need("RETURN");
           member.result = type(member.resultTypeSource, TypeUse::Signature);
           const bool deterministic = eat("DETERMINISTIC");
-          if (atCompletionSite() && !deterministic &&
+          if (out.ast.edbSpl) member.edbOptions.emplace().deterministic = deterministic;
+          if (!out.ast.edbSpl && atCompletionSite() && !deterministic &&
               featureStatus(lexed.dialect, lexed.options, SqlFeature::OracleTableMacro) == FeatureStatus::Available)
             completionKeywords({"AS", "IS", "SQL_MACRO"});
           const auto &attribute = token();
-          if (eat("SQL_MACRO")) {
+          if (!out.ast.edbSpl && eat("SQL_MACRO")) {
             if (deterministic)
               failAt(attribute.range, "SQL_MACRO cannot be combined with DETERMINISTIC", DiagnosticCode::InvalidQueryShape);
             member.oracleSqlMacro = oracleSqlMacro(attribute);
           }
+        }
+        if (out.ast.edbSpl) {
+          if (!member.edbOptions) member.edbOptions.emplace();
+          edbPackageOptions(*member.edbOptions);
         }
         member.header = {first.begin, tokens[at - 1].range.end};
         member.heading = std::string(lexed.source.slice(member.header));
@@ -5685,7 +5747,9 @@ public:
         return out;
       }
       const auto packageOffset = is("EDITIONABLE") || is("NONEDITIONABLE") ? 1u : 0u;
-      if (lexed.dialect == Dialect::Oracle && is("PACKAGE", packageOffset) && is("BODY", packageOffset + 1)) {
+      const bool edbPackage = edbProfile() && is("PACKAGE") && is("BODY", 1);
+      if (edbPackage || (lexed.dialect == Dialect::Oracle && is("PACKAGE", packageOffset) && is("BODY", packageOffset + 1))) {
+        out.ast.edbSpl = edbPackage;
         oraclePackageBody();
         out.model.syntax = out.ast;
         return out;
@@ -6000,7 +6064,8 @@ void lower(RoutineCompilation &out, const std::string &source,
       declared.procedure = !member->function;
       declared.kind = member->function ? RoutineKind::Scalar : RoutineKind::Procedure;
       if (member->function && member->result.anchor == TypeAnchor::None && !member->result.name.empty()) {
-        const auto type = resolveDeclaredType(member->result, out.ast.dialect, TypeUse::Signature).type;
+        const auto type = resolveDeclaredType(member->result, DialectProfile{out.ast.dialect, out.ast.extension},
+                                              TypeUse::Signature).type;
         declared.resultType = valueCategory(type);
         declared.sqlType = std::make_shared<const SqlType>(type);
       }
@@ -8807,6 +8872,8 @@ bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, st
       }
     }
   }
+  if (profile.extension == SqlExtension::EdbAdvancedServer && keyword(index, "PACKAGE") && keyword(index + 1, "BODY"))
+    return true;
   if (dialect == Dialect::Oracle) {
     const auto package = index + (keyword(index, "EDITIONABLE") || keyword(index, "NONEDITIONABLE") ? 1 : 0);
     if (keyword(package, "PACKAGE") && keyword(package + 1, "BODY")) return true;
@@ -9188,6 +9255,40 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
         if (member.oracleSqlMacro) {
           out << ",\"oracleSqlMacro\":";
           quoted(member.oracleSqlMacro->kind == OracleSqlMacroKind::Table ? "table" : "scalar");
+        }
+        if (const auto &options = member.edbOptions) {
+          out << ",\"edbOptions\":{\"strict\":" << (options->strict ? "true" : "false")
+              << ",\"leakproof\":" << (options->leakproof ? "true" : "false")
+              << ",\"deterministic\":" << (options->deterministic ? "true" : "false");
+          if (options->parallel) {
+            const auto value = *options->parallel;
+            out << ",\"parallel\":";
+            quoted(value == EdbPackageParallelism::Safe ? "SAFE" :
+                   value == EdbPackageParallelism::Restricted ? "RESTRICTED" : "UNSAFE");
+          }
+          const auto writeOptionRange = [&](const char *label, const std::optional<SourceRange> &value) {
+            if (value) out << ",\"" << label << "\":[" << value->begin << ',' << value->end << ']';
+          };
+          writeOptionRange("costRange", options->cost);
+          writeOptionRange("rowsRange", options->rows);
+          if (!options->settings.empty()) {
+            out << ",\"settings\":[";
+            bool next = false;
+            for (const auto &setting : options->settings) {
+              if (next) out << ',';
+              next = true;
+              out << "{\"name\":[";
+              for (std::size_t part = 0; part < setting.name.size(); ++part) {
+                if (part) out << ',';
+                quoted(setting.name[part]);
+              }
+              out << "],\"fromCurrent\":" << (setting.value ? "false" : "true");
+              writeOptionRange("valueRange", setting.value);
+              out << '}';
+            }
+            out << ']';
+          }
+          out << '}';
         }
         out << ",\"function\":" << (member.function ? "true" : "false")
             << ",\"body\":" << member.body << ",\"range\":[" << member.origin.begin << ',' << member.origin.end

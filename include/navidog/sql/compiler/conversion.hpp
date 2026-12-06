@@ -425,6 +425,18 @@ struct RoutineOutputColumn {
   SourceRange origin;
   ProceduralSymbolId symbol = 0;
 };
+enum class EdbPackageParallelism { Unsafe, Restricted, Safe };
+struct EdbPackageSetting {
+  std::vector<std::string> name;
+  std::optional<SourceRange> value; // FROM CURRENT uses the session value.
+  SourceRange origin;
+};
+struct EdbPackageOptions {
+  bool strict = false, leakproof = false, deterministic = false;
+  std::optional<EdbPackageParallelism> parallel;
+  std::optional<SourceRange> cost, rows;
+  std::vector<EdbPackageSetting> settings;
+};
 struct OraclePackageMember {
   std::string name, heading;
   bool function = false;
@@ -435,6 +447,7 @@ struct OraclePackageMember {
   std::uint32_t body = 0; // A forward declaration has no body.
   SourceRange origin, header;
   std::optional<OracleSqlMacro> oracleSqlMacro;
+  std::optional<EdbPackageOptions> edbOptions;
 };
 struct OracleLocalSubprogram {
   OraclePackageMember declaration;
