@@ -723,7 +723,7 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     };
     QMenu* dataMenu = nullptr;
     QToolButton* resultTools = nullptr;
-    const bool toolsInResult = driver_==navidog::DatabaseKind::Kylin || driver_==navidog::DatabaseKind::Inceptor ||
+    const bool toolsInResult = driver_==navidog::DatabaseKind::Kylin || usesTranswarpWarehouse(driver_) ||
         navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
         navidog::usesTypedPgwireValues(driver_);
     for (const auto& [available, task, icon] : dataTools) {
@@ -1271,7 +1271,7 @@ void DataPane::updateSortIndicator() {
 }
 
 void DataPane::exportData() {
-    const bool inceptor=driver_==navidog::DatabaseKind::Inceptor;
+    const bool inceptor=usesTranswarpWarehouse(driver_);
     const bool hasAuthoritativeCache = navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
         inceptor || driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || driver_==navidog::DatabaseKind::Hive || navidog::usesSparkObjectDialect(driver_) || driver_==navidog::DatabaseKind::Impala || navidog::usesTypedPgwireValues(driver_);
     auto result = hasAuthoritativeCache ? page.result : cachedRows();

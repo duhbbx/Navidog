@@ -15,6 +15,9 @@ enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase,
 constexpr bool usesStandardMySqlDialect(DatabaseKind kind) {
     return kind == DatabaseKind::MySQL || kind == DatabaseKind::CustomMySql;
 }
+constexpr bool usesTranswarpWarehouse(DatabaseKind kind) {
+    return kind==DatabaseKind::Inceptor || kind==DatabaseKind::ArgoDb;
+}
 constexpr bool isMySqlFamily(DatabaseKind kind){return usesStandardMySqlDialect(kind) || kind==DatabaseKind::OceanBase || kind==DatabaseKind::MariaDB || kind==DatabaseKind::TiDB || kind==DatabaseKind::PolarDbMySql || kind==DatabaseKind::PolarDbX || kind==DatabaseKind::PolarDbXStandard || kind==DatabaseKind::GreatSql || kind==DatabaseKind::Dolt || kind==DatabaseKind::TdSql || kind==DatabaseKind::GoldenDb;}
 constexpr bool isAnalyticalMySql(DatabaseKind kind) {
     return kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks;

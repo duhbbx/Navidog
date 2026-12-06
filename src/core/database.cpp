@@ -979,7 +979,7 @@ static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile&
         const auto scope=database->execute("USE "+quoteIdentifier(p.database,p.driver),{},cancellation());
         if (scope.cancelled || !scope.error.isEmpty()) fail("Spark Catalog 切换失败："+scope.error);
     }
-    if ((p.driver==DatabaseKind::Impala || p.driver==DatabaseKind::Inceptor) && !p.database.isEmpty()) {
+    if ((p.driver==DatabaseKind::Impala || usesTranswarpWarehouse(p.driver)) && !p.database.isEmpty()) {
         const auto scope=database->execute("USE "+quoteIdentifier(p.database,p.driver),{},cancellation());
         if (scope.cancelled || !scope.error.isEmpty()) fail(databaseKindName(p.driver)+" 数据库切换失败："+scope.error);
     }

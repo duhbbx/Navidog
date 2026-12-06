@@ -1,4 +1,4 @@
-#include "navidog/inceptor_catalog.hpp"
+#include "navidog/transwarp_catalog.hpp"
 #include "navidog/kylin_catalog.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/timescale_design.hpp"
@@ -172,7 +172,7 @@ void executeTableDdl(Database& db, const ConnectionProfile& profile, const Catal
 }
 QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     if (p.driver==K::Kylin) return kylinQualifiedName(n);
-    if (p.driver==K::Inceptor) return inceptorQualifiedName(p,n);
+    if (usesTranswarpWarehouse(p.driver)) return transwarpQualifiedName(p,n);
     if (p.driver==K::Snowflake) return snowflakeQualifiedName(p,n);
     if (p.driver==K::DatabricksSql) return databricksQualifiedName(p,n);
     if (usesSparkObjectDialect(p.driver)) return sparkQualifiedName(p,n);
@@ -188,7 +188,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
     if (p.driver==K::Kylin) return readKylinTable(db,p,node,cancel);
-    if (p.driver==K::Inceptor) return readInceptorTable(db,p,node,cancel,details);
+    if (usesTranswarpWarehouse(p.driver)) return readTranswarpTable(db,p,node,cancel,details);
     if (p.driver==K::Snowflake) return readSnowflakeTable(db,p,node,cancel,details);
     if (p.driver==K::DatabricksSql) return readDatabricksTable(db,p,node,cancel,details);
     if (p.driver==K::Hive) return readHiveTable(db,p,node,cancel,details);
@@ -361,7 +361,8 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
     int autoCount=0,keyCount=0;for(const auto& c:after.columns){autoCount+=c.autoIncrement;keyCount+=c.primaryKey>0;}if(autoCount>1 && (mysql(p.driver) || p.driver==K::SQLite || p.driver==K::SQLServer || p.driver==K::Dameng))fail("此引擎一张表最多一个自增 / 标识字段");if(p.driver==K::SQLite && autoCount && after.withoutRowid)fail("WITHOUT ROWID 表不能使用 AUTOINCREMENT");if(p.driver==K::SQLite && autoCount && keyCount!=1)fail("SQLite 自增字段必须是唯一的 INTEGER 主键");
     QStringList cols;bool inlineKey=false;for(const auto& c:after.columns){cols<<columnSql(c,p.driver);inlineKey|=p.driver==K::SQLite && c.autoIncrement;}
     auto keys=primary(after);for(auto& key:keys)key=quoteIdentifier(key,p.driver);
-    if(!keys.isEmpty() && !inlineKey)cols<<(after.primaryKeyName.isEmpty()?QString{}:"CONSTRAINT "+quoteIdentifier(after.primaryKeyName,p.driver)+" ")+(p.driver==K::Dameng?"NOT CLUSTER ":"")+"PRIMARY KEY ("+keys.join(", ")+")"+
+    const bool argoRowKey=p.driver==K::ArgoDb && (after.engine.isEmpty() || after.engine=="HOLODESK");
+    if(!keys.isEmpty() && !inlineKey && !argoRowKey)cols<<(after.primaryKeyName.isEmpty()?QString{}:"CONSTRAINT "+quoteIdentifier(after.primaryKeyName,p.driver)+" ")+(p.driver==K::Dameng?"NOT CLUSTER ":"")+"PRIMARY KEY ("+keys.join(", ")+")"+
         (usesHiveFieldDdl(p.driver) ? " DISABLE NOVALIDATE" : "");
     QString suffix;
     QString accessMethod;
@@ -541,7 +542,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         if (!hiveRemoved.isEmpty()) {
             const auto partitions=before.node.tableProperties.value("hivePartitionColumns").toStringList();
             const auto buckets=before.node.tableProperties.value("hiveBucketColumns").toStringList();
-            const bool nativeDelete=k==K::Inceptor &&
+            const bool nativeDelete=usesTranswarpWarehouse(k) &&
                 QStringList{"HOLODESK","HYPERDRIVE","ESDRIVE","SEARCH"}.contains(before.engine);
             if (nativeDelete) {
                 for (const auto& field:before.columns) {
@@ -555,7 +556,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
                 }
             } else {
                 const auto serde=before.node.tableProperties.value("serde library").toString().section('.',-1);
-                const bool replaceable=k==K::Inceptor ?
+                const bool replaceable=usesTranswarpWarehouse(k) ?
                     QStringList{"TEXTFILE","ORC","TORC","PARQUET","SEQUENCEFILE"}.contains(before.engine) :
                     QStringList{"DynamicSerDe","MetadataTypedColumnsetSerDe","LazySimpleSerDe","ColumnarSerDe"}.contains(serde);
                 if (!replaceable || !partitions.isEmpty())
@@ -579,6 +580,8 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     }
     const auto requestedPrimary = primary(after);
     const bool keyChanged = existingPrimary != primary(after,true);
+    if (k==K::ArgoDb && before.engine=="HOLODESK" && keyChanged)
+        fail("Holodesk Rowkey 在建表时确定。改变已有 Rowkey 需要迁移到新表。");
     if (k==K::Snowflake && before.node.tableProperties.value("snowflakeHybrid").toBool() && keyChanged)
         fail("Snowflake 混合表的主键只能在创建时定义。");
     const bool oceanBaseReplaceKey = k == K::OceanBaseOracle && keyChanged &&
@@ -702,7 +705,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             auto c=*now;c.attributes=old.attributes;
             statements<<"ALTER TABLE "+table+" CHANGE COLUMN "+quoteIdentifier(old.name,k)+" "+columnSql(c,k);continue;
         }
-        if (k==K::Inceptor) {
+        if (usesTranswarpWarehouse(k)) {
             const auto field=quoteIdentifier(old.name,k);
             const auto buckets=before.node.tableProperties.value("hiveBucketColumns").toStringList();
             if ((renamed || old.type!=now->type) && buckets.contains(old.name,Qt::CaseInsensitive))
@@ -847,7 +850,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     }
     for(auto c:after.columns)if(c.originalName.isEmpty()) {
 
-        if (k==K::Inceptor) {
+        if (usesTranswarpWarehouse(k)) {
             statements<<"ALTER TABLE "+table+" ADD COLUMNS ("+columnSql(c,k,false)+")";
         } else if (k==K::Hive) {
             statements<<"ALTER TABLE "+table+" ADD COLUMNS ("+quoteIdentifier(c.name,k)+" "+c.type+

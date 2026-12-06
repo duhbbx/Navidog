@@ -26,7 +26,7 @@
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/hive_catalog.hpp"
-#include "navidog/inceptor_catalog.hpp"
+#include "navidog/transwarp_catalog.hpp"
 #include "navidog/spark_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
 #include "navidog/warehouse_data_edit.hpp"
@@ -449,7 +449,7 @@ bool tableActionRunsInBackground(A action) {
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
     if (k==K::DatabricksSql || k==K::Hive) return a!=A::Check;
-    if (k==K::Inceptor) return a!=A::Check && a!=A::Repair;
+    if (usesTranswarpWarehouse(k)) return a!=A::Check && a!=A::Repair;
     if (usesSparkObjectDialect(k)) return a!=A::Check && a!=A::GrantPrivileges && a!=A::TablePrivileges;
     if (k==K::Impala) return a!=A::Check;
     if (k==K::Kylin) return a==A::CountRows || a==A::ExportCsv || a==A::Dictionary;
@@ -540,7 +540,8 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     case A::Drop:
         return task.cascade ? catalogObjectChangeSql(p, task.node, CatalogObjectChange::DropCascade)
                             : "DROP TABLE "+table+((isDistributedPostgres(k) || k==K::Snowflake) ? " RESTRICT" : "");
-    case A::DeleteRows:return "DELETE FROM "+table+(k==K::TdSql || k==K::CockroachDb ? " WHERE 1=1" : "");
+    case A::DeleteRows:return QString(k==K::ArgoDb ? "DELETE FROM TABLE " : "DELETE FROM ")+table+
+        (k==K::TdSql || k==K::CockroachDb ? " WHERE 1=1" : "");
     case A::Truncate:if(k==K::Doltgres)return "TRUNCATE TABLE "+table;return k==K::SQLite?"DELETE FROM "+table:"TRUNCATE TABLE "+table+(isDistributedPostgres(k) ? " RESTRICT" : navidog::usesNativePostgres(k) ? " RESTART IDENTITY" : "");
     case A::CountRows:return QString(k==K::SQLServer?"SELECT COUNT_BIG(*) AS row_count FROM ":"SELECT COUNT(*) AS row_count FROM ")+table;
     case A::Analyze:
@@ -614,7 +615,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         }
         const bool spark=usesSparkObjectDialect(p.driver);
         const bool impala=p.driver==K::Impala;
-        const bool inceptor=p.driver==K::Inceptor;
+        const bool transwarp=usesTranswarpWarehouse(p.driver);
         const bool warehouse=spark || impala || usesHiveFieldDdl(p.driver);
         if (impala) {
             connection.database=task.node.database;
@@ -697,17 +698,20 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (a==A::Optimize && exact.engine!="DELTA")
                 fail("此 OPTIMIZE 操作适用于 Spark Delta 表。");
         }
-        if (inceptor && tableActionWrites(a) && !(a==A::GenerateData && task.generation.preview)) {
-            const auto exact=readInceptorTable(*db,connection,task.node,cancel,false);
+        if (transwarp && tableActionWrites(a) && !(a==A::GenerateData && task.generation.preview)) {
+            const auto exact=readTranswarpTable(*db,connection,task.node,cancel,false);
+            const auto transactionType=transwarpTransactionType(p.driver,exact);
             if (a==A::Rename && exact.engine=="TORC")
                 fail("Inceptor TORC 表改名会丢失事务信息。请通过备份和迁移改名。");
             if ((a==A::DeleteRows || a==A::ImportCsv || a==A::GenerateData || a==A::Optimize) &&
-                !inceptorTransactionalTable(exact))
-                fail("此 Inceptor 操作需要托管 TORC 或完整 ORC 事务表。");
+                transactionType.isEmpty())
+                fail("此操作需要受支持的托管事务表。");
             if (a==A::Truncate && exact.node.detail!="MANAGED_TABLE")
-                fail("请选择 Inceptor 托管表。");
+                fail("请选择托管表。");
+            if (p.driver==K::ArgoDb && (a==A::ImportCsv || a==A::GenerateData) && !argoInsertRejectsDuplicates(exact))
+                fail("当前 Holodesk Rowkey 冲突策略会覆盖已有数据。批量追加需要 conflict 策略。");
             if (a==A::DeleteRows || a==A::ImportCsv || a==A::GenerateData)
-                checked(*db,"SET transaction.type=inceptor",cancel);
+                checked(*db,"SET transaction.type="+transactionType,cancel);
         }
         if (p.driver==K::Hive && tableActionWrites(a) && !(a==A::GenerateData && task.generation.preview)) {
             const auto exact=readHiveTable(*db,connection,task.node,cancel,false);

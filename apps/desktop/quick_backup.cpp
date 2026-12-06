@@ -349,7 +349,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
         target->driver == DatabaseKind::DuckDb || target->driver == DatabaseKind::Firebird ||
         target->driver == DatabaseKind::Db2 || target->driver == DatabaseKind::Dameng ||
         target->driver == DatabaseKind::ClickHouse || target->driver == DatabaseKind::Dolt ||
-        target->driver == DatabaseKind::Snowflake || target->driver==DatabaseKind::DatabricksSql || target->driver==DatabaseKind::Hive || target->driver==DatabaseKind::Inceptor || navidog::usesSparkObjectDialect(target->driver) || target->driver==DatabaseKind::Impala || cql) {
+        target->driver == DatabaseKind::Snowflake || target->driver==DatabaseKind::DatabricksSql || target->driver==DatabaseKind::Hive || usesTranswarpWarehouse(target->driver) || navidog::usesSparkObjectDialect(target->driver) || target->driver==DatabaseKind::Impala || cql) {
         if (target->http.enabled) return;
         if (target->driver == DatabaseKind::Db2 && target->readOnly) {
             showError("无法导出 Db2 Schema", "Db2 使用服务端临时目录结果，需要允许生成和清理结构导出记录的连接。");
@@ -404,7 +404,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
                     return navidog::exportSnowflakeNamespace(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::DatabricksSql)
                     return navidog::exportDatabricksNamespace(profile,node,destination,task);
-                if (profile.driver==DatabaseKind::Hive || profile.driver==DatabaseKind::Inceptor)
+                if (profile.driver==DatabaseKind::Hive || usesTranswarpWarehouse(profile.driver))
                     return navidog::exportHiveSchema(profile,node,destination,task);
                 if (navidog::usesSparkObjectDialect(profile.driver))
                     return navidog::exportSparkSchema(profile,node,destination,task);

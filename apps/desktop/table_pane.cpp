@@ -39,6 +39,7 @@ public:
         else if(navidog::usesOracleSql(kind) || kind==K::YashanDb)options=QStringList{"NUMBER","NUMBER(18,2)","VARCHAR2(255)","DATE","TIMESTAMP","CLOB","BLOB"};
         else if(kind==K::Dameng)options=QStringList{"INT","BIGINT","SMALLINT","TINYINT","BIT","DECIMAL(18,2)","NUMBER","FLOAT","DOUBLE","VARCHAR(255)","CHAR(1)","DATE","TIME","TIMESTAMP","DATETIME","VARBINARY(255)","CLOB","BLOB"};
         else if(kind==K::SQLServer)options=QStringList{"INT","BIGINT","NVARCHAR(255)","VARCHAR(255)","DECIMAL(18,2)","BIT","DATETIME2","VARBINARY(MAX)"};
+        else if(usesTranswarpWarehouse(kind))options=QStringList{"INT","BIGINT","STRING","VARCHAR(255)","DECIMAL(18,2)","BOOLEAN","DATE","TIMESTAMP","BINARY"};
         else if(navidog::usesNativePostgres(kind))options=QStringList{"integer","bigint","varchar(255)","text","numeric(18,2)","boolean","timestamp","date","jsonb","uuid","bytea"};
         else options=QStringList{"INT","BIGINT","VARCHAR(255)","TEXT","DECIMAL(18,2)","TINYINT","DATETIME","TIMESTAMP","DATE","JSON","BLOB"};
         types->addItems(options);return types;
@@ -145,6 +146,10 @@ public:
                 return;
             }
             if (mode_ == Fields || mode_ == IndexTerms) {
+                if (mode_==IndexTerms && driver_==K::ArgoDb) {
+                    setValue(navidog::quoteIdentifier(choice,driver_));
+                    return;
+                }
                 try {
                     auto fields = navidog::parseIdentifierList(value_);
                     if (!fields.removeOne(choice)) fields << choice;
@@ -436,7 +441,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
                 editor->addChoices({}, true);
                 return;
             }
-            request.kind = mysql || navidog::usesSchemaAtConnection(profile.driver) || profile.driver == K::DuckDb || profile.driver==K::Inceptor
+            request.kind = mysql || navidog::usesSchemaAtConnection(profile.driver) || profile.driver == K::DuckDb || usesTranswarpWarehouse(profile.driver)
                 ? "connection" : "database";
             draftChoices << targetScope;
         } else if (column == 3) {
@@ -508,12 +513,14 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             }
             if (type==O::Check) view->setColumnHidden(2,true);
         }
-        if (p.driver==K::Inceptor) {
+        if (usesTranswarpWarehouse(p.driver)) {
             if (type==O::ForeignKey)
                 for (int column:{5,6,7,8,9}) view->setColumnHidden(column,true);
             if (type==O::Index) {
                 for (int column:{2,3,4,5,6,7,8}) view->setColumnHidden(column,true);
-                auto* hint=new QLabel("Hyperbase 和 Hyperdrive 支持全局索引。字符串索引键可写为 字段名(段长度)。",page);
+                auto* hint=new QLabel(p.driver==K::ArgoDb
+                    ? "非 Rowkey 的 Holodesk 表可为单个字段创建细粒度索引。"
+                    : "Hyperbase 和 Hyperdrive 支持全局索引。字符串索引键可写为 字段名(段长度)。",page);
                 hint->setWordWrap(true);
                 hint->setContentsMargins(12,6,12,6);
                 pageLayout->insertWidget(0,hint);
@@ -581,8 +588,8 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
                           : type == O::Trigger ? Icon::Automation : Icon::Protection;
         const int tab = sections->addTab(page, quickActionIcon(icon, false),
             p.driver==K::Hive && type==O::Index ? QString("唯一约束") : navidog::tableObjectKindName(type));
-        if ((p.driver==K::Hive || p.driver==K::Inceptor) && type==O::Trigger) sections->setTabVisible(tab,false);
-        if (p.driver==K::Inceptor && type==O::Check) sections->setTabVisible(tab,false);
+        if ((p.driver==K::Hive || usesTranswarpWarehouse(p.driver)) && type==O::Trigger) sections->setTabVisible(tab,false);
+        if (usesTranswarpWarehouse(p.driver) && type==O::Check) sections->setTabVisible(tab,false);
         if (p.driver==K::Impala) sections->setTabVisible(tab,false);
         if (navidog::usesSparkObjectDialect(p.driver)) {
             if (type!=O::Check) sections->setTabVisible(tab,false);
@@ -711,6 +718,20 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
                 emit draftChanged();
             });
         }
+    } else if (p.driver==K::ArgoDb) {
+        auto* form=formStyle::section(settingsColumn,"ArgoDB 表存储","database");
+        storageProvider_=new navidog::ui::ContextSelect;
+        storageProvider_->setObjectName("argoTableStorage");
+        storageProvider_->addItems({"HOLODESK","ORC","PARQUET","TEXTFILE"});
+        form->addRow("存储格式",storageProvider_);
+        auto* hint=new QLabel("Holodesk 使用选中的主键字段定义 Rowkey。新增记录的 Rowkey 冲突将报错。");
+        hint->setWordWrap(true);
+        form->addRow(hint);
+        connect(storageProvider_,&QComboBox::currentTextChanged,this,[this] {
+            setBusy(workspaceBusy_);
+            updateSql();
+            emit draftChanged();
+        });
     } else if (p.driver==K::Inceptor) {
         auto* form=formStyle::section(settingsColumn,"Inceptor 表存储","database");
         storageProvider_=new navidog::ui::ContextSelect;
@@ -1132,7 +1153,8 @@ void TablePane::acceptDefinition(const navidog::TableDefinition& d){baseline=d;i
         if (!d.engine.isEmpty() && storageProvider_->findText(d.engine)<0) storageProvider_->addItem(d.engine);
         const bool spark=navidog::usesSparkObjectDialect(profile.driver);
         const bool impala=profile.driver==K::Impala;
-        storageProvider_->setCurrentText(d.engine.isEmpty() ? QString(spark || impala ? "PARQUET" : "ORC") : d.engine);
+        storageProvider_->setCurrentText(d.engine.isEmpty() ?
+            QString(profile.driver==K::ArgoDb ? "HOLODESK" : spark || impala ? "PARQUET" : "ORC") : d.engine);
         if (inceptorBuckets_) {
             const QSignalBlocker bucketBlock(inceptorBuckets_);
             inceptorBuckets_->setValue(d.node.tableProperties.value("inceptorBuckets",4).toInt());
@@ -1195,8 +1217,10 @@ void TablePane::updateTools() {
     const bool immutableConstraint = profile.driver == K::DuckDb && baseline.exists && object && type != O::Index;
     const bool hybrid=snowflakeTableType_ && snowflakeTableType_->currentIndex()==1;
     const bool unusedIndex=snowflakeTableType_ && object && type==O::Index && !hybrid;
-    const bool inceptorIndex=profile.driver==K::Inceptor && object && type==O::Index;
-    const bool globalIndexTable=baseline.exists && QStringList{"HYPERBASE","HYPERDRIVE"}.contains(baseline.engine);
+    const bool inceptorIndex=usesTranswarpWarehouse(profile.driver) && object && type==O::Index;
+    const bool globalIndexTable=baseline.exists && (profile.driver==K::ArgoDb ?
+        baseline.engine=="HOLODESK" && baseline.node.tableProperties.value("holodesk.rowkey").toString().isEmpty() :
+        QStringList{"HYPERBASE","HYPERDRIVE"}.contains(baseline.engine));
     const bool existingHybridCheck=hybrid && baseline.exists && object && type==O::Check;
     add->setVisible(column || object);
     remove->setVisible(column || object);
@@ -1207,7 +1231,7 @@ void TablePane::updateTools() {
     remove->setEnabled(editable && !immutableConstraint && !unusedIndex);
     add->setToolTip(immutableConstraint ? "DuckDB 请在新建表时定义此约束" : QString{});
     const bool ordered = column && (!baseline.exists || profile.driver == K::SQLite || navidog::isMySqlFamily(profile.driver) ||
-        (profile.driver==K::Inceptor && baseline.node.tableProperties.value("hivePartitionColumns").toStringList().isEmpty()) ||
+        (usesTranswarpWarehouse(profile.driver) && baseline.node.tableProperties.value("hivePartitionColumns").toStringList().isEmpty()) ||
         (navidog::usesSparkObjectDialect(profile.driver) && QStringList{"DELTA","ICEBERG"}.contains(baseline.engine)));
     insert->setVisible(ordered);
     up->setVisible(ordered);

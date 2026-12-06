@@ -1,5 +1,5 @@
 #include "navidog/kylin_catalog.hpp"
-#include "navidog/inceptor_catalog.hpp"
+#include "navidog/transwarp_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/er_model.hpp"
@@ -91,7 +91,7 @@ QVector<TableDefinition> inventory(Database& db, const ConnectionProfile& profil
 
 QString qualified(const CatalogNode& node, K driver) {
     if (driver==K::Kylin) return kylinQualifiedName(node);
-    if (driver==K::Inceptor) return inceptorQualifiedName({},node);
+    if (usesTranswarpWarehouse(driver)) return transwarpQualifiedName({},node);
     if (driver==K::Snowflake) return snowflakeQualifiedName({},node);
     if (driver==K::DatabricksSql) return databricksQualifiedName({},node);
     if (usesSparkObjectDialect(driver)) return sparkQualifiedName({},node);
@@ -180,7 +180,7 @@ bool isSystemSchema(K driver, const QString& schema) {
             schema.compare("OCEANBASE", Qt::CaseInsensitive) == 0);
     }
     const auto name = schema.toCaseFolded();
-    if (driver==K::Inceptor) return name=="system" || name=="information_schema";
+    if (usesTranswarpWarehouse(driver)) return name=="system" || name=="information_schema";
     if (driver == K::SQLServer) return name == "sys" || name == "information_schema";
     if (driver==K::Snowflake || driver==K::DatabricksSql || driver==K::Hive) return name=="information_schema";
     if (driver == K::YashanDb) return name == "sys" || name == "sysauditor" || name == "syssso";
@@ -328,7 +328,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
     if (kind==K::Snowflake || kind==K::DatabricksSql) return !withData;
-    if (kind==K::Hive || kind==K::Inceptor || usesSparkObjectDialect(kind)) return schema && !withData;
+    if (kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind)) return schema && !withData;
     if (kind==K::Impala) return !schema && !withData;
     if (isMongoFamily(kind)) return !schema && withData;
     if (usesPostgresDatabaseCatalogJdbc(kind)) return true;
@@ -342,7 +342,7 @@ bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
 
 ConnectionProfile scopeDatabase(ConnectionProfile profile, const CatalogNode& node) {
     if (profile.driver==K::Kylin) return scopeKylinProject(std::move(profile),node.database);
-    if (profile.driver==K::Inceptor) {
+    if (usesTranswarpWarehouse(profile.driver)) {
         if (!node.schema.isEmpty()) profile.database=node.schema;
         else if (!node.database.isEmpty()) profile.database=node.database;
         return profile;
@@ -508,7 +508,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     target.advanced.initialSql.clear();
     target.advanced.connectTimeout = qBound(1, target.advanced.connectTimeout, 5);
     const bool ownerCatalog = usesOracleSql(profile.driver) || profile.driver == K::YashanDb;
-    const bool hiveSchema=profile.driver==K::Hive || profile.driver==K::Inceptor;
+    const bool hiveSchema=profile.driver==K::Hive || usesTranswarpWarehouse(profile.driver);
     const bool spark=canUseSparkObjectDialect(profile);
     if (profile.driver==K::Kyuubi && !spark) {
         warn("对象搜索适用于 Kyuubi 的 Spark SQL 引擎。");
@@ -544,7 +544,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool wholeConnection = scopedCatalog ? schemaFilter.isEmpty() : !service && !sqlite && database.isEmpty();
     std::unique_ptr<Database> discovery;
     if (!wholeConnection) {
-        const auto db = profile.driver==K::Inceptor ? schemaFilter : service || sqlite ? profile.database : database;
+        const auto db = usesTranswarpWarehouse(profile.driver) ? schemaFilter : service || sqlite ? profile.database : database;
         auto& variants = candidates[{db, scopedCatalog ? schemaFilter : QString{}}];
         if (variants.isEmpty()) variants << (scopedCatalog ? schemaFilter : QString{});
     } else if (canRefresh && !cancel->load()) {
@@ -569,7 +569,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 if (namespaces.truncated) warn("连接目录已达到读取上限");
                 for (const auto& node : namespaces.nodes) {
                     if (hiveSchema && node.kind=="schema") {
-                        addScope(profile.driver==K::Inceptor ? node.schema : profile.database,node.schema);
+                        addScope(usesTranswarpWarehouse(profile.driver) ? node.schema : profile.database,node.schema);
                         continue;
                     }
                     if (node.kind != "database") continue;
@@ -631,7 +631,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             target.jdbcConnectionUrl=profile.jdbcConnectionUrl;
             target=scopeKylinProject(std::move(target),scope.first);
         }
-        else target.database = profile.driver==K::Inceptor && !scope.second.isEmpty() ? scope.second : scope.first;
+        else target.database = usesTranswarpWarehouse(profile.driver) && !scope.second.isEmpty() ? scope.second : scope.first;
         if (cache) try {
             for (const auto& variant : candidates.value(scope)) {
                 const auto key = metadataKey(target, target.database, variant);
@@ -705,7 +705,9 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             node.schema = isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) ? QString{} : owner;
             if (spark && profile.driver==K::Kyuubi) node.tableProperties["kyuubiSparkCatalog"]=true;
             if ((profile.driver==K::Snowflake || profile.driver==K::DatabricksSql) && routine) node.key=object.type;
-            if (profile.driver==K::Inceptor && routine) node.key=object.type;
+            if (usesTranswarpWarehouse(profile.driver) && routine) node.key=object.type;
+            if (profile.driver==K::ArgoDb && object.type=="argoMaterializedV2")
+                node.tableProperties["argoMaterializedV2"]=true;
             if (profile.driver==K::Impala && routine) {
                 node.key=object.type.section(':',1);
                 node.tableProperties["impalaAggregate"]=object.type.startsWith("aggregate:");

@@ -1,6 +1,6 @@
 #include "navidog/view_design.hpp"
 #include "navidog/data_edit.hpp"
-#include "navidog/inceptor_catalog.hpp"
+#include "navidog/transwarp_catalog.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/namespace_design.hpp"
 #include "navidog/query_data_source.hpp"
@@ -39,7 +39,7 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
     args << value;
     if (k == K::ClickHouse)
         return QString("{ndg_b%1:String}").arg(args.size());
-    if (k == K::SQLServer || k == K::Trino || k==K::Inceptor || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
+    if (k == K::SQLServer || k == K::Trino || usesTranswarpWarehouse(k) || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
         return "?";
     return ((usesNativePostgres(k) || k == K::DuckDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
@@ -672,7 +672,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
         const QString type = isMySqlFamily(kind) ? "CHAR" : usesOracleSql(kind) ? "VARCHAR2(4000)"
             : kind == K::SQLServer ? "NVARCHAR(MAX)" : kind == K::Firebird ? "VARCHAR(8191)"
             : kind == K::Db2 ? "VARCHAR(32672)" : kind == K::Dameng ? "VARCHAR(4000)"
-            : (kind==K::DatabricksSql || kind==K::Inceptor || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala) ? "STRING" : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
+            : (kind==K::DatabricksSql || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala) ? "STRING" : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
         return "CAST(" + column + " AS " + type + ") LIKE " + bind(args, pattern, kind) + " ESCAPE '!'";
     }
     default: fail("筛选方式无效");
@@ -896,7 +896,7 @@ QString dataWhereExpression(DatabaseKind kind, const QString& input) {
 }
 
 bool supportsDataEditing(DatabaseKind kind) {
-    return kind == K::SQLite || kind == K::DuckDb || kind==K::Inceptor || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala || usesNativePostgres(kind) ||
+    return kind == K::SQLite || kind == K::DuckDb || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala || usesNativePostgres(kind) ||
         isMySqlFamily(kind) || kind == K::Oracle || kind == K::SQLServer || usesDriverEditTransaction(kind);
 }
 bool supportsDataBrowsing(DatabaseKind kind) {
@@ -1072,9 +1072,9 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 node.database != p.database && node.database != definition.node.database)
                 fail("该表不在当前 DuckDB Catalog 中");
             QString restriction;
-            if (k==K::Inceptor && node.kind=="table" &&
-                (!inceptorTransactionalTable(definition) || definition.node.key.isEmpty()))
-                restriction="Inceptor 数据编辑需要有稳定目录身份的托管事务表。";
+            if (usesTranswarpWarehouse(k) && node.kind=="table" &&
+                (transwarpTransactionType(k,definition).isEmpty() || definition.node.key.isEmpty()))
+                restriction="数据编辑需要有稳定目录身份的托管事务表。";
             if (k==K::Impala && node.kind=="table" && !impalaWritableTable(definition))
                 restriction="Impala 数据页编辑需要支持行位置与原子 MERGE 的 Iceberg V2 表。";
             if (usesSparkObjectDialect(k) && node.kind=="table" && !sparkWritableTable(definition))
@@ -1184,7 +1184,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                                           request.filter, request.filterValue, args, k);
         }
         const auto sort = resolveOrder(out.schema, request, keys);
-        out.keyset = k!=K::DatabricksSql && k!=K::Hive && k!=K::Inceptor && !usesSparkObjectDialect(k) && !keys.isEmpty() && !request.afterKey.isEmpty();
+        out.keyset = k!=K::DatabricksSql && k!=K::Hive && !usesTranswarpWarehouse(k) && !usesSparkObjectDialect(k) && !keys.isEmpty() && !request.afterKey.isEmpty();
         if (out.keyset) {
             if (request.afterKey.size() != sort.size())
                 fail("分页游标无效");
@@ -1274,7 +1274,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             else sql="SELECT * FROM ("+sql+") WHERE ROWNUM <= "+upper;
         } else if (k==K::Hive) {
             sql+=QString(" LIMIT %1,%2").arg(request.offset).arg(request.pageSize+1);
-        } else if (k==K::Kylin || k==K::Snowflake || k==K::DatabricksSql || k==K::Impala || k==K::Inceptor) {
+        } else if (k==K::Kylin || k==K::Snowflake || k==K::DatabricksSql || k==K::Impala || usesTranswarpWarehouse(k)) {
             if (k==K::Impala && request.offset && order.isEmpty()) fail("请选择可排序字段以继续翻页。");
             sql+=QString(" LIMIT %1").arg(request.pageSize+1);
             if (!out.keyset && request.offset) sql+=QString(" OFFSET %1").arg(request.offset);
@@ -1326,10 +1326,10 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if(p.readOnly || !supportsDataEditing(p.driver) || schema.node.kind!="table" || primaryKeyColumns(schema).isEmpty())fail("当前表不允许数据写入");
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
         auto connection = p;
-        if (p.driver==K::Inceptor) {
-            if (schema.node.key.isEmpty() || !inceptorTransactionalTable(schema))
-                fail("请选择已重新加载的 Inceptor 托管事务表。");
-            connection.database=inceptorSchema(p,schema.node);
+        if (usesTranswarpWarehouse(p.driver)) {
+            if (schema.node.key.isEmpty() || transwarpTransactionType(p.driver,schema).isEmpty())
+                fail("请选择已重新加载的托管事务表。");
+            connection.database=transwarpSchema(p,schema.node);
             connection.advanced.initialSql.clear();
         }
         const auto queryEditIdentity = schema.node.tableProperties.value("queryEditIdentity").toString();
@@ -1385,8 +1385,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (!schema.node.tableProperties.value("queryEditIdentity").toString().isEmpty())
                 check(*db,"SELECT TOP (1) 1 FROM " + table + " WITH (TABLOCKX,HOLDLOCK)",{},cancel,{1,4096,512});
             check(*db, "CREATE TABLE #navidog_edit_rows (operation_no INT NOT NULL PRIMARY KEY)", {}, cancel);
-        } else if (p.driver==K::Inceptor) {
-            check(*db,"SET transaction.type=inceptor",{},cancel);
+        } else if (usesTranswarpWarehouse(p.driver)) {
+            check(*db,"SET transaction.type="+transwarpTransactionType(p.driver,schema),{},cancel);
             check(*db,"BEGIN TRANSACTION",{},cancel);
             transaction=true;
         } else if (usesDriverEditTransaction(p.driver)) {
@@ -1459,13 +1459,14 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if (p.driver == K::Dolt) scopedNode.database = connection.database;
         const auto currentSchema = databricks ? *databricksStructure : readTableDefinition(*db, p, scopedNode, cancel, false);
         if (currentSchema.columns != schema.columns ||
-            (p.driver==K::Inceptor && (!inceptorTransactionalTable(currentSchema) || currentSchema.node.key!=schema.node.key)) ||
+            (usesTranswarpWarehouse(p.driver) && (transwarpTransactionType(p.driver,currentSchema)!=transwarpTransactionType(p.driver,schema) || currentSchema.node.key!=schema.node.key)) ||
             (p.driver == K::TdSql && (currentSchema.tdSqlShardKey != schema.tdSqlShardKey ||
                                      currentSchema.tdSqlLayout != schema.tdSqlLayout)) ||
             (p.driver == K::GoldenDb && currentSchema.goldenDbPlacement != schema.goldenDbPlacement) ||
             (p.driver == K::DuckDb && currentSchema.node.database != schema.node.database))
             fail("表结构已改变，请重新加载后编辑");
         const auto cols=names(schema,p.driver);qint64 bytes=0;
+        const auto rowKey=p.driver==K::ArgoDb ? argoRowKey(currentSchema) : QStringList{};
         int writes = 0;
         const bool versioned = usesNativePostgres(p.driver) && p.driver!=K::Doltgres && !usesGaussCatalog(p.driver) && !isDistributedPostgres(p.driver) && !usesPostgresCoordinator(p.driver) && !postgresCached;
         for(auto change:changes) {
@@ -1474,8 +1475,15 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             for(auto value:change.values){auto size=value.userType()==QMetaType::QByteArray?value.toByteArray().size():value.toString().size()*2;bytes+=size;if(size>131072 || bytes>32*1024*1024)fail("编辑内容超出提交上限");}
             auto touched=change.touched.values();std::sort(touched.begin(),touched.end());
             for(int index:touched)if(index<0 || index>=schema.columns.size() || (!schema.columns[index].protectedReason.isEmpty() || !schema.columns[index].generatedExpression.isEmpty()))fail("不能修改生成 / 标识字段或无效字段");
+            if (!rowKey.isEmpty() && change.state==DataRowState::Inserted && !argoInsertRejectsDuplicates(currentSchema))
+                fail("此 Holodesk 表的 Rowkey 冲突策略会覆盖原记录。新增需要使用 conflict 策略。");
+            if (!rowKey.isEmpty() && change.state==DataRowState::Modified &&
+                std::any_of(touched.cbegin(),touched.cend(),[&](int index) {
+                    return rowKey.contains(schema.columns[index].name);
+                })) fail("通过表数据页修改 Holodesk Rowkey 可能覆盖其他行。请先迁移键值。");
+            const bool transwarp=usesTranswarpWarehouse(p.driver);
             for (const auto index:change.defaulted)
-                if (!databricks || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
+                if ((!databricks && !transwarp) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
                     schema.columns.value(index).defaultExpression.isEmpty())
                     fail("待提交行的默认值选项无效。");
             if (databricks)
@@ -1542,6 +1550,12 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     if (fields.isEmpty())
                         fail("当前表没有可填写的普通字段");
                 }
+                if (transwarp && fields.isEmpty()) fail("请填写至少一个字段再新增记录。");
+                for (const auto& key:rowKey) {
+                    const auto position=dataColumn(schema,key);
+                    if (!touched.contains(position) || isNull(change.values[position]))
+                        fail("新增 Holodesk 记录需要填写所有 Rowkey 字段。");
+                }
                 sql = "INSERT INTO " + table;
                 if (fields.isEmpty())
                     sql += output + (isMySqlFamily(p.driver) ? " () VALUES ()" : " DEFAULT VALUES");
@@ -1553,7 +1567,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 if (touched.isEmpty()) continue;
                 QStringList fields;
                 for (const auto index:touched) fields<<cols[index]+" = "+
-                    (change.defaulted.contains(index) ? QString("DEFAULT") :
+                    (change.defaulted.contains(index) ? (transwarp ? "("+currentSchema.columns[index].defaultExpression+")" : QString("DEFAULT")) :
                         bindColumn(args,change.values[index],p.driver,schema.columns[index]));
                 if (p.driver == K::GoldenDb && std::any_of(touched.cbegin(), touched.cend(), [&](int field) {
                         return schema.goldenDbShardKeys.contains(schema.columns.value(field).name);
@@ -1565,7 +1579,10 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     touched.contains(dataColumn(schema,schema.tdSqlShardKey)))
                     fail("TDSQL 分表键不能更新。");
                 sql="UPDATE "+table+" SET "+fields.join(", ")+output+" WHERE "+keyWhere(schema,change.original,args,p.driver);
-            } else if(change.state==DataRowState::Deleted)sql="DELETE FROM "+table+output+" WHERE "+keyWhere(schema,change.original,args,p.driver);
+            } else if(change.state==DataRowState::Deleted) {
+                sql=QString(p.driver==K::ArgoDb ? "DELETE FROM TABLE " : "DELETE FROM ")+table+output+
+                    " WHERE "+keyWhere(schema,change.original,args,p.driver);
+            }
             else fail("行状态无效");
             // PostgreSQL tests the row version in the same statement that takes
             // the row lock. A concurrent update produces a zero-row write and
@@ -1583,7 +1600,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     else sql+=" AND "+cols[field]+" IS NOT DISTINCT FROM "+bindColumn(args,value,p.driver,schema.columns[field]);
                 }
             }
-            if (p.driver==K::Inceptor && change.state!=DataRowState::Inserted) {
+            if (usesTranswarpWarehouse(p.driver) && change.state!=DataRowState::Inserted) {
                 for (int column=0;column<cols.size();++column) {
                     const auto& original=change.original[column];
                     sql+=" AND "+cols[column];

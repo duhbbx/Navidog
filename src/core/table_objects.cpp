@@ -3,7 +3,7 @@
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/hive_catalog.hpp"
-#include "navidog/inceptor_catalog.hpp"
+#include "navidog/transwarp_catalog.hpp"
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QSet>
@@ -13,7 +13,7 @@ using namespace design;
 QString tableObjectKindKey(TableObjectKind kind){switch(kind){case TableObjectKind::Index:return "index";case TableObjectKind::ForeignKey:return "foreignKey";case TableObjectKind::Check:return "check";case TableObjectKind::Trigger:return "trigger";}return {};}
 QString tableObjectKindName(TableObjectKind kind){switch(kind){case TableObjectKind::Index:return "索引";case TableObjectKind::ForeignKey:return "外键";case TableObjectKind::Check:return "检查";case TableObjectKind::Trigger:return "触发器";}return {};}
 QString formatIdentifierList(const QStringList& values,DatabaseKind k){QStringList out;for(auto s:values)out<<quoteIdentifier(s,k);return out.join(", ");}
-QStringList parseIdentifierList(const QString& source){auto ts=tokens(source,K::SQLServer);QStringList out;bool expect=true;for(const auto& t:ts){if(t.kind==sql::TokenKind::Comment)fail("字段列表不能包含注释");if(expect){if(t.kind!=sql::TokenKind::Word && t.kind!=sql::TokenKind::Identifier)fail("字段列表请使用名称，多个字段用逗号分隔");out<<unquote(t.text);expect=false;}else{if(t.text!=",")fail("字段列表请用逗号分隔；特殊名称使用双引号");expect=true;}}if(expect && !out.isEmpty())fail("字段列表末尾不能是逗号");return out;}
+QStringList parseIdentifierList(const QString& source,DatabaseKind kind){auto ts=tokens(source,kind);QStringList out;bool expect=true;for(const auto& t:ts){if(t.kind==sql::TokenKind::Comment)fail("字段列表不能包含注释");if(expect){if(t.kind!=sql::TokenKind::Word && t.kind!=sql::TokenKind::Identifier)fail("字段列表请使用名称，多个字段用逗号分隔");out<<unquote(t.text);expect=false;}else{if(t.text!=",")fail("字段列表请用逗号分隔");expect=true;}}if(expect && !out.isEmpty())fail("字段列表末尾不能是逗号");return out;}
 bool sameTableStructure(const TableDefinition& a,const TableDefinition& b){auto left=a.objects,right=b.objects;auto order=[](const auto& x,const auto& y){return std::tie(x.kind,x.name)<std::tie(y.kind,y.name);};std::sort(left.begin(),left.end(),order);std::sort(right.begin(),right.end(),order);return a.columns==b.columns && left==right &&
     a.node.tableProperties.value("partitionedTable").toBool()==b.node.tableProperties.value("partitionedTable").toBool() &&
     a.node.tableProperties.value("tiDbPrimaryKeyType")==b.node.tableProperties.value("tiDbPrimaryKeyType") &&
@@ -154,6 +154,21 @@ QString snowflakeIndexSql(const ConnectionProfile& p,const TableDefinition& d,co
         (o.referenceColumns.isEmpty() ? QString{} : " INCLUDE ("+formatIdentifierList(o.referenceColumns,kind)+")");
 }
 QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;name(o.name);
+    if (k==K::ArgoDb) {
+        if (d.engine!="HOLODESK" || !argoRowKey(d).isEmpty() ||
+            std::any_of(d.columns.cbegin(),d.columns.cend(),[](const auto& field) {return field.primaryKey>0;}))
+            fail("ArgoDB 细粒度索引适用于非 Rowkey 的 Holodesk 表。");
+        if (o.unique || o.constraint || !o.enabled || !o.predicate.isEmpty() || !o.sql.isEmpty())
+            fail("细粒度索引由一个 Holodesk 字段标识。");
+        const auto fields=parseIdentifierList(o.expression,k);
+        if (fields.size()!=1) fail("请为 ArgoDB 细粒度索引选择一个字段。");
+        const auto field=std::find_if(d.columns.cbegin(),d.columns.cend(),[&](const auto& column) {
+            return column.name==fields.front();
+        });
+        if (field==d.columns.cend() || QStringList{"BLOB","CLOB"}.contains(field->type.toUpper()))
+            fail("请选择支持细粒度索引的现有字段。");
+        return "ALTER TABLE "+tableQualifiedName(p,d.node)+" ADD FINE-GRAINED INDEX ("+quoteIdentifier(field->name,k)+")";
+    }
     if (k==K::Inceptor) {
         if (!QStringList{"HYPERBASE","HYPERDRIVE"}.contains(d.engine))
             fail("请选择支持全局索引的 Inceptor Hyperbase 或 Hyperdrive 表。");
@@ -253,6 +268,11 @@ QString dropObject(const ConnectionProfile& p,const TableDefinition& d,const Tab
     if(o.kind==TableObjectKind::Index && !o.constraint){
         if (k==K::Snowflake) return "DROP INDEX "+table+"."+n;
         if (k==K::Inceptor) return "DROP INDEX "+n+" ON "+table;
+        if (k==K::ArgoDb) {
+            if (o.method!="FINE-GRAINED" || o.columns.size()!=1)
+                fail("请重新读取 ArgoDB 细粒度索引的字段身份。");
+            return "ALTER TABLE "+table+" DROP FINE-GRAINED INDEX ("+quoteIdentifier(o.columns.front(),k)+")";
+        }
         if (k == K::Dameng && o.method == "FULLTEXT")
             return "DROP CONTEXT INDEX " + qualifiedObject(p,d.node,o.name) + " ON " + table;
         if(k==K::CockroachDb)return "DROP INDEX "+table+"@"+n;
@@ -435,7 +455,7 @@ QStringList tableObjectDrops(const ConnectionProfile& p,const TableDefinition& b
              (stateOnly(object, *current) && !stateSql(p, after, *current).isEmpty()) ||
              commentOnly(object, *current, p.driver) ||
              renamedOceanBaseIndex(object, *current, p.driver) ||
-             (p.driver==K::Inceptor && object.kind==TableObjectKind::Index && !object.constraint && !current->constraint) ||
+             (usesTranswarpWarehouse(p.driver) && object.kind==TableObjectKind::Index && !object.constraint && !current->constraint) ||
              (stageDistributed && canStageDistributedObject(object,*current)) ||
              (p.driver==K::Snowflake && object.protectedReason.isEmpty() && snowflakeReplacesObject(object,*current)) ||
              (stageIndexes && (canStageTiDbIndex(object,*current) ||
@@ -505,6 +525,12 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
                 out<<indexSql(p,after,o)<<dropObject(p,before,*old);
                 continue;
             }
+            if (k==K::ArgoDb && old!=before.objects.end()) {
+                if (!old->protectedReason.isEmpty()) fail(old->protectedReason);
+                if (parseIdentifierList(o.expression,k)==old->columns) continue;
+                out<<indexSql(p,after,o)<<dropObject(p,before,*old);
+                continue;
+            }
             out<<indexSql(p,after,o);
             if((navidog::usesNativePostgres(k) || usesGaussJdbc(k) || usesPostgresTableDesignJdbc(k) || k==K::Firebird || k==K::Db2) && !o.comment.isEmpty())
                 out<<"COMMENT ON INDEX "+qualifiedIndex(p,after.node,o.name)+" IS "+ddlLiteral(o.comment,k);
@@ -569,7 +595,7 @@ QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QSt
         const auto format=d.engine.isEmpty() ? QString("ORC") : d.engine.trimmed().toUpper();
         if (!QStringList{"ORC","TORC","PARQUET","TEXTFILE","CSV"}.contains(format))
             fail("请选择 Inceptor 支持的表存储格式。");
-        if (!d.comment.isEmpty()) out+=" COMMENT "+inceptorSqlLiteral(d.comment);
+        if (!d.comment.isEmpty()) out+=" COMMENT "+transwarpSqlLiteral(d.comment);
         if (format=="TORC") {
             QStringList buckets;
             for (const auto& field:d.columns) if (field.primaryKey>0) buckets<<quoteIdentifier(field.name,p.driver);
@@ -578,6 +604,27 @@ QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QSt
             if (count<1 || count>4096) fail("请输入有效的 TORC 分桶数。");
             out+=" CLUSTERED BY ("+buckets.join(", ")+") INTO "+QString::number(count)+" BUCKETS STORED AS ORC_TRANSACTION";
         } else out+=" STORED AS "+format;
+    }
+    if (p.driver==K::ArgoDb) {
+        const auto format=d.engine.isEmpty() ? QString("HOLODESK") : d.engine.trimmed().toUpper();
+        if (!QStringList{"HOLODESK","ORC","PARQUET","TEXTFILE"}.contains(format))
+            fail("请选择 ArgoDB 支持的存储格式。");
+        if (!d.comment.isEmpty()) out+=" COMMENT "+transwarpSqlLiteral(d.comment);
+        QStringList keys;
+        QStringList buckets;
+        if (format=="HOLODESK") {
+            for (const auto& field:d.columns) {
+                if (!field.primaryKey) continue;
+                if (field.name.contains(',') || field.name.trimmed()!=field.name)
+                    fail("Holodesk Rowkey 字段名不能包含逗号或首尾空格。");
+                keys<<field.name;
+                buckets<<quoteIdentifier(field.name,p.driver);
+            }
+            if (!buckets.isEmpty()) out+=" CLUSTERED BY ("+buckets.join(", ")+")";
+        }
+        out+=" STORED AS "+format;
+        if (!keys.isEmpty()) out+=" TBLPROPERTIES ('holodesk.rowkey'="+transwarpSqlLiteral(keys.join(','))+
+            ", 'holodesk.rowkey.strategy'='conflict')";
     }
     if (p.driver==K::Hive) {
         const auto format=d.engine.isEmpty() ? QString("ORC") : d.engine.trimmed().toUpper();

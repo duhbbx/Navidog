@@ -17,7 +17,7 @@ namespace navidog::search_detail {
 namespace {
 using K = DatabaseKind;
 QString lit(const QString& value, K kind) {
-    if(kind==K::Inceptor || kind==K::ArgoDb){auto text=value;text.replace("\\","\\\\");text.replace("'","\\'");return "'"+text+"'";}
+    if(usesTranswarpWarehouse(kind)){auto text=value;text.replace("\\","\\\\");text.replace("'","\\'");return "'"+text+"'";}
     return literal(value, kind);
 }
 }
@@ -89,7 +89,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         for(const auto& row:routines.rows) {
             MetadataObject object;object.database=p.database;object.schema=row.value(0).toString();
             object.name=row.value(1).toString();object.kind=row.value(2).toString();
-                if((p.driver==K::Inceptor || p.driver==K::ArgoDb) && object.kind=="package")object.database=object.schema;object.definition=row.value(3).toString();
+            object.definition=row.value(3).toString();
             object.key=object.kind+":"+object.schema+":"+row.value(4).toString();out.objects<<std::move(object);
         }
     }
@@ -107,7 +107,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
                 MetadataObject object;object.database=databaseForObjects;object.schema=row.value(0).toString();
                 object.name=row.value(1).toString();object.kind=row.value(2).toString();
                 if (object.kind == "package") {
-                    if (p.driver == K::Inceptor || p.driver == K::ArgoDb) object.database = object.schema;
+                    if (usesTranswarpWarehouse(p.driver)) object.database = object.schema;
                 }
                 object.definition=row.value(3).toString();object.comments=row.value(4).toString();object.type=row.value(5).toString();
                 object.key="search:"+object.kind+":"+object.schema+":"+object.type+":"+object.name;
@@ -150,7 +150,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
     } else if(p.driver==K::Dameng) {
         extraObjects("SELECT owner,object_name,LOWER(object_type),'','','' FROM all_objects WHERE object_type IN('INDEX','SEQUENCE','TRIGGER','TYPE','SYNONYM','PACKAGE')");
     }
-    if (p.driver==K::Inceptor) {
+    if (usesTranswarpWarehouse(p.driver)) {
         CatalogNode folder;
         folder.schema=folder.database=schema.isEmpty() ? p.database : schema;
         const auto addNode=[&](const CatalogNode& node,const QString& source={}) {
@@ -167,6 +167,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
             entry.name=node.name;
             entry.schema=entry.database=node.schema;
             entry.type=node.key;
+            if (node.tableProperties.value("argoMaterializedV2").toBool()) entry.type="argoMaterializedV2";
             entry.definition=source;
             entry.key=metadataObjectFingerprint(entry.kind,entry.schema,entry.name+'\n'+entry.type);
             out.objects<<std::move(entry);
@@ -187,7 +188,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
                     }),out.objects.end());
                 }
                 for (auto node:catalog.nodes) {
-                    if (out.objects.size()>=20000) throw std::runtime_error("Inceptor 目录达到读取上限");
+                    if (out.objects.size()>=20000) throw std::runtime_error("目录达到读取上限");
                     if (node.kind=="materializedView")
                         out.objects.erase(std::remove_if(out.objects.begin(),out.objects.end(),[&](const auto& entry) {
                             return entry.kind=="view" && entry.schema==node.schema && entry.name==node.name;
@@ -201,7 +202,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
                     } else addNode(node);
                 }
             } catch (const std::exception&) {
-                out.objectWarning="Inceptor 原生对象目录未完整返回。";
+                out.objectWarning="原生对象目录未完整返回。";
                 if (group=="functions" || group=="procedures")
                     out.routinesComplete=out.definitionsComplete=false;
             }
@@ -210,7 +211,7 @@ MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString
         folder.name=folder.schema;
         if (!folder.name.isEmpty()) addNode(folder);
     }
-    if(p.driver==K::Inceptor || p.driver==K::ArgoDb)
+    if(usesTranswarpWarehouse(p.driver))
         extraObjects("SELECT database_name,package_name,'package',CONCAT(COALESCE(full_text,''),'\\n',COALESCE(package_body,'')),'','' FROM system.packages_v"+(schema.isEmpty()?QString{}:" WHERE LOWER(database_name)=LOWER("+lit(schema,p.driver)+")"));
     if(polarPackages || p.driver==K::GoldenDb) {
         const auto field=p.driver==K::PolarDbPostgres ? QString("schema_name") : QString("owner");

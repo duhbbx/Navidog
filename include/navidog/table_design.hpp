@@ -57,7 +57,7 @@ QStringList sqliteRebuildSql(const ConnectionProfile&,const TableDefinition&,con
 bool requiresSqliteRebuild(const TableDefinition&,const TableDefinition&);
 QString tableObjectKindKey(TableObjectKind);
 QString tableObjectKindName(TableObjectKind);
-QStringList parseIdentifierList(const QString&);
+QStringList parseIdentifierList(const QString&, DatabaseKind dialect=DatabaseKind::SQLServer);
 QString formatIdentifierList(const QStringList&,DatabaseKind);
 QJsonObject tableDefinitionJson(const TableDefinition&);
 TableDefinition tableDefinitionFromJson(const QJsonObject&);

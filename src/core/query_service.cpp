@@ -712,7 +712,7 @@ void QueryService::removeMetadata(const QString& id) {
 namespace {
 ConnectionProfile catalogProfile(ConnectionProfile profile, const CatalogNode &node) {
     if (profile.driver==DatabaseKind::Kylin) return scopeKylinProject(std::move(profile),node.database);
-    if (profile.driver==DatabaseKind::Inceptor && !node.schema.isEmpty()) profile.database=node.schema;
+    if (usesTranswarpWarehouse(profile.driver) && !node.schema.isEmpty()) profile.database=node.schema;
     if (!node.database.isEmpty() && !isFileDatabase(profile.driver) && !usesSchemaAtConnection(profile.driver))
         profile.database = node.database;
     if (isRedisFamily(profile.driver)) {

@@ -1,6 +1,6 @@
 #include "navidog/spark_catalog.hpp"
 #include "navidog/kylin_catalog.hpp"
-#include "navidog/inceptor_catalog.hpp"
+#include "navidog/transwarp_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
 #include "navidog/er_model.hpp"
 #include "navidog/snowflake_catalog.hpp"
@@ -391,7 +391,7 @@ QString resolveSchema(Database& db,const ConnectionProfile& profile,const Import
     if (!options.schema.isEmpty()) return options.schema;
     const auto sql = usesOracleSql(kind) ? "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual"
                   : kind == K::SQLServer ? "SELECT SCHEMA_NAME()"
-                  : kind == K::Hive || kind==K::Inceptor || usesSparkObjectDialect(kind) ? "SELECT current_database()"
+                  : kind == K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) ? "SELECT current_database()"
                   : "SELECT current_schema()";
     const auto rows = read(db,sql,cancel,2);
     return rows.value(0).value(0).toString();
@@ -418,9 +418,9 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     project.schema = schema;
     project.title = schema + " · ER 图";
     if (isMySqlFamily(kind) || kind==K::Impala) project.database = schema;
-    if (kind==K::Kylin || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || kind==K::Inceptor || usesSparkObjectDialect(kind) || kind==K::Impala) {
+    if (kind==K::Kylin || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala) {
         if (kind==K::Kylin) project.database=kylinEndpoint(profile).project;
-        if (kind==K::Inceptor) project.database=schema;
+        if (usesTranswarpWarehouse(kind)) project.database=schema;
         if (project.database.isEmpty() && kind!=K::Hive)
             project.database=read(db,kind==K::DatabricksSql || usesSparkObjectDialect(kind) ? "SELECT current_catalog()" : "SELECT CURRENT_DATABASE()",
                 cancel,2).value(0).value(0).toString();

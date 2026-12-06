@@ -1,4 +1,4 @@
-#include "navidog/inceptor_catalog.hpp"
+#include "navidog/transwarp_catalog.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/snowflake_catalog.hpp"
@@ -55,10 +55,10 @@ bool supportsViewDesign(DatabaseKind driver) {
     const auto k=viewSqlKind(driver);
     return k==K::SQLite || isMySqlFamily(k) || usesPostgresCompatibleSql(k) || usesOracleSql(k) ||
         k==K::SQLServer || k==K::H2 || k==K::DuckDb || k==K::Db2 || usesSchemaOnlyJdbc(k) || k==K::Firebird ||
-        k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend || k==K::Snowflake || k==K::DatabricksSql || k==K::Hive || k==K::Inceptor || usesSparkObjectDialect(k) || k==K::Impala;
+        k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend || k==K::Snowflake || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k) || usesSparkObjectDialect(k) || k==K::Impala;
 }
 QString viewQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
-    if (p.driver==K::Inceptor) return inceptorQualifiedName(p,n);
+    if (usesTranswarpWarehouse(p.driver)) return transwarpQualifiedName(p,n);
     if (usesSparkObjectDialect(p.driver)) return sparkQualifiedName(p,n);
     if (p.driver==K::Impala) return impalaQualifiedName(p,n);
     if (p.driver==K::Snowflake) return snowflakeQualifiedName(p,n);
@@ -247,7 +247,7 @@ bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel
 }
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
-    if (k==K::DatabricksSql || k==K::Hive || k==K::Inceptor) return true;
+    if (k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k)) return true;
     return (usesNativePostgres(k) && k!=K::Doltgres) || usesOracleSql(k) ||
         k==K::Trino || k==K::OpenGauss || k==K::GaussDb || usesRenamedPostgresCatalog(k) || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
         k==K::PolarDbMySql || k==K::PolarDbX || k==K::GoldenDb;
@@ -339,7 +339,8 @@ QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode&
     if (isSystemCatalogNode(p.driver, n)) fail("此菜单只操作用户对象");
     const auto name=viewQualifiedName(p,n);
     if (mysql) return "SELECT COUNT(*) FROM " + name;
-    if (p.driver==K::Hive || p.driver==K::Inceptor) return "ALTER MATERIALIZED VIEW "+name+" REBUILD";
+    if (p.driver==K::ArgoDb && n.tableProperties.value("argoMaterializedV2").toBool()) return "ALTER VIEW "+name+" REBUILD";
+    if (p.driver==K::Hive || usesTranswarpWarehouse(p.driver)) return "ALTER MATERIALIZED VIEW "+name+" REBUILD";
     if (polar || p.driver==K::DatabricksSql) return "REFRESH MATERIALIZED VIEW " + name;
     if (golden) {
         const auto owner = n.database.isEmpty() ? p.database : n.database;

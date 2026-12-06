@@ -600,7 +600,7 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
         });
         readSection(details.notice,cancel,"Hive 表授权",[&] {
             appendRows(details,read(db,"SHOW GRANT "+specification+
-                (p.driver==DatabaseKind::Inceptor ? QString{} : QString(" ON ALL")),cancel),"表授权");
+                (usesTranswarpWarehouse(p.driver) ? QString{} : QString(" ON ALL")),cancel),"表授权");
         });
         if (role) readSection(details.notice,cancel,"Hive 角色成员",[&] {
             appendRows(details,read(db,"SHOW PRINCIPALS "+name,cancel),"成员");

@@ -663,7 +663,7 @@ SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
     if (kind==K::Kylin) return {true,true};
-    if (kind==K::Inceptor) return {false,true};
+    if (usesTranswarpWarehouse(kind)) return {false,true};
     if (kind==K::Impala) return {true,false};
     if (kind==K::Kyuubi && !navidog::canUseSparkObjectDialect(profile)) return {};
     if (usesPostgresDatabaseCatalogJdbc(kind) || kind==K::Snowflake || kind==K::DatabricksSql || navidog::usesSparkObjectDialect(kind)) return {true, true};
@@ -772,7 +772,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (scope.database) kinds << "database";
     if (scope.schema || driver == K::SQLite) kinds << "schema";
     if (isMySqlFamily(driver) || driver == K::SQLite || driver == K::DuckDb || driver == K::Firebird ||
-        driver == K::SQLServer || driver==K::Snowflake || driver==K::Inceptor || usesNativePostgres(driver) || usesSchemaAtConnection(driver) || usesPostgresDatabaseCatalogJdbc(driver))
+        driver == K::SQLServer || driver==K::Snowflake || usesTranswarpWarehouse(driver) || usesNativePostgres(driver) || usesSchemaAtConnection(driver) || usesPostgresDatabaseCatalogJdbc(driver))
         kinds << "index";
     if (driver != K::SQLite && (supportsSourceDesign(driver, "function") || usesJdbcCatalog(driver) ||
         usesExtendedCatalog(driver) || driver == K::SQLServer))
@@ -783,7 +783,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (usesNativePostgres(driver) || usesOracleSql(driver) || driver == K::DuckDb ||
         driver == K::Firebird || driver == K::SQLServer)
         kinds << "sequence" << "type";
-    if (driver == K::MariaDB || driver==K::Snowflake || driver==K::Inceptor || usesPostgresDatabaseCatalogJdbc(driver)) kinds << "sequence";
+    if (driver == K::MariaDB || driver==K::Snowflake || usesTranswarpWarehouse(driver) || usesPostgresDatabaseCatalogJdbc(driver)) kinds << "sequence";
     if (driver == K::DuckDb || driver == K::Firebird || driver == K::SQLServer) kinds << "constraint";
     if (usesOracleSql(driver)) kinds << "synonym";
     if (supportsPackages(driver)) kinds << "package";

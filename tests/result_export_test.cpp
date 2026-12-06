@@ -23,7 +23,7 @@
 #include "navidog/data_edit.hpp"
 #include "navidog/debugger.hpp"
 #include "navidog/bulk_tables.hpp"
-#include "navidog/inceptor_catalog.hpp"
+#include "navidog/transwarp_catalog.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/tdsql_table.hpp"
 #include "navidog/goldendb.hpp"
@@ -1353,28 +1353,28 @@ private slots:
         CatalogNode node;
         node.kind="table";
         node.object=node.name="events";
-        auto table=readInceptorTable(db,profile,node,cancellation(),false);
+        auto table=readTranswarpTable(db,profile,node,cancellation(),false);
         QCOMPARE(table.engine,QString("TORC"));
         QCOMPARE(table.node.key,QString("2026-01-02 03:04:05"));
-        QCOMPARE(inceptorQualifiedName(profile,node),QString("`analytics`.`events`"));
-        QVERIFY(inceptorTransactionalTable(table));
+        QCOMPARE(transwarpQualifiedName(profile,node),QString("`analytics`.`events`"));
+        QCOMPARE(transwarpTransactionType(profile.driver,table),QString("inceptor"));
         table.columns[0].primaryKey=1;
         table.node.tableProperties["inceptorBuckets"]=12;
         QVERIFY(createTableSql(profile,table).contains("CLUSTERED BY (`id`) INTO 12 BUCKETS STORED AS ORC_TRANSACTION"));
         db.tableType="EXTERNAL_TABLE";
-        QVERIFY(!inceptorTransactionalTable(readInceptorTable(db,profile,node,cancellation(),false)));
+        QVERIFY(transwarpTransactionType(profile.driver,readTranswarpTable(db,profile,node,cancellation(),false)).isEmpty());
         db.tableType="MANAGED_TABLE";
         db.storage="ORC";
-        QVERIFY(!inceptorTransactionalTable(readInceptorTable(db,profile,node,cancellation(),false)));
+        QVERIFY(transwarpTransactionType(profile.driver,readTranswarpTable(db,profile,node,cancellation(),false)).isEmpty());
         BulkTableInventory inventory;
         inventory.tables<<table.node;
-        inventory.tables[0].tableProperties["inceptorTransactional"]=true;
+        inventory.tables[0].tableProperties["transwarpTransactionType"]="inceptor";
         const auto plan=planBulkTables(profile,inventory,BulkTableAction::DeleteRows);
         QVERIFY2(plan.blockers.isEmpty(),qPrintable(plan.blockers.join('\n')));
         QCOMPARE(plan.transaction,QString("BEGIN TRANSACTION"));
         QCOMPARE(plan.statements,QStringList{"DELETE FROM `analytics`.`events`"});
         QCOMPARE(plan.dependencyProof[0][1],table.node.key);
-        inventory.tables[0].tableProperties["inceptorTransactional"]=false;
+        inventory.tables[0].tableProperties["transwarpTransactionType"]=QString{};
         QVERIFY(!planBulkTables(profile,inventory,BulkTableAction::DeleteRows).blockers.isEmpty());
     }
 
@@ -1413,6 +1413,124 @@ private slots:
         edited.columns.removeLast();
         QCOMPARE(tableChangeSql(profile,table,edited),
                  QStringList{"ALTER TABLE `analytics`.`records` DELETE COLUMNS (`label`)"});
+    }
+
+    void argodbHolodeskUsesRowkeyAndDoesNotMixTransactionManagers() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::ArgoDb;
+        profile.database="analytics";
+        TableDefinition table;
+        table.node.kind="table";
+        table.node.schema="analytics";
+        table.node.object="events";
+        table.node.detail="MANAGED_TABLE";
+        table.node.key="stable-table";
+        table.engine="HOLODESK";
+        table.columns<<TableColumn{"id","id","BIGINT"}<<TableColumn{"payload","payload","STRING"};
+        table.columns[0].primaryKey=1;
+        const auto ddl=createTableSql(profile,table);
+        QVERIFY(ddl.contains("CLUSTERED BY (`id`) STORED AS HOLODESK"));
+        QVERIFY(ddl.contains("'holodesk.rowkey'='id'"));
+        QVERIFY(ddl.contains("'holodesk.rowkey.strategy'='conflict'"));
+        QVERIFY(!ddl.contains("PRIMARY KEY"));
+        QCOMPARE(transwarpTransactionType(profile.driver,table),QString("holodesk"));
+        table.node.tableProperties["holodesk.rowkey"]="ID";
+        QCOMPARE(argoRowKey(table),QStringList{"id"});
+        QVERIFY(!argoInsertRejectsDuplicates(table));
+        table.node.tableProperties["holodesk.rowkey.strategy"]="conflict";
+        QVERIFY(argoInsertRejectsDuplicates(table));
+        BulkTableInventory inventory;
+        table.node.tableProperties["transwarpTransactionType"]="holodesk";
+        inventory.tables<<table.node;
+        const auto plan=planBulkTables(profile,inventory,BulkTableAction::DeleteRows);
+        QCOMPARE(plan.beforeTransaction,QStringList{"SET transaction.type=holodesk"});
+        QCOMPARE(plan.statements,QStringList{"DELETE FROM TABLE `analytics`.`events`"});
+        auto torc=table.node;
+        torc.object="torc_events";
+        torc.tableProperties["transwarpTransactionType"]="inceptor";
+        inventory.tables<<torc;
+        QVERIFY(!planBulkTables(profile,inventory,BulkTableAction::DeleteRows).blockers.isEmpty());
+    }
+
+    void argodbMaterializedViewV2UsesTheNativeViewCommands() {
+        struct Catalog final : Database {
+            QString serverVersion() override { return "ArgoDB 6.1"; }
+            QStringList tables() override { return {"reports"}; }
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                if (sql.contains("system.table_parameters_v"))
+                    return mockRows({{"reports","mv_store"}});
+                if (sql.contains("system.materialized_views_v"))
+                    return mockRows({{"legacy_report"}});
+                if (sql.startsWith("SHOW CREATE TABLE "))
+                    return mockRows({{"CREATE VIEW `analytics`.`reports` WITH MATERIALIZED AS SELECT 1"}});
+                QTest::qFail("Unexpected ArgoDB view query",__FILE__,__LINE__);
+                return {};
+            }
+            QueryResult jdbcMetadata(JdbcMetadata kind,const QString&,const QString&,QueryLimits,
+                                     const Cancellation&) override {
+                if (kind!=JdbcMetadata::Tables) {
+                    QTest::qFail("Unexpected catalog operation",__FILE__,__LINE__);
+                    return {};
+                }
+                auto result=mockRows({{"analytics","reports","VIEW",""},{"analytics","plain","VIEW",""}});
+                result.columns={"TABLE_SCHEM","TABLE_NAME","TABLE_TYPE","REMARKS"};
+                return result;
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::ArgoDb;
+        profile.database="analytics";
+        CatalogNode folder;
+        folder.kind="materializedViews";
+        folder.schema="analytics";
+        const auto cancel=cancellation();
+        const auto materialized=loadTranswarpCatalog(db,profile,folder,cancel);
+        QVERIFY2(materialized.error.isEmpty(),qPrintable(materialized.error));
+        QCOMPARE(materialized.nodes.size(),2);
+        const auto node=materialized.nodes.front();
+        QCOMPARE(node.object,QString("reports"));
+        QVERIFY(node.tableProperties.value("argoMaterializedV2").toBool());
+        QCOMPARE(materializedViewRefreshSql(profile,node),QString("ALTER VIEW `analytics`.`reports` REBUILD"));
+        QCOMPARE(sourceDropSql(profile,node),QString("DROP VIEW `analytics`.`reports`"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,CatalogObjectChange::SetMaterializedViewRefreshMode,"DEFERRED"),
+                 QString("ALTER VIEW `analytics`.`reports` REFRESH DEFERRED"));
+        const auto definition=readSourceDefinition(db,profile,node,cancel);
+        QVERIFY(definition.sql.contains("WITH MATERIALIZED"));
+        QVERIFY(sourceTemplate(profile,node).startsWith("CREATE VIEW"));
+        folder.kind="views";
+        const auto plain=loadTranswarpCatalog(db,profile,folder,cancel);
+        QVERIFY2(plain.error.isEmpty(),qPrintable(plain.error));
+        QCOMPARE(plain.nodes.size(),1);
+        QCOMPARE(plain.nodes.front().object,QString("plain"));
+    }
+
+    void argodbFineGrainedIndexIsAddressedByColumn() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::ArgoDb;
+        profile.database="analytics";
+        TableDefinition before;
+        before.exists=true;
+        before.node.kind="table";
+        before.node.object="events";
+        before.engine="HOLODESK";
+        before.columns<<TableColumn{"country","country","STRING"}<<TableColumn{"city","city","STRING"};
+        TableObject index;
+        index.name=index.originalName="country";
+        index.expression="`country`";
+        index.columns={"country"};
+        index.method="FINE-GRAINED";
+        before.objects<<index;
+        auto after=before;
+        after.objects[0].name="city";
+        after.objects[0].expression="`city`";
+        const QStringList changes{
+            "ALTER TABLE `analytics`.`events` ADD FINE-GRAINED INDEX (`city`)",
+            "ALTER TABLE `analytics`.`events` DROP FINE-GRAINED INDEX (`country`)"
+        };
+        QVERIFY(tableObjectDrops(profile,before,after).isEmpty());
+        QCOMPARE(tableObjectCreates(profile,before,after),changes);
+        after.columns[0].primaryKey=1;
+        QVERIFY_EXCEPTION_THROWN(tableObjectCreates(profile,before,after),std::runtime_error);
     }
 
     void kylinCatalogReadsOnlySupportedJdbcMetadata() {

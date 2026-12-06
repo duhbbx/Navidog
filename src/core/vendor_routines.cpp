@@ -13,15 +13,15 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 [[noreturn]] void fail(const QString& s){throw std::runtime_error(s.toStdString());}
-bool domestic(K k){return k==K::XuguDb || k==K::Informix || k==K::GBase8s || k==K::SunDb || k==K::Oscar || k==K::Inceptor || k==K::ArgoDb;}
-bool transwarp(K k){return k==K::Inceptor || k==K::ArgoDb;}
+bool domestic(K k){return k==K::XuguDb || k==K::Informix || k==K::GBase8s || k==K::SunDb || k==K::Oscar || usesTranswarpWarehouse(k);}
+bool transwarp(K k){return usesTranswarpWarehouse(k);}
 bool googleSql(K k){return k==K::BigQuery || k==K::Spanner;}
 sql::Dialect dialect(K k){return k==K::Trino?sql::Dialect::Trino:googleSql(k)?sql::Dialect::MySQL:(k==K::SapHana || domestic(k))?sql::Dialect::Oracle:sql::Dialect::PostgreSQL;}
 QString lit(QString s){if(s.contains(QChar(0)))fail("标识符包含空字符");return "'"+s.replace("'","''")+"'";}
-QString q(const QString& s,K k){if(s.isEmpty() || s.contains(QChar(0)) || s.size()>1024)fail("对象标识符无效");return quoteIdentifier(s,k==K::Inceptor ? K::Oracle : k);}
+QString q(const QString& s,K k){if(s.isEmpty() || s.contains(QChar(0)) || s.size()>1024)fail("对象标识符无效");return quoteIdentifier(s,usesTranswarpWarehouse(k) ? K::Oracle : k);}
 QString database(const ConnectionProfile& p,const CatalogNode& n){return n.database.isEmpty()?p.database:n.database;}
 QString qualified(const ConnectionProfile& p,const CatalogNode& n) {
-    if (p.driver==K::Inceptor && isPackageMember(n))
+    if (usesTranswarpWarehouse(p.driver) && isPackageMember(n))
         return q(packageMemberBody(n).object,p.driver)+'.'+q(n.object,p.driver);
     if(p.driver==K::GBase8s || p.driver==K::Informix)return q(n.object,p.driver);
     const auto scope=transwarp(p.driver) && n.schema.isEmpty()?database(p,n):n.schema;

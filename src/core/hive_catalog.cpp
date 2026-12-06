@@ -1,5 +1,5 @@
 #include "navidog/hive_catalog.hpp"
-#include "navidog/inceptor_catalog.hpp"
+#include "navidog/transwarp_catalog.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/metadata_cache.hpp"
@@ -214,11 +214,15 @@ QString hiveDefinitionText(Database& db,const ConnectionProfile& profile,const C
                            const Cancellation& cancel) {
     const auto name=qualified(profile,node);
     const bool materialized=node.kind=="materializedView";
+    const bool argoV2=profile.driver==DatabaseKind::ArgoDb && node.tableProperties.value("argoMaterializedV2").toBool();
     try {
         const auto rows=run(db,"SHOW CREATE TABLE "+name,cancel,10000);
         QStringList lines;
         for (const auto& row:rows.rows) lines<<row.value(0).toString();
         const auto ddl=lines.join('\n').trimmed();
+        if (argoV2 && ddl.startsWith("CREATE VIEW",Qt::CaseInsensitive) &&
+            QRegularExpression("\\bWITH\\s+MATERIALIZED\\b",QRegularExpression::CaseInsensitiveOption).match(ddl).hasMatch())
+            return ddl;
         if (ddl.startsWith(materialized ? "CREATE MATERIALIZED VIEW" : "CREATE",Qt::CaseInsensitive)) return ddl;
         if (!materialized) fail("HiveServer2 未返回完整 CREATE 定义。");
     } catch (const std::exception&) {
@@ -236,6 +240,7 @@ QString hiveDefinitionText(Database& db,const ConnectionProfile& profile,const C
         fail("HiveServer2 未返回完整物化视图查询。");
     if (!sql::isSingleStatement({bytes.constData(),std::size_t(bytes.size())},sql::Dialect::SparkSql,diagnostic))
         fail("Hive 物化视图查询无法安全还原。");
+    if (argoV2) fail("服务端仅返回查询正文，无法无损还原 ArgoDB 物化视图 2.0 的存储和刷新定义。");
     if (!QStringList{"ORC","PARQUET"}.contains(metadata.engine) ||
         !options.value("hiveBucketColumns").toStringList().isEmpty())
         fail("HiveServer2 未返回此物化视图完整的存储定义。");
@@ -308,7 +313,7 @@ TableDefinition readHiveTable(Database& db,const ConnectionProfile& profile,cons
     if (table.columns.isEmpty()) fail("HiveServer2 未返回字段目录。");
     if (!node.key.isEmpty() && !table.node.key.isEmpty() && node.key!=table.node.key)
         fail("Hive 表已经变化，请刷新目录。");
-    if (node.kind=="table" && (profile.driver==hive || profile.driver==DatabaseKind::Inceptor) &&
+    if (node.kind=="table" && (profile.driver==hive || usesTranswarpWarehouse(profile.driver)) &&
         table.primaryKeyName.isEmpty()) readPrimaryKey(db,table,cancel);
     if (node.kind=="table" && profile.driver==hive) {
         const auto properties=run(db,"SHOW TBLPROPERTIES "+qualified(profile,table.node),cancel);
@@ -515,7 +520,7 @@ QString exportHiveSchema(const ConnectionProfile& profile,const CatalogNode& nod
                          const TaskContext& task) {
     const auto cancel=task.cancel;
     try {
-        const bool inceptor=profile.driver==DatabaseKind::Inceptor;
+        const bool inceptor=usesTranswarpWarehouse(profile.driver);
         if ((!inceptor && profile.driver!=hive) || node.kind!="schema" || node.schema.isEmpty() || path.isEmpty())
             fail("请选择数据库命名空间和导出路径。");
         auto scoped=profile;
@@ -574,7 +579,7 @@ QString exportHiveSchema(const ConnectionProfile& profile,const CatalogNode& nod
                         fail("无法完整导出 Hive 函数："+object.object);
                     write(source.sql);
                 } else if (kind=="tables") {
-                    auto table=inceptor ? readInceptorTable(*db,scoped,object,cancel,true) : readHiveTable(*db,scoped,object,cancel,true);
+                    auto table=inceptor ? readTranswarpTable(*db,scoped,object,cancel,true) : readHiveTable(*db,scoped,object,cancel,true);
                     const auto bytes=table.rawSql.toUtf8();
                     const std::string_view source(bytes.constData(),std::size_t(bytes.size()));
                     for (const auto& span:sql::splitStatements(source,sql::Dialect::SparkSql)) {

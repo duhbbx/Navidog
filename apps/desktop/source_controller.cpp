@@ -459,7 +459,7 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
             choice->addItem("强制（FORCE）", "FORCE");
             if (navidog::usesSchemaOnlyJdbc(profile->driver)) choice->addItem("从不刷新", "NEVER");
         } else if (property == Change::SetMaterializedViewRefreshMode) {
-            if (profile->driver==navidog::DatabaseKind::Inceptor) {
+            if (usesTranswarpWarehouse(profile->driver)) {
                 choice->addItem("立即（IMMEDIATE）","IMMEDIATE");
                 choice->addItem("延迟（DEFERRED）","DEFERRED");
             } else {
