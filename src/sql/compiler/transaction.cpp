@@ -21,7 +21,10 @@ bool Parser::transactionAhead() const {
   }
   if (context_.dialect == Dialect::Oracle && at("SET") && at("TRANSACTION", 1)) return true;
   if (context_.dialect == Dialect::Informix && at("BEGIN")) return true;
-  if (context_.dialect == Dialect::MonetDb && (at("START") || at("BEGIN")) && at("TRANSACTION", 1)) return true;
+  if (context_.dialect == Dialect::MonetDb &&
+      (at("START") || at("BEGIN") || at("RELEASE") ||
+       (at("SET") && (at("TRANSACTION", 1) || (at("LOCAL", 1) && at("TRANSACTION", 2))))))
+    return true;
   return setTransactionCharacteristicsAhead() || at("COMMIT") || at("ROLLBACK") ||
          (!mssql && at("SAVEPOINT")) || (mssql && at("SAVE")) ||
          ((pg || sqlite || dmlGrammar().mysql) && at("RELEASE")) ||
@@ -85,6 +88,7 @@ void Parser::oracleTransactionOptions(TransactionSyntax &control) {
 
 void Parser::transactionCharacteristics(TransactionSyntax &control, bool start) {
   const bool pg = context_.dialect == Dialect::PostgreSQL;
+  const bool monetDb = context_.dialect == Dialect::MonetDb;
   const bool mysql = dmlGrammar().mysql;
   bool comma = false;
   while (true) {
@@ -104,11 +108,12 @@ void Parser::transactionCharacteristics(TransactionSyntax &control, bool start) 
           }
         }
       } else { expect("WRITE"); control.access = TransactionAccess::ReadWrite; }
-    } else if (pg && eat("ISOLATION")) {
+    } else if ((pg || monetDb) && eat("ISOLATION")) {
       if (control.isolation != TransactionIsolation::Default)
         fail("transaction isolation level specified more than once");
       expect("LEVEL");
       if (eat("SERIALIZABLE")) control.isolation = TransactionIsolation::Serializable;
+      else if (monetDb && eat("SNAPSHOT")) control.isolation = TransactionIsolation::Snapshot;
       else if (eat("REPEATABLE")) {
         expect("READ");
         control.isolation = TransactionIsolation::RepeatableRead;
@@ -164,6 +169,7 @@ Statement Parser::transactionStatement() {
   const bool pg = context_.dialect == Dialect::PostgreSQL;
   const bool sqlite = context_.dialect == Dialect::SQLite;
   const bool mysql = dmlGrammar().mysql;
+  const bool monetDb = context_.dialect == Dialect::MonetDb;
   const auto transactionKeyword = [&] {
     if (!eat("TRAN")) expect("TRANSACTION");
   };
@@ -186,6 +192,13 @@ Statement Parser::transactionStatement() {
     control.tiDbSnapshot = tiDbSnapshotClause();
     return statement;
   }
+  if (monetDb && eat("SET")) {
+    eat("LOCAL");
+    expect("TRANSACTION");
+    control.action = TransactionAction::Begin;
+    transactionCharacteristics(control, true);
+    return statement;
+  }
   if (setTransactionCharacteristicsAhead()) {
     take();
     expect("TRANSACTION");
@@ -202,7 +215,7 @@ Statement Parser::transactionStatement() {
     if (mssql) {
       transactionKeyword();
       if (nameToken()) control.name = namePart();
-    } else if (start || context_.dialect == Dialect::MonetDb) {
+    } else if (start || monetDb) {
       expect("TRANSACTION");
     } else if (sqlite) {
       if (eat("DEFERRED")) control.mode = TransactionStartMode::Deferred;
@@ -216,7 +229,7 @@ Statement Parser::transactionStatement() {
       eat("TRANSACTION");
     }
 
-    if (pg || (mysql && start)) transactionCharacteristics(control, start);
+    if (pg || monetDb || (mysql && start)) transactionCharacteristics(control, start);
     return statement;
   }
 
@@ -228,7 +241,7 @@ Statement Parser::transactionStatement() {
     return statement;
   }
   if (eat("RELEASE")) {
-    if (mysql) expect("SAVEPOINT");
+    if (mysql || monetDb) expect("SAVEPOINT");
     else eat("SAVEPOINT");
     control.action = TransactionAction::Release;
     control.name = namePart();
@@ -249,8 +262,13 @@ Statement Parser::transactionStatement() {
   } else if (!mssql && !eat("WORK") && pg) {
     eat("TRANSACTION");
   }
+  if (monetDb && eat("AND")) {
+    control.chain = eat("NO") ? TransactionEndOption::No : TransactionEndOption::Yes;
+    expect("CHAIN");
+  }
   if (!commit && !mssql && eat("TO")) {
-    eat("SAVEPOINT");
+    if (monetDb) expect("SAVEPOINT");
+    else eat("SAVEPOINT");
     control.action = TransactionAction::RollbackTo;
     control.name = namePart();
   } else {

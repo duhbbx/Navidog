@@ -4262,7 +4262,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     const bool tracked = d->dialect == Dialect::PostgreSQL || d->dialect == Dialect::SQLite ||
         d->dialect == Dialect::Netezza || d->dialect == Dialect::H2 || d->dialect == Dialect::Snowflake ||
-        d->dialect == Dialect::Informix;
+        d->dialect == Dialect::Informix || d->dialect == Dialect::MonetDb;
     if (!tracked) {
       if (control.release == TransactionEndOption::Yes)
         invalidate();
@@ -4276,6 +4276,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     case TransactionAction::Begin:
       if (d->dialect == Dialect::Informix && d->transactionStart)
         return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "Informix transaction is already active"};
+      if (d->dialect == Dialect::MonetDb && d->transactionStart)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "MonetDB transaction is already active"};
       d->begin();
       break;
     case TransactionAction::Commit:
@@ -4291,7 +4293,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         d->rewind(*d->transactionStart, program.sourceExtension == SqlExtension::YugabyteDb);
         d->finish();
       } else if (d->dialect != Dialect::H2 && d->dialect != Dialect::Snowflake &&
-                 d->dialect != Dialect::Informix) {
+                 d->dialect != Dialect::Informix && d->dialect != Dialect::MonetDb) {
         invalidate();
       }
       if (control.chain == TransactionEndOption::Yes) d->begin();

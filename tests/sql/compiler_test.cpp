@@ -3303,6 +3303,17 @@ void monetDbIndexAndAccessModel() {
   const auto formatted = formatSql(dialect, sql);
   CHECK(formatted.ok() && formatted.syntaxSupported);
   verify(formatted.sql);
+  const auto transaction = compile(dialect,
+      "CREATE TABLE sales.sensor (id INT); "
+      "SET LOCAL TRANSACTION ISOLATION LEVEL SNAPSHOT; "
+      "ALTER TABLE sales.sensor SET READ ONLY; ROLLBACK; "
+      "INSERT INTO sales.sensor VALUES (1);");
+  success(*transaction);
+  const auto &begin = *transaction->model.at(transaction->model.roots.at(1) - 1).transaction;
+  CHECK(begin.action == TransactionAction::Begin && begin.isolation == TransactionIsolation::Snapshot);
+  const auto &afterRollback = transaction->model.at(transaction->model.roots.back() - 1);
+  CHECK(afterRollback.target->definition &&
+        afterRollback.target->definition->monetDbAccessMode == MonetDbAccessMode::ReadWrite);
 }
 void monetDbMergeTableModel() {
   const auto result = compile(Dialect::MonetDb,

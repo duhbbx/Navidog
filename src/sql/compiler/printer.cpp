@@ -2356,7 +2356,7 @@ class Printer {
     case TransactionAction::Begin: {
       if (oracle()) fail("Oracle does not have a standalone BEGIN transaction");
       if (control.action == TransactionAction::SetCharacteristics) put("SET TRANSACTION");
-      else put(mysql() ? "START TRANSACTION" : mssql() ? "BEGIN TRANSACTION" : "BEGIN");
+      else put(mysql() ? "START TRANSACTION" : (mssql() || dialect == Dialect::MonetDb) ? "BEGIN TRANSACTION" : "BEGIN");
       switch (control.mode) {
       case TransactionStartMode::Default: break;
       case TransactionStartMode::Deferred: put(" DEFERRED"); break;
@@ -2372,6 +2372,10 @@ class Printer {
       case TransactionIsolation::ReadCommitted: options.push_back("ISOLATION LEVEL READ COMMITTED"); break;
       case TransactionIsolation::RepeatableRead: options.push_back("ISOLATION LEVEL REPEATABLE READ"); break;
       case TransactionIsolation::Serializable: options.push_back("ISOLATION LEVEL SERIALIZABLE"); break;
+      case TransactionIsolation::Snapshot:
+        if (dialect != Dialect::MonetDb) fail("cannot preserve MonetDB snapshot isolation in the target dialect");
+        options.push_back("ISOLATION LEVEL SNAPSHOT");
+        break;
       }
       if (control.access == TransactionAccess::ReadOnly) options.push_back("READ ONLY");
       if (control.access == TransactionAccess::ReadWrite) options.push_back("READ WRITE");
@@ -2398,7 +2402,12 @@ class Printer {
     case TransactionAction::Release:
       if (!control.name) fail("transaction control requires a name", DiagnosticCode::InvalidQueryShape);
       if (control.action == TransactionAction::Savepoint) put(mssql() ? "SAVE TRANSACTION " : "SAVEPOINT ");
-      else if (control.action == TransactionAction::RollbackTo) put("ROLLBACK TO SAVEPOINT ");
+      else if (control.action == TransactionAction::RollbackTo) {
+        put("ROLLBACK");
+        if (dialect == Dialect::MonetDb && control.chain != TransactionEndOption::Default)
+          put(control.chain == TransactionEndOption::Yes ? " AND CHAIN" : " AND NO CHAIN");
+        put(" TO SAVEPOINT ");
+      }
       else if (control.action == TransactionAction::NamedRollback) put("ROLLBACK TRANSACTION ");
       else put("RELEASE SAVEPOINT ");
       identifier(*control.name);

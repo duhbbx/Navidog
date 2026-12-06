@@ -41,7 +41,7 @@
 | 29 | Apache Kyuubi | JDBC URL 明确配置引擎时，编辑器与本地执行分析选择对应的 Spark、Hive、Trino、Flink 或 JDBC 数据库前端。 | 补从实际会话确认引擎、识别服务端默认引擎及集群测试。 |
 | 30 | SingleStore | 独立前端使用 MySQL 词法和原生协议，保留行存、列存、引用表、分片键和排序键。检查键引用、唯一性约束和时序列类型。 | 补流水线 DDL、向量、旧列存索引语法及实际服务端验收。 |
 | 31 | 阿里云 Hologres | PostgreSQL 原生协议和独立方言。支持内联表属性、存储方向、布局键、编码与数据生命周期。已接目录绑定、核心约束与版本检查。 | 补旧版 CALL 的布局语义、动态表、外表和云上验收。 |
-| 32 | MonetDB | 独立词法、Parser 和 IR。支持原始与转义字符串、十六进制 BLOB、Unicode 引用与 UESCAPE、合并表、复制表、分区成员、索引及表访问模式。 | 补远程表、分区成员生命周期、完整事务选项和桌面官方驱动。 |
+| 32 | MonetDB | 独立词法、Parser 和 IR。支持原始与转义字符串、十六进制 BLOB、Unicode 引用与 UESCAPE、合并表、复制表、分区成员、索引及表访问模式。 | 补远程表、分区成员生命周期、事务诊断选项和桌面官方驱动。 |
 | 33 | YDB / YQL | 独立词法、大小写敏感标识符、ANSI 字符串模式、带类型的参数作用域、行列存储和哈希分区、TTL 与目录绑定。 | 对照 YDB 26.2 验证数值类型后缀、分区主键、TTL、UPSERT 与全局二级索引。下一步补具名表达式、复合参数类型、专用索引及桌面驱动。 |
 | 34 | CrateDB | 独立本地前端复用兼容词法，支持嵌套对象类型、分片路由与分区、全文索引、常用建表参数和 SET／RESET，以及对象字面量、数组字段投影和未知键设置。已对照 CrateDB 6.5.1 验证。 | 补 DYNAMIC 对象的运行时字段、单分区操作、刷新语句、更多设置和桌面连接。 |
 | 35 | Apache Drill | 独立 Lexer 与 Parser，支持会话及系统引号策略、文件表函数与内联结构、分区 CTAS、工作区、数组与对象下标及元数据查询。对照 Apache Drill 1.22.0 验证。 | 补 LATERAL、运行时提供的外部文件结构及 JDBC 桌面接入。 |
@@ -198,7 +198,7 @@
 | Oracle TimesTen Classic／Scaleout | 63 | 位置和命名参数、FIRST 和 ROWS、TT 原生类型、CTAS、全局临时表、哈希索引、老化和分布策略 |
 | CrateDB | 109 | 参数与标识符、数组与对象、分片路由、全文索引、对象键校验、字段投影与会话设置 |
 | YDB / YQL | 131 | 字符串模式、数值字面量、命名参数、行列存储、哈希分区、TTL、UPSERT、REPLACE INTO、二级索引及目录校验 |
-| MonetDB | 139 | 字符串、BLOB、Unicode、合并表与分区、CTAS、原生索引、表访问模式及事务回滚 |
+| MonetDB | 147 | 字符串、BLOB、Unicode、合并表与分区、CTAS、原生索引、表访问模式及事务回滚 |
 | Hologres | 41 | PostgreSQL 名称和参数、建表属性与版本、分布键和主键约束、存储模式、属性列和原始值、ALTER 目录校验 |
 | SingleStore | 34 | 行存和引用表、分片和排序键、列组、时序列与自动统计选项、列绑定和唯一键覆盖 |
 | Spanner GoogleSQL | 269 | 命名参数、字节文字、数组和结构体、`UNNEST WITH OFFSET`、值表投影、表级主键及排序、交错表、行删除策略、列类型与长度、派生表列绑定、`QUALIFY` 方言边界、视图安全作用域、视图依赖及变更流定义和读取函数 |
@@ -754,5 +754,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · Exasol 新增 33 条用例。`LOCAL` 引用限定在当前投影，支持前向引用、类型推导、循环与歧义检查。`QUALIFY` 可以绑定投影别名。按官方文档及本地用例验证，服务端对照待补。 [Exasol SELECT](https://docs.exasol.com/db/latest/sql/select.htm)
 - 2026-12-06 · CnosDB 新增 63 条用例。AST 和 IR 保存保留期、时间精度、分片、副本和缓存选项。脚本上下文跟踪 `time`、标签和字段，并验证 `ALTER TABLE` 的重命名、DROP 和编码规则。已与 2.4.3.4 隔离服务对照。 [CnosDB DDL](https://docs.cnosdb.com/en/docs/2.4.x/reference/sql/ddl/)
 
-- 2026-12-06 · MonetDB 新增 50 条用例，覆盖普通、IMPRINTS、ORDERED 索引、列绑定、存在性保护、表读写模式和回滚。11.55.1 服务端对照确认 `CREATE UNIQUE INDEX` 只保留写法，唯一性应由独立约束保证。字符串 IMPRINTS 的最小行数由实库检查。 [MonetDB 索引](https://www.monetdb.org/documentation-Dec2025/user-guide/sql-manual/data-definition/index-definitions/) · [事务](https://www.monetdb.org/documentation-Dec2025/user-guide/sql-manual/transactions/)
+- 2026-12-06 · MonetDB 新增 58 条用例，覆盖普通、IMPRINTS、ORDERED 索引、列绑定、存在性保护、表读写模式、事务隔离、保存点和回滚。11.55.1 服务端对照确认 `CREATE UNIQUE INDEX` 只保留写法，唯一性应由独立约束保证。字符串 IMPRINTS 的最小行数由实库检查。 [MonetDB 索引](https://www.monetdb.org/documentation-Dec2025/user-guide/sql-manual/data-definition/index-definitions/) · [事务](https://www.monetdb.org/documentation-Dec2025/user-guide/sql-manual/transactions/)
 - 2026-12-06 · CnosDB 新增 16 条元数据语句用例，支持 `SHOW TABLES`、`SHOW DATABASES`、`SHOW QUERIES`、`DESCRIBE TABLE` 和 `DESCRIBE DATABASE`。返回列与 2.4.3.4 隔离实例对照，目录范围明确时检查表名。 [CnosDB 查询语法](https://docs.cnosdb.com/en/docs/reference/sql/dql/)

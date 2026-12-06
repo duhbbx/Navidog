@@ -190,3 +190,49 @@ CREATE INDEX rolled_back ON sales.sensor(id);
 ROLLBACK;
 CREATE IMPRINTS INDEX rolled_back ON sales.sensor(id);
 SQL
+case snapshot-isolation-and-read-write valid <<SQL
+START TRANSACTION READ WRITE, ISOLATION LEVEL SNAPSHOT;
+SELECT 1;
+ROLLBACK WORK;
+SQL
+case native-read-only-transaction-rejected semantic-error InvalidQueryShape <<SQL
+START TRANSACTION READ ONLY;
+SQL
+case native-set-local-begins-transaction valid catalog=sensors <<SQL
+SET LOCAL TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+ALTER TABLE sales.sensor SET READ ONLY;
+ROLLBACK;
+INSERT INTO sales.sensor(id) VALUES (1);
+SQL
+case active-transaction-rejects-another-start semantic-error InvalidQueryShape <<SQL
+BEGIN TRANSACTION;
+SET TRANSACTION;
+SQL
+case rollback-retains-previous-table-mode semantic-error InvalidQueryShape catalog=sensors <<SQL
+ALTER TABLE sales.sensor SET INSERT ONLY;
+START TRANSACTION;
+ALTER TABLE sales.sensor SET READ WRITE;
+ROLLBACK;
+UPDATE sales.sensor SET label='changed';
+SQL
+case savepoint-restores-table-access semantic-error InvalidQueryShape catalog=sensors <<SQL
+START TRANSACTION;
+ALTER TABLE sales.sensor SET INSERT ONLY;
+SAVEPOINT access_before_change;
+ALTER TABLE sales.sensor SET READ WRITE;
+ROLLBACK TO SAVEPOINT access_before_change;
+UPDATE sales.sensor SET label='changed';
+SQL
+case release-and-chain valid catalog=sensors <<SQL
+BEGIN TRANSACTION;
+SAVEPOINT start_point;
+RELEASE SAVEPOINT start_point;
+ALTER TABLE sales.sensor SET INSERT ONLY;
+COMMIT AND CHAIN;
+ALTER TABLE sales.sensor SET READ WRITE;
+ROLLBACK AND NO CHAIN;
+INSERT INTO sales.sensor(id) VALUES (1);
+SQL
+case release-requires-savepoint-keyword syntax-error ExpectedToken <<SQL
+RELEASE start_point;
+SQL

@@ -2271,7 +2271,7 @@ enum class TransactionAction {
   SetConstraintTiming
 };
 enum class TransactionStartMode { Default, Deferred, Immediate, Exclusive };
-enum class TransactionIsolation { Default, ReadUncommitted, ReadCommitted, RepeatableRead, Serializable };
+enum class TransactionIsolation { Default, ReadUncommitted, ReadCommitted, RepeatableRead, Serializable, Snapshot };
 enum class TransactionAccess { Default, ReadOnly, ReadWrite };
 enum class TransactionPriority { Default, Low, Normal, High };
 enum class TransactionEndOption { Default, Yes, No };

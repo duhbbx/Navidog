@@ -820,6 +820,8 @@ public:
       control.oracleOptionsRange = syntax.oracleOptionsRange;
       control.oracleTransactionNameRange = syntax.oracleTransactionNameRange;
       if (syntax.name) control.name = identifier(c, *syntax.name);
+      if (c.dialect == Dialect::MonetDb && control.access == TransactionAccess::ReadOnly)
+        c.report(DiagnosticCode::InvalidQueryShape, s.range, "MonetDB does not support read-only transactions");
       m.transactionEffect = TransactionEffect::ExplicitControl;
     }
     m.role = s.role;
