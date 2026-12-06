@@ -1,6 +1,7 @@
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/data_edit.hpp"
+#include "navidog/olap_workbench.hpp"
 
 #include "jdbc_catalog.hpp"
 #include "table_design_internal.hpp"
@@ -31,17 +32,18 @@ QString fieldDefinition(const TableColumn& column,K kind) {
     if (depth || column.autoIncrement || !column.generatedExpression.isEmpty() || !column.collation.isEmpty())
         fail("请使用原生 SQL 配置标识列、生成列或特殊类型。");
     auto definition=quoteIdentifier(column.name,kind)+" "+type;
+    if (kind==K::GBase8a && !column.nullable) definition+=" NOT NULL";
     if (!column.defaultExpression.isEmpty()) {
         design::expression(column.defaultExpression,kind);
         definition+=" DEFAULT "+column.defaultExpression;
     }
-    if (!column.nullable) definition+=" NOT NULL";
+    if (kind!=K::GBase8a && !column.nullable) definition+=" NOT NULL";
     return definition;
 }
 }
 
 bool hasAnalyticalJdbcWorkbench(K kind) {
-    return kind==K::Vertica || kind==K::Teradata || kind==K::Exasol;
+    return kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a;
 }
 
 bool analyticalJdbcDatabaseScope(K kind) {
@@ -92,6 +94,8 @@ QString analyticalJdbcSchemaSql(K kind,const QString& schema) {
 QString analyticalJdbcDefinitionSql(const ConnectionProfile& p,const CatalogNode& node) {
     const auto kind=p.driver;
     if (node.kind=="schema") return analyticalJdbcSchemaSql(kind,node.schema);
+    if (kind==K::GBase8a && node.kind=="database")
+        return "SELECT schema_name,default_character_set_name,default_collation_name FROM information_schema.schemata WHERE schema_name="+olapString(node.database);
     if (kind==K::Teradata && node.kind=="database")
         return "SELECT DatabaseName,OwnerName,PermSpace,SpoolSpace,TempSpace FROM DBC.DatabasesV WHERE DatabaseName="+design::lit(node.database,kind);
     if (node.kind!="table" && node.kind!="view") return {};
@@ -99,6 +103,7 @@ QString analyticalJdbcDefinitionSql(const ConnectionProfile& p,const CatalogNode
     if (kind==K::Exasol && node.kind=="view")
         return "SELECT view_text,scope_schema FROM EXA_ALL_VIEWS WHERE view_schema="+design::lit(node.schema,kind)+
             " AND view_name="+design::lit(node.object,kind);
+    if (kind==K::GBase8a) return QString(node.kind=="view"?"SHOW CREATE VIEW ":"SHOW CREATE TABLE ")+name;
     if (kind==K::Teradata) return QString(node.kind=="view"?"SHOW VIEW ":"SHOW TABLE ")+name;
     if (kind==K::Vertica) {
         if (node.kind=="view")
@@ -109,10 +114,174 @@ QString analyticalJdbcDefinitionSql(const ConnectionProfile& p,const CatalogNode
     return {};
 }
 
+namespace {
+QString gbaseColumn(const TableColumn& column) {
+    auto definition=fieldDefinition(column,K::GBase8a);
+    if (!column.comment.isEmpty()) definition+=" COMMENT "+olapString(column.comment);
+    return definition;
+}
+
+QString gbaseIndex(const TableObject& item,const TableDefinition& table,const QString& relation) {
+    if (item.kind!=TableObjectKind::Index || item.unique || item.constraint || !item.protectedReason.isEmpty())
+        fail("此入口支持本地或全局 HASH 索引。");
+    design::name(item.name);
+    const auto keys=parseIdentifierList(item.expression,K::GBase8a);
+    if (keys.size()!=1 || std::none_of(table.columns.cbegin(),table.columns.cend(),
+            [&](const auto& field){return field.name==keys.front();})) fail("请选择单个 HASH 索引字段。");
+    const auto method=item.method.trimmed().toUpper();
+    if (!QStringList{"","HASH","LOCAL HASH","GLOBAL HASH"}.contains(method))
+        fail("请选择 HASH 或 GLOBAL HASH。");
+    return "CREATE INDEX "+quoteIdentifier(item.name,K::GBase8a)+" ON "+relation+
+        " ("+formatIdentifierList(keys,K::GBase8a)+") USING HASH"+(method=="GLOBAL HASH"?" GLOBAL":"");
+}
+
+TableDefinition readGBaseTable(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
+    TableDefinition table;
+    table.node=node;
+    const auto name=analyticalJdbcName(p,node);
+    const auto ddl=design::read(db,analyticalJdbcDefinitionSql(p,node),cancel);
+    table.rawSql=ddl.rows.value(0).value(1).toString();
+    if (ddl.rows.size()!=1 || table.rawSql.isEmpty()) fail("未读取到 GBase 8a 对象定义。");
+    const auto engine=QRegularExpression(R"(\bENGINE\s*=\s*(\w+))",QRegularExpression::CaseInsensitiveOption).match(table.rawSql);
+    table.engine=engine.captured(1).toUpper();
+    table.tablespace=QRegularExpression(R"re(\bTABLESPACE\s*=\s*['"`]([^'"`]+)['"`])re",
+        QRegularExpression::CaseInsensitiveOption).match(table.rawSql).captured(1);
+    const auto comment=QRegularExpression(R"re(\bCOMMENT\s*=\s*'((?:''|[^'])*)')re",
+        QRegularExpression::CaseInsensitiveOption).match(table.rawSql);
+    table.comment=comment.captured(1).replace("''","'");
+    const auto columns=design::read(db,"SHOW FULL COLUMNS FROM "+name,cancel);
+    for (const auto& row:columns.rows) {
+        const auto cell=[&](const QString& column) {
+            for (qsizetype i=0;i<columns.columns.size();++i)
+                if (columns.columns[i].compare(column,Qt::CaseInsensitive)==0) return row.value(i);
+            return QVariant{};
+        };
+        const auto value=[&](const QString& column) {return cell(column).toString();};
+        TableColumn field;
+        field.name=field.originalName=value("Field");
+        field.type=value("Type");
+        field.nullable=value("Null").compare("YES",Qt::CaseInsensitive)==0;
+        field.comment=value("Comment");
+        field.attributes=value("Extra");
+        if (!field.attributes.isEmpty()) field.protectedReason="此字段含 GBase 存储专用属性。";
+        const auto fallback=cell("Default");
+        if (fallback.isValid() && !fallback.isNull()) {
+            static const QRegularExpression numericType(R"(^(?:TINYINT|SMALLINT|MEDIUMINT|INT|INTEGER|BIGINT|DECIMAL|NUMERIC|DOUBLE|FLOAT|REAL)\b)",QRegularExpression::CaseInsensitiveOption);
+            static const QRegularExpression numericLiteral(R"(^[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$)");
+            static const QRegularExpression timestampType(R"(^(?:DATETIME|TIMESTAMP)\b)",QRegularExpression::CaseInsensitiveOption);
+            static const QRegularExpression timestampDefault(R"(^CURRENT_TIMESTAMP(?:\([0-6]?\))?$)",QRegularExpression::CaseInsensitiveOption);
+            const auto text=fallback.toString();
+            const bool expression=(numericType.match(field.type).hasMatch() && numericLiteral.match(text).hasMatch()) ||
+                (timestampType.match(field.type).hasMatch() && timestampDefault.match(text).hasMatch());
+            field.defaultExpression=expression?text:olapString(text);
+        }
+        if (field.name.isEmpty() || field.type.isEmpty()) fail("字段目录缺少名称或类型。");
+        table.columns<<field;
+    }
+    if (table.columns.isEmpty()) fail("未读到 GBase 8a 字段目录。");
+    if (details && node.kind=="table") {
+        QMap<QString,QMap<int,QString>> fields;
+        QMap<QString,TableObject> objects;
+        const auto indexes=design::read(db,"SHOW INDEX FROM "+name,cancel);
+        for (const auto& row:indexes.rows) {
+            const auto value=[&](const QString& column) {
+                for (qsizetype i=0;i<indexes.columns.size();++i)
+                    if (indexes.columns[i].compare(column,Qt::CaseInsensitive)==0) return row.value(i).toString();
+                return QString{};
+            };
+            const auto key=value("Key_name");
+            const auto field=value("Column_name");
+            const auto position=value("Seq_in_index").toInt();
+            if (key.isEmpty() || field.isEmpty() || position<1) fail("GBase 8a 索引目录不完整。");
+            if (key.compare("PRIMARY",Qt::CaseInsensitive)==0) {
+                table.primaryKeyName=key;
+                for (auto& column:table.columns)
+                    if (column.name==field) column.primaryKey=position;
+                continue;
+            }
+            auto& item=objects[key];
+            item.name=item.originalName=key;
+            item.method=value("Index_type").toUpper();
+            item.unique=value("Non_unique")=="0";
+            if (!QStringList{"GLOBAL HASH","HASH","LOCAL HASH"}.contains(item.method) || item.unique ||
+                !value("Sub_part").isEmpty())
+                item.protectedReason="此索引需要通过 GBase 8a 原生 SQL 管理。";
+            fields[key][position]=field;
+        }
+        for (auto item:objects) {
+            item.expression=formatIdentifierList(fields.value(item.name).values(),p.driver);
+            table.objects<<item;
+        }
+    }
+    table.detailsLoaded=details;
+    table.exists=true;
+    return table;
+}
+
+QStringList gbaseTableChanges(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after) {
+    const auto relation=analyticalJdbcName(p,after.node);
+    const auto alter="ALTER TABLE "+relation+" ";
+    QSet<QString> names;
+    for (const auto& field:after.columns) {
+        const auto name=field.name.toCaseFolded();
+        if (names.contains(name)) fail("字段名称不能重复。");
+        names.insert(name);
+    }
+    QStringList sql;
+    if (!before.exists) {
+        QStringList columns;
+        for (const auto& field:after.columns) {
+            if (field.primaryKey) fail("普通 EXPRESS 表没有用于约束数据的主键。可用原生语句管理 GSDB 表。");
+            columns<<gbaseColumn(field);
+        }
+        auto create="CREATE TABLE "+relation+" (\n    "+columns.join(",\n    ")+"\n) ENGINE=EXPRESS";
+        if (!after.comment.isEmpty()) create+=" COMMENT="+olapString(after.comment);
+        if (!after.tablespace.isEmpty()) create+=" TABLESPACE="+olapString(after.tablespace);
+        sql<<create;
+    } else {
+        if (before.engine!="EXPRESS" || relation!=analyticalJdbcName(p,before.node))
+            fail("该工作台只修改原 EXPRESS 表。");
+        if (before.tablespace!=after.tablespace) fail("已有表的表空间需要原生迁移。");
+        for (const auto& original:before.objects) {
+            const auto desired=std::find_if(after.objects.cbegin(),after.objects.cend(),
+                [&](const auto& current){return current.originalName==original.name;});
+            if (desired!=after.objects.cend() && *desired==original) continue;
+            if (!original.protectedReason.isEmpty()) fail(original.protectedReason);
+            sql<<"DROP INDEX "+quoteIdentifier(original.name,p.driver)+" ON "+relation;
+        }
+        for (const auto& original:before.columns) {
+            const auto desired=std::find_if(after.columns.cbegin(),after.columns.cend(),
+                [&](const auto& current){return current.originalName==original.name;});
+            if (desired!=after.columns.cend() && *desired==original) continue;
+            if (!original.protectedReason.isEmpty() || original.primaryKey)
+                fail("存储引擎专用字段和主键需使用原生 SQL。");
+            const auto name=quoteIdentifier(original.name,p.driver);
+            if (desired==after.columns.cend()) {sql<<alter+"DROP COLUMN "+name;continue;}
+            if (desired->primaryKey) fail("此表不支持从表设计页改为关系主键。");
+            if (desired->type!=original.type && !(original.type.startsWith("varchar(",Qt::CaseInsensitive) &&
+                desired->type.startsWith("varchar(",Qt::CaseInsensitive)))
+                fail("当前入口仅允许修改 VARCHAR 长度。其他类型调整请用原生迁移流程。");
+            sql<<alter+"CHANGE COLUMN "+name+" "+gbaseColumn(*desired);
+        }
+        for (const auto& field:after.columns)
+            if (field.originalName.isEmpty()) {
+                if (field.primaryKey) fail("新增字段不能通过此入口设置关系主键。");
+                sql<<alter+"ADD COLUMN "+gbaseColumn(field);
+            }
+        if (before.comment!=after.comment) sql<<alter+"COMMENT="+olapString(after.comment);
+    }
+    for (const auto& index:after.objects)
+        if (std::none_of(before.objects.cbegin(),before.objects.cend(),[&](const auto& original){return original==index;}))
+            sql<<gbaseIndex(index,after,relation);
+    return sql;
+}
+}
+
 TableDefinition readAnalyticalJdbcTable(Database& db,const ConnectionProfile& p,const CatalogNode& node,
                                         const Cancellation& cancel,bool details) {
     if (node.kind!="table" && node.kind!="view") fail("请选择表或视图。");
     analyticalJdbcName(p,node);
+    if (p.driver==K::GBase8a) return readGBaseTable(db,p,node,cancel,details);
     auto lookup=node;
     if (p.driver==K::Teradata) lookup.schema=node.database;
     auto table=readJdbcTable(db,lookup,cancel,node.kind=="table");
@@ -212,6 +381,7 @@ QStringList analyticalJdbcTableChanges(const ConnectionProfile& p,const TableDef
     const auto kind=p.driver;
     if (after.node.kind!="table" || after.columns.isEmpty() || isSystemCatalogNode(kind,after.node))
         fail("请选择用户范围的表并填写字段。");
+    if (kind==K::GBase8a) return gbaseTableChanges(p,before,after);
     const auto name=analyticalJdbcName(p,after.node);
     const auto alter="ALTER TABLE "+name+" ";
     QSet<QString> names,origins;

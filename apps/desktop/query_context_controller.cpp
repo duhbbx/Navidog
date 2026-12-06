@@ -104,7 +104,8 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
         : QString{});
   }
   const bool schemaOnDatabase = navidog::usesNativePostgres(p.driver) ||
-                                navidog::usesPostgresDatabaseCatalogJdbc(p.driver) || spark;
+                                navidog::usesPostgresDatabaseCatalogJdbc(p.driver) ||
+                                (navidog::hasAnalyticalJdbcWorkbench(p.driver) && !navidog::analyticalJdbcDatabaseScope(p.driver)) || spark;
   if (p.http.enabled || navidog::isInterSystems(p.driver) || navidog::isSpanner(p.driver) || (!schemaOnDatabase &&
                          !navidog::usesSchemaAtConnection(p.driver) && !navidog::isTrinoFamily(p.driver) && p.driver!=navidog::DatabaseKind::DuckDb))
     pane->schema.clear();

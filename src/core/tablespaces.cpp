@@ -1,3 +1,4 @@
+#include "navidog/olap_workbench.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
 #include "jdbc_catalog.hpp"
@@ -110,6 +111,7 @@ bool reserved(const CatalogNode& node, Family family) {
         return oracleSystemSpace(name) || node.detail == "UNDO";
     if (family == Family::OceanBaseOracle || family == Family::OceanBaseMySql)
         return oracleSystemSpace(name) || name == "temp" || name.startsWith("undo");
+    if (family==Family::GBase8a) return name=="sys_tablespace";
     if (family == Family::MySql)
         return name == "mysql" || name.startsWith("innodb_");
     if (family == Family::Dameng)
@@ -197,6 +199,23 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
     const QVector<QVariant> args = one ? QVector<QVariant>{name} : QVector<QVariant>{};
     QueryResult result;
     SpaceRows spaces;
+    if (family==Family::GBase8a) {
+        const auto active=read(db,"SELECT DATABASE()",cancel,{},2).rows.value(0).value(0).toString();
+        if (active.isEmpty() || (!profile.database.isEmpty() && active!=profile.database))
+            fail("请在相同的 GBase 8a 数据库会话读取表空间。");
+        result=read(db,"SHOW FULL TABLESPACES",cancel,{},1000);
+        for (const auto& row:result.rows) {
+            const auto object=row.value(0).toString();
+            if (object.isEmpty() || (one && object!=name)) continue;
+            const auto path=row.value(1).toString();
+            auto node=item(object,active+"."+object+"@"+path,"EXPRESS",
+                {{"location",path},{"default",row.value(2).toString().compare("yes",Qt::CaseInsensitive)==0}});
+            node.database=active;
+            spaces.nodes<<node;
+        }
+        spaces.truncated=result.truncated || result.cellTruncated;
+        return spaces;
+    }
     if (family==Family::Yugabyte) {
         result=read(db,QString("SELECT s.spcname,s.oid::text,pg_get_userbyid(s.spcowner),"
             "(SELECT option_value FROM pg_catalog.pg_options_to_table(s.spcoptions) WHERE option_name='replica_placement'),"
@@ -661,6 +680,11 @@ bool supportsOceanBaseMySqlDefaultTablespace(const QString& serverVersion) {
 }
 
 ConnectionProfile databaseTablespaceAdmin(ConnectionProfile profile, const CatalogNode& node) {
+    if (profile.driver==DatabaseKind::GBase8a) {
+        profile.database=node.database;
+        profile.advanced.initialSql.clear();
+        return profile;
+    }
     if (profile.driver == DatabaseKind::MogDb) {
         auto url=mogDbJdbcAddress(profile);
         profile.database=node.database=="postgres" ? "template1" : "postgres";
@@ -683,7 +707,18 @@ CatalogObjectDetails readDatabaseTablespaceSettings(Database& db, const Connecti
     try {
         if (!supportsDatabaseTablespaceMove(profile.driver) || node.kind != "database" || node.database.isEmpty())
             fail("请选择支持设置默认表空间的数据库。");
-        if (profile.driver == DatabaseKind::OceanBase) {
+        if (profile.driver==DatabaseKind::GBase8a) {
+            const auto catalogue=spaces(db,profile,cancel);
+            if (catalogue.truncated) fail("表空间目录未完整返回。");
+            QStringList names;
+            QString defaultName;
+            for (const auto& space:catalogue.nodes) {
+                names<<space.name;
+                if (space.tableProperties.value("default").toBool()) defaultName=space.name;
+            }
+            if (defaultName.isEmpty()) fail("无法确认数据库的默认表空间。");
+            details.settings={{"databaseDefault",defaultName},{"databaseIdentity",node.database},{"databaseTablespaces",names}};
+        } else if (profile.driver == DatabaseKind::OceanBase) {
             if (!supportsOceanBaseMySqlDefaultTablespace(db.serverVersion()))
                 fail("数据库默认表空间需要 OceanBase 5.0.1 或更高版本。");
             const auto result = read(db,"SHOW CREATE DATABASE " + quoteIdentifier(node.database,profile.driver),
@@ -768,6 +803,8 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
         return Family::YashanDb;
     case DatabaseKind::GoldenDb:
         return Family::GoldenDb;
+    case DatabaseKind::GBase8a:
+        return Family::GBase8a;
     default:
         return Family::Unsupported;
     }
@@ -782,6 +819,14 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
         QVersionNumber::fromString(profile.serverVersion) < QVersionNumber(5,7) &&
         !profile.serverVersion.isEmpty())
         return {};
+    if (family==Family::GBase8a) {
+        if (node.database.isEmpty() || isSystemCatalogNode(profile.driver,node)) return {};
+        if (node.kind=="tablespaces") return {Action::Create};
+        if (node.kind=="database") return {Action::SetDatabaseDefault};
+        if (node.kind!="tablespace" || reserved(node,family)) return {};
+        return node.tableProperties.value("default").toBool()?QVector<Action>{Action::ResizeMaxSize}:
+            QVector<Action>{Action::ResizeMaxSize,Action::Drop};
+    }
     if (node.kind == "tablespaces")
         return family == Family::OceanBaseMySql
             ? QVector<Action>{Action::Create,Action::Encrypt,Action::Decrypt,Action::Drop}
@@ -933,6 +978,32 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
     const auto family = tablespaceFamily(profile.driver);
     if (!tablespaceActions(profile, node).contains(request.action))
         fail("当前表空间或连接不支持此操作");
+    if (family==Family::GBase8a) {
+        const auto name=request.action==Action::Create || request.action==Action::SetDatabaseDefault?request.name:node.object;
+        if (!QRegularExpression(R"(^[A-Za-z_][A-Za-z0-9_]{0,63}$)").match(name).hasMatch())
+            fail("请输入有效的 GBase 8a 表空间名称。");
+        const auto qualified=quoteIdentifier(node.database,profile.driver)+"."+quoteIdentifier(name,profile.driver);
+        auto maximum=request.maxSize.simplified().toUpper();
+        maximum.remove(' ');
+        if (!maximum.isEmpty() && !QRegularExpression(R"(^[1-9][0-9]{0,11}[KMG]$)").match(maximum).hasMatch())
+            fail("容量上限请使用 K、M 或 G，例如 10G。");
+        if (request.action==Action::Create) {
+            if (request.location.trimmed().isEmpty()) fail("请填写服务器数据目录。");
+            return "CREATE TABLESPACE "+qualified+" DATADIR "+olapString(request.location)+
+                (maximum.isEmpty()?QString{}:" MAXSIZE "+maximum);
+        }
+        if (request.action==Action::ResizeMaxSize) {
+            if (maximum.isEmpty()) fail("请填写新的容量上限。");
+            return "ALTER TABLESPACE "+qualified+" MAXSIZE "+maximum;
+        }
+        if (request.action==Action::SetDatabaseDefault) {
+            if (request.expectedDefault.isEmpty() || request.expectedDefault.compare(name,Qt::CaseInsensitive)==0)
+                fail("请选择不同的目标表空间。");
+            return "USE "+qualified+" AS DEFAULT TABLESPACE";
+        }
+        if (request.confirmation!=node.object) fail("请输入完整表空间名确认删除。");
+        return "DROP TABLESPACE "+qualified;
+    }
     if (request.action == Action::MoveIndex) {
         if (request.indexIdentity.isEmpty() || request.indexOwner.isEmpty() ||
             request.name == request.expectedIndexTablespace)
@@ -1362,6 +1433,12 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
         add("连接", profile.name);
         add("用途", node.detail);
         if (reserved(node, family)) add("系统表空间", "是");
+        if (family==Family::GBase8a) {
+            add("数据库",node.database);
+            add("存储目录",fields.value("location"));
+            add("当前默认表空间",fields.value("default").toBool()?"是":"否");
+            return result;
+        }
         if (family==Family::Yugabyte) {
             add("所有者",fields["owner"]);
             add("主副本放置",fields.value("replicaPlacement").toString().isEmpty() ?
@@ -1715,7 +1792,22 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         target.advanced.initialSql.clear();
         if (request.action==Action::MoveIndex && !node.database.isEmpty() &&
             (postgresIndex || profile.driver==DatabaseKind::YugabyteDb)) target.database = node.database;
+        if (target.driver==DatabaseKind::GBase8a) target.database=node.database;
         const auto db = connectDatabase(target);
+        if (target.driver==DatabaseKind::GBase8a) {
+            auto current=node;
+            if (moveDatabase) {
+                const auto details=readDatabaseTablespaceSettings(*db,target,node,cancel);
+                if (!details.error.isEmpty() || details.cancelled) fail(details.error);
+                if (details.settings.value("databaseDefault").toString()!=request.expectedDefault ||
+                    !details.settings.value("databaseTablespaces").toStringList().contains(request.name))
+                    fail("默认表空间或目标已变化，请重新读取。");
+            } else if (node.kind=="tablespace") current=currentSpace(*db,target,node,cancel);
+            const auto response=read(*db,tablespaceSql(target,current,request),cancel);
+            result.applied=!response.cancelled;
+            result.cancelled=response.cancelled;
+            return result;
+        }
         if ((hasGaussDatabaseNode(target.driver) || usesPostgresDatabaseCatalogJdbc(target.driver)) && (moveDatabase || postgresIndex))
             requirePostgresJdbcDatabase(*db,moveDatabase ? target.database : node.database,cancel,target.driver);
         const auto indexTransaction=[&](TransactionAction action,const Cancellation& token) {

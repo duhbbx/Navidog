@@ -1,3 +1,4 @@
+#include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/table_design.hpp"
 #include "export_paths.hpp"
@@ -159,12 +160,12 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
                                                 : ResultExportFormat::Csv;
   QString schema=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || navidog::usesSparkObjectDialect(kind) || kind==DatabaseKind::DuckDb) ? context.schema : QString{};
   const auto database=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || navidog::usesSparkObjectDialect(kind)) ? context.database : QString{};
-  if (kind==DatabaseKind::Impala || kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Databend || hasOlapWorkbench(kind)) schema=context.database;
+  if (kind==DatabaseKind::Impala || kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Databend || hasOlapWorkbench(kind) || analyticalJdbcDatabaseScope(kind)) schema=context.database;
   bool identityInsert = false;
   QueryResult exported = result;
   if (format == ResultExportFormat::Sql) {
     if (tableDefinition) {
-      schema = kind==DatabaseKind::Impala || kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Databend || hasOlapWorkbench(kind) ? tableDefinition->node.database : tableDefinition->node.schema;
+      schema = kind==DatabaseKind::Impala || kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Databend || hasOlapWorkbench(kind) || analyticalJdbcDatabaseScope(kind) ? tableDefinition->node.database : tableDefinition->node.schema;
       auto complete = projectTableInsert(result, *tableDefinition, kind);
       exported = std::move(complete.result);
       identityInsert = complete.identityInsert;

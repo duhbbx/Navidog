@@ -548,7 +548,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields << sqliteInsertValue(value);
                 else if (kind==DatabaseKind::DuckDb)
                     fields << duckDbInsertValue(value,result.columnTypes.value(column));
-                else if (hasOlapWorkbench(kind))
+                else if (hasOlapWorkbench(kind) || kind==DatabaseKind::GBase8a)
                     fields << olapValue(value,result.columnTypes.value(column));
                 else if (kind==DatabaseKind::Databend)
                     fields << databendScalar(value,result.columnTypes.value(column));

@@ -621,6 +621,7 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if (k==K::GBase8a && a==A::GrantPrivileges) return false;
     if (k==K::Exasol && (a==A::Analyze || a==A::GrantPrivileges || a==A::TablePrivileges)) return false;
     if (k==K::Teradata && (a==A::Analyze || a==A::Truncate || a==A::GrantPrivileges || a==A::TablePrivileges))
         return false;
@@ -703,9 +704,15 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     const auto table=tableQualifiedName(p,task.node);const auto k=p.driver;
     if (hasAnalyticalJdbcWorkbench(k)) {
         if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)) fail("系统目录仅供查看。");
-        if (k==K::Exasol && task.action==A::Rename) {
+        if (k==K::GBase8a && task.action==A::TablePrivileges)
+            return "SELECT GRANTEE,PRIVILEGE_TYPE,IS_GRANTABLE FROM information_schema.table_privileges WHERE table_schema="+
+                olapString(task.node.database)+" AND table_name="+olapString(task.node.object);
+        if (k==K::GBase8a && task.action==A::DeleteRows) return "TRUNCATE TABLE "+table;
+        if ((k==K::GBase8a || k==K::Exasol) && task.action==A::Rename) {
             validName(task.targetName,k);
-            return "RENAME TABLE "+table+" TO "+quoteIdentifier(task.targetName,k);
+            auto target=task.node;
+            target.object=task.targetName;
+            return "RENAME TABLE "+table+" TO "+(k==K::GBase8a?tableQualifiedName(p,target):quoteIdentifier(task.targetName,k));
         }
         if (k==K::Teradata && task.action==A::Rename) {
             validName(task.targetName,k);
@@ -713,6 +720,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             target.object=task.targetName;
             return "RENAME TABLE "+table+" TO "+tableQualifiedName(p,target);
         }
+        if (task.action==A::Analyze && k==K::GBase8a) return "ANALYZE TABLE "+table;
         if (task.action==A::Analyze && k==K::Vertica) return "SELECT ANALYZE_STATISTICS("+literal(table,k)+")";
         if (task.action==A::TablePrivileges && k==K::Vertica)
             return "SELECT grantee,privileges_description,grantor FROM v_catalog.grants WHERE object_schema="+
@@ -732,6 +740,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             auto target=task.node;
             target.object=task.targetName;
             const auto name=tableQualifiedName(p,target);
+            if (k==K::GBase8a) return "CREATE TABLE "+name+" LIKE "+table;
             if (k==K::Exasol) return "CREATE TABLE "+name+" (LIKE "+table+" INCLUDING DEFAULTS INCLUDING COMMENTS)";
             if (k==K::Teradata) return "CREATE TABLE "+name+" AS "+table+(task.action==A::CopyData?" WITH DATA":" WITH NO DATA");
             return "CREATE TABLE "+name+" LIKE "+table+" INCLUDING PROJECTIONS";
@@ -1110,7 +1119,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         }
         if (a == A::ExportSql && navidog::usesNativePostgres(p.driver)) return postgresDump(p,task,cancel,backgroundProgress);
         auto connection = p.driver==K::Db2 ? scopeDatabase(p,task.node) : p;
-        if (p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::ClickHouse || p.driver==K::Databend || hasOlapWorkbench(p.driver)) connection.advanced.initialSql.clear();
+        if (hasAnalyticalJdbcWorkbench(p.driver) || p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::ClickHouse || p.driver==K::Databend || hasOlapWorkbench(p.driver)) connection.advanced.initialSql.clear();
         if (p.driver==K::BigQuery) {
             connection=scopeDatabase(p,task.node);
             connection.advanced.initialSql.clear();
@@ -1194,6 +1203,51 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if ((!task.node.database.isEmpty() && task.node.database!=current.database && task.node.database!=p.database) ||
                 queryEditTableIdentity(*db,current,cancel,p.driver).isEmpty()) fail("请选择当前 DuckDB 文件中的普通表。");
         }
+        if (p.driver==K::GBase8a && a==A::ImportCsv) {
+            const auto schema=readTableDefinition(*db,connection,task.node,cancel,false);
+            if (schema.engine!="EXPRESS") fail("请选择 EXPRESS 用户表导入。");
+            QFile file(task.path);
+            if (!file.open(QIODevice::ReadOnly)) fail(file.errorString());
+            if (file.peek(3)==QByteArray::fromHex("efbbbf")) file.read(3);
+            QVector<CsvField> row;
+            if (!csvRow(file,row,cancel)) fail("CSV 文件为空。");
+            QVector<TableColumn> fields;
+            QStringList columns;
+            for (const auto& heading:row) {
+                const auto name=decode(heading.value);
+                const auto field=std::find_if(schema.columns.cbegin(),schema.columns.cend(),
+                    [&](const auto& candidate){return candidate.name==name;});
+                if (field==schema.columns.cend() || !field->protectedReason.isEmpty() || columns.contains(quoteIdentifier(name,p.driver)))
+                    fail("CSV 含未知、重复或存储引擎专用字段："+name);
+                columns<<quoteIdentifier(name,p.driver);
+                fields<<*field;
+            }
+            QStringList rows;
+            qsizetype bytes=0;
+            while (csvRow(file,row,cancel)) {
+                if (rows.size()>=std::min(10000,task.maxRows) || row.size()!=fields.size())
+                    fail("CSV 列数不一致或超出单条 INSERT 的行数上限。");
+                QStringList values;
+                for (qsizetype i=0;i<fields.size();++i) {
+                    QVariant value;
+                    if (row[i].quoted || row[i].value!="\\N") value=decode(row[i].value);
+                    values<<olapValue(value,fields[i].type);
+                }
+                rows<<"("+values.join(", ")+")";
+                bytes+=rows.back().toUtf8().size()+2;
+                if (bytes>8*1024*1024) fail("CSV 超出单条 INSERT 的大小上限。");
+            }
+            if (!rows.isEmpty()) {
+                const auto fresh=readTableDefinition(*db,connection,task.node,cancel,false);
+                if (fresh.rawSql!=schema.rawSql) fail("导入前检测到表定义已变化。");
+                irreversibleStarted=true;
+                checked(*db,"INSERT INTO "+tableQualifiedName(p,schema.node)+" ("+columns.join(", ")+") VALUES "+rows.join(", "),cancel);
+            }
+            out.rows=rows.size();
+            out.applied=true;
+            out.report=QString("已导入 %1 行。").arg(out.rows);
+            return out;
+        }
         if (hasAnalyticalJdbcWorkbench(p.driver) && (a==A::CopyStructure || a==A::CopyData || a==A::ExportCsv || a==A::ExportSql)) {
             const auto schema=readTableDefinition(*db,connection,task.node,cancel,false);
             const auto relation=tableQualifiedName(p,schema.node);
@@ -1232,7 +1286,12 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 } else {
                     const auto ddl=checked(*db,analyticalJdbcDefinitionSql(p,schema.node),cancel,{512,16*1024*1024,2*1024*1024});
                     if (ddl.rows.isEmpty() || ddl.truncated || ddl.cellTruncated) fail("未取得完整建表定义。");
-                    for (const auto& row:ddl.rows) write(row.value(0).toString().toUtf8()+"\n");
+                    if (p.driver==K::GBase8a) {
+                        auto text=ddl.rows.front().value(1).toString().trimmed();
+                        if (text.isEmpty()) fail("未读取到 GBase 8a 建表语句。");
+                        if (!text.endsWith(';')) text+=';';
+                        write(text.toUtf8()+"\n");
+                    } else for (const auto& row:ddl.rows) write(row.value(0).toString().toUtf8()+"\n");
                 }
             }
             if (a==A::ExportCsv || task.withData) {
@@ -2699,7 +2758,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 out.result=run(sql);
             }
             out.rows=out.result.affectedRows;
-            if(mysql(p.driver) && (a==A::Check || a==A::Analyze || a==A::Optimize || a==A::Repair)){int type=out.result.columns.indexOf("Msg_type"),message=out.result.columns.indexOf("Msg_text");if(type>=0 && message>=0)for(auto row:out.result.rows)if(row[type].toString().compare("error",Qt::CaseInsensitive)==0)fail(row[message].toString());}
+            if((mysql(p.driver) || p.driver==K::GBase8a) && (a==A::Check || a==A::Analyze || a==A::Optimize || a==A::Repair)){int type=out.result.columns.indexOf("Msg_type"),message=out.result.columns.indexOf("Msg_text");if(type>=0 && message>=0)for(auto row:out.result.rows)if(row[type].toString().compare("error",Qt::CaseInsensitive)==0)fail(row[message].toString());}
             if(a==A::Truncate && p.driver==K::SQLite){auto exists=run("SELECT count(*) FROM sqlite_schema WHERE name='sqlite_sequence'");if(exists.rows[0][0].toInt())run("DELETE FROM sqlite_sequence WHERE name="+literal(task.node.object,p.driver));}
             commit();out.applied=true;if(a==A::CountRows && !out.result.rows.isEmpty())out.rows=out.result.rows[0][0].toLongLong();out.report=tableActionName(a)+QString("完成，%1 行。").arg(out.rows);if(a==A::Check || a==A::Analyze || a==A::Optimize || a==A::Repair || a==A::GrantPrivileges)out.report=tableActionName(a)+"完成。请查看数据库返回的信息。";if(a==A::Truncate)out.report="已完成截断操作。";if(a==A::BuildBI){out.rows=out.result.rows.size();out.report=QString("已统计 %1 个分组。").arg(out.rows);}
         }

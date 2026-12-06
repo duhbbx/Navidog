@@ -814,7 +814,7 @@ QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
-  auto q = (navidog::isMySqlFamily(driver) || driver == DatabaseKind::ManticoreSearch || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver) || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Impala) ? QString("`") : QString("\"");
+  auto q = (driver==DatabaseKind::GBase8a || navidog::isMySqlFamily(driver) || driver == DatabaseKind::ManticoreSearch || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver) || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Impala) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
 }
@@ -842,6 +842,8 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (p.driver==DatabaseKind::Teradata && (node.kind=="table" || node.kind=="view"))
     return "SELECT TOP 100 * FROM "+analyticalJdbcName(p,node);
+  if (p.driver==DatabaseKind::GBase8a && (node.kind=="table" || node.kind=="view"))
+    return "SELECT * FROM "+analyticalJdbcName(p,node)+" LIMIT 100";
   if (p.driver==DatabaseKind::ManticoreSearch) return manticorePreview(node);
   if(node.kind=="view" && viewSqlKind(p.driver)!=p.driver){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return previewSql(sqlProfile,node);}
   if(node.kind=="sequence")return sequenceDetailsSql(p,node);
@@ -1456,7 +1458,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   }
   const bool distributedRoutine=isDistributedPostgres(p.driver) &&
       (isRoutineObject(n.kind) || n.kind=="functions" || n.kind=="procedures" || n.kind=="parameters");
-  if ((usesExtendedCatalog(p.driver) && !distributedRoutine) || isMongoFamily(p.driver) ||
+  if (p.driver==DatabaseKind::GBase8a || (usesExtendedCatalog(p.driver) && !distributedRoutine) || isMongoFamily(p.driver) ||
       (usesGaussJdbc(p.driver) && n.kind == "constraints"))
     return loadExtendedCatalog(db,p,n,cancel);
   if (usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver!=DatabaseKind::YashanDb) || p.driver==DatabaseKind::Access)
@@ -2088,7 +2090,11 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   }
   if (n.kind == "sequences") return loadSequenceCatalog(db,p,n,cancel);
   if (n.kind == "sequence") return {};
-  if (n.kind == "tablespaces") return loadTablespaces(db,p,cancel);
+  if (n.kind == "tablespaces") {
+    auto scoped=p;
+    if (p.driver==DatabaseKind::GBase8a) scoped.database=n.database;
+    return loadTablespaces(db,scoped,cancel);
+  }
   if (n.kind == "tablespace") return {};
   CatalogResult result;
   if(usesTranswarpWarehouse(p.driver) && n.kind=="connection") {
@@ -2123,7 +2129,7 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   };
   const bool routineScope=(n.kind=="schema" || (n.kind=="database" &&
       (isMySqlFamily(p.driver) || routineSqlKind(p.driver)==DatabaseKind::MySQL || p.driver==DatabaseKind::Firebird)));
-  if (n.kind == "connection" && tablespaceFamily(p.driver) != TablespaceFamily::Unsupported &&
+  if (n.kind == "connection" && p.driver!=DatabaseKind::GBase8a && tablespaceFamily(p.driver) != TablespaceFamily::Unsupported &&
       (p.driver != DatabaseKind::GoldenDb || goldenDbTablespacesAvailable(db,cancel))) {
     auto folder = child(n, "tablespaces", "表空间");
     folder.database.clear();

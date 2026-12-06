@@ -571,7 +571,7 @@ bool supportsIndexTablespace(DatabaseKind kind) {
         usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || kind == K::YashanDb || kind == K::Db2;
 }
 bool supportsTableTablespace(DatabaseKind kind, bool existing) {
-    if (kind == K::Db2 || kind == K::YashanDb) return !existing;
+    if (kind == K::Db2 || kind == K::YashanDb || kind==K::GBase8a) return !existing;
     return (usesNativePostgres(kind) && kind != K::CockroachDb && kind != K::Doltgres) || usesPostgresJdbcBindings(kind) ||
         usesOracleSql(kind) || kind == K::Dameng || usesStandardMySqlDialect(kind) || kind == K::OceanBase ||
         kind == K::PolarDbMySql || kind == K::PolarDbXStandard || kind == K::GreatSql;

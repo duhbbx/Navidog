@@ -906,6 +906,84 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void gbase8aDesignAndTablespaceUseScopedNativeSql() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::GBase8a;
+        profile.database="warehouse";
+        TableDefinition table;
+        table.node.kind="table";
+        table.node.database=profile.database;
+        table.node.object="events";
+        QCOMPARE(previewSql(profile,table.node),QString("SELECT * FROM `warehouse`.`events` LIMIT 100"));
+        QVERIFY(supportsBulkTruncate(profile.driver));
+        TableTask analyze;
+        analyze.action=TableAction::Analyze;
+        analyze.node=table.node;
+        QCOMPARE(tableTaskSql(profile,analyze),QString("ANALYZE TABLE `warehouse`.`events`"));
+        CatalogNode database;
+        database.kind="database";
+        database.database=profile.database;
+        DatabaseProperties properties;
+        properties.charset="utf8mb4";
+        properties.collation="utf8mb4_bin";
+        QCOMPARE(alterDatabaseSql(profile,database,properties),
+                 QString("ALTER DATABASE `warehouse` DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;"));
+        table.tablespace="fast";
+        TableColumn id;
+        id.name="id";
+        id.type="BIGINT";
+        id.nullable=false;
+        table.columns<<id;
+        TableObject index;
+        index.name="id_lookup";
+        index.expression="id";
+        index.method="GLOBAL HASH";
+        table.objects<<index;
+        const auto statements=tableChangeSql(profile,{},table);
+        QCOMPARE(statements.size(),2);
+        QVERIFY(statements.front().startsWith("CREATE TABLE `warehouse`.`events`"));
+        QVERIFY(statements.front().contains("TABLESPACE='fast'"));
+        QCOMPARE(statements.back(),QString("CREATE INDEX `id_lookup` ON `warehouse`.`events` (`id`) USING HASH GLOBAL"));
+        QVERIFY(supportsSourceDesign(profile.driver,"procedure"));
+        QVERIFY(!supportsSourceDesign(profile.driver,"trigger"));
+        CatalogNode folder;
+        folder.kind="tablespaces";
+        folder.database=profile.database;
+        TablespaceRequest create;
+        create.name="fast";
+        create.location="/mnt/gbase data";
+        create.maxSize="10G";
+        QCOMPARE(tablespaceSql(profile,folder,create),QString("CREATE TABLESPACE `warehouse`.`fast` DATADIR '/mnt/gbase data' MAXSIZE 10G"));
+        create.action=TablespaceAction::SetDatabaseDefault;
+        create.expectedDefault="sys_tablespace";
+        folder.kind="database";
+        QCOMPARE(tablespaceSql(profile,folder,create),QString("USE `warehouse`.`fast` AS DEFAULT TABLESPACE"));
+    }
+
+    void gbase8aTablespacesStayInTheConnectedDatabase() {
+        struct Catalog final : Database {
+            QStringList tables() override {return {};}
+            QString serverVersion() override {return "9.5.3";}
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                if (sql=="SELECT DATABASE()") return mockRows({{"warehouse"}});
+                if (sql=="SHOW FULL TABLESPACES") return mockRows({{"sys_tablespace","..","no"},{"fast","/mnt/fast","yes"}});
+                QueryResult error;
+                error.error="Unexpected fixture SQL";
+                return error;
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::GBase8a;
+        profile.database="warehouse";
+        const auto result=loadTablespaces(db,profile,cancellation());
+        QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+        QCOMPARE(result.nodes.size(),2);
+        QCOMPARE(result.nodes.back().database,profile.database);
+        QVERIFY(!tablespaceActions(profile,result.nodes.back()).contains(TablespaceAction::Drop));
+        profile.database="other";
+        QVERIFY(!loadTablespaces(db,profile,cancellation()).error.isEmpty());
+    }
+
     void exasolUsesModifyColumnAndNativeSchemaScope() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Exasol;

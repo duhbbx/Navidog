@@ -1713,12 +1713,12 @@ void MainWindow::editDatabaseProperties(const QString& id, const navidog::Catalo
         primary->hide();
         secondary->hide();
     } else {
-        if (navidog::isMySqlFamily(driver)) form->addRow("默认字符集", secondary);
+        if (navidog::isMySqlFamily(driver) || driver==K::GBase8a) form->addRow("默认字符集", secondary);
         else secondary->hide();
         form->addRow(primaryLabel, primary);
         version->hide();
     }
-    if (navidog::isMySqlFamily(driver))
+    if (navidog::isMySqlFamily(driver) || driver==K::GBase8a)
         form->addRow(appearance::message("修改数据库默认设置，现有表保留各自的字符集和排序规则。"));
     auto* preview = appearance::sqlPreview(layout, driver, "databasePropertiesSql");
     preview->setPlaceholderText("修改属性后显示将执行的 SQL。");

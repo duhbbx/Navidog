@@ -111,9 +111,13 @@ Qt::ItemFlags TableColumnModel::flags(const QModelIndex& i)const {auto f=QAbstra
         return column.protectedReason.isEmpty() && column.type=="INT" && i.column()==1 ? f|Qt::ItemIsEditable : f;
     const bool edit=i.column()==1 || (column.name!="id" && (i.column()==0 || i.column()==5));
     return edit ? f|Qt::ItemIsEditable : f;
-}if(!columns[i.row()].protectedReason.isEmpty())return i.column()==6?f|Qt::ItemIsEditable:f;if(i.column()==2 || i.column()==3 || i.column()==7)return f|Qt::ItemIsUserCheckable;return i.column()==5?f:f|Qt::ItemIsEditable;}
+}
+    if (driver_==navidog::DatabaseKind::GBase8a && (i.column()==3 || i.column()==7 || i.column()==8 || i.column()==9))
+        return f;
+    if(!columns[i.row()].protectedReason.isEmpty())return i.column()==6?f|Qt::ItemIsEditable:f;if(i.column()==2 || i.column()==3 || i.column()==7)return f|Qt::ItemIsUserCheckable;return i.column()==5?f:f|Qt::ItemIsEditable;}
 bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int role) {
     if(!i.isValid() || i.row()>=columns.size())return false;
+    if (driver_==navidog::DatabaseKind::GBase8a && (i.column()==3 || i.column()==7 || i.column()==8 || i.column()==9)) return false;
     const bool accessPrimary=driver_==navidog::DatabaseKind::Access && i.column()==3 && (flags(i)&Qt::ItemIsUserCheckable);
     if (!columns[i.row()].protectedReason.isEmpty() && i.column()!=6 && !accessPrimary) return false;
     auto& c=columns[i.row()];
@@ -679,6 +683,8 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         if (p.driver==K::Impala || (p.driver==K::BigQuery && (type==O::Check || type==O::Trigger)) ||
             ((p.driver==K::Spanner || p.driver==K::SapHana) && type==O::Trigger))
             sections->setTabVisible(tab,false);
+        if (p.driver==K::GBase8a && type!=O::Index) sections->setTabVisible(tab,false);
+        if (p.driver==K::GBase8a && type==O::Index) for (const auto column:{2,4,5,6}) view->setColumnHidden(column,true);
         if (p.driver==K::Teradata || (p.driver==K::Exasol && type!=O::ForeignKey)) sections->setTabVisible(tab,false);
         if (p.driver==K::Exasol && type==O::ForeignKey)
             for (const auto column:{5,6,7,8}) view->setColumnHidden(column,true);
@@ -771,7 +777,9 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     withoutRowid->setObjectName("tableWithoutRowid");
     strict = new navidog::ui::CheckBox("STRICT 类型检查", this);
     strict->setObjectName("tableStrict");
-    if (p.driver==K::SelectDb) {
+    if (p.driver==K::GBase8a) {
+        tablespaceOption(formStyle::section(settingsColumn,"存储","server"));
+    } else if (p.driver==K::SelectDb) {
         auto* storage=formStyle::section(settingsColumn,"存储","server");
         option(storage,"tablespace","Storage Vault");
         options.value("tablespace")->setReadOnly(existing);
@@ -1022,7 +1030,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     }
     menu.execAt(fields->viewport()->mapToGlobal(at),fields);});
     if (p.driver == K::TdSql) baseline.tdSqlLayout = "single";
-    if(!existing){navidog::TableColumn c;c.name="id";c.type=(p.driver==K::BigQuery || p.driver==K::Spanner)?"INT64":p.driver==K::Access?"LONG":navidog::usesOracleSql(p.driver)?"NUMBER":p.driver==K::ManticoreSearch?"BIGINT":p.driver==K::ClickHouse?"UInt64":"INTEGER";c.primaryKey=p.driver==K::Databend?0:1;c.nullable=false;model->resetColumns({c});fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
+    if(!existing){navidog::TableColumn c;c.name="id";c.type=(p.driver==K::BigQuery || p.driver==K::Spanner)?"INT64":p.driver==K::Access?"LONG":navidog::usesOracleSql(p.driver)?"NUMBER":p.driver==K::ManticoreSearch?"BIGINT":p.driver==K::ClickHouse?"UInt64":"INTEGER";c.primaryKey=(p.driver==K::Databend || p.driver==K::GBase8a)?0:1;c.nullable=false;model->resetColumns({c});fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
 }
 navidog::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
     if (storageProvider_ && !d.exists) {
@@ -1372,6 +1380,7 @@ void TablePane::addItem(bool insertAtCurrent){
     o.referenceSchema = (navidog::isMySqlFamily(profile.driver) || navidog::hasOlapWorkbench(profile.driver))
         ? baseline.node.database : baseline.node.schema;
     if (type==O::Index && profile.driver==K::BigQuery) o.method="SEARCH";
+    if (type==O::Index && profile.driver==K::GBase8a) o.method="HASH";
     if (type==O::Index && profile.driver==K::Hive) { o.constraint=true; o.unique=true; }
     if(type==O::Trigger){auto d=definition();if(profile.driver==K::Dameng && !baseline.exists)d.node.schema.clear();auto table=navidog::tableQualifiedName(profile,d.node);auto trigger=d.node;trigger.object=o.name;auto id=navidog::tableQualifiedName(profile,trigger);if(profile.driver==K::SQLite)o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+navidog::quoteIdentifier(d.node.object,profile.driver)+" BEGIN\n    SELECT 1;\nEND";else if(navidog::usesNativePostgres(profile.driver))o.sql="CREATE TRIGGER "+navidog::quoteIdentifier(o.name,profile.driver)+" AFTER INSERT ON "+table+" FOR EACH ROW EXECUTE FUNCTION "+navidog::quoteIdentifier(d.node.schema,profile.driver)+".trigger_function()";else if(profile.driver==K::SQLServer)o.sql="CREATE TRIGGER "+id+" ON "+table+" AFTER INSERT AS\nBEGIN\n    SET NOCOUNT ON;\nEND";else if(profile.driver==K::Firebird)o.sql="CREATE TRIGGER "+id+" FOR "+table+" ACTIVE AFTER INSERT POSITION 0 AS\nBEGIN\nEND";else if(navidog::usesOracleSql(profile.driver) || navidog::usesSchemaOnlyJdbc(profile.driver))o.sql="CREATE OR REPLACE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    NULL;\nEND;";else o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    SET @navidog_trigger_seen = 1;\nEND";}
     m->append(o);auto* view=objectViews[int(type)];view->setCurrentIndex(m->index(m->rowCount()-1,0));view->edit(view->currentIndex());}

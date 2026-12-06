@@ -129,7 +129,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     const bool oceanBaseDefault = moveDatabase && family == Family::OceanBaseMySql;
     const bool yugabyteDefault = moveDatabase && family==Family::Yugabyte;
     const bool moveIndex = action == Action::MoveIndex;
-    const auto title = oceanBaseDefault || yugabyteDefault ? QString("设置数据库默认表空间") :
+    const auto title = oceanBaseDefault || yugabyteDefault || (moveDatabase && family==Family::GBase8a) ? QString("设置数据库默认表空间") :
         moveDatabase ? QString("迁移数据库表空间") : navidog::tablespaceActionName(action);
     const auto targetName = moveDatabase ? node.database : moveIndex ? node.name : node.object;
     const auto context = targetName.isEmpty() ? target->name : target->name + " / " + targetName;
@@ -181,7 +181,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     }
     auto* location = (create && family != Family::Db2 && family != Family::OceanBaseOracle &&
         family != Family::OceanBaseMySql && family!=Family::Yugabyte) || action == Action::AddFile
-        ? input(family == Family::PostgreSql ? "服务器目录" : "数据文件", "tablespaceLocation") : nullptr;
+        ? input((family == Family::PostgreSql || family==Family::GBase8a) ? "服务器目录" : "数据文件", "tablespaceLocation") : nullptr;
     auto* newFilePath = renameFile ? input("新服务器路径", "tablespaceNewFilePath") : nullptr;
     if (location && family == Family::Oracle) location->setPlaceholderText("可由 Oracle 管理");
     auto* segmentLocations=create && target->driver==navidog::DatabaseKind::Cloudberry
@@ -291,9 +291,9 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         comment->setMaximumHeight(105);
         fields->addRow("注释", comment);
     }
-    auto* maxSize = (action == Action::ResizeMaxSize || (create && (navidog::hasGaussDatabaseNode(target->driver) || navidog::usesGaussWireCatalog(target->driver))))
+    auto* maxSize = (action == Action::ResizeMaxSize || (create && (family==Family::GBase8a || navidog::hasGaussDatabaseNode(target->driver) || navidog::usesGaussWireCatalog(target->driver))))
         ? input("容量上限", "tablespaceMaxSize", node.tableProperties.value("maxSize").toString()) : nullptr;
-    if (maxSize) maxSize->setPlaceholderText("例如 10GB，留空表示不限");
+    if (maxSize) maxSize->setPlaceholderText(family==Family::GBase8a?"例如 10G":"例如 10GB，留空表示不限");
     if (target->driver==navidog::DatabaseKind::Kingbase && maxSize)
         maxSize->setToolTip("使用 sys_spacequota。由数据库配置决定超限时警告或终止操作。");
     if (target->driver==navidog::DatabaseKind::UxDb && maxSize)

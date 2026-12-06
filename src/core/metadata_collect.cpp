@@ -155,7 +155,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     return collectDatabricksMetadata(db,p,schema,cancel,searchOnly);
   if (p.driver==DatabaseKind::Snowflake)
     return collectSnowflakeMetadata(db,p,schema,cancel,searchOnly);
-  if (usesExtendedCatalog(p.driver))
+  if (p.driver==DatabaseKind::GBase8a || usesExtendedCatalog(p.driver))
     return collectExtendedMetadata(db,p,schema,cancel,searchOnly);
   if (isTrinoFamily(p.driver))
     return collectTrinoMetadata(db, p, schema, cancel, searchOnly);

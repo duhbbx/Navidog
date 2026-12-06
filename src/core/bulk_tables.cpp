@@ -46,6 +46,7 @@ bool systemScope(const QString& scope, K driver) {
     if (name == "information_schema" || name == "sys" || name == "system" || name == "system_schema") return true;
     if (usesPostgresCompatibleSql(driver) && (name.startsWith("pg_") || name.startsWith("_timescaledb") || name == "crdb_internal")) return true;
     if (mysql(driver) && QStringList{"mysql","performance_schema","oceanbase","internal"}.contains(name)) return true;
+    if (driver==K::GBase8a && QStringList{"gbase","gclusterdb","gctmpdb","performance_schema"}.contains(name)) return true;
     if (driver == K::TiDB && (name == "metrics_schema" || name == "inspection_schema")) return true;
     if (driver == K::PolarDbX && (name == "__cdc__" || name == "__meta_db__")) return true;
     if (driver == K::SQLServer && QStringList{"master","model","msdb","tempdb"}.contains(name)) return true;
@@ -76,7 +77,7 @@ QString quote(const CatalogNode& node, K k) {
     if (usesSparkObjectDialect(k)) return sparkQualifiedName({},node);
     if (k==K::Impala) return impalaQualifiedName({},node);
     QStringList parts;
-    if (mysql(k) || k == K::ClickHouse || isCqlFamily(k) || k == K::Tdengine) {
+    if (mysql(k) || k==K::GBase8a || k == K::ClickHouse || isCqlFamily(k) || k == K::Tdengine) {
         if (!node.database.isEmpty()) parts << node.database;
         else if (!node.schema.isEmpty()) parts << node.schema;
     } else if (!node.schema.isEmpty()) parts << node.schema;
@@ -88,7 +89,7 @@ QString tableKey(const CatalogNode& node, K k) {
     if (k==K::Access) return node.object.toCaseFolded();
     if (k==K::Impala) return (node.database+QChar(0x1f)+node.object).toCaseFolded();
     if (k==K::Snowflake || k==K::DatabricksSql || usesSparkObjectDialect(k)) return node.database+QChar(0x1f)+node.schema+QChar(0x1f)+node.object;
-    if (mysql(k) || k==K::ClickHouse || isCqlFamily(k))
+    if (mysql(k) || k==K::GBase8a || k==K::ClickHouse || isCqlFamily(k))
         return (node.database.isEmpty()?node.schema:node.database) + QChar(0x1f) + node.object;
     if (k==K::SQLite || k==K::Rqlite || k==K::CloudflareD1 || k==K::Turso)
         return node.object.toCaseFolded();
@@ -310,7 +311,10 @@ QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const 
             };
             for (const auto& row:res.rows) {
                 auto child=table(value(row,"FKTABLE_SCHEM"),value(row,"FKTABLE_NAME"),k);
-                if (k==K::Snowflake || k==K::DatabricksSql) child.database=value(row,"FKTABLE_CAT");
+                if (k==K::Snowflake || k==K::DatabricksSql || k==K::GBase8a)
+                    child.database=value(row,"FKTABLE_CAT");
+                if (k==K::GBase8a && child.database.isEmpty())
+                    design::fail("驱动未返回外键所属数据库");
                 const auto name=value(row,"FK_NAME");
                 if (child.object.isEmpty()) design::fail("驱动未返回外键所属表");
                 const auto key=tableKey(child,k)+QChar(0x1f)+tableKey(target,k)+QChar(0x1f)+name;
@@ -387,7 +391,7 @@ bool supportsBulkTruncate(DatabaseKind k) {
     return k==K::ManticoreSearch || mysql(k) || usesPostgresCompatibleSql(k) || oracle(k) || isCqlFamily(k) ||
         k==K::Db2 || k==K::H2 || k==K::H2Legacy || k==K::SQLServer || k==K::ClickHouse ||
         k==K::DuckDb || k==K::BigQuery || k==K::Databend || isHiveThrift(k) || usesTranswarpWarehouse(k) ||
-        k==K::Impala || k==K::Exasol || k==K::Snowflake || k==K::DatabricksSql || k==K::Redshift;
+        k==K::Impala || k==K::Exasol || k==K::GBase8a || k==K::Snowflake || k==K::DatabricksSql || k==K::Redshift;
 }
 
 BulkTableInventory inspectBulkTables(const ConnectionProfile& p,const CatalogNode& scope,const Cancellation& cancel) {

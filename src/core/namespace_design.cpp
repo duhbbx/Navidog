@@ -201,7 +201,7 @@ static QString firebirdDatabaseCharset(QString input) {
 }
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
-    if (driver==DatabaseKind::Neo4j || driver==DatabaseKind::Databend) return kind==NamespaceKind::Database;
+    if (driver==DatabaseKind::GBase8a || driver==DatabaseKind::Neo4j || driver==DatabaseKind::Databend) return kind==NamespaceKind::Database;
     if (driver==DatabaseKind::Exasol || driver==DatabaseKind::Vertica || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) return kind==NamespaceKind::Schema;
     if (driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) return true;
     if(kind==NamespaceKind::Schema)return usesTranswarpWarehouse(driver) || driver==DatabaseKind::Hive || usesSparkObjectDialect(driver) || usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
@@ -222,6 +222,13 @@ bool supportsNamespaceDrop(DatabaseKind driver,NamespaceKind kind) {
 QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,bool cascade) {
     require(!profile.readOnly,"只读连接不能删除数据库或 Schema。");
     require(supportsNamespaceDrop(profile.driver,kind),"此驱动不支持删除该类型对象。");
+    if (profile.driver==DatabaseKind::GBase8a) {
+        CatalogNode node;
+        node.kind="database";
+        node.database=name;
+        require(!isSystemCatalogNode(profile.driver,node) && !name.isEmpty() && !name.contains(QChar(0)),"请选择用户数据库。");
+        return "DROP DATABASE "+quoteIdentifier(name,profile.driver)+";";
+    }
     if (profile.driver==DatabaseKind::Neo4j) return neo4jDatabaseDdl(name,true,cascade);
     if (profile.driver==DatabaseKind::Exasol || profile.driver==DatabaseKind::Vertica || profile.driver==DatabaseKind::SapHana) {
         CatalogNode schema;
@@ -709,7 +716,7 @@ NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind k
                 const auto rows = read("SELECT data_center FROM system.local").rows;
                 if (!rows.isEmpty()) options.keyspaceDatacenter = rows.front().value(0).toString();
             }
-        } else if(navidog::isMySqlFamily(p.driver)) {
+        } else if(navidog::isMySqlFamily(p.driver) || p.driver==DatabaseKind::GBase8a) {
             for(const auto& row:read("SHOW CHARACTER SET").rows)options.charsets<<row[0].toString();
             for(const auto& row:read("SHOW COLLATION").rows){options.collations<<row[0].toString();options.collationCharsets<<row[1].toString();}
         }else if(navidog::usesNativePostgres(p.driver) || usesPostgresJdbcBindings(p.driver)) {

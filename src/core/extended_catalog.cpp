@@ -1,3 +1,4 @@
+#include "navidog/analytical_jdbc.hpp"
 #include "olap_routines.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/data_edit.hpp"
@@ -352,6 +353,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
     } else if (node == "database" || node == "schema") {
         add("tables", "表");
         add("views", "视图");
+        if (kind==DatabaseKind::GBase8a && !isSystemCatalogNode(kind,parent)) add("tablespaces","表空间");
         if(supportsCrossDatabaseTriggers(kind))add("triggers","触发器");
         if (kind == DatabaseKind::ClickHouse || isDistributedPostgres(kind) || hasOlapWorkbench(kind))
             add("materializedViews", "物化视图");
@@ -478,6 +480,12 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         }
         for (const auto& object : definition.objects)
             if (object.kind==category) add(tableObjectKindKey(category),object.name,object.expression,false);
+    } else if (kind==DatabaseKind::GBase8a && node=="indexes") {
+        auto relation=parent;
+        relation.kind="table";
+        const auto table=readAnalyticalJdbcTable(db,profile,relation,cancel,true);
+        if (!table.primaryKeyName.isEmpty()) add("primaryKey",table.primaryKeyName,"PRIMARY KEY",false);
+        for (const auto& index:table.objects) add("index",index.name,index.method,false);
     } else if (hasOlapWorkbench(kind) && (node=="indexes" || node=="foreignKeys")) {
         auto table=parent;
         table.kind="table";

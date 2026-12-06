@@ -52,6 +52,7 @@ DatabaseKind viewSqlKind(DatabaseKind k) {
     case K::CustomPostgres:case K::Doltgres:
     case K::HighGo:case K::Vastbase:case K::MogDb:return K::PostgreSQL;
     case K::SelectDb:return K::Doris;
+    case K::GBase8a:return K::MySQL;
     default:return k;
     }
 }

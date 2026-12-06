@@ -247,6 +247,7 @@ bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
 namespace search_detail {
 bool isSystemDatabase(K driver, const QString& database) {
     const auto name = (driver == K::Dolt ? database.section('/',0,0) : database).toCaseFolded();
+    if (driver==K::GBase8a) return name=="gbase" || name=="gclusterdb" || name=="gctmpdb" || name=="performance_schema" || name=="information_schema" || name=="sys";
     if (driver==K::Teradata) return name=="dbc" || name=="sys_calendar" || name=="sysadmin" || name=="syslib" ||
         name=="td_sysfnlib" || name=="td_sysxml" || name.startsWith("td_sys");
     if (driver == K::Dolt && name == "dolt_cluster") return true;
@@ -356,7 +357,7 @@ QString literal(QString text, DatabaseKind kind) {
 }
 
 bool supportsDatabaseEdit(DatabaseKind kind) {
-    return (isMySqlFamily(kind) && kind != K::Dolt) || kind==K::PostgreSQL || kind==K::CustomPostgres || kind==K::PolarDbPostgres || kind==K::IvorySql ||
+    return (isMySqlFamily(kind) && kind != K::Dolt) || kind==K::GBase8a || kind==K::PostgreSQL || kind==K::CustomPostgres || kind==K::PolarDbPostgres || kind==K::IvorySql ||
         kind==K::SQLServer || kind==K::SQLite || kind==K::DatabricksSql;
 }
 
@@ -431,7 +432,7 @@ DatabaseProperties loadDatabaseProperties(const ConnectionProfile& profile, cons
     const auto rows = read(*db, definitionSql(target, node), cancel).rows;
     require(!rows.isEmpty(), "未找到所选数据库的属性");
     const auto& row = rows.front();
-    if (isMySqlFamily(target.driver)) {
+    if (isMySqlFamily(target.driver) || target.driver==K::GBase8a) {
         properties.charset = row.value(1).toString();
         properties.collation = row.value(2).toString();
     } else if (usesPostgresCatalogDdl(target.driver) || target.driver==K::Doltgres) {
@@ -455,7 +456,7 @@ QString alterDatabaseSql(const ConnectionProfile& profile, const CatalogNode& no
         return "ALTER SCHEMA "+databricksQualifiedName(profile,node)+" DEFAULT COLLATION "+optionName(properties.collation)+";";
     }
     require(node.kind == "database", "请选择数据库节点");
-    if (profile.driver == K::TdSql)
+    if (profile.driver==K::TdSql || profile.driver==K::GBase8a)
         require(!isSystemCatalogNode(profile.driver,node), "此入口只修改用户数据库。");
     if (profile.driver == K::SQLite) {
         require(properties.userVersion >= 0, "用户版本必须是非负整数");
@@ -463,7 +464,7 @@ QString alterDatabaseSql(const ConnectionProfile& profile, const CatalogNode& no
     }
     require(!node.database.isEmpty() && !node.database.contains(QChar::Null), "数据库名称无效");
     const auto root = "ALTER DATABASE " + quoteIdentifier(node.database, profile.driver);
-    if (isMySqlFamily(profile.driver))
+    if (isMySqlFamily(profile.driver) || profile.driver==K::GBase8a)
         return root + " DEFAULT CHARACTER SET " + optionName(properties.charset) +
                " COLLATE " + optionName(properties.collation) + ";";
     if (profile.driver == K::SQLServer)

@@ -438,7 +438,7 @@ QString oracleCompilationNotice(Database& db,const ConnectionProfile& p,const Ca
     if(errors.truncated || errors.cellTruncated)notice+="编译信息超过显示上限。";
     return notice;
 }
-QStringList mysqlGrants(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& cancel) {
+QStringList mysqlGrants(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& cancel,bool gbase=false) {
     // CONVERT(X'…' USING utf8mb4) and the system privilege columns can have
     // different implicit collations (notably OceanBase). Compare bytes after
     // folding routine names, whose privilege keys are case insensitive.
@@ -446,7 +446,7 @@ QStringList mysqlGrants(Database& db,const ConnectionProfile& p,const CatalogNod
     const auto scope = n.database.isEmpty() ? p.database : n.database;
     const auto database = literal(p.driver == K::Dolt ? scope.section('/',0,0) : scope,p.driver);
     const auto name=literal(n.object,p.driver),type=literal(n.kind.toUpper(),p.driver);
-    const auto result=checked(db,"SELECT Host,User,Proc_priv FROM mysql.procs_priv WHERE "+
+    const auto result=checked(db,QString("SELECT Host,User,Proc_priv FROM ")+(gbase?"gbase":"mysql")+".procs_priv WHERE "+
         bytes("Db")+"="+bytes(database)+" AND "+bytes("LOWER(Routine_name)")+"="+bytes("LOWER("+name+")")+
         " AND "+bytes("UPPER(Routine_type)")+"="+bytes(type),cancel,{10000,4*1024*1024,4096});
     if(result.truncated || result.cellTruncated)fail("例程授权超过完整读取上限，已取消重建");
@@ -471,7 +471,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(isPackageObject(object))return supportsPackages(kind);
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
-    if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
+    if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql && kind!=K::GBase8a) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
     if (object=="materializedView") return kind==K::BigQuery || kind==K::Databend || hasOlapWorkbench(kind) || (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind);
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
@@ -889,8 +889,8 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     if(column>=result.rows[0].size())fail("服务器未返回完整 CREATE 定义");
     out.sql=result.rows[0][column].toString();
     if (p.driver==K::Teradata && node.kind=="view") {
-        out.sql=out.sql.trimmed();
         for (qsizetype row=1;row<result.rows.size();++row) out.sql+=result.rows[row].value(column).toString();
+        out.sql=out.sql.trimmed();
         if (out.sql.startsWith("REPLACE ",Qt::CaseInsensitive)) out.sql.replace(0,7,"CREATE");
     }
     if(out.sql.trimmed().isEmpty())fail("无权读取完整对象定义，或对象定义已加密");out.exists=true;
@@ -1233,6 +1233,11 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if (isSystemCatalogNode(original.driver,node)) fail("此菜单只操作用户对象。");
             connection.advanced.initialSql.clear();
         }
+        if (original.driver==K::GBase8a) {
+            connection.database=node.database;
+            connection.advanced.initialSql.clear();
+            if (isSystemCatalogNode(original.driver,node)) fail("请选择用户数据库中的对象。");
+        }
         if (p.driver==K::Exasol) connection.advanced.initialSql.clear();
         db=connectDatabase(connection);
         if (p.driver==K::Exasol && node.kind=="view" && !remove) {
@@ -1332,7 +1337,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         }
         QStringList priorOids;if(navidog::usesNativePostgres(p.driver) && isRoutineObject(node.kind))priorOids=pgOids(*db,(usesRenamedPostgresCatalog(original.driver)) ? original : p,node,cancel);
         QStringList triggers;if(p.driver==K::SQLite && before.exists && !remove){auto list=checked(*db,"SELECT sql FROM "+quoteIdentifier(node.schema.isEmpty()?QString("main"):node.schema,p.driver)+".sqlite_schema WHERE type='trigger' AND tbl_name="+literal(node.object,p.driver)+" AND sql IS NOT NULL ORDER BY name",cancel,{4096,4*1024*1024,1048576});if(list.truncated || list.cellTruncated)fail("视图触发器超过完整读取上限，已取消修改");for(auto row:list.rows)triggers<<row[0].toString();}
-        if(mysql(p.driver) && before.exists && isRoutineObject(node.kind) && !remove){try{grants=mysqlGrants(*db,p,node,cancel);}catch(const std::exception& e){fail("无法完整读取例程授权，已取消重建以保留原授权："+QString::fromUtf8(e.what()));}checked(*db,"SET SESSION sql_mode="+literal(before.sqlMode,p.driver),cancel);}
+        if(mysql(p.driver) && before.exists && isRoutineObject(node.kind) && !remove){try{grants=mysqlGrants(*db,p,node,cancel,original.driver==K::GBase8a);}catch(const std::exception& e){fail("无法完整读取例程授权，已取消重建以保留原授权："+QString::fromUtf8(e.what()));}checked(*db,"SET SESSION sql_mode="+literal(before.sqlMode,p.driver),cancel);}
         if(node.kind=="trigger" && before.exists && !remove){restoreMysqlTriggerContext(*db,before,cancel);statement=mysqlTriggerRecreateSql(statement,p,before.creationContext);}
         if (replaceTdSqlView || replaceExternalFunction) {
             auto stage = node;
