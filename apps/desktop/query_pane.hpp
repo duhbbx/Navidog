@@ -44,6 +44,7 @@ class QueryPane : public WorkspacePane {
     void toggleAutoCommit(bool enabled);
     void showReturnedDefinition(const navidog::QueryOutcome &);
     navidog::DatabaseKind statementDriver_ = navidog::DatabaseKind::Unknown;
+    navidog::sql::Dialect statementDialect_ = navidog::sql::Dialect::SQLite;
     QWidget *generatedSqlPage_;
     navidog::QueryOutcome analysisOutcome_;
     bool analysisPending_ = false, astPending_ = false, generatedPending_ = false;

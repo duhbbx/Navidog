@@ -968,7 +968,7 @@ static std::unique_ptr<Database> connectDatabaseSession(const ConnectionProfile&
             if(!result.error.isEmpty())fail("Redis 初始命令失败："+result.error);
         }
     }else if(!p.advanced.initialSql.trimmed().isEmpty()){
-        const auto dialect=scriptDialect(p.driver);
+        const auto dialect=connectionScriptDialect(p);
         const auto bytes=p.advanced.initialSql.toUtf8();const auto spans=sql::splitStatements(std::string_view(bytes.constData(),bytes.size()),dialect);
         int index=0;for(const auto& span:spans){++index;const auto original=sql::statementSource(std::string_view(bytes.constData(),bytes.size()),span,dialect);const auto statement=QString::fromUtf8(original.data(),int(original.size()));auto result=span.compound?database->executeDefinition(statement,{},cancellation()):database->execute(statement,{},cancellation());if(!result.error.isEmpty() || result.cancelled)fail(QString("初始查询第 %1 条失败：").arg(index)+result.error);}
     }

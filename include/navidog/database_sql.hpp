@@ -309,4 +309,11 @@ inline sql::compiler::ServerVersionOptions compilerServerVersions(
 }
 
 sql::compiler::ServerVersionOptions compilerServerVersions(const ConnectionProfile &profile);
+inline sql::Dialect scriptDialect(DatabaseKind kind, const sql::compiler::ServerVersionOptions &versions) {
+    if ((kind == DatabaseKind::H2 || kind == DatabaseKind::H2Legacy) && versions.queryEngine &&
+        versions.queryEngine->extension == sql::compiler::SqlExtension::H2MsSqlServer)
+        return sql::Dialect::H2MsSqlServer;
+    return scriptDialect(kind, versions.iotdbTable);
+}
+sql::Dialect connectionScriptDialect(const ConnectionProfile &profile);
 }

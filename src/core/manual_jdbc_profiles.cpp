@@ -146,4 +146,12 @@ void validateManualJdbc(const ConnectionProfile &profile) {
     if (profile.http.enabled || profile.ssh.enabled || profile.tls || profile.readOnly)
         throw std::runtime_error("此 JDBC 连接由驱动 URL 和服务端账号控制传输与访问权限");
 }
+
+sql::Dialect connectionScriptDialect(const ConnectionProfile &profile) {
+    const auto kind = profile.driver;
+    if (kind == DatabaseKind::H2 || kind == DatabaseKind::H2Legacy)
+        return scriptDialect(kind, compilerServerVersions(profile));
+    return scriptDialect(kind);
+}
+
 }

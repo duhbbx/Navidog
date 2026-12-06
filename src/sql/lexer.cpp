@@ -1,4 +1,5 @@
 #include "navidog/sql.hpp"
+#include "navidog/sql/compiler/compiler.hpp"
 #include "navidog/sql/warehouse_quoted_token.hpp"
 #include <algorithm>
 #include <cctype>
@@ -11,11 +12,48 @@ static bool wordPart(unsigned char c) { return wordStart(c) || std::isdigit(c) |
 LexResult lex(std::string_view s, Dialect dialect) {
     LexResult out;
     std::size_t i = 0;
-    auto emit = [&](TokenKind k, std::size_t start) { out.tokens.push_back({k, start, i}); };
+    const bool h2 = isH2LexicalDialect(dialect);
+    bool h2BracketIdentifiers = dialect == Dialect::H2MsSqlServer;
+    std::size_t h2Words = 0;
+    std::string_view h2Mode;
+    bool h2ModePrefix = true, h2ModeAssignment = false;
+    const auto equalWord = [](std::string_view word, std::string_view expected) {
+        return word.size() == expected.size() && std::equal(word.begin(), word.end(), expected.begin(),
+            [](unsigned char a, char b) { return std::toupper(a) == b; });
+    };
+    auto emit = [&](TokenKind kind, std::size_t start) {
+        out.tokens.push_back({kind, start, i, h2BracketIdentifiers});
+        if (!h2 || kind == TokenKind::Comment) return;
+        auto token = s.substr(start, i - start);
+        if (kind == TokenKind::Symbol && token == ";") {
+            if (h2ModePrefix && !h2Mode.empty()) {
+                if (const auto mode = compiler::h2ModeExtension(h2Mode))
+                    h2BracketIdentifiers = *mode == compiler::SqlExtension::H2MsSqlServer;
+            }
+            h2Words = 0;
+            h2Mode = {};
+            h2ModePrefix = true;
+            h2ModeAssignment = false;
+            return;
+        }
+        if (!h2ModePrefix) return;
+        ++h2Words;
+        if (h2Words == 1) h2ModePrefix = kind == TokenKind::Word && equalWord(token, "SET");
+        else if (h2Words == 2) h2ModePrefix = kind == TokenKind::Word && equalWord(token, "MODE");
+        else if (h2Words == 3 && ((kind == TokenKind::Symbol && token == "=") ||
+                 (kind == TokenKind::Word && equalWord(token, "TO")))) h2ModeAssignment = true;
+        else if (h2Words == (h2ModeAssignment ? 4u : 3u) &&
+                 (kind == TokenKind::Word || kind == TokenKind::Identifier)) {
+            if (kind == TokenKind::Identifier) {
+                token.remove_prefix(1);
+                if (!token.empty()) token.remove_suffix(1);
+            }
+            h2Mode = token;
+        } else h2ModePrefix = false;
+    };
     const bool google = dialect == Dialect::GoogleSql;
     const bool snowflake = dialect == Dialect::Snowflake;
     const bool databend = dialect == Dialect::Databend;
-    const bool h2 = dialect == Dialect::H2;
     const bool nestedComments = dialect == Dialect::PostgreSQL || dialect == Dialect::SQLServer ||
         dialect == Dialect::SparkSql || h2;
     const bool impala = dialect == Dialect::Impala;
@@ -60,7 +98,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
         } else if (((dialect == Dialect::PostgreSQL || h2) && (s.substr(i, 3) == "U&\"" || s.substr(i, 3) == "u&\"")) ||
                    s[i] == '\'' || s[i] == '"' ||
                    ((dialect == Dialect::SQLite || dialect == Dialect::MySQL || databend || h2 || dialect == Dialect::IoTDbTree) && s[i] == '`') ||
-                   ((dialect == Dialect::SQLite || dialect == Dialect::SQLServer || dialect == Dialect::Access) && s[i] == '[') ||
+                   ((dialect == Dialect::SQLite || dialect == Dialect::SQLServer || dialect == Dialect::Access || h2BracketIdentifiers) && s[i] == '[') ||
                    (dialect == Dialect::Access && s[i] == '#')) {
             if (s[i] == 'U' || s[i] == 'u') i += 2;
             const char opening = s[i++], closing = opening == '[' ? ']' : opening;

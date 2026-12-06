@@ -105,7 +105,7 @@ public:
                        versions);
     if (safety.enabled && safety.warnings && !cancel->load() && source.size() <= 1024 * 1024) {
       try {
-        const auto marks = querySafetyMarks(navidog::inspectQuerySafety(kind, source, safety, cancel), safety);
+        const auto marks = querySafetyMarks(navidog::inspectQuerySafety(kind, source, safety, cancel, navidog::scriptDialect(kind, versions)), safety);
         result.diagnostics += marks;
         if (!marks.isEmpty()) result.status += QString(" · %1 处写入风险").arg(marks.size());
       } catch (const std::exception&) {

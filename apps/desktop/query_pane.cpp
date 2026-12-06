@@ -119,9 +119,6 @@ QThreadPool &scriptReadPool() {
     return *pool;
 }
 
-navidog::sql::Dialect dialectFor(navidog::DatabaseKind driver) {
-    return navidog::scriptDialect(driver);
-}
 } // namespace
 
 void QueryPane::connectControls() {
@@ -267,12 +264,14 @@ void QueryPane::toggleAutoCommit(bool enabled) {
 void QueryPane::setConnectionCapabilities(navidog::DatabaseKind driver,
                                           bool transactionsSupported) {
     statementDriver_ = driver;
+    statementDialect_ = navidog::scriptDialect(driver);
     if (!navidog::isRedisFamily(driver)) redisSessionDatabase->hide();
     messages->setDatabaseKind(driver);
     transactionsSupported_ = transactionsSupported;
 }
 
 void QueryPane::updateEditorContext(const navidog::ConnectionProfile &profile) {
+    statementDialect_ = navidog::connectionScriptDialect(profile);
     if (scriptReady()) {
         const auto kind = profile.driver;
         editor->setPlaceholderText(kind == navidog::DatabaseKind::Neo4j ? QString("输入 Cypher 查询") :
@@ -374,8 +373,7 @@ QString QueryPane::statementAtCursor(int *documentStart) const {
     }
     const auto sql = editor->textSnapshot();
     const auto bytes = sql.toUtf8();
-    const auto spans = navidog::sql::splitStatements(bytes.toStdString(),
-                                                     dialectFor(statementDriver_));
+    const auto spans = navidog::sql::splitStatements(bytes.toStdString(), statementDialect_);
     if (spans.empty())
         return {};
     const auto offset = std::size_t(sql.left(editor->textCursor().position()).toUtf8().size());

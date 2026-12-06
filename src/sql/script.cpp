@@ -86,7 +86,7 @@ template<class Word> bool firebirdModulePrefix(Word word) {
 std::vector<std::string> prefix(std::string_view source,Dialect dialect){auto parsed=lex(source,dialect);std::vector<std::string> words;for(auto token:parsed.tokens){if(token.kind==TokenKind::Comment)continue;words.push_back(upper(source.substr(token.begin,token.end-token.begin)));if(words.size()==12)break;}return words;}
 }
 bool isCompoundDefinition(std::string_view source,Dialect dialect) {
-    if (dialect == Dialect::H2) return false;
+    if (isH2LexicalDialect(dialect)) return false;
     const auto words = prefix(source, dialect);
     if (words.empty()) return false;
     const auto& operation = words.front();
@@ -153,7 +153,21 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
     bool firebirdAtStatementStart = dialect == Dialect::Firebird;
     bool firebirdModule = false, firebirdModuleBody = false, firebirdModuleEnded = false, firebirdLocalRoutine = false;
     std::size_t firebirdBlocks = 0;
-    auto content=[&](std::size_t a,std::size_t b){auto part=lex(source.substr(a,b-a),dialect);return std::any_of(part.tokens.begin(),part.tokens.end(),[](auto token){return token.kind!=TokenKind::Comment;});};
+    const auto firstToken = [&](std::size_t begin) {
+        auto token = std::lower_bound(parsed.tokens.begin(), parsed.tokens.end(), begin,
+            [](const Token &entry, std::size_t offset) { return entry.begin < offset; });
+        while (token != parsed.tokens.end() && token->kind == TokenKind::Comment) ++token;
+        return token;
+    };
+    const auto content = [&](std::size_t begin, std::size_t end) {
+        if (isH2LexicalDialect(dialect)) {
+            const auto token = firstToken(begin);
+            return token != parsed.tokens.end() && token->begin < end;
+        }
+        auto part = lex(source.substr(begin, end - begin), dialect);
+        return std::any_of(part.tokens.begin(), part.tokens.end(),
+                           [](auto token) { return token.kind != TokenKind::Comment; });
+    };
     const auto append = [&](std::size_t end) {
         if (content(start, end)) {
             if (result.size() >= limits.statements)
@@ -161,7 +175,8 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
             const auto statement = source.substr(start, end - start);
             const bool compound = controlBatch() || isCompoundDefinition(statement, dialect) ||
                 (plsqlUseSlash && isCompoundDefinition(statement, Dialect::Oracle));
-            result.push_back({start, end, compound});
+            const auto h2BracketIdentifiers = isH2LexicalDialect(dialect) && firstToken(start)->h2BracketIdentifiers;
+            result.push_back({start, end, compound, h2BracketIdentifiers});
         }
         triggerDepth = 0;
         triggerBody = false;

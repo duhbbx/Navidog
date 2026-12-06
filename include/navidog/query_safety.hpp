@@ -1,6 +1,7 @@
 #pragma once
 
 #include "types.hpp"
+#include "navidog/sql.hpp"
 
 namespace navidog {
 
@@ -34,7 +35,8 @@ struct QuerySafetyFinding {
 };
 
 QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind, const QString&,
-    const QuerySafetyPolicy&, const Cancellation& = {});
+    const QuerySafetyPolicy&, const Cancellation& = {},
+    std::optional<sql::Dialect> lexicalDialect = {});
 bool mightNeedQuerySafety(DatabaseKind, const QString&);
 void measureQueryImpact(const ConnectionProfile&, const QString& schema,
     const QuerySafetyPolicy&, const QVector<BoundQueryStatement>&,

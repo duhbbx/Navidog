@@ -83,7 +83,7 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
     };
     std::unique_ptr<Database> db;
     bool inTransaction = false;
-    const auto dialect = scriptDialect(profile.driver);
+    const auto dialect = connectionScriptDialect(profile);
     for (int current = 0; current < request.files.size() && !task.cancel->load(); ++current) {
         const auto path = request.files.at(current);
         const auto name = QFileInfo(path).fileName();
@@ -95,7 +95,8 @@ TaskResult executeSqlFileTask(const ConnectionProfile& profile, const SqlFileTas
             const auto statements = sql::splitStatements(source, dialect, fileLimits);
             for (const auto& statement : statements) {
                 if (task.cancel->load()) break;
-                checkStatement(sql::statementSource(source, statement, dialect), dialect, request.transaction);
+                checkStatement(sql::statementSource(source, statement, dialect),
+                               sql::statementLexicalDialect(dialect, statement), request.transaction);
             }
             if (task.cancel->load()) break;
             if (!db) {

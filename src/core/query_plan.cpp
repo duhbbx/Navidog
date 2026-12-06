@@ -93,7 +93,7 @@ QueryResult readQueryPlan(const ConnectionProfile &profile, const QString &text,
     return document(checked(*db, "{\"explain\":" + text.trimmed() +
         ",\"verbosity\":\"queryPlanner\"}", limits, cancel, trace));
   }
-  const auto dialect = scriptDialect(k);
+  const auto dialect = connectionScriptDialect(profile);
   auto bytes = text.toUtf8();
   if(bytes.size()>1024*1024)fail("执行计划输入超过 1 MiB 上限");
   auto spans = sql::splitStatements(

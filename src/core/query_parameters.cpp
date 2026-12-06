@@ -203,17 +203,17 @@ void inferExplicitCast(Dialect dialect, std::string_view source, const std::vect
         hint.add(category(*type), "显式类型转换", true);
 }
 
-void inferParameters(DatabaseKind kind, std::string input, const QHash<int,int>& byOffset,
+void inferParameters(DialectProfile profile, std::string input, const QHash<int,int>& byOffset,
                      const NameResolutionContext& names, const CatalogSnapshot* catalog,
                      std::chrono::steady_clock::time_point deadline, QVector<TypeHint>& hints) {
     if (input.size() > 512 * 1024 || std::chrono::steady_clock::now() >= deadline) return;
     LanguageOptions options;
-    options.extension = compilerExtensionFor(kind);
+    options.extension = profile.extension;
     options.limits.tokens = 24000;
     options.limits.nodes = 16000;
     options.limits.diagnostics = 1;
     options.shouldStop = [deadline] { return std::chrono::steady_clock::now() >= deadline; };
-    const auto compilation = compile(names.dialect, std::move(input), options, catalog, names);
+    const auto compilation = compile(profile.dialect, std::move(input), options, catalog, names);
     if (!compilation->syntaxValid) return;
     const auto& model = compilation->model;
     for (const auto& query : model.queries) {
@@ -311,12 +311,13 @@ bool mayHaveQueryParameters(DatabaseKind kind, const QString& text) {
 }
 
 QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text, const QString& database,
-                                          const QString& schema, MetadataSnapshotPtr metadata) {
+                                          const QString& schema, MetadataSnapshotPtr metadata,
+                                          std::optional<sql::Dialect> lexicalDialect) {
     QueryParameterPlan plan;
     if (!mayHaveQueryParameters(kind, text)) return plan;
     const auto bytes = text.toUtf8();
     const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
-    const auto dialect = scriptDialect(kind);
+    const auto dialect = lexicalDialect.value_or(scriptDialect(kind));
     const auto statements = sql::splitStatements(source, dialect);
     const auto parser = compilerDialectFor(kind).value_or(Dialect::Oracle);
     const NameResolutionContext names{database.toStdString(), schema.toStdString(), parser};
@@ -330,7 +331,8 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
     for (std::size_t index = 0; index < statements.size(); ++index) {
         const auto span = statements[index];
         const auto original = sql::statementSource(source, span, dialect);
-        auto tokens = sql::lex(original, dialect).tokens;
+        const auto lexing = sql::statementLexicalDialect(dialect, span);
+        auto tokens = sql::lex(original, lexing).tokens;
         tokens.erase(std::remove_if(tokens.begin(), tokens.end(), [](const auto& token) {
             return token.kind == sql::TokenKind::Comment;
         }), tokens.end());
@@ -509,7 +511,9 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
         statement.sql = QString::fromUtf8(rewritten);
         plan.statements << std::move(statement);
         if (!firebirdBlock)
-            inferParameters(kind, analysis.toStdString(), byOffset, names,
+            inferParameters({parser, lexing == sql::Dialect::H2MsSqlServer ? SqlExtension::H2MsSqlServer
+                                                                          : compilerExtensionFor(kind)},
+                            analysis.toStdString(), byOffset, names,
                             catalog && catalog->current() ? catalog.get() : nullptr, deadline, hints);
     }
     for (int i = 0; i < plan.parameters.size(); ++i) {

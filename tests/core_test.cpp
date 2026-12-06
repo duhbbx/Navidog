@@ -3129,6 +3129,36 @@ private slots:
             QCOMPARE(separate.statements.size(), 2);
         }
     }
+    void h2BracketLexingRespectsConnectionAndScriptModes() {
+        using namespace navidog;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::H2Legacy;
+        profile.jdbcConnectionUrl = "jdbc:h2:mem:navidog_fixture;MODE=MSSQLServer";
+        const auto dialect = connectionScriptDialect(profile);
+        QCOMPARE(dialect, sql::Dialect::H2MsSqlServer);
+        const std::string source = "SELECT CAST(? AS INTEGER) AS [alias; ?]; SET MODE REGULAR; "
+            "SELECT ARRAY[1,2]; SET /* comment */ MODE TO MSSQLServer; SELECT 7 AS [last; name];";
+        const auto spans = sql::splitStatements(source, dialect);
+        QCOMPARE(spans.size(), std::size_t(5));
+        QCOMPARE(sql::statementLexicalDialect(dialect, spans[0]), sql::Dialect::H2MsSqlServer);
+        QCOMPARE(sql::statementLexicalDialect(dialect, spans[2]), sql::Dialect::H2);
+        QCOMPARE(sql::statementLexicalDialect(dialect, spans[4]), sql::Dialect::H2MsSqlServer);
+        const auto parameters = inspectQueryParameters(profile.driver, QString::fromStdString(source), {}, {}, {}, dialect);
+        QCOMPARE(parameters.parameters.size(), 1);
+        QCOMPARE(parameters.parameters.front().type, QueryParameterType::Integer);
+        QCOMPARE(parameters.statements.size(), 1);
+        QVERIFY(parameters.statements.front().sql.contains("AS [alias; ?]"));
+        const auto invalidMode = sql::splitStatements("SET MODE nonexistent; SELECT 1 AS [still; bracketed];", dialect);
+        QCOMPARE(invalidMode.size(), std::size_t(2));
+        QCOMPARE(sql::statementLexicalDialect(dialect, invalidMode[1]), sql::Dialect::H2MsSqlServer);
+        const auto danger = inspectQuerySafety(profile.driver,
+            "SET MODE MSSQLServer; EXPLAIN ANALYZE UPDATE [records; archived] SET [checked] = 1",
+            {}, {}, sql::Dialect::H2);
+        QCOMPARE(danger.size(), 1);
+        QCOMPARE(danger.front().index, 1);
+        QCOMPARE(danger.front().target, QString("[records; archived]"));
+        QCOMPARE(danger.front().risk, QueryRisk::NoFilter);
+    }
     void queryAnalysisUsesTheKyuubiFlinkFrontend() {
         using namespace navidog;
         ConnectionProfile profile;

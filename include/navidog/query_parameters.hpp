@@ -1,6 +1,7 @@
 #pragma once
 
 #include "metadata_cache.hpp"
+#include "navidog/sql.hpp"
 #include <QVariant>
 
 namespace navidog {
@@ -26,7 +27,8 @@ struct QueryParameterPlan {
 };
 bool mayHaveQueryParameters(DatabaseKind, const QString&);
 QueryParameterPlan inspectQueryParameters(DatabaseKind, const QString& sql, const QString& database,
-                                          const QString& schema, MetadataSnapshotPtr metadata = {});
+                                          const QString& schema, MetadataSnapshotPtr metadata = {},
+                                          std::optional<sql::Dialect> lexicalDialect = {});
 // Lower MySQL template parameters to native markers, preserving names, shared
 // values and marker ranges for execution analysis and write-safety previews.
 QString nativeQueryParameterSql(DatabaseKind, const QString &, QueryParameterPlan &);

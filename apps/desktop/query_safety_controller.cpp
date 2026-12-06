@@ -1,5 +1,6 @@
 #include "query_safety_controller.hpp"
 #include "message_dialog.hpp"
+#include "navidog/database_sql.hpp"
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QRunnable>
@@ -37,7 +38,7 @@ void QuerySafetyController::assess(const ConnectionProfile& target, const QStrin
                                       done = std::move(done), trace = std::move(trace)] {
         Findings findings;
         try {
-            findings = inspectQuerySafety(target.driver, sql, policy, stop);
+            findings = inspectQuerySafety(target.driver, sql, policy, stop, connectionScriptDialect(target));
         } catch (const std::exception&) {
             if (!stop->load()) {
                 QuerySafetyFinding unknown;

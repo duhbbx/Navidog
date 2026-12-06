@@ -1,3 +1,4 @@
+#include "navidog/database_sql.hpp"
 #include "query_session_controller.hpp"
 #include "connection_controller.hpp"
 #include "query_pane.hpp"
@@ -137,20 +138,21 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
     const auto schema = pane.schema;
     const auto kind = profile->driver;
     const auto catalogDatabase = database.isEmpty() ? profile->database : database;
+    const auto lexicalDialect = navidog::connectionScriptDialect(*profile);
     auto metadata = workspace_.metadata ? workspace_.metadata(*profile, pane) : navidog::MetadataSnapshotPtr{};
     const QPointer<QueryPane> guarded(&pane);
     pane.setProperty("bindingQueryParameters", true);
     emit statusChanged(templates ? "正在展开片段并检查 SQL 参数…" : "正在检查 SQL 参数…");
     const auto expand = workspace_.expandSnippets;
     parameterChecks_.start(QRunnable::create([this, guarded, inputSql = sql, expand, templates, id, session, database, schema,
-                                              kind, catalogDatabase, metadata, mode, action, source] {
+                                              kind, catalogDatabase, metadata, lexicalDialect, mode, action, source] {
         navidog::QueryParameterPlan plan;
         QString sql = inputSql;
         auto resolvedSource = source;
         QString error;
         try {
             if (templates && expand) sql = expand(id,catalogDatabase,inputSql);
-            plan = navidog::inspectQueryParameters(kind, sql, catalogDatabase, schema, metadata);
+            plan = navidog::inspectQueryParameters(kind, sql, catalogDatabase, schema, metadata, lexicalDialect);
             if (templates) sql = navidog::nativeQueryParameterSql(kind,sql,plan);
             if (sql != inputSql) resolvedSource = {}; // Expanded offsets do not map directly to the editor.
         } catch (const std::exception& failure) {

@@ -6,6 +6,7 @@
 #include "sql_literal.hpp"
 #include "spark_literals.hpp"
 #include "sqlserver_local_scalar.hpp"
+#include <array>
 #include <algorithm>
 #include <cctype>
 
@@ -123,18 +124,23 @@ public:
     auto h2Mode = c.options.extension;
     std::size_t h2StatementStart = 0;
     const auto updateH2LexingMode = [&] {
-      const auto count = c.tokens.size() - h2StatementStart;
-      const auto *words = c.tokens.data() + h2StatementStart;
-      if ((count == 4 || count == 5) && words[0].kind == TokenKind::Word && words[1].kind == TokenKind::Word &&
-          asciiUpper(words[0].value) == "SET" && asciiUpper(words[1].value) == "MODE") {
-        const bool assignment = count == 4 ||
-            (words[2].kind == TokenKind::Symbol && words[2].value == "=") ||
-            (words[2].kind == TokenKind::Word && asciiUpper(words[2].value) == "TO");
-        const auto &mode = words[count - 2];
-        if (assignment && (mode.kind == TokenKind::Word || mode.kind == TokenKind::Identifier))
-          if (const auto next = h2ModeExtension(mode.value)) h2Mode = *next;
-      }
+      const auto start = h2StatementStart;
       h2StatementStart = c.tokens.size();
+      std::array<const Token *, 4> words{};
+      std::size_t count = 0;
+      for (std::size_t index = start; index + 1 < c.tokens.size(); ++index) {
+        const auto &token = c.tokens[index];
+        if (token.kind == TokenKind::Comment) continue;
+        if (count == words.size()) return;
+        words[count++] = &token;
+      }
+      if (count < 3 || words[0]->kind != TokenKind::Word || words[1]->kind != TokenKind::Word ||
+          asciiUpper(words[0]->value) != "SET" || asciiUpper(words[1]->value) != "MODE") return;
+      if (count == 4 && !(words[2]->kind == TokenKind::Symbol && words[2]->value == "=") &&
+          !(words[2]->kind == TokenKind::Word && asciiUpper(words[2]->value) == "TO")) return;
+      const auto &mode = *words[count - 1];
+      if (mode.kind == TokenKind::Word || mode.kind == TokenKind::Identifier)
+        if (const auto next = h2ModeExtension(mode.value)) h2Mode = *next;
     };
     const bool ydb = c.dialect == Dialect::Ydb;
     const bool crate = c.options.extension == SqlExtension::CrateDb;

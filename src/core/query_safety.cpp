@@ -451,19 +451,21 @@ bool mightNeedQuerySafety(DatabaseKind kind, const QString& text) {
 }
 
 QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString& text,
-        const QuerySafetyPolicy& policy, const Cancellation& stop) {
+        const QuerySafetyPolicy& policy, const Cancellation& stop,
+        std::optional<sql::Dialect> lexicalDialect) {
     QVector<QuerySafetyFinding> out;
     if (!policy.enabled || !mightNeedQuerySafety(kind, text)) return out;
     if (isCommandDatabase(kind)) return inspectCommands(kind, text, policy);
     const auto bytes = text.toUtf8();
     const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
-    const auto dialect = scriptDialect(kind);
+    const auto dialect = lexicalDialect.value_or(scriptDialect(kind));
     const auto spans = sql::splitStatements(source, dialect);
     const auto frontend = compilerProfileFor(kind).value_or(sc::DialectProfile{sc::Dialect::Oracle});
     const auto deadline = Clock::now() + std::chrono::milliseconds(220);
-    const auto parse = [&](std::string_view sql) {
+    const auto parse = [&](std::string_view sql, sql::Dialect lexing) {
         sc::LanguageOptions options;
-        options.extension = frontend.extension;
+        options.extension = lexing == sql::Dialect::H2MsSqlServer ? sc::SqlExtension::H2MsSqlServer
+                                                                  : frontend.extension;
         options.limits.nodes = 12000;
         options.limits.tokens = 30000;
         options.limits.statements = 1;
@@ -527,17 +529,18 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
     for (const auto &unit : units) {
         if (stop && stop->load()) break;
         const auto original = unit.sql;
+        const auto lexing = sql::statementLexicalDialect(dialect, spans[unit.index]);
         bool explainStart = false;
-        auto head = mutationHead(original, dialect, &explainStart,
+        auto head = mutationHead(original, lexing, &explainStart,
                                  kind == DatabaseKind::MySQL || kind == DatabaseKind::TiDB);
         std::unique_ptr<sc::Compilation> parsedExplain;
         const sc::Statement* explainedWrite = nullptr;
-        if (explainStart && (kind == DatabaseKind::MySQL || kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::H2 ||
-                             kind == DatabaseKind::TiDB || kind == DatabaseKind::CockroachDb ||
+        if (explainStart && (kind == DatabaseKind::MySQL || kind == DatabaseKind::PostgreSQL ||
+                             kind == DatabaseKind::H2 || kind == DatabaseKind::H2Legacy || kind == DatabaseKind::TiDB || kind == DatabaseKind::CockroachDb ||
                              kind == DatabaseKind::YugabyteDb || kind == DatabaseKind::Trino) &&
             original.size() <= 1024 * 1024 && Clock::now() < deadline) {
             try {
-                parsedExplain = parse(original);
+                parsedExplain = parse(original, lexing);
                 if (parsedExplain->syntaxValid && parsedExplain->statements.size() == 1) {
                     const auto& explain = parsedExplain->statements.front();
                     if ((explain.postgresExplain || explain.h2Explain || explain.mysqlExplain ||
@@ -552,7 +555,7 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                         if (!analyze) continue;
                         explainedWrite = &parsedExplain->ast.query(explain.source);
                         const auto start = explainedWrite->range.begin;
-                        head = mutationHead(original.substr(start), dialect);
+                        head = mutationHead(original.substr(start), lexing);
                         head.begin += start;
                         head.end += start;
                     }
@@ -567,11 +570,12 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                 QRegularExpression::CaseInsensitiveOption);
             if (dynamicCommand.match(fromSql(original)).hasMatch()) {
                 try {
-                    const auto syntax = parsedExplain ? nullptr : parse(original);
+                    const auto syntax = parsedExplain ? nullptr : parse(original, lexing);
                     const auto* owner = parsedExplain ? parsedExplain.get() : syntax.get();
                     if (owner->syntaxValid && owner->statements.size() == 1) {
                         const auto& outer = explainedWrite ? *explainedWrite : owner->statements.front();
-                        if (auto dynamic = inspectTrinoImmediateWrite(*owner, outer, dialect, parse)) {
+                        if (auto dynamic = inspectTrinoImmediateWrite(*owner, outer, dialect,
+                                [&](std::string_view inner) { return parse(inner, lexing); })) {
                             advance(unit.begin + dynamic->source.begin);
                             dynamic->finding.index = int(unit.index);
                             dynamic->finding.line = line;
@@ -607,7 +611,7 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
         if (oracleStorageOperation) item.impact.detail = "此操作删除表空间或数据库文件，无法按行数预查";
         if (!unit.uncertain && !head.opaque && original.size() <= 1024 * 1024 && Clock::now() < deadline) {
             try {
-                auto parsed = parsedExplain ? std::move(parsedExplain) : parse(original);
+                auto parsed = parsedExplain ? std::move(parsedExplain) : parse(original, lexing);
                 item.syntaxError = !parsed->syntaxValid && std::any_of(
                     parsed->diagnostics.begin(), parsed->diagnostics.end(), [](const auto& diagnostic) {
                         using Code = sc::DiagnosticCode;
