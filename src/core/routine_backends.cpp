@@ -1,4 +1,5 @@
 #include "olap_routines.hpp"
+#include "vertica_routines.hpp"
 #include "navidog/databend_routines.hpp"
 #include "navidog/vendor_routines.hpp"
 #include "navidog/standard_routines.hpp"
@@ -237,6 +238,7 @@ CatalogResult loadRoutineCatalog(Database& db,const ConnectionProfile& p,const C
     if(p.driver==K::Databend)return loadDatabendRoutines(db,p,folder,c);
     if(usesStandardRoutines(p.driver))return loadStandardRoutines(db,p,folder,c);
     if(p.driver==K::Iris)return loadIrisSources(db,p,folder,c);
+    if(p.driver==K::Vertica)return loadVerticaRoutines(db,p,folder,c);
     if(p.driver==K::Redshift)return loadRedshiftRoutines(db,p,folder,c);
     if(usesVendorRoutines(p.driver))return loadVendorRoutines(db,p,folder,c);
     if(usesOlapRoutines(p.driver))return loadOlapRoutines(db,p,folder,c);
@@ -277,6 +279,7 @@ QString routineTemplate(const ConnectionProfile& p,const CatalogNode& n) {
     if(p.driver==K::Databend)return databendRoutineTemplate(n);
     if(usesStandardRoutines(p.driver))return standardRoutineTemplate(p,n);
     if(p.driver==K::Iris)return irisSourceTemplate(p,n);
+    if(p.driver==K::Vertica)return verticaRoutineTemplate(n);
     if(p.driver==K::Redshift)return redshiftRoutineTemplate(p,n);
     if(usesVendorRoutines(p.driver))return vendorRoutineTemplate(p,n);
     if(usesOlapRoutines(p.driver))return olapRoutineTemplate(p,n);
@@ -294,6 +297,7 @@ QString routineDropSql(const ConnectionProfile& p,const CatalogNode& n) {
     if(p.driver==K::Databend)return databendRoutineDropSql(n);
     if(usesStandardRoutines(p.driver))return standardRoutineDropSql(p,n);
     if(p.driver==K::Iris)return irisSourceDropSql(p,n);
+    if(p.driver==K::Vertica)return verticaRoutineDropSql(n);
     if(p.driver==K::Redshift)return redshiftRoutineDropSql(p,n);
     if(usesVendorRoutines(p.driver))return vendorRoutineDropSql(p,n);
     if(usesOlapRoutines(p.driver))return olapRoutineDrop(p,n);
@@ -307,6 +311,7 @@ QString routineDropSql(const ConnectionProfile& p,const CatalogNode& n) {
 QString rewriteRoutineTarget(const QString& input,const ConnectionProfile& p,const CatalogNode& n) {
     if(p.driver==K::Databend)return rewriteDatabendRoutine(input,n);
     if(usesStandardRoutines(p.driver))return rewriteStandardRoutine(input,p,n);
+    if(p.driver==K::Vertica)return rewriteVerticaRoutine(input,n);
     if(p.driver==K::Redshift)return rewriteRedshiftRoutine(input,p,n);
     if(usesVendorRoutines(p.driver))return rewriteVendorRoutine(input,p,n);
     if(usesOlapRoutines(p.driver))return rewriteOlapRoutine(input,p,n);
@@ -318,6 +323,7 @@ SourceDefinition readRoutineDefinition(Database& db,const ConnectionProfile& p,c
     if(p.driver==K::Databend)return readDatabendRoutine(db,p,n,c);
     if(usesStandardRoutines(p.driver))return readStandardRoutine(db,p,n,c);
     if(p.driver==K::Iris)return readIrisSource(db,p,n,c);
+    if(p.driver==K::Vertica)return readVerticaRoutine(db,p,n,c);
     if(p.driver==K::Redshift)return readRedshiftRoutine(db,p,n,c);
     if(usesVendorRoutines(p.driver))return readVendorRoutine(db,p,n,c);
     if(usesOlapRoutines(p.driver))return readOlapRoutine(db,p,n,c);
@@ -409,6 +415,7 @@ SourceDesignResult applyRoutineChanges(const ConnectionProfile& p,const SourceDe
     if(p.driver==K::Databend)return applyDatabendRoutine(p,before,requested,input,remove,c);
     if(usesStandardRoutines(p.driver))return applyStandardRoutine(p,before,requested,input,remove,c);
     if(p.driver==K::Iris)return applyIrisSource(p,before,requested,input,remove,c);
+    if(p.driver==K::Vertica)return applyVerticaRoutine(p,before,requested,input,remove,c);
     if(p.driver==K::Redshift)return applyRedshiftRoutine(p,before,requested,input,remove,c);
     if(usesVendorRoutines(p.driver))return applyVendorRoutine(p,before,requested,input,remove,c);
     if(usesOlapRoutines(p.driver))return applyOlapRoutine(p,before,requested,input,remove,c);

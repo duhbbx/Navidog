@@ -83,6 +83,39 @@ QString exportVerticaSchema(const ConnectionProfile& p,const CatalogNode& node,c
     }
 }
 
+QString verticaWritableTableId(Database& db,const CatalogNode& node,const Cancellation& cancel,bool requirePrimaryKey) {
+    if (node.kind!="table" || node.schema.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(K::Vertica,node))
+        return {};
+    const auto match=db.executeBound(
+        "SELECT t.table_id FROM v_catalog.tables t WHERE t.table_schema=? AND t.table_name=? "
+        "AND NOT t.is_system_table AND NOT t.is_temp_table AND NOT t.is_flextable "
+        "AND t.immutable_rows_since_timestamp IS NULL AND COALESCE(t.table_definition,'')=''" +
+        QString(requirePrimaryKey ?
+            " AND EXISTS (SELECT 1 FROM v_catalog.primary_keys pk WHERE pk.table_schema=t.table_schema "
+            "AND pk.table_name=t.table_name AND pk.is_enabled)" : ""),
+        {node.schema,node.object},{2,8192,1024},cancel);
+    if (match.cancelled || match.truncated || match.cellTruncated || !match.error.isEmpty() || match.rows.size()!=1)
+        return {};
+    const auto current=db.execute("SELECT CURRENT_DATABASE()",{2,8192,1024},cancel);
+    if (current.cancelled || current.truncated || current.cellTruncated || !current.error.isEmpty() || current.rows.size()!=1)
+        return {};
+    const auto database=current.rows.front().value(0).toString();
+    const auto tableId=match.rows.front().value(0).toString();
+    if (database.isEmpty() || tableId.isEmpty() ||
+        (!node.database.isEmpty() && node.database.compare(database,Qt::CaseInsensitive)!=0))
+        return {};
+    return database+"/"+tableId;
+}
+
+bool verticaScalarColumn(const TableColumn& column) {
+    const auto type=column.type.section('(',0,0).simplified().toUpper();
+    static const QSet<QString> scalar{"BOOL","BOOLEAN","INT","INTEGER","BIGINT","SMALLINT","TINYINT","INT8",
+        "NUMERIC","DECIMAL","NUMBER","FLOAT","FLOAT8","DOUBLE","DOUBLE PRECISION","REAL",
+        "CHAR","CHARACTER","VARCHAR","CHARACTER VARYING","LONG VARCHAR","BINARY","VARBINARY","LONG VARBINARY",
+        "DATE","TIME","TIMESTAMP","TIMESTAMPTZ","TIMESTAMPLTZ","TIMESTAMP WITH TIME ZONE","UUID"};
+    return scalar.contains(type);
+}
+
 QString analyticalJdbcSchemaSql(K kind,const QString& schema) {
     design::name(schema);
     if (kind==K::Exasol)
@@ -452,8 +485,12 @@ TableDefinition readAnalyticalJdbcTable(Database& db,const ConnectionProfile& p,
     if (p.driver==K::Phoenix) return readPhoenixTable(db,p,node,cancel,details);
     auto lookup=node;
     if (p.driver==K::Teradata) lookup.schema=node.database;
-    auto table=readJdbcTable(db,lookup,cancel,node.kind=="table");
+    auto table=readJdbcTable(db,lookup,cancel,node.kind=="table",p.driver==K::Vertica);
     table.node=node;
+    if (p.driver==K::Vertica && node.kind=="table") {
+        table.node.key=verticaWritableTableId(db,node,cancel);
+        table.node.tableProperties["verticaWritable"]=!table.node.key.isEmpty();
+    }
     if (details && p.driver==K::Exasol && node.kind=="table") {
         const auto schema=design::lit(node.schema,p.driver);
         const auto relation=design::lit(node.object,p.driver);

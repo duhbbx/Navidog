@@ -36,7 +36,7 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
-    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || usesSchemaOnlyJdbc(kind) ||
+    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || usesSchemaOnlyJdbc(kind) ||
         usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) ||
         usesPostgresCoordinator(kind) || kind==K::Snowflake || kind==K::DatabricksSql;
 }
@@ -860,6 +860,11 @@ QString h2EditRestriction(Database& db, const CatalogNode& table, const Cancella
 }
 
 QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, const Cancellation& cancel) {
+    if (kind==K::Vertica) {
+        const auto identity=verticaWritableTableId(db,table,cancel);
+        return identity.isEmpty() || table.key!=identity
+            ? QString("仅具有启用主键的 Vertica 普通用户表支持编辑，请刷新目录。") : QString{};
+    }
     if (kind==K::SapHana) {
         const auto identity=hanaTableIdentity(db,table,cancel);
         if (identity.isEmpty() || table.key!=identity) return "请刷新 SAP HANA 普通用户表的目录身份。";
@@ -1745,6 +1750,9 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     else definition.node.tableProperties["queryEditIdentity"] = identity;
                 }
             }
+            if (k==K::Vertica && std::any_of(definition.columns.cbegin(),definition.columns.cend(),
+                                              [](const auto& column){return !verticaScalarColumn(column);}))
+                restriction="Vertica 数据编辑需要完整的标量字段快照。";
             if (k==K::SapHana && std::any_of(definition.columns.cbegin(),definition.columns.cend(),
                                             [](const auto& column){return !hanaScalarColumn(column);}))
                 restriction="SAP HANA 数据编辑需要完整的标量字段快照。";
@@ -2122,6 +2130,13 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql)
             connection.advanced.initialSql.clear();
+        if (p.driver==K::Vertica) {
+            if (!schema.node.database.isEmpty()) connection.database=schema.node.database;
+            connection.advanced.initialSql.clear();
+            if (std::any_of(schema.columns.cbegin(),schema.columns.cend(),
+                            [](const auto& column){return !verticaScalarColumn(column);}))
+                fail("Vertica 数据编辑需要完整的标量字段快照。");
+        }
         if (p.driver==K::Doltgres) {
             connection.database=schema.node.database;
             if (!connection.database.contains('/') || queryEditIdentity.isEmpty())
@@ -2180,7 +2195,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (hasGaussDatabaseNode(p.driver)) gaussTransaction(*db,TransactionAction::Begin,cancel);
             else driverEditTransaction(*db, TransactionAction::Begin, cancel);
             transaction = true;
-            if (p.driver==K::SapHana)
+            if (p.driver==K::SapHana || p.driver==K::Vertica)
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE NOWAIT",{},cancel);
             if (p.driver==K::Db2 && !queryEditIdentity.isEmpty())
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE",{},cancel);
@@ -2266,7 +2281,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 })) fail("通过表数据页修改 Holodesk Rowkey 可能覆盖其他行。请先迁移键值。");
             const bool transwarp=usesTranswarpWarehouse(p.driver);
             for (const auto index:change.defaulted)
-                if ((!databricks && !transwarp && p.driver!=K::Spanner) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
+                if ((!databricks && !transwarp && p.driver!=K::Spanner && p.driver!=K::Vertica) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
                     schema.columns.value(index).defaultExpression.isEmpty())
                     fail("待提交行的默认值选项无效。");
             if (databricks)
@@ -2324,7 +2339,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     values << "DEFAULT";
                 }
                 if (fields.isEmpty() && (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::Db2 ||
-                    (p.driver==K::Snowflake || p.driver==K::Spanner || databricks))) {
+                    (p.driver==K::Snowflake || p.driver==K::Spanner || p.driver==K::Vertica || databricks))) {
                     for (int i = 0; i < schema.columns.size(); ++i) {
                         const auto& column = schema.columns[i];
                         if (column.protectedReason.isEmpty() && column.generatedExpression.isEmpty()) {

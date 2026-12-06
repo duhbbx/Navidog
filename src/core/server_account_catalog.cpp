@@ -428,6 +428,24 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
         });
         break;
     }
+    case E::Vertica:
+        readSection(out.notice,cancel,"Vertica 用户",[&] {
+            for (const auto& row:read(db,"SELECT user_name,CASE WHEN is_super_user THEN 1 ELSE 0 END,"
+                "CASE WHEN is_locked THEN 1 ELSE 0 END FROM v_catalog.users ORDER BY user_name",cancel).rows) {
+                const auto name=row.value(0).toString();
+                const bool fixed=verticaBuiltInPrincipal(name) || row.value(1).toBool() || name.compare(p.user,Qt::CaseInsensitive)==0;
+                if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::User,row.value(2).toBool()?"锁定":"启用",fixed};
+            }
+        });
+        readSection(out.notice,cancel,"Vertica 角色",[&] {
+            for (const auto& row:read(db,"SELECT name,ldap_dn FROM v_catalog.roles ORDER BY name",cancel).rows) {
+                const auto name=row.value(0).toString();
+                const bool external=!row.value(1).toString().isEmpty();
+                if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::Role,external?"LDAP 角色":"角色",
+                    external || verticaBuiltInPrincipal(name)};
+            }
+        });
+        break;
     case E::Hana: {
         const auto fixed=[&](const QString& name) {
             return name=="SYSTEM" || name=="SYS" || name=="PUBLIC" || name.startsWith("_SYS_") ||
@@ -635,6 +653,16 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
         appendRows(details,read(db,QString(role?"SHOW GRANTS FOR ROLE ":"SHOW GRANTS FOR ")+name,cancel),"直接授权");
         break;
     }
+    case E::Vertica:
+        appendRows(details,read(db,"SELECT object_name,grantor FROM v_catalog.grants WHERE object_type='ROLE' "
+            "AND grantee="+key+" ORDER BY object_name",cancel),"所属角色");
+        if (principal.kind==P::Role)
+            appendRows(details,read(db,"SELECT grantee,grantor FROM v_catalog.grants WHERE object_type='ROLE' "
+                "AND object_name="+key+" ORDER BY grantee",cancel),"成员");
+        appendRows(details,read(db,"SELECT object_type,object_schema,object_name,privileges_description,grantor "
+            "FROM v_catalog.grants WHERE object_type<>'ROLE' AND grantee="+key+
+            " ORDER BY object_type,object_schema,object_name",cancel),"直接授权");
+        break;
     case E::Hana:
         appendRows(details,read(db,"SELECT ROLE_NAME,IS_GRANTABLE FROM SYS.GRANTED_ROLES WHERE GRANTEE="+key,cancel),"所属角色");
         appendRows(details,read(db,"SELECT PRIVILEGE,SCHEMA_NAME,OBJECT_NAME,IS_GRANTABLE FROM SYS.GRANTED_PRIVILEGES WHERE GRANTEE="+key,cancel),"直接授权");
@@ -801,6 +829,16 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
 
 QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
+    case E::Vertica: {
+        QStringList schemas;
+        for (const auto& name:firstColumn(read(db,"SELECT schema_name FROM v_catalog.schemata ORDER BY schema_name",cancel))) {
+            CatalogNode node;
+            node.kind="schema";
+            node.schema=name;
+            if (!name.isEmpty() && !isSystemCatalogNode(p.driver,node)) schemas<<name;
+        }
+        return schemas;
+    }
     case E::Hana: return firstColumn(read(db,"SELECT SCHEMA_NAME FROM SYS.SCHEMAS ORDER BY SCHEMA_NAME",cancel));
     case E::Spanner: {
         QStringList names;
@@ -850,6 +888,13 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
     if (engine==E::Databend) return firstColumn(read(db,"SELECT name FROM system.tables WHERE catalog=current_catalog() AND database="+
         databendString(schema)+" AND table_type='BASE TABLE' ORDER BY name",cancel));
+    if (engine==E::Vertica) {
+        if (scope==S::Sequence)
+            return firstColumn(read(db,"SELECT sequence_name FROM v_catalog.sequences WHERE sequence_schema="+
+                literal(schema)+" ORDER BY sequence_name",cancel));
+        return firstColumn(read(db,"SELECT table_name FROM v_catalog.tables WHERE NOT is_temp_table AND table_schema="+
+            literal(schema)+" UNION SELECT table_name FROM v_catalog.views WHERE table_schema="+literal(schema)+" ORDER BY 1",cancel));
+    }
     if (engine==E::Hana) {
         const auto filter=" WHERE SCHEMA_NAME="+literal(schema);
         if (scope==S::Routine)

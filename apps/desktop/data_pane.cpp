@@ -622,6 +622,7 @@ bool DataGridModel::canUseDefault(const QModelIndex& index) const {
     if (!index.isValid() || index.row()>=rows.size() || !(flags(index)&Qt::ItemIsEditable)) return false;
     return rows[index.row()].state==navidog::DataRowState::Inserted ||
         ((schema.node.tableProperties.value("databricksCatalogCommits").toBool() ||
+          schema.node.tableProperties.value("verticaWritable").toBool() ||
           schema.node.tableProperties.contains("hivePartitionColumns") ||
           schema.node.tableProperties.value("sparkDeltaRowTracking").toBool() ||
           schema.node.tableProperties.value("impalaIcebergV2").toBool() ||

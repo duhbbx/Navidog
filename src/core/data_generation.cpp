@@ -1,3 +1,4 @@
+#include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
@@ -697,6 +698,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             if (field.codec) charsets.insert(field.charset);
             else fallback = true;
         }
+        if (driver==K::Vertica && !verticaScalarColumn(column))
+            fail("Vertica 数据生成仅支持标量字段："+column.name);
         const auto config = task.generationRules.value(column.name).toObject();
         std::optional<qint64> start;
         try {
@@ -917,11 +920,11 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         if (warehouse) {
             if (beginWrite) beginWrite();
             execute(db,prefix+" ("+insertColumns.join(", ")+") "+tuples.join(" UNION ALL "),cancel);
-        } else if (insertIndices.isEmpty() && (driver == K::TdSql || driver==K::DatabricksSql || snowflake)) {
+        } else if (insertIndices.isEmpty() && (driver == K::TdSql || driver==K::DatabricksSql || snowflake || driver==K::Vertica)) {
             const auto column = std::find_if(table.columns.cbegin(),table.columns.cend(),[](const auto& candidate) {
                 return candidate.generatedExpression.isEmpty() && candidate.generation.isEmpty();
             });
-            if (column == table.columns.cend()) fail("无法确定可使用默认值的 TDSQL 字段。");
+            if (column == table.columns.cend()) fail("无法确定可使用默认值的字段。");
             execute(db,prefix + " (" + quoteIdentifier(column->name,driver) + ") VALUES (DEFAULT)",cancel);
         } else if (insertIndices.isEmpty())
             execute(db, prefix + (isMySqlFamily(driver) ? " () VALUES ()" : " DEFAULT VALUES"), cancel);
@@ -960,7 +963,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 markers << warehouseValueSql(value,*fields[index].definition);
             } else if (driver==K::ManticoreSearch) {
                 markers << manticoreValue(value,*fields[index].definition);
-            } else if (driver==K::Access || driver==K::Spanner) {
+            } else if (driver==K::Access || driver==K::Spanner || driver==K::Vertica) {
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
             } else if (driver == K::SQLServer) {
                 markers << literal(value, driver);

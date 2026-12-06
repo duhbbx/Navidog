@@ -632,7 +632,7 @@ bool supportsTableAction(K k,A a) {
     if (k==K::Teradata && (a==A::Analyze || a==A::Truncate || a==A::GrantPrivileges || a==A::TablePrivileges))
         return false;
     if (hasAnalyticalJdbcWorkbench(k))
-        return a!=A::Optimize && a!=A::Check && a!=A::Repair && a!=A::BuildBI && a!=A::GenerateData;
+        return a!=A::Optimize && a!=A::Check && a!=A::Repair && a!=A::BuildBI && (a!=A::GenerateData || k==K::Vertica);
     if (hasOlapWorkbench(k)) return a!=A::Check && a!=A::Optimize && a!=A::Repair && a!=A::BuildBI && a!=A::ReverseModel;
     if (k==K::Databend)
         return a!=A::Analyze && a!=A::Check && a!=A::Repair && a!=A::BuildBI && a!=A::ReverseModel;
@@ -2054,6 +2054,11 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     if (p.driver == K::MariaDB) run("SET SESSION check_constraint_checks = 1");
                     begin();
                 }
+            }
+            if (p.driver==K::Vertica && !task.generation.preview) {
+                run("LOCK TABLE "+tableQualifiedName(p,task.node)+" IN EXCLUSIVE MODE NOWAIT");
+                if (verticaWritableTableId(*db,task.node,cancel,false).isEmpty())
+                    fail("请选择可写的 Vertica 普通用户表。");
             }
             if (backgroundProgress) backgroundProgress({0, 0, TaskUnit::Rows, "正在校验字段规则与外键"});
             generation::generateTable(*db, p, task, cancel, out, [&](qint64 done, qint64 total) {

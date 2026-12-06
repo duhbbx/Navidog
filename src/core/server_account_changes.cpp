@@ -445,6 +445,46 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
         }
         return QString(grant?"GRANT ":"REVOKE ")+change.privilege+" ON "+object+direction+"ROLE "+target;
     }
+    if (engine==E::Vertica) {
+        const auto name=change.principal.name;
+        const auto reserved=[&](const QString& target) {
+            return verticaBuiltInPrincipal(target) || target.compare(p.user,Qt::CaseInsensitive)==0;
+        };
+        if (reserved(name)) fail("请在另一个管理会话中修改 Vertica 自定义账号。");
+        const auto recipient=identifier(name,p.driver);
+        const QString kind=change.principal.kind==P::Role ? "ROLE " : "USER ";
+        switch (change.action) {
+        case A::Drop: return "DROP "+kind+recipient;
+        case A::Rename:
+            if (reserved(change.extra)) fail("不能使用 Vertica 内置账号名称。");
+            return "ALTER "+kind+recipient+" RENAME TO "+identifier(change.extra,p.driver);
+        case A::Enable: return "ALTER USER "+recipient+" ACCOUNT UNLOCK";
+        case A::Disable: return "ALTER USER "+recipient+" ACCOUNT LOCK";
+        case A::Create: case A::Password:
+            if (change.principal.kind==P::Role) return "CREATE ROLE "+recipient;
+            if (change.password.isEmpty()) fail("请输入 Vertica 用户密码。");
+            return QString(change.action==A::Create?"CREATE USER ":"ALTER USER ")+recipient+" IDENTIFIED BY "+
+                passwordSql(p.driver,change.password,preview);
+        default: break;
+        }
+        if (change.scope==S::Membership) {
+            if (name.compare(change.object,Qt::CaseInsensitive)==0) fail("角色不能加入自身。");
+            return roleStatement(p,change,recipient);
+        }
+        CatalogNode schemaNode;
+        schemaNode.kind="schema";
+        schemaNode.schema=change.schema;
+        if (isSystemCatalogNode(p.driver,schemaNode)) fail("请选择 Vertica 用户 Schema。");
+        auto target=identifier(change.schema,p.driver);
+        if (change.scope==S::Schema) target="SCHEMA "+target;
+        else {
+            target+="."+identifier(change.object,p.driver);
+            if (change.scope==S::Sequence) target="SEQUENCE "+target;
+        }
+        const bool grant=change.action==A::Grant;
+        return QString(grant?"GRANT ":"REVOKE ")+change.privilege+" ON "+target+
+            (grant?" TO ":" FROM ")+recipient+(grant && change.option?" WITH GRANT OPTION":"");
+    }
     if (engine==E::Hana) {
         const auto name=change.principal.name;
         checkName(name,128,false);

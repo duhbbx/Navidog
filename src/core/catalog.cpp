@@ -2155,14 +2155,22 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   if(packageFolder){auto folder=child(n,"packages","包");folder.object.clear();folder.key.clear();result.nodes<<folder;}
   if (includeColumnKeys && n.kind == "columns" && !n.object.isEmpty() && !result.nodes.isEmpty()) {
     QSet<QString> primary;
-    try {
-      auto table = n;
-      table.kind = "table";
-      const auto columns = definition ? *definition : readTableDefinition(db, p, table, cancel, false);
-      for (const auto& field : columns.columns)
-        if (field.primaryKey > 0) primary.insert(field.name);
-    } catch (const std::exception&) {
-      // Catalog-only and read-only drivers can still list columns.
+    if (isCqlFamily(p.driver)) {
+      // CQL table definitions are built from this catalog. Its columns already carry the key kind.
+      for (const auto& field : result.nodes) {
+        const auto role=field.tableProperties.value("cqlColumnKind").toString();
+        if (role=="partition_key" || role=="clustering") primary.insert(field.name);
+      }
+    } else {
+      try {
+        auto table = n;
+        table.kind = "table";
+        const auto columns = definition ? *definition : readTableDefinition(db, p, table, cancel, false);
+        for (const auto& field : columns.columns)
+          if (field.primaryKey > 0) primary.insert(field.name);
+      } catch (const std::exception&) {
+        // Catalog-only and read-only drivers can still list columns.
+      }
     }
     for (auto& field : result.nodes)
       if (field.kind == "column" && (primary.contains(field.name) ||

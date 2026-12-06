@@ -5,6 +5,7 @@
 #include <QJsonObject>
 
 namespace navidog::accounts {
+bool verticaBuiltInPrincipal(const QString& name);
 
 inline bool snowflakeSystemRole(const QString& role) {
     return QStringList{"ACCOUNTADMIN","ORGADMIN","GLOBALORGADMIN","SECURITYADMIN",

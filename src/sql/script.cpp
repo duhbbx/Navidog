@@ -29,6 +29,39 @@ bool postgresAtomicStart(std::string_view source, const std::vector<Token> &toke
     if (eat("OR") && !eat("REPLACE")) return false;
     return eat("FUNCTION") || eat("PROCEDURE");
 }
+// Vertica SQL functions contain one RETURN expression terminated before the final END.
+bool verticaFunctionReturnEnd(std::string_view source,const std::vector<Token>& tokens,
+                              std::size_t start,std::size_t separator) {
+    auto first=std::lower_bound(tokens.begin(),tokens.end(),start,
+        [](const Token& token,std::size_t offset){return token.begin<offset;});
+    const auto word=[&](const Token& token) {
+        return token.kind==TokenKind::Word ? upper(source.substr(token.begin,token.end-token.begin)) : std::string{};
+    };
+    const auto eat=[&](std::string_view keyword) {
+        while (first!=tokens.end() && first->kind==TokenKind::Comment) ++first;
+        if (first==tokens.end() || word(*first)!=keyword) return false;
+        ++first;
+        return true;
+    };
+    if (!eat("CREATE")) return false;
+    if (eat("OR") && !eat("REPLACE")) return false;
+    if (!eat("FUNCTION")) return false;
+    for (;first!=tokens.end() && first->begin<tokens[separator].begin;++first) {
+        if (word(*first)!="AS") continue;
+        auto body=first+1;
+        while (body!=tokens.end() && body->kind==TokenKind::Comment) ++body;
+        if (body==tokens.end() || word(*body)!="BEGIN") continue;
+        first=body+1;
+        const auto terminator=tokens.begin()+separator;
+        if (!eat("RETURN") || first>=terminator || std::any_of(first,terminator,[&](const Token& token) {
+                return token.kind==TokenKind::Symbol && source[token.begin]==';';
+            })) return false;
+        auto end=terminator+1;
+        while (end!=tokens.end() && end->kind==TokenKind::Comment) ++end;
+        return end!=tokens.end() && word(*end)=="END";
+    }
+    return false;
+}
 bool white(std::string_view text){return std::all_of(text.begin(),text.end(),[](unsigned char c){return std::isspace(c);});}
 std::vector<std::size_t> sqlServerControlBatches(std::string_view source, const std::vector<Token> &tokens) {
     std::vector<std::size_t> batches;
@@ -296,6 +329,11 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
             }
         }
         if(source.substr(i,delimiter.size())==delimiter){
+            if (dialect==Dialect::Vertica && index<parsed.tokens.size() &&
+                parsed.tokens[index].begin==i && verticaFunctionReturnEnd(source,parsed.tokens,start,index)) {
+                i+=delimiter.size();
+                continue;
+            }
             if (postgresAtomicDepth) { i += delimiter.size(); continue; }
             if (sparkDepth) {
                 sparkCommandStart=true;

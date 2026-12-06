@@ -85,7 +85,7 @@ LexResult lex(std::string_view s, Dialect dialect) {
             if (depth) out.diagnostics.push_back({start, "注释缺少结束符 */"});
             emit(TokenKind::Comment, start);
         } else if (s[i] == '$' && (dialect == Dialect::PostgreSQL || dialect == Dialect::Trino ||
-                   ((snowflake || databend || h2 || dialect == Dialect::SparkSql) && s.substr(i, 2) == "$$"))) {
+                   ((snowflake || databend || h2 || dialect == Dialect::SparkSql || dialect == Dialect::Vertica) && s.substr(i, 2) == "$$"))) {
             auto end = i + 1;
             while (end < s.size() && (wordStart(s[end]) || (end > i + 1 && std::isdigit(static_cast<unsigned char>(s[end]))))) ++end;
             if (end < s.size() && s[end] == '$') {

@@ -36,7 +36,7 @@ DatabaseKind routineSqlKind(DatabaseKind k) {
     }
 }
 bool hasSpecializedRoutineDesign(DatabaseKind k) {
-    return k==DatabaseKind::Databend || usesOlapRoutines(k) || usesStandardRoutines(k) || k==DatabaseKind::Iris || k==DatabaseKind::Redshift || usesVendorRoutines(k) || usesExpressionRoutines(k) || k==DatabaseKind::H2 || k==DatabaseKind::H2Legacy || k==DatabaseKind::Db2 || k==DatabaseKind::Firebird;
+    return k==DatabaseKind::Databend || usesOlapRoutines(k) || usesStandardRoutines(k) || k==DatabaseKind::Iris || k==DatabaseKind::Redshift || k==DatabaseKind::Vertica || usesVendorRoutines(k) || usesExpressionRoutines(k) || k==DatabaseKind::H2 || k==DatabaseKind::H2Legacy || k==DatabaseKind::Db2 || k==DatabaseKind::Firebird;
 }
 bool supportsRoutineDesign(DatabaseKind driver, const QString& kind) {
     if (!isRoutineObject(kind)) return false;
@@ -62,6 +62,7 @@ QString routineDesignHint(DatabaseKind k) {
     if(k==DatabaseKind::Iris)return "IRIS 新建例程使用 SQL 和 ObjectScript；已有方法编辑原方法体（请保留命令缩进），类查询编辑 SQL 查询体，保留所属类、参数、成员属性和执行授权。保存会编译所属类，失败时恢复原源码并重新编译；部署类只读。";
     if(k==DatabaseKind::Spanner)return "Spanner GoogleSQL 函数放在命名 Schema 中，服务器须支持 SQL UDF 或远程函数。完整定义通过当前连接的官方数据库 DDL 接口读取；保存使用 CREATE OR REPLACE，保留定义中的远程选项。用户存储过程、触发器和 PostgreSQL 方言函数不提供设计入口。";
     if(k==DatabaseKind::Trino)return "Trino 目录函数按 Catalog、Schema 和完整参数类型签名定位。所在连接器必须支持 UDF 存储；保存使用 CREATE OR REPLACE，修改参数类型请新建重载。";
+    if(k==DatabaseKind::Vertica)return "编辑 SQL 函数和 PL/vSQL 存储过程。已有定义按完整参数签名原位替换。修改签名时请新建重载。";
     if(k==DatabaseKind::Redshift)return "Redshift SQL UDF 使用位置参数 $1、$2；存储过程使用 PL/pgSQL。完整定义保留参数签名、易变性和过程选项；已有例程通过事务内 CREATE OR REPLACE 更新，签名变化会回滚。Python UDF 定义仅供查看。";
     if(k==DatabaseKind::DatabricksSql)return "例程使用 Unity Catalog 和完整 SQL 定义。过程使用 BEGIN / END，执行 OUT 参数时由 SQL 会话变量接收。";
     if(k==DatabaseKind::Snowflake)return "Snowflake 例程按完整参数类型签名定位。保存使用 CREATE OR REPLACE 和 COPY GRANTS 保留执行授权；修改参数签名请新建重载。";

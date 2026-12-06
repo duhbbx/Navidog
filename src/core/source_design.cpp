@@ -1,5 +1,6 @@
 #include "navidog/analytical_jdbc.hpp"
 #include "olap_routines.hpp"
+#include "vertica_routines.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/hana.hpp"
@@ -716,6 +717,7 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
         return sqlServerRoutineCallSql(definition,{});
     if(usesOlapRoutines(original.driver))return olapRoutineCall(definition);
     if(original.driver==K::Databend)return databendRoutineCallSql(definition);
+    if(original.driver==K::Vertica)return verticaRoutineCallSql(definition);
     if(usesStandardRoutines(original.driver))return standardRoutineCallSql(original,definition);
     if(usesVendorRoutines(original.driver))return vendorRoutineCallSql(original,definition);
     if (original.driver==K::Hive || usesSparkObjectDialect(original.driver) || original.driver==K::Impala)

@@ -1147,6 +1147,139 @@ private slots:
         QVERIFY(supportsDataBrowsing(profile.driver));
     }
 
+    void verticaQueryEditingRequiresAnEnabledPrimaryKeyAndCompleteResult() {
+        struct Catalog final : Database {
+            bool writable=true;
+            QStringList tables() override { return {"event_log"}; }
+            QString serverVersion() override { return "fixture Vertica 25"; }
+            QueryResult execute(const QString& sql,QueryLimits limits,const Cancellation& cancel) override {
+                return executeBound(sql,{},limits,cancel);
+            }
+            QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits,const Cancellation&) override {
+                if (sql=="SELECT CURRENT_DATABASE()") return mockRows({{"analytics"}});
+                if (sql.startsWith("SELECT table_schema,table_name") &&
+                    args==QVector<QVariant>{"Warehouse","EVENT_LOG"})
+                    return mockRows({{"Warehouse","event_log"}});
+                if (sql.startsWith("SELECT t.table_id") && sql.contains("pk.is_enabled") &&
+                    args==QVector<QVariant>{"Warehouse","event_log"})
+                    return writable ? mockRows({{705}}) : QueryResult{};
+                return {};
+            }
+            QueryResult jdbcMetadata(JdbcMetadata request,const QString& schema,const QString& object,
+                                     QueryLimits,const Cancellation&) override {
+                QueryResult result;
+                if (schema!="Warehouse" || object!="event_log") return result;
+                if (request==JdbcMetadata::Columns) {
+                    result.columns={"TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","TYPE_NAME","DATA_TYPE","COLUMN_SIZE",
+                                    "DECIMAL_DIGITS","NULLABLE","COLUMN_DEF"};
+                    result.rows={{schema,object,"id","INT",4,19,0,0,{}},
+                                 {schema,object,"message","VARCHAR",12,100,0,1,"'new'"}};
+                } else if (request==JdbcMetadata::PrimaryKeys) {
+                    result.columns={"TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","KEY_SEQ","PK_NAME"};
+                    result.rows={{schema,object,"id",1,"events_pk"}};
+                }
+                return result;
+            }
+        } database;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Vertica;
+        profile.database="analytics";
+        QueryResult rows;
+        rows.columns={"id","message"};
+        rows.rows={{5,"ready"}};
+        const auto sql=QString("SELECT * FROM \"Warehouse\".EVENT_LOG WHERE id=5");
+        auto match=queryDataSource(database,profile,sql,cancellation(),&rows);
+        QVERIFY(match && match->editableSnapshot);
+        QCOMPARE(match->editableSnapshot->table.node.key,QString("analytics/705"));
+        QVERIFY(supportsDataEditing(profile.driver));
+        QVERIFY(supportsTableAction(profile.driver,TableAction::GenerateData));
+        rows.truncated=true;
+        match=queryDataSource(database,profile,sql,cancellation(),&rows);
+        QVERIFY(match && !match->editableSnapshot);
+        rows.truncated=false;
+        database.writable=false;
+        match=queryDataSource(database,profile,sql,cancellation(),&rows);
+        QVERIFY(match && !match->editableSnapshot);
+    }
+
+    void verticaNativeRoutinesKeepTheirOverloadAndBody() {
+        struct Catalog final : Database {
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "fixture Vertica 25"; }
+            QueryResult execute(const QString& sql,QueryLimits limits,const Cancellation& cancel) override {
+                return executeBound(sql,{},limits,cancel);
+            }
+            QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits,const Cancellation&) override {
+                if (sql.startsWith("SELECT procedure_name,procedure_arguments") &&
+                    args==QVector<QVariant>{"analytics"})
+                    return mockRows({{"normalize","INOUT amount int","owner","PL/vSQL","INVOKER"},
+                                     {"normalize","text_value varchar","owner","PL/vSQL","INVOKER"}});
+                if (sql.startsWith("SELECT owner,language,security") &&
+                    args==QVector<QVariant>{"analytics","normalize","INOUT amount int"})
+                    return mockRows({{"owner","PL/vSQL","INVOKER"}});
+                if (sql=="SELECT EXPORT_OBJECTS('', ?)" && args==QVector<QVariant>{"\"analytics\".\"normalize\"(int)"})
+                    return mockRows({{"CREATE PROCEDURE analytics.normalize(amount int) LANGUAGE 'PL/vSQL' "
+                                     "SECURITY INVOKER AS 'BEGIN RAISE NOTICE ''x = %'', amount; END;'; "
+                                     "SELECT MARK_DESIGN_KSAFE(0);"}});
+                if (sql.startsWith("SELECT function_return_type,function_definition") &&
+                    args==QVector<QVariant>{"analytics","multiply","x Integer, factor Numeric(10, 2)"})
+                    return mockRows({{"Numeric(10,2)","RETURN x * factor"}});
+                QueryResult error;
+                error.error="Unexpected Vertica fixture SQL.";
+                return error;
+            }
+        } database;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Vertica;
+        CatalogNode folder;
+        folder.kind="procedures";
+        folder.schema="analytics";
+        const auto entries=loadCatalog(database,profile,folder,cancellation());
+        QVERIFY2(entries.error.isEmpty(),qPrintable(entries.error));
+        QCOMPARE(entries.nodes.size(),2);
+        QVERIFY(entries.nodes[0].key!=entries.nodes[1].key);
+        const auto routine=readSourceDefinition(database,profile,entries.nodes.front(),cancellation());
+        QCOMPARE(routine.parameters.front().detail,QString("INOUT int"));
+        QVERIFY(routine.sql.contains("INOUT \"amount\" int"));
+        QVERIFY(!routine.sql.contains("MARK_DESIGN_KSAFE"));
+        QCOMPARE(sourceDropSql(profile,routine.node),QString("DROP PROCEDURE \"analytics\".\"normalize\"(int)"));
+        QCOMPARE(sourceCallSql(profile,routine),QString("CALL \"analytics\".\"normalize\"(CAST(NULL AS int));"));
+        auto function=folder;
+        function.kind="function";
+        function.object=function.name="multiply";
+        function.key="(x Integer, factor Numeric(10, 2))";
+        const auto macro=readSourceDefinition(database,profile,function,cancellation());
+        QVERIFY(macro.sql.contains("RETURN x * factor;"));
+        const auto script=macro.sql.toStdString()+"\n"+sourceTemplate(profile,routine.node).toStdString()+"\nSELECT 1;";
+        const auto spans=sql::splitStatements(script,sql::Dialect::Vertica);
+        QCOMPARE(spans.size(),std::size_t(3));
+        QVERIFY(spans[0].compound && spans[1].compound && !spans[2].compound);
+    }
+
+    void verticaAccountsUseNativeStatementsAndHidePasswords() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Vertica;
+        profile.user="admin";
+        QCOMPARE(accountEngine(profile.driver),AccountEngine::Vertica);
+        ServerAccountChange change;
+        change.principal.name="analyst";
+        change.password="fixture-secret";
+        const auto preview=previewServerAccountChange(profile,change);
+        QVERIFY(preview.startsWith("CREATE USER \"analyst\" IDENTIFIED BY "));
+        QVERIFY(!preview.contains(change.password));
+        change.action=AccountAction::Grant;
+        change.scope=AccountScope::Schema;
+        change.schema="analytics";
+        change.privilege="USAGE";
+        change.option=true;
+        QCOMPARE(previewServerAccountChange(profile,change),
+                 QString("GRANT USAGE ON SCHEMA \"analytics\" TO \"analyst\" WITH GRANT OPTION"));
+        change.action=AccountAction::Disable;
+        QCOMPARE(previewServerAccountChange(profile,change),QString("ALTER USER \"analyst\" ACCOUNT LOCK"));
+        change.principal.name="dbadmin";
+        QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(profile,change),std::runtime_error);
+    }
+
     void selectDbUsesOlapSqlAndNativeVault() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::SelectDb;
@@ -2742,7 +2875,10 @@ private slots:
 
         PostgresOperationsCatalog catalog;
         const auto databases=loadCatalog(catalog,profile,CatalogNode{},cancellation());
-        QCOMPARE(databases.nodes.size(),3);
+        QCOMPARE(std::count_if(databases.nodes.cbegin(),databases.nodes.cend(),
+                              [](const auto& node){return node.kind=="database" || node.kind=="tablespaces";}),3);
+        QVERIFY(std::any_of(databases.nodes.cbegin(),databases.nodes.cend(),
+                            [](const auto& node){return node.kind=="serverAccounts";}));
         const auto database=databases.nodes.front();
         QCOMPARE(database.database,QString("sample"));
         QCOMPARE(database.key,QString("42"));
@@ -2802,7 +2938,10 @@ private slots:
 
         PostgresOperationsCatalog catalog;
         const auto databases=loadCatalog(catalog,profile,CatalogNode{},cancellation());
-        QCOMPARE(databases.nodes.size(),3);
+        QCOMPARE(std::count_if(databases.nodes.cbegin(),databases.nodes.cend(),
+                              [](const auto& node){return node.kind=="database" || node.kind=="tablespaces";}),3);
+        QVERIFY(std::any_of(databases.nodes.cbegin(),databases.nodes.cend(),
+                            [](const auto& node){return node.kind=="serverAccounts";}));
         const auto database=databases.nodes.front();
         QCOMPARE(database.key,QString("42"));
         QVERIFY(nodeActions(database,true,driver).contains(NodeAction::DropNamespace));
@@ -2859,7 +2998,10 @@ private slots:
         QCOMPARE(debugCapabilities(driver).backend,DebugBackend::Postgres);
         PostgresOperationsCatalog catalog;
         const auto databases=loadCatalog(catalog,profile,CatalogNode{},cancellation());
-        QCOMPARE(databases.nodes.size(),3);
+        QCOMPARE(std::count_if(databases.nodes.cbegin(),databases.nodes.cend(),
+                              [](const auto& node){return node.kind=="database" || node.kind=="tablespaces";}),3);
+        QVERIFY(std::any_of(databases.nodes.cbegin(),databases.nodes.cend(),
+                            [](const auto& node){return node.kind=="serverAccounts";}));
         const auto database=databases.nodes.front();
         QVERIFY(definitionSql(profile,database).contains("ux_catalog.ux_database"));
         QVERIFY(nodeActions(database,true,driver).contains(NodeAction::DatabaseConsole));
@@ -3703,7 +3845,11 @@ private slots:
         profile.driver=DatabaseKind::Hive;
         profile.database="default";
         const auto token=cancellation();
-        QCOMPARE(loadCatalog(db,profile,{},token).nodes.last().schema,QString("sales"));
+        const auto root=loadCatalog(db,profile,{},token);
+        QVERIFY(std::any_of(root.nodes.cbegin(),root.nodes.cend(),
+                            [](const auto& node){return node.kind=="schema" && node.schema=="sales";}));
+        QVERIFY(std::any_of(root.nodes.cbegin(),root.nodes.cend(),
+                            [](const auto& node){return node.kind=="serverAccounts";}));
         CatalogNode node;
         node.kind="table";
         node.object=node.name="orders";
@@ -3810,7 +3956,11 @@ private slots:
         profile.database="main";
         CatalogNode node;
         const auto token=cancellation();
-        QCOMPARE(loadCatalog(db,profile,node,token).nodes.size(),2);
+        const auto root=loadCatalog(db,profile,node,token);
+        QCOMPARE(std::count_if(root.nodes.cbegin(),root.nodes.cend(),
+                              [](const auto& item){return item.kind=="database";}),2);
+        QVERIFY(std::any_of(root.nodes.cbegin(),root.nodes.cend(),
+                            [](const auto& item){return item.kind=="serverAccounts";}));
         node.kind="tables";
         node.database="main";
         node.schema="Sales";
