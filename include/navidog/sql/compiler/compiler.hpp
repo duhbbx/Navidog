@@ -1613,16 +1613,18 @@ struct PgSearchPath {
   std::vector<PgSearchPathEntry> schemas;
 };
 enum class IvorySqlMode { PostgreSQL, Oracle };
-enum class EdbCompatibilitySetting { Date, Strings, GreatestLeast };
+enum class EdbCompatibilitySetting { Date, Strings, GreatestLeast, DefaultWithRowIds };
 struct EdbCompatibility {
   bool dateColumnsTimestamp = false;
   bool concatenateNullAsEmpty = false;
   bool greatestLeastPropagateNull = true;
+  bool defaultWithRowIds = false;
   bool &value(EdbCompatibilitySetting setting) {
     switch (setting) {
     case EdbCompatibilitySetting::Date: return dateColumnsTimestamp;
     case EdbCompatibilitySetting::Strings: return concatenateNullAsEmpty;
     case EdbCompatibilitySetting::GreatestLeast: return greatestLeastPropagateNull;
+    case EdbCompatibilitySetting::DefaultWithRowIds: return defaultWithRowIds;
     }
     return dateColumnsTimestamp;
   }
@@ -4798,7 +4800,13 @@ struct BasicCouchbaseIndex {
   std::vector<std::pair<std::size_t, SourceRange>> includeMissing;
   SourceRange origin;
 };
+struct EdbTableRowIds {
+  bool enabled;
+  std::optional<SourceRange> origin; // Omitted for a session default in the model.
+};
+
 template <class Name, class Qualified> struct BasicDdl {
+  std::optional<EdbTableRowIds> edbTableRowIds;
   std::shared_ptr<const Db2iObjectOptions> db2iObject = {};
   std::shared_ptr<const Db2zTableOptions> db2zTable = {};
   std::optional<BasicCouchbaseNamespace<Name>> couchbaseNamespace;
@@ -5419,6 +5427,7 @@ struct ColumnDefinition {
   bool cqlStatic = false;
   std::shared_ptr<const Db2iPhysicalName> db2iSystemColumn = {};
   bool mysqlNdbBit = false, mysqlNdbVirtual = false, mysqlNdbExplicitDisk = false;
+  bool edbSystemRowId = false;
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &, DialectProfile);

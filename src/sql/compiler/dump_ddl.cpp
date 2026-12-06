@@ -2926,6 +2926,15 @@ public:
       key("range"); range(layout.origin);
       out << '}';
     }
+    if (const auto &rowIds = d.edbTableRowIds) {
+      key("edbTableRowIds");
+      out << "{\"enabled\":" << (rowIds->enabled ? "true" : "false");
+      if (rowIds->origin) {
+        out << ",\"range\":";
+        range(*rowIds->origin);
+      }
+      out << '}';
+    }
     if (d.fabricWarehouseTable) {
       const auto &table = *d.fabricWarehouseTable;
       constexpr const char *storage[] = {"warehouse", "local-temporary", "distributed-temporary"};

@@ -2827,6 +2827,12 @@ public:
     }
     if (s.ddl) {
       m.ddl = lowerDdl(c, s.kind, *s.ddl, ids);
+      if (m.context.edbCompatibility && c.options.postgresAtLeast(12) &&
+          m.kind == StatementKind::Create && m.ddl->object == ObjectKind::Table &&
+          !s.source && m.ddl->likeTable.empty() && !m.ddl->postgresForeignTable &&
+          !m.ddl->postgresPartitionLink && !m.ddl->edbTableRowIds) {
+        m.ddl->edbTableRowIds = EdbTableRowIds{m.context.edbCompatibility->defaultWithRowIds, std::nullopt};
+      }
       if (m.context.edbCompatibility && m.context.edbCompatibility->dateColumnsTimestamp) {
         const auto storeDateWithTime = [](auto &type) {
           if (type.name.size() != 1 || (!type.nameQuoted.empty() && type.nameQuoted.front()) ||

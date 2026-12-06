@@ -134,6 +134,7 @@ Statement EdbAdvancedServerParser::sessionStatement() {
   auto selected = name == "edb_redwood_date" ? std::optional{Setting::Date}
       : name == "edb_redwood_strings" ? std::optional{Setting::Strings}
       : name == "edb_redwood_greatest_least" ? std::optional{Setting::GreatestLeast}
+      : name == "default_with_rowids" ? std::optional{Setting::DefaultWithRowIds}
       : std::nullopt;
   if (!selected) return statement;
   std::optional<bool> value;
@@ -158,6 +159,28 @@ Statement EdbAdvancedServerParser::sessionStatement() {
   setting->edbAssignment = PgRuntimeSetting::EdbAssignment{*selected, value};
   statement.postgresRuntimeSetting = std::move(setting);
   return statement;
+}
+
+bool EdbAdvancedServerParser::customTableOption(DdlSyntax &ddl) {
+  if (!at("WITH") || !at("(", 1)) return false;
+  if (!at("ROWIDS", 2)) return false;
+  const auto begin = take().range.begin;
+  take();
+  take();
+  if (ddl.edbTableRowIds) fail("EDB WITH (ROWIDS) can be specified only once");
+  if (!context_.options.postgresAtLeast(12))
+    fail("sequence-backed ROWID requires EDB Postgres Advanced Server 12 or later", DiagnosticCode::UnsupportedVersion);
+  bool enabled = true;
+  if (eat("=")) {
+    if (eat("TRUE") || eat("ON")) enabled = true;
+    else if (eat("FALSE") || eat("OFF")) enabled = false;
+    else if (current().kind == TokenKind::Number && (current().value == "1" || current().value == "0"))
+      enabled = take().value == "1";
+    else fail("EDB ROWIDS requires TRUE, ON, 1, FALSE, OFF or 0");
+  }
+  expect(")");
+  ddl.edbTableRowIds = EdbTableRowIds{enabled, SourceRange{begin, previous().range.end}};
+  return true;
 }
 
 ExprId EdbAdvancedServerParser::specializedValue() {

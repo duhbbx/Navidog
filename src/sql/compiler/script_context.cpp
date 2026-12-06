@@ -768,13 +768,14 @@ struct ScriptContext::Impl {
               break;
             }
         if (table && table->definition) {
-          if (table->definition->columns.size() > 8192 - out.columns.size()) {
-            out.complete = out.arityKnown = false;
-            return out;
+          for (const auto &column : table->definition->columns) {
+            if (column.hidden) continue;
+            if (out.columns.size() >= 8192) {
+              out.complete = out.arityKnown = false;
+              return out;
+            }
+            out.columns.push_back(column);
           }
-          out.columns.insert(out.columns.end(),
-                             table->definition->columns.begin(),
-                             table->definition->columns.end());
           out.complete &= table->definition->complete;
           out.arityKnown &= table->definition->arityKnown;
         } else
@@ -786,7 +787,8 @@ struct ScriptContext::Impl {
         if (name.empty())
           out.complete = false;
         auto type = program.types.get(e.sqlType);
-        if (!e.sqlType && isEmbeddedJavaSql(dialect) && e.kind == ExprKind::Name && e.binding &&
+        if (!e.sqlType && (isEmbeddedJavaSql(dialect) || program.sourceExtension == SqlExtension::EdbAdvancedServer) &&
+            e.kind == ExprKind::Name && e.binding &&
             e.binding->scope == id && e.binding->table < q.tables.size()) {
           // The next statement binds before batch-wide type inference. Preserve
           // the storage type already known for a direct column projection.
@@ -5365,6 +5367,21 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       d->bytes += charge;
       return {};
     }
+    if (ddl.edbTableRowIds && ddl.edbTableRowIds->enabled) {
+      const auto origin = ddl.edbTableRowIds->origin.value_or(q.origin);
+      if (std::any_of(table.columns.begin(), table.columns.end(),
+                      [](const auto &column) { return column.name == "rowid"; }))
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, origin,
+                          "EDB table declares a column with the same name as its system ROWID"};
+      BasicColumnSpec<std::string, std::vector<std::string>> rowId;
+      rowId.name = "rowid";
+      rowId.type.name = {"rowid"};
+      rowId.nullable = false;
+      auto column = declaredColumn(rowId, program.sourceProfile(q));
+      column.hidden = true;
+      column.edbSystemRowId = true;
+      table.columns.push_back(std::move(column));
+    }
     if (program.sourceExtension == SqlExtension::AuroraDsql && ddl.object == ObjectKind::Table)
       if (auto error = declareAuroraDsqlConstraints(table, ddl)) return error;
     if (db2iReplacement) return putTable(key, std::move(table), false, std::move(db2iReplacement));
@@ -5625,6 +5642,11 @@ std::optional<Diagnostic> applyTableAlterations(
         table.columns.begin(), table.columns.end(), [&](const auto &col) {
           return name && columnNameEquals(col.name, *name);
         });
+    if (column != table.columns.end() && column->edbSystemRowId &&
+        (action.kind == AlterKind::DropColumn || action.kind == AlterKind::RenameColumn ||
+         action.kind == AlterKind::AlterType)) {
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin, "EDB system ROWID cannot be dropped, renamed or retyped"};
+    }
     const bool h2NeedsColumn = dialect == Dialect::H2 && (action.kind == AlterKind::AlterType ||
         action.kind == AlterKind::SetNotNull || action.kind == AlterKind::DropNotNull ||
         action.kind == AlterKind::SetDefault || action.kind == AlterKind::DropDefault ||

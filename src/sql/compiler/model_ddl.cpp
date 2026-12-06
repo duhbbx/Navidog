@@ -335,6 +335,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.db2zTable = in.db2zTable;
   out.mysqlAlterDirectives = in.mysqlAlterDirectives;
   out.name = qualified(in.name);
+  out.edbTableRowIds = in.edbTableRowIds;
   if (in.postgresForeignTable) {
     auto table = std::make_shared<BasicPgForeignTable<std::string, std::vector<std::string>>>();
     if (in.postgresForeignTable->server) table->server = name(*in.postgresForeignTable->server);

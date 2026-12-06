@@ -2484,6 +2484,11 @@ void postgresRuntimeSettingJson(std::ostream &out, const PgRuntimeSetting *setti
       out << json(*mode == IvorySqlMode::Oracle ? "oracle" : "pg");
     else out << "null";
   }
+  if (setting->edbAssignment && setting->edbAssignment->setting == EdbCompatibilitySetting::DefaultWithRowIds) {
+    out << ",\"edbDefaultWithRowIds\":";
+    if (const auto enabled = setting->edbAssignment->enabled) out << (*enabled ? "true" : "false");
+    else out << "null";
+  }
   if (setting->polarPartitionValidation) {
     out << ",\"polarSkipPartitionValidation\":";
     if (const auto skip = setting->polarPartitionValidation->skip) out << (*skip ? "true" : "false");

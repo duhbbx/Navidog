@@ -1,0 +1,128 @@
+case rowids-bare script-valid <<SQL
+CREATE TABLE item (id INTEGER) WITH (ROWIDS);
+SELECT rowid, item.rowid, id FROM item WHERE rowid IS NOT NULL;
+SQL
+case rowids-on script-valid <<SQL
+CREATE TABLE item (id INTEGER) WITH (rowids = ON);
+SELECT rowid FROM item;
+SQL
+case rowids-numeric-one script-valid <<SQL
+CREATE TABLE item (id INTEGER) WITH (rowids = 1);
+SELECT rowid FROM item;
+SQL
+case rowids-explicit-false script-error UnknownColumn <<SQL
+SET default_with_rowids = ON;
+CREATE TABLE item (id INTEGER) WITH (rowids = FALSE);
+SELECT rowid FROM item;
+SQL
+case rowids-explicit-zero script-error UnknownColumn <<SQL
+SET default_with_rowids = ON;
+CREATE TABLE item (id INTEGER) WITH (rowids = 0);
+SELECT rowid FROM item;
+SQL
+case rowids-invalid-boolean syntax-error ExpectedToken <<SQL
+CREATE TABLE item (id INTEGER) WITH (rowids = 'sometimes');
+SQL
+case rowids-duplicate-option syntax-error ExpectedToken <<SQL
+CREATE TABLE item (id INTEGER) WITH (rowids) WITH (rowids);
+SQL
+case rowids-no-name-collision script-error InvalidQueryShape <<SQL
+CREATE TABLE item (id INTEGER, rowid TEXT) WITH (ROWIDS);
+SQL
+case rowids-quoted-distinct-column script-valid <<SQL
+CREATE TABLE item (id INTEGER, "ROWID" TEXT) WITH (ROWIDS);
+SELECT item."ROWID", item.rowid FROM item;
+SQL
+case rowids-default-disabled script-error UnknownColumn <<SQL
+CREATE TABLE item (id INTEGER);
+SELECT rowid FROM item;
+SQL
+case rowids-default-enabled script-valid <<SQL
+SET default_with_rowids = 'on';
+CREATE TABLE item (id INTEGER);
+SELECT rowid, id FROM item;
+SQL
+case rowids-setting-is-not-retroactive script-error UnknownColumn <<SQL
+CREATE TABLE item (id INTEGER);
+SET default_with_rowids = ON;
+SELECT rowid FROM item;
+SQL
+case rowids-reset-preserves-existing-column script-valid <<SQL
+SET default_with_rowids = ON;
+CREATE TABLE item (id INTEGER);
+RESET default_with_rowids;
+SELECT item.rowid FROM item;
+SQL
+case rowids-reset-applies-to-new-table script-error UnknownColumn <<SQL
+SET default_with_rowids = ON;
+RESET default_with_rowids;
+CREATE TABLE item (id INTEGER);
+SELECT rowid FROM item;
+SQL
+case rowids-transaction-local-and-savepoint script-valid <<SQL
+BEGIN;
+SET LOCAL default_with_rowids = ON;
+SAVEPOINT active;
+SET LOCAL default_with_rowids = OFF;
+ROLLBACK TO SAVEPOINT active;
+CREATE TABLE item (id INTEGER);
+COMMIT;
+SELECT rowid FROM item;
+SQL
+case rowids-transaction-local-restores-at-commit script-error UnknownColumn <<SQL
+BEGIN;
+SET LOCAL default_with_rowids = ON;
+COMMIT;
+CREATE TABLE item (id INTEGER);
+SELECT rowid FROM item;
+SQL
+case rowids-transaction-session-rolls-back script-error UnknownColumn <<SQL
+BEGIN;
+SET default_with_rowids TO ON;
+ROLLBACK;
+CREATE TABLE item (id INTEGER);
+SELECT rowid FROM item;
+SQL
+case rowids-wildcard-omits-generated-column script-error UnknownColumn <<SQL
+CREATE TABLE item (id INTEGER) WITH (ROWIDS);
+CREATE VIEW item_view AS SELECT * FROM item;
+SELECT rowid FROM item_view;
+SQL
+case rowids-explicitly-projected-column-is-visible-in-view script-valid <<SQL
+CREATE TABLE item (id INTEGER) WITH (ROWIDS);
+CREATE VIEW item_view AS SELECT item.rowid AS source_row, id FROM item;
+SELECT source_row FROM item_view;
+SQL
+case rowids-implicit-insert-target-list-omits-system-column script-valid <<SQL
+CREATE TABLE item (id INTEGER) WITH (ROWIDS);
+INSERT INTO item VALUES (1);
+SQL
+case rowids-cannot-drop-system-column script-error InvalidQueryShape <<SQL
+CREATE TABLE item (id INTEGER) WITH (ROWIDS);
+ALTER TABLE item DROP COLUMN rowid;
+SQL
+case rowids-cannot-rename-system-column script-error InvalidQueryShape <<SQL
+CREATE TABLE item (id INTEGER) WITH (ROWIDS);
+ALTER TABLE item RENAME COLUMN rowid TO old_id;
+SQL
+case rowids-cannot-retype-system-column script-error InvalidQueryShape <<SQL
+CREATE TABLE item (id INTEGER) WITH (ROWIDS);
+ALTER TABLE item ALTER COLUMN rowid TYPE bigint;
+SQL
+case rowids-regular-same-named-column-can-be-altered script-valid <<SQL
+CREATE TABLE item (id INTEGER, rowid TEXT) WITH (ROWIDS=OFF);
+ALTER TABLE item RENAME COLUMN rowid TO old_id;
+SELECT old_id FROM item;
+SQL
+case rowids-show-setting valid <<SQL
+SHOW default_with_rowids;
+SQL
+case rowids-invalid-session-value semantic-error InvalidQueryShape <<SQL
+SET default_with_rowids = 2;
+SQL
+case rowid-native-domain-declaration valid <<SQL
+CREATE TABLE imported_key (key_value ROWID, key_history ROWID[]);
+SQL
+case rowid-domain-disallows-size semantic-error InvalidQueryShape <<SQL
+CREATE TABLE imported_key (key_value ROWID(16));
+SQL

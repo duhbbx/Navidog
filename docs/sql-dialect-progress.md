@@ -79,6 +79,9 @@
 | 58 | MariaDB Oracle 模式 | 独立 mariadb-oracle 配置，覆盖查询、声明类型和 SQL/PL 函数、过程及匿名块。建立参数、局部变量、游标参数、循环记录和异常处理作用域，IR 保留游标实参与行类型、SELECT INTO 和异常条件。 | 继续验证包、触发器和用户定义异常。接入连接模式和脚本 SQL_MODE 切换。 |
 | 59 | Microsoft Fabric Warehouse | 独立 fabric-warehouse 配置，已覆盖持久化类型、CTAS、聚簇、两种临时表、标识列、非强制键、ALTER COLUMN 扩宽、FROM-first、QUALIFY、GROUP／ORDER BY ALL、命名窗口和嵌套 CTE。 | 已补 SELECT INTO 和查询时间旅行。补 COPY、平台函数及云端验收。 |
 | 60 | EDB Postgres Advanced Server | 独立 edb-postgres-advanced 配置，覆盖 Oracle 兼容类型、DUAL、SYSDATE、NVL、NVL2、DECODE、MINUS、带 # 的标识符、指数、RETURN 签名、同义词、数据库链接和版本化层级查询。脚本分析记录三项 Redwood 设置及其事务作用域。 | 补类型与过程的同义词绑定、SPL、ROWID 及实库验收。 |
+
+| 59 | Microsoft Fabric Warehouse | 独立 fabric-warehouse 配置，已覆盖持久化类型、CTAS、聚簇、两种临时表、标识列、非强制键、ALTER COLUMN 扩宽、FROM-first、QUALIFY、GROUP／ORDER BY ALL、命名窗口和嵌套 CTE。 | 补 COPY、SELECT INTO、查询时间旅行、平台函数及云端验收。 |
+| 60 | EDB Postgres Advanced Server | 独立 edb-postgres-advanced 配置，覆盖 Oracle 兼容类型、DUAL、SYSDATE、NVL、NVL2、DECODE、MINUS、带 # 的标识符、指数、RETURN 签名、同义词、数据库链接和版本化层级查询。脚本分析记录三项 Redwood 设置及其事务作用域。 | 已补 12+ 显式及默认 ROWID。补类型与过程的同义词绑定、SPL、旧版 OID 兼容、外表 ROWIDS 及实库验收。 |
 | 61 | MySQL NDB Cluster | 独立 mysql-ndb 配置。分析显式 NDB 表的表／列注释选项、分区键、索引、缺省值、自动增长和外键操作。 | 已补表空间、磁盘列和 Disk Data 生命周期。补原生集群元数据、磁盘容量和多表重命名。 |
 | 62 | H2 2.x Oracle / STRICT | 独立 h2-oracle 和 h2-strict 编译配置。覆盖 H2 原生字面量、Oracle 兼容类型和空字符串语义、序列、当前 schema、DDL 隐式提交、MERGE 分支、ALTER COLUMN 与生成列 VALUES 写入验证。 | H2 Legacy JDBC URL 与脚本可选择 Regular、Oracle 和 STRICT。补其他兼容模式、读取普通 H2 连接的实际模式和运行时约束验证。 |
 | 63 | H2 2.x PostgreSQL 模式 | 独立 h2-postgresql 配置，支持模式切换、ON CONFLICT DO NOTHING、UPDATE FROM、分组序号和 H2 兼容类型。 | 补基于实际模式和标识符大小写的系统列绑定，其余 PostgreSQL 扩展逐项核对。 |
@@ -263,6 +266,9 @@
 | MariaDB Oracle 模式 | 148 | 引号、DUAL、MINUS、类型重映射、脚本目录、函数、过程、局部作用域、循环、游标及异常处理 |
 | Microsoft Fabric Warehouse | 171 | 表与类型、CTAS、聚簇、列扩宽、FROM-first、QUALIFY、窗口、GROUP／ORDER BY ALL、嵌套 CTE、SELECT INTO 与时间旅行 |
 | EDB Postgres Advanced Server | 176 | 兼容类型及函数、DUAL、MINUS、Redwood 事务作用域、词法差异、RETURN、同义词、数据库链接和层级查询版本 |
+
+| Microsoft Fabric Warehouse | 137 | 表与类型、CTAS、聚簇、列扩宽、FROM-first、QUALIFY、窗口、GROUP／ORDER BY ALL 及嵌套 CTE |
+| EDB Postgres Advanced Server | 204 | 兼容类型及函数、DUAL、MINUS、Redwood 事务作用域、词法差异、RETURN、同义词、数据库链接、层级查询版本和 ROWID 作用域 |
 | MySQL NDB Cluster | 128 | 显式存储引擎、注释、分区、索引、自动增长、外键、加列和默认值、改名、CREATE LIKE、分区 DML 及 Disk Data |
 | DuckDB | 98 | 列选择器、Lambda、宏、`FROM` 优先与通配符修饰 |
 | ClickHouse | 43 | 查询修饰、采样、通配符排除、`WITH FILL` |
@@ -667,3 +673,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · H2 新增 PostgreSQL 兼容模式。AST 保留类型原文和模式切换，IR 按 H2 实际语义推导 MONEY、JSONB、OID、无精度 NUMERIC 及部分函数。37 条用例通过 H2 2.5.252 原生对照。全库 12,379 条。 [兼容模式](https://h2database.com/html/features.html#compatibility) · [模式定义](https://github.com/h2database/h2database/blob/version-2.5.252/h2/src/main/org/h2/engine/Mode.java)
 
 - 2026-12-06 · Microsoft Fabric Warehouse 支持 SELECT INTO 建表及后续脚本对象解析。集合查询中的唯一 INTO 接收整个结果，列名沿用首个分支。查询尾部解析 FOR TIMESTAMP AS OF，检查 UTC 时间字面量和允许出现的语句位置，AST 与 IR 保留时间与源码范围。新增 34 条用例，依据 Microsoft 文档完成本地验收。 [SELECT INTO](https://learn.microsoft.com/en-us/fabric/data-warehouse/ingest-data-tsql) · [集合运算](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/set-operators-union-transact-sql) · [时间旅行](https://learn.microsoft.com/en-us/fabric/data-warehouse/how-to-query-using-time-travel)
+
+- 2026-12-06 · EDB Postgres Advanced Server 12+ 支持 WITH (ROWIDS) 与 default_with_rowids 会话设置，包括事务内 SET LOCAL、保存点回滚和 RESET。脚本元数据绑定隐藏的 ROWID 域列，星号展开跳过系统列，显式投影可以在视图中使用。新增 28 条本地用例，尚待商业实例对照。 [CREATE TABLE](https://www.enterprisedb.com/docs/epas/latest/reference/oracle_compatibility_reference/epas_compat_sql/36_create_table/) · [兼容配置](https://www.enterprisedb.com/docs/epas/latest/database_administration/01_configuration_parameters/03_configuration_parameters_by_functionality/11_compatibility_options/)

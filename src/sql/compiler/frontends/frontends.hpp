@@ -1519,6 +1519,7 @@ private:
   Statement synonymStatement();
   Statement databaseLinkStatement();
   Statement sessionStatement() override;
+  bool customTableOption(DdlSyntax &) override;
   ExprId specializedValue() override;
   bool bareProjectionAliasToken() const override;
   std::pair<std::string, int> binaryOperator() const override;

@@ -1184,6 +1184,14 @@ std::optional<TypeResolution> edbType(const BasicTypeSpec<std::vector<std::strin
   const auto original = upper(syntax.name.front());
   auto canonical = syntax;
   auto &name = canonical.name.front();
+  if (original == "ROWID") {
+    if (!syntax.arguments.empty() || !syntax.modifiers.empty())
+      return TypeResolution{{}, "EDB ROWID does not take type arguments or modifiers"};
+    SqlType type;
+    type.opaqueName = {"rowid"};
+    type.arrayDimensions = syntax.arrayDimensions;
+    return TypeResolution{type, {}};
+  }
   if (original == "NUMBER") name = "NUMERIC";
   else if (original == "BINARY_INTEGER" || original == "PLS_INTEGER") name = "INTEGER";
   else if (original == "VARCHAR2" || original == "NVARCHAR2") name = "VARCHAR";
