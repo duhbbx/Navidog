@@ -1738,6 +1738,57 @@ void copyJson(std::ostream &out, const std::shared_ptr<const Spec> &copy, WriteN
   out << ",\"forceNull\":"; writer(copy->forceNull);
   out << '}';
 }
+template <class Name, class WriteName>
+void fabricCopyJson(std::ostream &out, const std::shared_ptr<const BasicFabricCopy<Name>> &copy, WriteName writeName) {
+  if (!copy) return;
+  constexpr const char *formats[] = {"csv", "jsonl", "parquet"};
+  constexpr const char *locations[] = {"azureBlob", "azureDataLake", "oneLake"};
+  constexpr const char *authentication[] = {"sharedAccessSignature", "storageAccountKey", "workspaceIdentity"};
+  out << ",\"fabricCopy\":{\"format\":" << json(formats[static_cast<std::size_t>(copy->format)])
+      << ",\"sources\":[";
+  bool comma = false;
+  for (const auto &source : copy->sources) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"kind\":" << json(locations[static_cast<std::size_t>(source.kind)])
+        << ",\"location\":\"[redacted]\",\"range\":";
+    range(out, source.origin);
+    out << '}';
+  }
+  out << "],\"mapping\":[";
+  comma = false;
+  for (const auto &column : copy->columns) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"target\":";
+    writeName(column.target);
+    if (column.defaultValue) out << ",\"defaultExpression\":" << column.defaultValue;
+    if (const auto *ordinal = std::get_if<std::uint64_t>(&column.sourceField)) out << ",\"sourceField\":" << *ordinal;
+    if (const auto *path = std::get_if<std::string>(&column.sourceField)) out << ",\"jsonPath\":" << json(*path);
+    out << ",\"range\":";
+    range(out, column.origin);
+    out << '}';
+  }
+  out << "],\"options\":[";
+  comma = false;
+  for (const auto &option : copy->options) {
+    if (comma) out << ',';
+    comma = true;
+    out << "{\"name\":" << json(fabricCopyOptionName(option.kind)) << ",\"value\":";
+    if (const auto *format = std::get_if<FabricCopyFormat>(&option.value)) out << json(formats[static_cast<std::size_t>(*format)]);
+    else if (const auto *auth = std::get_if<FabricCopyAuthentication>(&option.value))
+      out << json(authentication[static_cast<std::size_t>(*auth)]);
+    else if (const auto *text = std::get_if<std::string>(&option.value)) out << json(*text);
+    else if (const auto *number = std::get_if<std::uint64_t>(&option.value)) out << *number;
+    else if (const auto *flag = std::get_if<bool>(&option.value)) out << (*flag ? "true" : "false");
+    else out << json("[redacted]");
+    out << ",\"range\":";
+    range(out, option.origin);
+    out << '}';
+  }
+  out << "]}";
+}
+
 void mySqlAccountJson(std::ostream &out, const RoleAccount &account) {
   out << "{\"name\":" << json(account.name) << ",\"host\":";
   if (account.host) out << json(*account.host);
@@ -4724,6 +4775,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   triggerJson(out, s.trigger, [&](const auto &n) { names(out, c, n); });
   packageJson(out,c,s.package,[&](const auto &n){names(out,c,n);});
   copyJson(out, s.copy, [&](const auto &n) { names(out, c, n); });
+  fabricCopyJson(out, s.fabricCopy, [&](const NamePart &name) { out << json(c.ast.identifier(name.identifier)); });
   out << ",\"ddl\":";
   if (s.ddl)
     dumpDdl(out, c, *s.ddl);
@@ -5147,6 +5199,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     triggerJson(out, m.trigger, [&](const auto &n) { strings(out, n); });
     packageJson(out,c,m.package,[&](const auto &n){strings(out,n);});
     copyJson(out, m.copy, [&](const auto &n) { strings(out, n); });
+    fabricCopyJson(out, m.fabricCopy, [&](const std::string &name) { out << json(name); });
     if (m.prepared && m.prepared->parameterCount)
       out << ",\"preparedParameterCount\":" << *m.prepared->parameterCount;
     setJson(out, m.setOperation);

@@ -1,0 +1,125 @@
+case copy-default-csv valid <<SQL
+COPY INTO dbo.orders FROM 'https://testaccount.blob.core.windows.net/incoming/orders.csv';
+SQL
+case copy-csv-named-and-ordinal-mappings script-valid <<SQL
+CREATE TABLE dbo.orders (id INT, note VARCHAR(100));
+COPY INTO dbo.orders (id DEFAULT -1 2, note DEFAULT 'unspecified' 3)
+  FROM 'https://testaccount.blob.core.windows.net/incoming/part*.csv',
+       'https://testaccount.blob.core.windows.net/incoming/extras/'
+  WITH (FILE_TYPE = 'CSV', FIRSTROW = 2, FIELDQUOTE = '"', FIELDTERMINATOR = '|',
+        ROWTERMINATOR = '0x0A', MATCH_COLUMN_COUNT = 'ON', MAXERRORS = 0,
+        PARSER_VERSION = '2.0', ENCODING = 'UTF8', DATEFORMAT = 'ymd');
+SQL
+case copy-jsonl-with-paths script-valid <<SQL
+CREATE TABLE dbo.orders (id INT, label VARCHAR(100));
+COPY INTO dbo.orders (id '$.record.id', label DEFAULT 'unknown' '$.label')
+  FROM 'https://testaccount.dfs.core.windows.net/incoming/orders.jsonl'
+  WITH (FILE_TYPE = 'JSONL', ENCODING = 'UTF8', MAXERRORS = 10, ERRORFILE = '/rejected', DATEFORMAT = 'dmy');
+SQL
+case copy-parquet-with-snappy valid <<SQL
+COPY INTO [orders_dw].[dbo].[Orders]
+  FROM 'https://testaccount.dfs.core.windows.net/incoming/orders.parquet'
+  WITH (FILE_TYPE = 'PARQUET', COMPRESSION = 'Snappy');
+SQL
+case copy-onelake-with-workspace-identity valid <<SQL
+COPY INTO dbo.orders FROM 'https://onelake.dfs.fabric.microsoft.com/d2719d24-d338-4fd0-845f-1bd87730732c/3184c819-15b7-48aa-a854-4d1d5d2530ae/Files/orders/*.csv'
+  WITH (FILE_TYPE = 'CSV', CREDENTIAL = (IDENTITY = 'Workspace Identity'));
+SQL
+case copy-onelake-with-executing-identity valid <<SQL
+COPY INTO dbo.orders FROM 'https://onelake.dfs.fabric.microsoft.com/d2719d24-d338-4fd0-845f-1bd87730732c/3184c819-15b7-48aa-a854-4d1d5d2530ae/Files/orders/';
+SQL
+case copy-local-path-rejected syntax-error InvalidQueryShape <<SQL
+COPY INTO dbo.orders FROM '/tmp/input.csv';
+SQL
+case copy-onelake-demands-item-ids syntax-error InvalidQueryShape <<SQL
+COPY INTO dbo.orders FROM 'https://onelake.dfs.fabric.microsoft.com/Sales/Daily/Files/orders.csv';
+SQL
+case copy-onelake-demands-files-area syntax-error InvalidQueryShape <<SQL
+COPY INTO dbo.orders FROM 'https://onelake.dfs.fabric.microsoft.com/d2719d24-d338-4fd0-845f-1bd87730732c/3184c819-15b7-48aa-a854-4d1d5d2530ae/Tables/orders/';
+SQL
+case copy-mixed-containers-rejected syntax-error InvalidQueryShape <<SQL
+COPY INTO dbo.orders FROM 'https://testaccount.blob.core.windows.net/incoming/orders.csv',
+  'https://testaccount.blob.core.windows.net/foreign/orders.csv';
+SQL
+case copy-onelake-sas-rejected syntax-error InvalidQueryShape <<SQL
+COPY INTO dbo.orders FROM 'https://onelake.dfs.fabric.microsoft.com/d2719d24-d338-4fd0-845f-1bd87730732c/3184c819-15b7-48aa-a854-4d1d5d2530ae/Files/orders/'
+  WITH (CREDENTIAL = (IDENTITY = 'Shared Access Signature', SECRET = '<test-placeholder>'));
+SQL
+case copy-sas-requires-secret syntax-error InvalidQueryShape <<SQL
+COPY INTO dbo.orders FROM 'https://testaccount.blob.core.windows.net/incoming/orders.csv'
+  WITH (CREDENTIAL = (IDENTITY = 'Shared Access Signature'));
+SQL
+case copy-parquet-prefers-column-names valid <<SQL
+COPY INTO dbo.orders ([id], [Order Name])
+  FROM 'https://testaccount.blob.core.windows.net/incoming/orders.parquet'
+  WITH (FILE_TYPE = 'PARQUET');
+SQL
+case copy-ordinal-is-one-based syntax-error InvalidQueryShape <<SQL
+COPY INTO dbo.orders (id 0) FROM 'https://testaccount.blob.core.windows.net/incoming/orders.csv';
+SQL
+case copy-parquet-no-field-ordinals semantic-error InvalidQueryShape <<SQL
+COPY INTO dbo.orders (id 1) FROM 'https://testaccount.blob.core.windows.net/incoming/orders.parquet'
+  WITH (FILE_TYPE = 'PARQUET');
+SQL
+case copy-parquet-no-maxerrors semantic-error InvalidQueryShape <<SQL
+COPY INTO dbo.orders FROM 'https://testaccount.blob.core.windows.net/incoming/orders.parquet'
+  WITH (MAXERRORS = 1, FILE_TYPE = 'PARQUET');
+SQL
+case copy-json-path-requires-jsonl semantic-error InvalidQueryShape <<SQL
+COPY INTO dbo.orders (id '$.id') FROM 'https://testaccount.blob.core.windows.net/incoming/orders.csv';
+SQL
+case copy-json-path-requires-root semantic-error InvalidQueryShape <<SQL
+COPY INTO dbo.orders (id 'id') FROM 'https://testaccount.blob.core.windows.net/incoming/orders.jsonl'
+  WITH (FILE_TYPE = 'JSONL');
+SQL
+case copy-jsonl-no-firstrow semantic-error InvalidQueryShape <<SQL
+COPY INTO dbo.orders FROM 'https://testaccount.blob.core.windows.net/incoming/orders.jsonl'
+  WITH (FIRSTROW = 2, FILE_TYPE = 'JSONL');
+SQL
+case copy-reject-synapse-only-format syntax-error InvalidQueryShape <<SQL
+COPY INTO dbo.orders FROM 'https://testaccount.blob.core.windows.net/incoming/orders.orc' WITH (FILE_TYPE = 'ORC');
+SQL
+case copy-reject-synapse-only-option unsupported <<SQL
+COPY INTO dbo.orders FROM 'https://testaccount.blob.core.windows.net/incoming/orders.parquet' WITH (AUTO_CREATE_TABLE = 'ON');
+SQL
+case copy-csv-no-snappy semantic-error InvalidQueryShape <<SQL
+COPY INTO dbo.orders FROM 'https://testaccount.blob.core.windows.net/incoming/orders.csv' WITH (COMPRESSION = 'snappy');
+SQL
+case copy-reject-invalid-encoding semantic-error InvalidQueryShape <<SQL
+COPY INTO dbo.orders FROM 'https://testaccount.blob.core.windows.net/incoming/orders.csv' WITH (ENCODING = 'latin1');
+SQL
+case copy-duplicate-option syntax-error InvalidQueryShape <<SQL
+COPY INTO dbo.orders FROM 'https://testaccount.blob.core.windows.net/incoming/orders.csv'
+  WITH (FILE_TYPE = 'CSV', FILE_TYPE = 'CSV');
+SQL
+case copy-unknown-target-column script-error UnknownColumn <<SQL
+CREATE TABLE dbo.orders (id INT);
+COPY INTO dbo.orders (missing) FROM 'https://testaccount.blob.core.windows.net/incoming/orders.csv';
+SQL
+case copy-duplicate-mapping script-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.orders (id INT);
+COPY INTO dbo.orders (id 1, id 2) FROM 'https://testaccount.blob.core.windows.net/incoming/orders.csv';
+SQL
+case copy-identity-insert-on script-valid <<SQL
+CREATE TABLE dbo.orders (id BIGINT IDENTITY, amount INT);
+COPY INTO dbo.orders (id 1, amount 2) FROM 'https://testaccount.blob.core.windows.net/incoming/orders.csv'
+  WITH (IDENTITY_INSERT = 'ON');
+SQL
+case copy-identity-insert-off script-valid <<SQL
+CREATE TABLE dbo.orders (id BIGINT IDENTITY, amount INT);
+COPY INTO dbo.orders (amount 2) FROM 'https://testaccount.blob.core.windows.net/incoming/orders.csv';
+SQL
+case copy-identity-insert-off-cannot-map-id script-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.orders (id BIGINT IDENTITY, amount INT);
+COPY INTO dbo.orders (id 1, amount 2) FROM 'https://testaccount.blob.core.windows.net/incoming/orders.csv';
+SQL
+case copy-identity-insert-on-requires-mapping-when-listed script-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.orders (id BIGINT IDENTITY, amount INT);
+COPY INTO dbo.orders (amount 2) FROM 'https://testaccount.blob.core.windows.net/incoming/orders.csv'
+  WITH (IDENTITY_INSERT = 'ON');
+SQL
+case copy-identity-no-column-default script-error InvalidQueryShape <<SQL
+CREATE TABLE dbo.orders (id BIGINT IDENTITY, amount INT);
+COPY INTO dbo.orders (id DEFAULT 5 1, amount 2) FROM 'https://testaccount.blob.core.windows.net/incoming/orders.csv'
+  WITH (IDENTITY_INSERT = 'ON');
+SQL

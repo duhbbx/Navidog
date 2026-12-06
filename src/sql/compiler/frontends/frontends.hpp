@@ -1539,6 +1539,7 @@ private:
   void validateColumnType(const BasicTypeSpec<QualifiedName> &) override;
   void validateColumn(const BasicColumnSpec<NamePart, QualifiedName> &, bool adding);
   void selectAfterProjections(SelectStatement &, bool embedded) override;
+  std::optional<Statement> dialectStatement() override;
   void queryTail(SelectStatement &) override;
   void finishDialectStatement(Statement &) override;
 };

@@ -4285,6 +4285,38 @@ template<class Name> struct BasicFabricWarehouseTable {
   SourceRange options;
   std::optional<SourceRange> selectInto;
 };
+enum class FabricCopyFormat { Csv, JsonLines, Parquet };
+enum class FabricCopySourceKind { AzureBlob, AzureDataLake, OneLake };
+enum class FabricCopyAuthentication { SharedAccessSignature, StorageAccountKey, WorkspaceIdentity };
+enum class FabricCopyOptionKind {
+  FileType, Credential, ErrorFile, ErrorFileCredential, MaxErrors, Compression,
+  FieldQuote, FieldTerminator, RowTerminator, FirstRow, DateFormat, Encoding,
+  ParserVersion, MatchColumnCount, IdentityInsert
+};
+struct FabricCopySource {
+  FabricCopySourceKind kind;
+  SourceRange origin; // Locations can contain credentials, so the model retains only their ranges.
+};
+struct FabricCopyOption {
+  FabricCopyOptionKind kind;
+  std::variant<FabricCopyFormat, FabricCopyAuthentication, std::uint64_t, std::string, bool, SourceRange> value;
+  SourceRange origin;
+};
+const char *fabricCopyOptionName(FabricCopyOptionKind);
+
+template <class Name> struct BasicFabricCopyMapping {
+  Name target;
+  ExprId defaultValue = 0;
+  std::variant<std::monostate, std::uint64_t, std::string> sourceField;
+  SourceRange origin;
+};
+template <class Name> struct BasicFabricCopy {
+  FabricCopyFormat format = FabricCopyFormat::Csv;
+  std::vector<FabricCopySource> sources;
+  std::vector<BasicFabricCopyMapping<Name>> columns;
+  std::vector<FabricCopyOption> options;
+};
+
 struct FabricWarehouseSnapshot {
   std::string utcTimestamp;
   SourceRange origin, timestampOrigin;
@@ -5228,6 +5260,7 @@ struct Statement {
   std::shared_ptr<const TriggerSyntax> trigger;
   std::shared_ptr<const PackageSyntax> package;
   std::shared_ptr<const CopySyntax> copy;
+  std::shared_ptr<const BasicFabricCopy<NamePart>> fabricCopy;
   std::optional<TransactionSyntax> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;
@@ -6104,6 +6137,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelTrigger> trigger;
   std::shared_ptr<const ModelPackage> package;
   std::shared_ptr<const ModelCopy> copy;
+  std::shared_ptr<const BasicFabricCopy<std::string>> fabricCopy;
   std::optional<ModelTransaction> transaction;
   std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
   std::shared_ptr<const Db2SchemaSetting> db2Schema;

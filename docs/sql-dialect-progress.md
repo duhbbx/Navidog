@@ -77,7 +77,7 @@
 | 56 | Db2 for i | 独立 db2i 与 db2i-system 配置，支持 SQL 和系统库名限定、FOR SYSTEM NAME、FOR COLUMN、RCDFMT 与 VOLATILE。脚本目录将 SQL 名和物理名绑定到同一对象，跟踪删除与替换。RRN 绑定行源并保留 DECIMAL(15,0)。SET SCHEMA DEFAULT 恢复 SQL 默认模式或系统库列表。LABEL 绑定对象、字段文本和批量列标题。151 条用例依据 IBM i 文档通过本地回归。 | 补成员别名、其他对象标签与 IBM i 实机验收。 |
 | 57 | Db2 for z/OS | 独立 db2-zos 前端，识别 z/OS 标识符与 CREATE／ALTER／DROP DATABASE、STOGROUP。AST 和 IR 保留缓冲池、存储类、磁盘卷、加密密钥标签及 CCSID，按脚本中已知的存储对象诊断。表空间支持现代 UTS 的增长和范围分区、页号、分区存储、物理依赖和工作文件用途。支持显式数据库／表空间位置、删除保护、编码、日志与 DATA CAPTURE 校验。285 条文档对照用例。 | 补 CREATE INDEX 的物理布局、非 UTS、未限定位置的目录解析及实机验收。 |
 | 58 | MariaDB Oracle 模式 | 独立 mariadb-oracle 配置，覆盖查询、声明类型和 SQL/PL 函数、过程及匿名块。建立参数、局部变量、游标参数、循环记录和异常处理作用域，IR 保留游标实参与行类型、SELECT INTO 和异常条件。 | 继续验证包、触发器和用户定义异常。接入连接模式和脚本 SQL_MODE 切换。 |
-| 59 | Microsoft Fabric Warehouse | 独立 fabric-warehouse 配置，已覆盖持久化类型、CTAS、聚簇、两种临时表、标识列、非强制键、ALTER COLUMN 扩宽、FROM-first、QUALIFY、GROUP／ORDER BY ALL、命名窗口和嵌套 CTE。 | 已补 SELECT INTO 和查询时间旅行。补 COPY、平台函数及云端验收。 |
+| 59 | Microsoft Fabric Warehouse | 独立 fabric-warehouse 配置，已覆盖持久化类型、CTAS、聚簇、两种临时表、标识列、非强制键、ALTER COLUMN 扩宽、FROM-first、QUALIFY、GROUP／ORDER BY ALL、命名窗口和嵌套 CTE。 | 已补 SELECT INTO、查询时间旅行和 COPY INTO。补 BULK INSERT、平台函数及云端验收。 |
 | 60 | EDB Postgres Advanced Server | 独立 edb-postgres-advanced 配置，覆盖 Oracle 兼容类型、DUAL、SYSDATE、NVL、NVL2、DECODE、MINUS、带 # 的标识符、指数、RETURN 签名、同义词、数据库链接和版本化层级查询。脚本分析记录三项 Redwood 设置及其事务作用域。 | 补类型与过程的同义词绑定、SPL、ROWID 及实库验收。 |
 
 | 59 | Microsoft Fabric Warehouse | 独立 fabric-warehouse 配置，已覆盖持久化类型、CTAS、聚簇、两种临时表、标识列、非强制键、ALTER COLUMN 扩宽、FROM-first、QUALIFY、GROUP／ORDER BY ALL、命名窗口和嵌套 CTE。 | 补 COPY、SELECT INTO、查询时间旅行、平台函数及云端验收。 |
@@ -264,7 +264,7 @@
 | Db2 for i | 151 | 系统命名字符、库路径、物理名称、记录格式、VOLATILE、脚本绑定和替换、RRN、SET SCHEMA DEFAULT、库列表、对象和列标签 |
 | Db2 for z/OS | 285 | 数据库、缓冲池、CCSID、存储组、卷集合、加密标签、UTS 分区、页号、工作文件、表位置、删除保护、表选项与物理脚本依赖 |
 | MariaDB Oracle 模式 | 148 | 引号、DUAL、MINUS、类型重映射、脚本目录、函数、过程、局部作用域、循环、游标及异常处理 |
-| Microsoft Fabric Warehouse | 171 | 表与类型、CTAS、聚簇、列扩宽、FROM-first、QUALIFY、窗口、GROUP／ORDER BY ALL、嵌套 CTE、SELECT INTO 与时间旅行 |
+| Microsoft Fabric Warehouse | 202 | 表与类型、CTAS、聚簇、列扩宽、FROM-first、QUALIFY、窗口、GROUP／ORDER BY ALL、嵌套 CTE、SELECT INTO、时间旅行、COPY INTO |
 | EDB Postgres Advanced Server | 176 | 兼容类型及函数、DUAL、MINUS、Redwood 事务作用域、词法差异、RETURN、同义词、数据库链接和层级查询版本 |
 
 | Microsoft Fabric Warehouse | 137 | 表与类型、CTAS、聚簇、列扩宽、FROM-first、QUALIFY、窗口、GROUP／ORDER BY ALL 及嵌套 CTE |
@@ -675,3 +675,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · Microsoft Fabric Warehouse 支持 SELECT INTO 建表及后续脚本对象解析。集合查询中的唯一 INTO 接收整个结果，列名沿用首个分支。查询尾部解析 FOR TIMESTAMP AS OF，检查 UTC 时间字面量和允许出现的语句位置，AST 与 IR 保留时间与源码范围。新增 34 条用例，依据 Microsoft 文档完成本地验收。 [SELECT INTO](https://learn.microsoft.com/en-us/fabric/data-warehouse/ingest-data-tsql) · [集合运算](https://learn.microsoft.com/en-us/sql/t-sql/language-elements/set-operators-union-transact-sql) · [时间旅行](https://learn.microsoft.com/en-us/fabric/data-warehouse/how-to-query-using-time-travel)
 
 - 2026-12-06 · EDB Postgres Advanced Server 12+ 支持 WITH (ROWIDS) 与 default_with_rowids 会话设置，包括事务内 SET LOCAL、保存点回滚和 RESET。脚本元数据绑定隐藏的 ROWID 域列，星号展开跳过系统列，显式投影可以在视图中使用。新增 28 条本地用例，尚待商业实例对照。 [CREATE TABLE](https://www.enterprisedb.com/docs/epas/latest/reference/oracle_compatibility_reference/epas_compat_sql/36_create_table/) · [兼容配置](https://www.enterprisedb.com/docs/epas/latest/database_administration/01_configuration_parameters/03_configuration_parameters_by_functionality/11_compatibility_options/)
+
+- 2026-12-06 · Fabric Warehouse COPY INTO 支持 CSV、JSONL、Parquet、Azure Storage 与 OneLake。解析字段序号、JSON 路径、默认值、凭据类型与装载选项，校验目标字段和 IDENTITY 映射。凭据文本和带签名的存储路径只保留源码范围，AST 和 IR 导出时隐藏。新增 31 条本地用例，云端执行待验收。 [Fabric COPY INTO](https://learn.microsoft.com/en-us/sql/t-sql/statements/copy-into-transact-sql?preserve-view=true&view=fabric)

@@ -3342,6 +3342,48 @@ public:
       for (auto &element : statistics.elements) element.expression = ids.at(element.expression);
       m.transactionEffect = TransactionEffect::TransactionalDdl;
     }
+    if (s.fabricCopy) {
+      const auto &source = *s.fabricCopy;
+      auto copy = std::make_shared<BasicFabricCopy<std::string>>();
+      copy->format = source.format;
+      copy->sources = source.sources;
+      copy->options = source.options;
+      const auto *definition = m.target ? m.target->definition.get() : nullptr;
+      const auto *identity = definition && definition->fabricWarehouse && definition->fabricWarehouse->identity
+                                 ? &*definition->fabricWarehouse->identity : nullptr;
+      const auto identityInsert = std::find_if(source.options.begin(), source.options.end(), [](const auto &option) {
+        return option.kind == FabricCopyOptionKind::IdentityInsert;
+      });
+      const bool copyIdentity = identityInsert != source.options.end() && std::get<bool>(identityInsert->value);
+      bool mapsIdentity = false;
+      for (const auto &mapping : source.columns) {
+        checkStop(c);
+        auto name = identifier(c, mapping.target);
+        if (std::any_of(copy->columns.begin(), copy->columns.end(), [&](const auto &column) {
+              return columnEquals(column.target, name);
+            }))
+          c.report(DiagnosticCode::InvalidQueryShape, mapping.target.range, "Fabric COPY target column appears more than once");
+        if (definition && definition->complete &&
+            std::none_of(definition->columns.begin(), definition->columns.end(), [&](const auto &column) {
+              return columnEquals(column.name, name);
+            }))
+          c.report(DiagnosticCode::UnknownColumn, mapping.target.range, "Fabric COPY target column not found");
+        if (identity && columnEquals(*identity, name)) {
+          mapsIdentity = true;
+          if (mapping.defaultValue)
+            c.report(DiagnosticCode::InvalidQueryShape, mapping.origin, "Fabric COPY cannot supply a default for its IDENTITY column");
+        }
+        const auto value = ids.at(mapping.defaultValue);
+        if (value)
+          bind(m, value, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
+        copy->columns.push_back({std::move(name), value, mapping.sourceField, mapping.origin});
+      }
+      if (identity && (copyIdentity ? !copy->columns.empty() && !mapsIdentity : copy->columns.empty() || mapsIdentity))
+        c.report(DiagnosticCode::InvalidQueryShape, s.range, copyIdentity
+            ? "Fabric COPY with IDENTITY_INSERT ON must map the IDENTITY column in its column list"
+            : "Fabric COPY with IDENTITY_INSERT OFF requires a column list that omits the IDENTITY column");
+      m.fabricCopy = std::move(copy);
+    }
     if (s.copy) {
       const auto &syntax = *s.copy;
       auto copy = std::make_shared<ModelCopy>();
@@ -6112,6 +6154,8 @@ private:
       }
     };
     assignmentWork(s.assignments);
+    if (s.fabricCopy)
+      for (const auto &column : s.fabricCopy->columns) work.push_back(column.defaultValue);
     for (const auto &arm : s.conflicts) {
       assignmentWork(arm.assignments);
       for (const auto &target : arm.targets) work.push_back(target.expression);
