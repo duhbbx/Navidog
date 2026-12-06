@@ -681,6 +681,7 @@ CatalogObjectDetails readDatabaseTablespaceSettings(Database& db, const Connecti
 TablespaceFamily tablespaceFamily(DatabaseKind kind) {
     switch (kind) {
     case DatabaseKind::PostgreSQL:
+    case DatabaseKind::CustomPostgres:
     case DatabaseKind::TimescaleDb:
     case DatabaseKind::PolarDbPostgres:
     case DatabaseKind::IvorySql:

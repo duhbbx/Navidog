@@ -1146,6 +1146,49 @@ private slots:
         QVERIFY(catalog.statements.join('\n').contains("p.propackageid=0"));
     }
 
+    void customPostgresUsesStandardCatalogOperations() {
+        const auto driver=DatabaseKind::CustomPostgres;
+        ConnectionProfile profile;
+        profile.driver=driver;
+        profile.database="sample";
+        QVERIFY(usesPostgresCatalogDdl(driver));
+        QVERIFY(supportsCachedQueryEditing(driver));
+        QVERIFY(supportsMaterializedViewRefresh(driver));
+        QVERIFY(supportsSequenceAlter(driver));
+        QVERIFY(supportsIndexTablespace(driver));
+        QVERIFY(supportsDatabaseTablespaceMove(driver));
+        QVERIFY(supportsTriggerState(driver));
+        QCOMPARE(accountEngine(driver),AccountEngine::Postgres);
+        QCOMPARE(debugCapabilities(driver).backend,DebugBackend::Postgres);
+
+        CatalogNode root;
+        root.kind="database";
+        root.name=root.database="sample";
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,root.database,true),
+                 QString(R"(DROP DATABASE "sample" WITH (FORCE);)"));
+        QVERIFY(nodeActions(root,true,driver).contains(NodeAction::DropNamespace));
+        QVERIFY(nodeActions(root,true,driver).contains(NodeAction::DumpDatabaseSql));
+
+        CatalogNode table;
+        table.kind="table";
+        table.database=profile.database;
+        table.schema="public";
+        table.name=table.object="items";
+        PostgresOperationsCatalog catalog;
+        QCOMPARE(queryEditTableIdentity(catalog,table,cancellation(),driver),QString("42/2200/86/110/87"));
+        QVERIFY(catalog.statements.last().contains("WHERE d.datname=$1"));
+        ServerAccountChange user;
+        user.principal.name="reader";
+        user.principal.kind=PrincipalKind::User;
+        user.password="unpublished-password";
+        user.defaultTablespace="archive";
+        user.temporaryTablespace="scratch";
+        const auto preview=previewServerAccountChange(profile,user);
+        QVERIFY(preview.contains("SET default_tablespace TO E'archive'"));
+        QVERIFY(preview.contains("SET temp_tablespaces TO \"scratch\""));
+        QVERIFY(!preview.contains(user.password));
+    }
+
     void doltgresUsesRevisionGuardsAndNativeCapabilities() {
         const auto driver=DatabaseKind::Doltgres;
         ConnectionProfile profile;
@@ -1159,6 +1202,8 @@ private slots:
         QVERIFY(!supportsObjectCascade(driver,"table"));
         QVERIFY(!supportsTriggerState(driver));
         QCOMPARE(tablespaceFamily(driver),TablespaceFamily::Unsupported);
+        QVERIFY(!supportsTableTablespace(driver,false));
+        QVERIFY(!supportsTableTablespace(driver,true));
         CatalogNode root;
         root.kind="database";
         root.database="sample";

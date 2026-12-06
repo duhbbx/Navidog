@@ -75,7 +75,7 @@ constexpr bool isStreamingSql(DatabaseKind kind) {
     return kind == DatabaseKind::RisingWave || kind == DatabaseKind::Materialize;
 }
 constexpr bool usesUpstreamPostgres(DatabaseKind kind) {
-    return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::TimescaleDb;
+    return kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::CustomPostgres || kind == DatabaseKind::TimescaleDb;
 }
 // These wire drivers expose cluster metadata through a PostgreSQL coordinator.
 constexpr bool usesPostgresCoordinator(DatabaseKind kind) {

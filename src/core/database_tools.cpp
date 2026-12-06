@@ -287,7 +287,7 @@ QString literal(QString text, DatabaseKind kind) {
 }
 
 bool supportsDatabaseEdit(DatabaseKind kind) {
-    return (isMySqlFamily(kind) && kind != K::Dolt) || kind==K::PostgreSQL || kind==K::PolarDbPostgres || kind==K::IvorySql ||
+    return (isMySqlFamily(kind) && kind != K::Dolt) || kind==K::PostgreSQL || kind==K::CustomPostgres || kind==K::PolarDbPostgres || kind==K::IvorySql ||
         kind==K::SQLServer || kind==K::SQLite;
 }
 

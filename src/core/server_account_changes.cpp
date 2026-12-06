@@ -279,7 +279,7 @@ bool credentialChange(E engine, const ServerAccountChange &change) {
 }
 
 QStringList pgwireRoleTablespaces(const ConnectionProfile& profile,const ServerAccountChange& change) {
-    if ((profile.driver!=DatabaseKind::PolarDbPostgres && profile.driver!=DatabaseKind::IvorySql && profile.driver!=DatabaseKind::HighGo && !usesGaussWireCatalog(profile.driver) &&
+    if ((profile.driver!=DatabaseKind::PolarDbPostgres && profile.driver!=DatabaseKind::IvorySql && profile.driver!=DatabaseKind::HighGo && profile.driver!=DatabaseKind::CustomPostgres && !usesGaussWireCatalog(profile.driver) &&
          !usesPostgresCoordinator(profile.driver) && !usesPostgresJdbcBindings(profile.driver)) || change.action!=A::Create || change.principal.kind!=P::User)
         return {};
     if ((!hasGaussDatabaseNode(profile.driver) && !usesGaussWireCatalog(profile.driver) && change.tablespaceQuotaMiB) || !change.defaultIndexTablespace.isEmpty())
@@ -313,7 +313,7 @@ QString previewServerAccountChange(const ConnectionProfile &p, const ServerAccou
 
 AccountTablespaces accountTablespaces(Database& db, const ConnectionProfile& profile, const Cancellation& cancel) {
     if (profile.driver==DatabaseKind::PolarDbPostgres || profile.driver==DatabaseKind::IvorySql ||
-        profile.driver==DatabaseKind::HighGo || usesGaussWireCatalog(profile.driver) ||
+        profile.driver==DatabaseKind::HighGo || profile.driver==DatabaseKind::CustomPostgres || usesGaussWireCatalog(profile.driver) ||
         usesPostgresCoordinator(profile.driver) || usesPostgresJdbcBindings(profile.driver)) {
         const PostgresCatalogNames catalog(profile.driver);
         const auto choices=read(db,"SELECT spcname FROM " + catalog.object("tablespace") +
@@ -383,7 +383,7 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
             fail(exists ? "ACL 用户已经存在。" : "ACL 用户已不存在。请刷新列表。");
     }
     if ((usesSchemaOnlyJdbc(p.driver) || p.driver==DatabaseKind::PolarDbPostgres || p.driver==DatabaseKind::IvorySql ||
-         p.driver==DatabaseKind::HighGo || usesGaussWireCatalog(p.driver) ||
+         p.driver==DatabaseKind::HighGo || p.driver==DatabaseKind::CustomPostgres || usesGaussWireCatalog(p.driver) ||
          usesPostgresCoordinator(p.driver) || usesPostgresJdbcBindings(p.driver)) &&
         change.action == A::Create && change.principal.kind == P::User &&
         (!change.defaultTablespace.isEmpty() || !change.defaultIndexTablespace.isEmpty() || !change.temporaryTablespace.isEmpty())) {

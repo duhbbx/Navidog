@@ -608,6 +608,7 @@ void ServerAccountsPane::principalAction(A action, P kind) {
         const bool hasPermanentQuota=hasGaussDatabaseNode(previewProfile_.driver) || usesGaussWireCatalog(previewProfile_.driver);
         const bool roleTablespaces=previewProfile_.driver==DatabaseKind::PolarDbPostgres ||
             previewProfile_.driver==DatabaseKind::IvorySql || previewProfile_.driver==DatabaseKind::HighGo ||
+            previewProfile_.driver==DatabaseKind::CustomPostgres ||
             usesPostgresCoordinator(previewProfile_.driver) || hasPermanentQuota || usesPostgresJdbcBindings(previewProfile_.driver);
         if (action==A::Create && user && (usesSchemaOnlyJdbc(previewProfile_.driver) || roleTablespaces)) {
             dataSpace=new Select(&dialog);

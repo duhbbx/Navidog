@@ -16,7 +16,7 @@ void readFirebirdTableDetails(Database&, TableDefinition&, const Cancellation&);
 void readDb2TableDetails(Database&, TableDefinition&, const Cancellation&);
 [[noreturn]] inline void fail(const QString& s){throw std::runtime_error(s.toStdString());}
 inline bool mysql(K k){return navidog::isMySqlFamily(k);}
-inline QString lit(QString s,K k){if(mysql(k))return s.isEmpty()?"''":"CONVERT(0x"+QString::fromLatin1(s.toUtf8().toHex())+" USING utf8mb4)";if(k==K::PostgreSQL || usesPostgresTableDesignJdbc(k))s.replace("\\","\\\\");s.replace("'","''");return ((k==K::PostgreSQL || usesPostgresTableDesignJdbc(k))?"E'":k==K::SQLServer?"N'":"'")+s+"'";}
+inline QString lit(QString s,K k){if(mysql(k))return s.isEmpty()?"''":"CONVERT(0x"+QString::fromLatin1(s.toUtf8().toHex())+" USING utf8mb4)";if(usesPostgresCompatibleSql(k))s.replace("\\","\\\\");s.replace("'","''");return (usesPostgresCompatibleSql(k)?"E'":k==K::SQLServer?"N'":"'")+s+"'";}
 inline QString ddlLiteral(QString s,K k){if(mysql(k)){s.replace("'","''");return "'"+s+"'";}return lit(s,k);}
 struct Token {QString text;sql::TokenKind kind;int begin,end;};
 inline QVector<Token> tokens(const QString& source,K k){auto bytes=source.toUtf8();auto result=sql::lex(std::string_view(bytes.constData(),bytes.size()),scriptDialect(k));if(!result.diagnostics.empty())fail("SQL 表达式未闭合");QVector<Token> out;for(auto t:result.tokens)out<<Token{QString::fromUtf8(bytes.mid(t.begin,t.end-t.begin)),t.kind,int(t.begin),int(t.end)};return out;}

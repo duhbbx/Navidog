@@ -50,7 +50,7 @@ TableDefinition objectsOf(TableDefinition definition, bool foreign) {
 sql::Dialect lexerDialect(K kind) {
     if (isMySqlFamily(kind)) return sql::Dialect::MySQL;
     switch (kind) {
-    case K::PostgreSQL: return sql::Dialect::PostgreSQL;
+    case K::PostgreSQL: case K::CustomPostgres: return sql::Dialect::PostgreSQL;
     case K::Oracle: return sql::Dialect::Oracle;
     case K::SQLServer: return sql::Dialect::SQLServer;
     default: return sql::Dialect::SQLite;

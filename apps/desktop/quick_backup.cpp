@@ -37,6 +37,10 @@ namespace {
 using navidog::DatabaseKind;
 constexpr auto scheduleKey = "quick-backup-schedule";
 
+bool usesPostgresBackup(DatabaseKind driver) {
+    return driver==DatabaseKind::PostgreSQL || driver==DatabaseKind::CustomPostgres;
+}
+
 QString copySqliteDatabase(const QString& source, const QString& destination, const navidog::TaskContext& task) {
     if (!QFileInfo(source).isFile()) return "源 SQLite 数据库文件不存在";
     if (QFileInfo::exists(destination)) return "目标文件已存在，请选择一个新文件名";
@@ -167,7 +171,7 @@ QString exportServerDatabase(const navidog::ConnectionProfile& profile, const QS
             {"-batch", "-bail", "-readonly", "-init", QProcess::nullDevice(),
              QFileInfo(profile.database).absoluteFilePath(), withData ? ".dump" : ".schema --nosys"},
             QProcessEnvironment::systemEnvironment(), &output, task);
-    } else if (profile.driver == DatabaseKind::PostgreSQL) {
+    } else if (usesPostgresBackup(profile.driver)) {
         QStringList args{plain ? "--format=plain" : "--format=custom", "--no-password",
                          "--dbname", pgConnectionArgument(profile.database)};
         if (plain) {
@@ -321,13 +325,13 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
     }
     if (target->ssh.enabled || target->http.enabled || !target->ssl.serverName.isEmpty() ||
         !target->advanced.initialSql.isEmpty() ||
-        (target->driver == DatabaseKind::PostgreSQL &&
+        (usesPostgresBackup(target->driver) &&
          (!target->ssl.tlsVersions.isEmpty() || !target->ssl.ciphers.isEmpty()))) {
         showError("此连接暂不能使用 SQL 转储", "SQL 转储使用数据库客户端工具，需要直接连接及可由该工具应用的连接设置。");
         return;
     }
     const QString tool = target->driver == DatabaseKind::SQLite ? "sqlite3" :
-                         target->driver == DatabaseKind::PostgreSQL ? "pg_dump" :
+                         usesPostgresBackup(target->driver) ? "pg_dump" :
                          target->driver == DatabaseKind::MariaDB ? "mariadb-dump" : "mysqldump";
     if (backupClient(tool).isEmpty()) {
         showError("缺少数据库客户端", "请在 PATH 中提供 " + tool);
@@ -358,7 +362,7 @@ void MainWindow::showQuickBackup() {
     auto* connection = new navidog::ui::Select;
     connection->setObjectName("backupConnection");
     for (const auto& p : profiles_)
-        if (p.driver == DatabaseKind::SQLite || navidog::usesStandardMySqlDialect(p.driver) || p.driver == DatabaseKind::PostgreSQL)
+        if (p.driver == DatabaseKind::SQLite || navidog::usesStandardMySqlDialect(p.driver) || usesPostgresBackup(p.driver))
             connection->addItem(navidog::ui::connectionListIcon(p.driver),
                                 p.name + " · " + navidog::databaseKindName(p.driver), p.id);
     connection->setCurrentIndex(connection->findData(id));
@@ -392,12 +396,12 @@ void MainWindow::showQuickBackup() {
             return p.id == connection->currentData().toString();
         });
         const auto kind = profile != profiles_.cend() ? profile->driver : DatabaseKind::Unknown;
-        database->setEnabled(kind == DatabaseKind::PostgreSQL || navidog::usesStandardMySqlDialect(kind));
+        database->setEnabled(usesPostgresBackup(kind) || navidog::usesStandardMySqlDialect(kind));
         database->setText(profile == profiles_.cend() || kind == DatabaseKind::SQLite ? QString{} :
                           profile->id == id && !context.database.isEmpty() ? context.database : profile->database);
         backup->setEnabled(kind != DatabaseKind::Unknown && quickBackup_.isEmpty());
-        restore->setEnabled((kind == DatabaseKind::SQLite || kind == DatabaseKind::PostgreSQL) && quickBackup_.isEmpty());
-        description->setText(kind == DatabaseKind::PostgreSQL ? "用 pg_dump 创建数据库归档。恢复需要一个空数据库。"
+        restore->setEnabled((kind == DatabaseKind::SQLite || usesPostgresBackup(kind)) && quickBackup_.isEmpty());
+        description->setText(usesPostgresBackup(kind) ? "用 pg_dump 创建数据库归档。恢复需要一个空数据库。"
             : navidog::usesStandardMySqlDialect(kind) ? "用 mysqldump 导出结构、数据、例程和事件。事务表使用一致性快照。"
             : kind == DatabaseKind::SQLite ? "创建 SQLite 快照，或将备份恢复为新的数据库文件。"
             : "请选择 SQLite、MySQL 或 PostgreSQL 连接。");
@@ -419,10 +423,10 @@ void MainWindow::showQuickBackup() {
             showError("请选择数据库", "填写要备份或恢复的数据库名称。"); return;
         }
         if (profile.ssh.enabled || profile.http.enabled || !profile.ssl.serverName.isEmpty() || !profile.advanced.initialSql.isEmpty() ||
-            (profile.driver == DatabaseKind::PostgreSQL && (!profile.ssl.tlsVersions.isEmpty() || !profile.ssl.ciphers.isEmpty()))) {
+            (usesPostgresBackup(profile.driver) && (!profile.ssl.tlsVersions.isEmpty() || !profile.ssl.ciphers.isEmpty()))) {
             showError("连接不支持此备份工具", "请使用直接连接，并保留数据库需要的证书验证设置。"); return;
         }
-        const bool pg = profile.driver == DatabaseKind::PostgreSQL;
+        const bool pg = usesPostgresBackup(profile.driver);
         const bool restoring = action == 3;
         if (restoring && (!pg || profile.readOnly)) {
             showError("无法恢复", "请选择可写的 PostgreSQL 连接。"); return;

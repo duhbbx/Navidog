@@ -25,8 +25,8 @@ using K=DatabaseKind;
 bool mysql(K k) { return navidog::isMySqlFamily(k); }
 QString literal(QString s,K kind) {
     if(mysql(kind)) return s.isEmpty() ? "''" : "CONVERT(0x"+QString::fromLatin1(s.toUtf8().toHex())+" USING utf8mb4)";
-    if(kind==K::PostgreSQL) s.replace("\\","\\\\");
-    s.replace("'","''"); return (kind==K::PostgreSQL ? "E'" : kind==K::SQLServer ? "N'" : "'")+s+"'";
+    if(usesPostgresCompatibleSql(kind)) s.replace("\\","\\\\");
+    s.replace("'","''"); return (usesPostgresCompatibleSql(kind) ? "E'" : kind==K::SQLServer ? "N'" : "'")+s+"'";
 }
 void validate(const TableColumn& c,K k) {
     if(c.name.trimmed().isEmpty() || c.name.contains(QChar::Null))fail("字段名不能为空或包含空字符");

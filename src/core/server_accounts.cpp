@@ -13,7 +13,7 @@ using P = PrincipalKind;
 AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     using K = DatabaseKind;
     switch (kind) {
-    case K::PostgreSQL: case K::PolarDbPostgres: case K::IvorySql: case K::YugabyteDb: case K::TimescaleDb:
+    case K::PostgreSQL: case K::CustomPostgres: case K::PolarDbPostgres: case K::IvorySql: case K::YugabyteDb: case K::TimescaleDb:
     case K::HighGo: case K::Vastbase: case K::GBase8c: case K::Doltgres: case K::OpenTenBase: case K::Cloudberry: case K::Kingbase: case K::UxDb: case K::OpenGauss: case K::GaussDb: case K::MogDb:
         return E::Postgres;
     case K::CockroachDb: return E::Cockroach;

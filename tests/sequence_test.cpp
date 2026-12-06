@@ -387,7 +387,7 @@ class SequenceTest final : public QObject {
         for (auto k :
              {DatabaseKind::MySQL, DatabaseKind::SQLite, DatabaseKind::Redis,
               DatabaseKind::MongoDb, DatabaseKind::CustomJdbc,
-              DatabaseKind::CustomPostgres, DatabaseKind::CustomMySql,
+              DatabaseKind::CustomMySql,
               DatabaseKind::ClickHouse, DatabaseKind::Redshift,
               DatabaseKind::RisingWave, DatabaseKind::Materialize,
               DatabaseKind::Ignite2, DatabaseKind::Iris, DatabaseKind::QuestDb,

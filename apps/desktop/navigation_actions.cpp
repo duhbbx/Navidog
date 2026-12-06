@@ -663,7 +663,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = nullptr;
       break;
     case A::DropCascade:
-      added = menu.addAction("级联删除" + navidog::catalogObjectTypeName(kind), this,
+      added = menu.addAction(kind=="database" && driver==navidog::DatabaseKind::CustomPostgres
+        ? QString("强制删除数据库") : "级联删除" + navidog::catalogObjectTypeName(kind), this,
         [this, item, id, node, kind] {
           if (kind == "table") tableTaskDialog(item, navidog::TableAction::Drop, {}, true, true);
           else if (kind == "schema" || kind == "database") dropNamespaceDialog(item, true);

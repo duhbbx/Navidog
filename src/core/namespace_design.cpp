@@ -252,6 +252,8 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
     }
     if ((usesPostgresCatalogDdl(profile.driver) || profile.driver==DatabaseKind::YugabyteDb) && kind == NamespaceKind::Database) {
         require(name != "template0" && name != "template1", "内置模板数据库不能通过此入口删除。");
+        if (profile.driver==DatabaseKind::CustomPostgres)
+            return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + (cascade ? " WITH (FORCE);" : ";");
         if (profile.driver==DatabaseKind::HighGo || usesGaussWireCatalog(profile.driver) ||
             usesPostgresCoordinator(profile.driver))
             require(!cascade && name.compare(profile.driver==DatabaseKind::HighGo ? "highgo" : "postgres",Qt::CaseInsensitive)!=0,"请选择用户数据库并使用普通 DROP DATABASE。");
@@ -359,7 +361,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
             return db->dropDb2Schema(name, cancel);
         }
         if (isCqlFamily(profile.driver)) administration.database.clear();
-        if (usesPostgresDatabaseCatalogJdbc(profile.driver))
+        if (usesPostgresDatabaseCatalogJdbc(profile.driver) || profile.driver==DatabaseKind::CustomPostgres)
             administration.advanced.initialSql.clear();
         if (usesTypedPgwireValues(profile.driver) && kind == NamespaceKind::Database) {
             administration.advanced.initialSql.clear();
@@ -394,10 +396,19 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
         auto db=connectDatabase(administration);
         if(cancel->load()){result.cancelled=true;return result;}
         if (usesPostgresDatabaseCatalogJdbc(profile.driver) || profile.driver==DatabaseKind::HighGo || usesGaussWireCatalog(profile.driver) ||
-            usesPostgresCoordinator(profile.driver) || profile.driver==DatabaseKind::Doltgres) {
+            usesPostgresCoordinator(profile.driver) || profile.driver==DatabaseKind::Doltgres ||
+            profile.driver==DatabaseKind::CustomPostgres) {
             const auto current = requirePostgresJdbcDatabase(*db,kind==NamespaceKind::Schema ? profile.database : QString{},cancel,profile.driver);
             if (kind==NamespaceKind::Database) {
                 require(current!=name,"请从另一数据库连接执行删除。");
+                if (profile.driver==DatabaseKind::CustomPostgres && cascade) {
+                    const auto version=db->execute("SELECT current_setting('server_version_num')::int",{1,4096,1024},cancel);
+                    require(version.error.isEmpty(),version.error);
+                    if (version.cancelled || cancel->load()) {result.cancelled=true;return result;}
+                    require(!version.truncated && !version.cellTruncated && version.rows.size()==1 &&
+                        version.rows.front().value(0).toInt()>=130000,
+                        "使用 FORCE 删除数据库需要 PostgreSQL 13 或以上的相应能力。");
+                }
                 const auto identity=db->executeBound(
                     "SELECT oid::text FROM " + PostgresCatalogNames(profile.driver).object("database") +
                     (usesPostgresJdbcBindings(profile.driver) ? " WHERE datname=?" : " WHERE datname=$1") + " AND NOT datistemplate",

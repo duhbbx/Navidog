@@ -53,6 +53,7 @@ enum class Family {
 Family family(K k) {
     switch (k) {
     case K::PostgreSQL:
+    case K::CustomPostgres:
     case K::PolarDbPostgres:
     case K::TimescaleDb:
     case K::CockroachDb:

@@ -439,7 +439,8 @@ NamespaceDropDialog::NamespaceDropDialog(navidog::DatabaseKind driver,
                           ? QString("用户 / Schema") : QString("Schema");
   using namespace navidog::ui;
   namespace appearance = databaseActionForm;
-  const auto command = (cascade ? "级联删除" : "删除") + object;
+  const bool force=database && cascade && driver==navidog::DatabaseKind::CustomPostgres;
+  const auto command = (force ? "强制删除" : cascade ? "级联删除" : "删除") + object;
   setObjectName("namespaceDropDialog");
   setProperty("databaseAction", true);
   setWindowTitle(command);
@@ -453,6 +454,7 @@ NamespaceDropDialog::NamespaceDropDialog(navidog::DatabaseKind driver,
       : navidog::isMongoFamily(driver) ? "将永久删除此数据库及其中的集合、索引和数据。目标数据库会话会关闭，本地标签和草稿会保留。"
       : driver == navidog::DatabaseKind::Dolt ? "将删除整个 Dolt 仓库，影响所有分支、提交历史和数据。目标会话会关闭，本地标签和草稿会保留。"
       : driver == navidog::DatabaseKind::Firebird ? "将永久删除服务器上的数据库文件及关联文件。Firebird 会拒绝删除仍有其他活动连接的数据库。"
+      : force ? "将永久删除数据库及其内容。服务器会尝试终止连接到目标数据库的其他会话，未提交事务会回滚。"
       : database
           ? "将永久删除数据库及其内容。目标库会话会关闭，未提交事务会回滚。本地标签和草稿会保留。"
           : cascade && driver == navidog::DatabaseKind::Db2
