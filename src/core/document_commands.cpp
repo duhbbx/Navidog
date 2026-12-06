@@ -62,6 +62,20 @@ bool isSystemMongoDatabase(const QString& name) {
     const auto lower = name.toCaseFolded();
     return lower == "admin" || lower == "config" || lower == "local";
 }
+bool isMongoAccountCommand(const QString& command) {
+    static const QStringList commands{"usersInfo","rolesInfo","createUser","updateUser","dropUser","createRole","dropRole",
+        "grantRolesToUser","revokeRolesFromUser","grantRolesToRole","revokeRolesFromRole",
+        "grantPrivilegesToRole","revokePrivilegesFromRole"};
+    return commands.contains(command);
+}
+
+bool supportsDocumentDbCommand(const QString& command) {
+    static const QStringList commands{"ping","buildInfo","dbStats","collStats","find","aggregate","count","distinct","explain",
+        "listDatabases","listCollections","listIndexes","create","drop","dropDatabase","createIndexes","dropIndexes",
+        "collMod","insert","update","delete","renameCollection"};
+    return commands.contains(command) || isMongoAccountCommand(command);
+}
+
 QString mongoDatabaseLookupCommand(const QString& name) {
     return QString("{\"listDatabases\":1,\"nameOnly\":true,\"filter\":{\"name\":%1}}").arg(jsonValue(name));
 }

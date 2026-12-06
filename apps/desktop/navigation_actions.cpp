@@ -486,7 +486,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     }
     case A::DumpDatabaseSql: {
       const bool cql = navidog::isCqlFamily(driver);
-      auto *dump = menu.addMenu(driver==navidog::DatabaseKind::MongoDb ? "导出 BSON 归档"
+      auto *dump = menu.addMenu(navidog::isMongoFamily(driver) ? "导出 BSON 归档"
                                 : cql ? "转储 CQL 文件" : "转储 SQL 文件");
       dump->setObjectName("contextDumpDatabaseSql");
       const bool db2 = driver == navidog::DatabaseKind::Db2;
@@ -509,7 +509,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::NewQuery: {
       const auto draft = navidog::isSourceRelation(node.kind) && profile!=profiles_.cend()
           ? "SELECT * FROM "+navidog::tableQualifiedName(*profile,node)+";"
-          : driver==navidog::DatabaseKind::MongoDb && node.kind=="mongoCollection"
+          : navidog::isMongoFamily(driver) && node.kind=="mongoCollection"
               ? navidog::mongoCatalogCommand("find",node.object) : QString{};
       added = menu.addAction("新建查询", this, [this,id,node,draft] {
         newQuery(draft,id,node.database,navidog::WorkspaceTabKind::Query,node.schema);

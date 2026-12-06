@@ -37,6 +37,7 @@
 #include "navidog/object_management.hpp"
 #include "navidog/view_design.hpp"
 #include <QBuffer>
+#include <QJsonArray>
 #include <QTest>
 
 using namespace navidog;
@@ -1158,6 +1159,41 @@ private slots:
         QCOMPARE(filterCachedDocuments(result,R"({"_id":{"$oid":"507f1f77bcf86cd799439011"}})",cancel),QVector<int>{0});
         QCOMPARE(filterCachedDocuments(result,R"({"_id":{"$exists":false}})",cancel),QVector<int>({1,2}));
         QVERIFY_EXCEPTION_THROWN(filterCachedDocuments(result,R"({"status":{"$regex":".*"}})",cancel),std::runtime_error);
+    }
+
+    void documentDbUsesSupportedCatalogAndAdminCommands() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::DocumentDb;
+        profile.database="sample";
+        const auto kind=profile.driver;
+        CatalogNode root;
+        root.kind="database";
+        root.name=root.database=profile.database;
+        const auto actions=nodeActions(root,true,kind);
+        QVERIFY(actions.contains(NodeAction::MongoCreateCollection));
+        QVERIFY(actions.contains(NodeAction::DumpDatabaseSql));
+        QVERIFY(actions.contains(NodeAction::DropNamespace));
+        QVERIFY(actions.contains(NodeAction::NamespaceProperties));
+
+        NamespaceDraft draft;
+        draft.name="new_db";
+        draft.firstCollection="items";
+        QCOMPARE(parseDocumentCommand(namespaceSql(profile,draft)).options.value("create").toString(),draft.firstCollection);
+        QCOMPARE(parseDocumentCommand(dropNamespaceSql(profile,NamespaceKind::Database,profile.database)).name,QString("dropDatabase"));
+        QCOMPARE(accountEngine(kind),AccountEngine::Mongo);
+        ServerAccountChange change;
+        change.action=AccountAction::Grant;
+        change.principal.name="reader";
+        change.object="read";
+        const auto command=parseDocumentCommand(previewServerAccountChange(profile,change));
+        QCOMPARE(command.name,QString("grantRolesToUser"));
+        const auto roles=command.options.value("roles").toArray();
+        QCOMPARE(roles.size(),1);
+        QCOMPARE(roles.at(0).toObject().value("db").toString(),profile.database);
+        QVERIFY(isMongoAccountCommand(command.name));
+        QVERIFY(supportsDocumentDbCommand(command.name));
+        QVERIFY(supportsDocumentDbCommand("collMod"));
+        QVERIFY(!supportsDocumentDbCommand("copydb"));
     }
 
     void mongoIndexCommandsProtectPrimaryKeys() {

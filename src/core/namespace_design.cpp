@@ -197,7 +197,7 @@ bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
         supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver);
     return driver==DatabaseKind::SQLite || isMySqlFamily(driver) || isAnalyticalMySql(driver) ||
         usesNativePostgres(driver) || usesPostgresDatabaseCatalogJdbc(driver) || driver==DatabaseKind::ClickHouse || driver==DatabaseKind::SQLServer ||
-        driver==DatabaseKind::MongoDb || driver==DatabaseKind::Firebird;
+        isMongoFamily(driver) || driver==DatabaseKind::Firebird;
 }
 bool supportsDb2SchemaCascade(const QString& name) {
     return !name.trimmed().isEmpty() && name.toUtf8().size() <= 128 &&
@@ -215,7 +215,7 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
                 "请从当前 Firebird 数据库的菜单删除。");
         return "DROP DATABASE;";
     }
-    if (profile.driver == DatabaseKind::MongoDb) {
+    if (isMongoFamily(profile.driver)) {
         userMongoDatabase(name);
         require(!cascade, "MongoDB 原生数据库删除包含其集合及数据。");
         return "{\"dropDatabase\": 1}";
@@ -378,7 +378,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
                 administration.database="master";
                 administration.advanced.initialSql.clear();
             }
-            else if(profile.driver==DatabaseKind::MongoDb)administration.database=name;
+            else if(isMongoFamily(profile.driver))administration.database=name;
             else if(profile.driver==DatabaseKind::Doltgres) administration.database="postgres";
             else if((usesNativePostgres(profile.driver) || usesPostgresDatabaseCatalogJdbc(profile.driver)) &&
                     (profile.database==name || profile.database.isEmpty())) {
@@ -420,7 +420,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
                     "数据库已变化，请刷新目录并重新确认删除。");
             }
         }
-        if (profile.driver == DatabaseKind::MongoDb) {
+        if (isMongoFamily(profile.driver)) {
             const auto listed = db->execute(mongoDatabaseLookupCommand(name), {2, 8192, 4096}, cancel);
             if (listed.cancelled || cancel->load()) { result.cancelled = true; return result; }
             require(listed.error.isEmpty(), listed.error);
@@ -447,7 +447,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     require(!p.readOnly,"只读连接不能创建数据库或 Schema。");
     require(supportsNamespace(p.driver,d.kind),"此驱动不支持直接创建该类型对象。");
     if (isCqlFamily(p.driver)) return keyspaceSql(p, d);
-    if (p.driver == DatabaseKind::MongoDb) return mongoCreateDatabaseCommand(d);
+    if (isMongoFamily(p.driver)) return mongoCreateDatabaseCommand(d);
     if (p.driver == DatabaseKind::Firebird) {
         require(!p.http.enabled, "Firebird 数据库创建需要直连或 SSH 连接。");
         auto address = firebirdDatabaseLocation(d.name);
@@ -500,7 +500,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
 }
 NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind kind,const Cancellation& cancel, const QString& keyspace) {
     NamespaceOptions options;
-    if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::MongoDb)return options;
+    if(p.driver==DatabaseKind::SQLite || isMongoFamily(p.driver))return options;
     try {
         require(supportsNamespace(p.driver,kind),"此驱动不支持该操作。");
         auto administration = p;
@@ -578,12 +578,12 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
         }else {
             auto administration = p;
             if (isCqlFamily(p.driver)) administration.database.clear();
-            if (p.driver == DatabaseKind::MongoDb) administration.database = d.name;
+            if (isMongoFamily(p.driver)) administration.database = d.name;
             if (usesPostgresDatabaseCatalogJdbc(p.driver)) administration.advanced.initialSql.clear();
             auto db=connectDatabase(administration);
             if (usesPostgresDatabaseCatalogJdbc(p.driver))
                 requirePostgresJdbcDatabase(*db,administration.database,cancel,p.driver);
-            if (p.driver == DatabaseKind::MongoDb) {
+            if (isMongoFamily(p.driver)) {
                 const auto listed = db->execute(mongoDatabaseLookupCommand(d.name), {2, 8192, 4096}, cancel);
                 if (listed.cancelled || cancel->load()) { result.cancelled = true; return result; }
                 require(listed.error.isEmpty(), listed.error);

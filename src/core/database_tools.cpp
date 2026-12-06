@@ -292,7 +292,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
-    if (kind==K::MongoDb) return !schema && withData;
+    if (isMongoFamily(kind)) return !schema && withData;
     if (usesPostgresDatabaseCatalogJdbc(kind)) return true;
     if (usesGaussJdbc(kind)) return schema;
     if (withData)

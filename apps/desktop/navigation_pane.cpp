@@ -1762,7 +1762,7 @@ void NavigationPane::queueRefresh(const QString &profileId) {
     const bool schemaList =
         navidog::usesNativePostgres(profile->driver) ||
         profile->driver == navidog::DatabaseKind::SQLServer ||
-        profile->driver == navidog::DatabaseKind::MongoDb;
+        navidog::isMongoFamily(profile->driver);
     const QStringList folders{
         "tables",  "views", "materializedViews", "functions", "procedures", "columns",
         "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "packages", "package", "mongoCollection", "tablespaces",

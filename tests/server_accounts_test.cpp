@@ -24,7 +24,7 @@ private slots:
         QCOMPARE(accountEngine(K::RabbitMq), E::None);
         QCOMPARE(accountEngine(K::Nats), E::None);
         QCOMPARE(accountEngine(K::Ssh), E::None);
-        QCOMPARE(accountEngine(K::DocumentDb), E::None);
+        QCOMPARE(accountEngine(K::DocumentDb), E::Mongo);
         QCOMPARE(accountEngine(K::Valkey), E::Redis);
         QCOMPARE(accountEngine(K::TimescaleDb), E::Postgres);
         QCOMPARE(accountEngine(K::Iris), E::None);

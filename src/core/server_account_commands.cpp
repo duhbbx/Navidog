@@ -135,7 +135,8 @@ ServerAccountCatalog readCommandAccounts(Database &db, const ConnectionProfile &
         for (const auto &role:roles) {
             const auto doc=role.toObject();
             const bool fixed=doc.value("isBuiltin").toBool();
-            out.principals << ServerPrincipal{doc.value("role").toString(),{},P::Role,fixed ? "内置角色" : "",fixed};
+            const auto scope=p.driver==DatabaseKind::DocumentDb ? doc.value("db").toString() : QString();
+            out.principals << ServerPrincipal{doc.value("role").toString(),scope,P::Role,fixed ? "内置角色" : "",fixed};
         }
     } catch (const std::exception &error) {
         if (cancel->load()) throw;
@@ -171,7 +172,8 @@ ServerAccountDetails readCommandDetails(Database &db, const ConnectionProfile &p
         return out;
     }
     const auto isRole=principal.kind==P::Role;
-    const QJsonObject selector{{isRole ? "role" : "user",principal.name},{"db",mongoDatabase(p)}};
+    const auto database=p.driver==DatabaseKind::DocumentDb ? QString("admin") : mongoDatabase(p);
+    const QJsonObject selector{{isRole ? "role" : "user",principal.name},{"db",database}};
     const auto result=mongoResponse(db,jsonCommand(isRole ? "rolesInfo" : "usersInfo",selector,{{"showPrivileges",true}}),cancel);
     const auto entries=result.value(isRole ? "roles" : "users").toArray();
     if (entries.isEmpty())

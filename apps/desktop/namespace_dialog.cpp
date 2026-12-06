@@ -19,7 +19,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
   namespace appearance = databaseActionForm;
   const bool schema = kind == navidog::NamespaceKind::Schema,
              local = p.driver == navidog::DatabaseKind::SQLite,
-             mongo = p.driver == navidog::DatabaseKind::MongoDb,
+             mongo = navidog::isMongoFamily(p.driver),
              firebird = p.driver == navidog::DatabaseKind::Firebird,
              oracle = navidog::usesOracleSql(p.driver),
              oceanBase = p.driver == navidog::DatabaseKind::OceanBaseOracle,

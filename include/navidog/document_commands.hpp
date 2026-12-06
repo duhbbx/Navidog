@@ -10,6 +10,8 @@ struct DocumentCommand {
 };
 DocumentCommand parseDocumentCommand(const QString&);
 bool isSystemMongoDatabase(const QString& name);
+bool isMongoAccountCommand(const QString& command);
+bool supportsDocumentDbCommand(const QString& command);
 QString mongoDatabaseLookupCommand(const QString& name);
 QStringList mongoCommandNames();
 QStringList mongoCommandOptions(const QString& command);

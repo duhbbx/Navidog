@@ -27,10 +27,10 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::H2: return E::H2;
     case K::Db2: return E::Db2;
     case K::Firebird: return E::Firebird;
-    case K::MongoDb: return E::Mongo;
+    case K::MongoDb: case K::DocumentDb: return E::Mongo;
     case K::Redis: case K::Valkey: return E::Redis;
     case K::Cassandra: case K::ScyllaDb: return E::Cassandra;
-    case K::Nats: case K::DocumentDb: case K::Ssh: return E::None;
+    case K::Nats: case K::Ssh: return E::None;
     case K::SQLite: case K::DuckDb: return E::File;
     default: return E::None;
     }

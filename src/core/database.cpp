@@ -662,7 +662,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::DuckDb, "DuckDB", "DuckDB 官方 C API", {}, false, 0},
         {DatabaseKind::ClickHouse, "ClickHouse", "ClickHouse 官方 C++", {}, false, 9000},
         {DatabaseKind::OpenGauss, "openGauss", "openGauss 官方 JDBC", {}, false, 5432},
-        {DatabaseKind::DocumentDb, "Amazon DocumentDB", "libmongoc · 只读文档", {}, false, 27017},
+        {DatabaseKind::DocumentDb, "Amazon DocumentDB", "libmongoc · MongoDB 兼容协议", {}, false, 27017},
         {DatabaseKind::MongoDb, "MongoDB", "MongoDB 官方 libmongoc", {}, false, 27017},
         {DatabaseKind::Doris, "Apache Doris", "MySQL 官方 C API · Doris MySQL 协议", {}, false, 9030},
         {DatabaseKind::StarRocks, "StarRocks", "MySQL 官方 C API · StarRocks MySQL 协议", {}, false, 9030},

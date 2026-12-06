@@ -770,7 +770,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (isTrinoFamily(driver) && kind == "materializedView") ||
            ((tableMetadataSupported(driver) || driver == K::Firebird || driver == K::ClickHouse) && kind == "table") ||
            (tableMetadataSupported(driver) && tableChild(kind)) ||
-           (driver == K::MongoDb && (kind == "database" || kind == "mongoCollection" || kind == "index")) || (isCqlFamily(driver) && (kind == "index" || kind == "table" || kind == "view")) ||
+           (isMongoFamily(driver) && (kind == "database" || kind == "mongoCollection" || kind == "index")) || (isCqlFamily(driver) && (kind == "index" || kind == "table" || kind == "view")) ||
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
@@ -1134,7 +1134,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
         }
         if (profile.driver == K::Db2 && node.kind == "materializedView")
             return readDb2Mqt(db, profile, node, cancel);
-        if (profile.driver == K::MongoDb && (node.kind == "mongoCollection" || node.kind == "index"))
+        if (isMongoFamily(profile.driver) && (node.kind == "mongoCollection" || node.kind == "index"))
             return readMongoCollectionDetails(db, profile, node, cancel);
         if (profile.driver == K::ClickHouse && node.kind == "table") {
             const auto properties = db.executeBound(
@@ -1302,7 +1302,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             }
             return details;
         }
-        if (profile.driver == K::MongoDb && node.kind == "database") {
+        if (isMongoFamily(profile.driver) && node.kind == "database") {
             const auto stats = read(db, "{\"dbStats\":1}", cancel, 2);
             if (stats.rows.size() != 1 || stats.cellTruncated) fail("无法完整读取数据库统计信息");
             const auto values = QJsonDocument::fromJson(stats.rows.front().value(0).toString().toUtf8()).object();

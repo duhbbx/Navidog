@@ -101,7 +101,9 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     heading->addWidget(connectionLabel_);
     heading->addStretch();
     layout->addLayout(heading);
-    description_=label(accountEngineDescription(engine_),"muted");
+    description_=label(profile.driver==DatabaseKind::DocumentDb
+        ? QString("用户和角色在 admin 管理。集合和数据库授权使用所选的资源范围。")
+        : accountEngineDescription(engine_),"muted");
     description_->setWordWrap(true);
     layout->addWidget(description_);
     if (engine_==E::File || engine_==E::None) {
@@ -253,7 +255,8 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     connect(schema_,qOverload<int>(&QComboBox::activated),this,[this]{ loadObjects(); });
     connect(schema_->lineEdit(),&QLineEdit::editingFinished,this,[this]{ loadObjects(); });
     connect(role_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int row) {
-        if (row>=0 && engine_==E::MySql) qualifier_->setText(role_->itemData(row).toString());
+        if (row>=0 && (engine_==E::MySql || previewProfile_.driver==DatabaseKind::DocumentDb))
+            qualifier_->setText(role_->itemData(row).toString());
     });
     connect(newUser_,&QToolButton::clicked,this,[this]{ principalAction(A::Create,P::User); });
     connect(newRole_,&QToolButton::clicked,this,[this]{ principalAction(A::Create,P::Role); });
@@ -323,7 +326,9 @@ void ServerAccountsPane::setRealm(AccountRealm realm, bool load) {
     role_->clear();
     newUser_->setText(instance ? "新建登录" : "新建用户");
     type_->setItemText(1,instance ? "登录" : "用户");
-    description_->setText(accountEngineDescription(engine_));
+    description_->setText(previewProfile_.driver==DatabaseKind::DocumentDb
+        ? QString("用户和角色在 admin 管理。集合和数据库授权使用所选的资源范围。")
+        : accountEngineDescription(engine_));
     connectionLabel_->setText(previewProfile_.name+"  /  SQL Server");
     status_->setText("点击刷新，读取服务器账号目录。");
     rebuild();

@@ -265,12 +265,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="redisKey")return {A::Preview,A::CopyName};
         return {};
     }
-    if(driver==DatabaseKind::DocumentDb) {
-        if (kind == "database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::Refresh,A::CopyName};
-        if (kind == "mongoCollection") return {A::Preview,A::Definition,A::NewQuery,A::CopyName};
-        return {A::Refresh,A::CopyName};
-    }
-    if(driver==DatabaseKind::MongoDb) {
+    if(isMongoFamily(driver)) {
         if(kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,
                                     A::MongoCreateCollection,A::NamespaceProperties,A::DropNamespace,
                                     A::SearchDatabase,A::DumpDatabaseSql,A::Separator,A::Refresh,A::CopyName};
@@ -529,7 +524,7 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
             actions.removeAll(NodeAction::NewCqlView);
         }
     }
-    if (driver==DatabaseKind::MongoDb) {
+    if (isMongoFamily(driver)) {
         const bool system=isSystemMongoDatabase(n.database) || n.object.startsWith("system.");
         if (system) {
             actions.removeAll(NodeAction::DropNamespace);

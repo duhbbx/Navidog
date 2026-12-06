@@ -154,6 +154,7 @@ QString exportMongoArchive(const navidog::ConnectionProfile& profile, const QStr
     if (!profile.user.isEmpty())
         uri+=encode(profile.user)+':'+encode(profile.password)+'@';
     uri+=host+':'+QString::number(profile.port)+"/?tls="+(profile.tls?"true":"false");
+    if (profile.driver==DatabaseKind::DocumentDb) uri+="&retryWrites=false";
     if (!profile.user.isEmpty())
         uri+="&authSource="+encode(profile.mongoAuthDatabase.isEmpty()?"admin":profile.mongoAuthDatabase);
 
@@ -323,7 +324,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
     if (!quickBackup_.isEmpty()) { status_->setText("已有一项备份或转储正在运行"); return; }
     auto target = databaseToolProfile(id, node);
     if (!target || !navidog::supportsDatabaseSqlDump(target->driver, node.kind == "schema", withData)) return;
-    if (target->driver==DatabaseKind::MongoDb) {
+    if (navidog::isMongoFamily(target->driver)) {
         if (navidog::isSystemMongoDatabase(target->database)) return;
         const auto destination=navidog::ui::chooseExportFile(this,"导出 MongoDB BSON 归档",
             navidog::ui::exportContext(*target,node.database), "MongoDB 归档",

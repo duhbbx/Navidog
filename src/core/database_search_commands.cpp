@@ -43,7 +43,7 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
     const bool inferFields = names && request.inferDocumentFields;
     const bool redis = isRedisFamily(profile.driver);
     const bool collections=!redis && (request.objectKinds.isEmpty() || request.objectKinds.contains("mongoCollection"));
-    const bool indexes=profile.driver==DatabaseKind::MongoDb && request.objectKinds.contains("index") && names;
+    const bool indexes=isMongoFamily(profile.driver) && request.objectKinds.contains("index") && names;
     if (!(redis ? request.objectKinds.isEmpty() || request.objectKinds.contains("redisKey") : collections || indexes))
         return out;
     if (!names && !data && (redis || !comments)) {
