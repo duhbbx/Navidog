@@ -2416,14 +2416,10 @@ void validateTdengine(Compilation &c) {
 void validateQuestDbQueries(Compilation &c) {
   for (const auto &query : c.model.queries) {
     checkStop(c);
-    if (!query.questDbLatest && !query.questDbSample) continue;
+    if (!query.questDbLatest) continue;
     const TableDefinition *table = nullptr;
     if (query.tables.size() == 1 && !query.tables.front().query)
       table = query.tables.front().definition.get();
-    if (query.questDbSample && table && table->questDbTimestamp && table->questDbTimestamp->empty())
-      c.report(DiagnosticCode::InvalidQueryShape, query.questDbSample->origin,
-               "QuestDB SAMPLE BY requires a designated timestamp");
-    if (!query.questDbLatest) continue;
     const auto &latest = *query.questDbLatest;
     const auto &timestamp = query.expressions.at(latest.timestamp);
     const auto &timestampType = c.model.types.get(timestamp.sqlType);

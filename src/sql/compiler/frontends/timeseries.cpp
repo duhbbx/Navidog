@@ -1,7 +1,9 @@
 #include "frontends.hpp"
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <limits>
+#include <set>
 
 namespace navidog::sql::compiler {
 
@@ -157,8 +159,15 @@ void QuestDbParser::beforeSelectOrder(SelectStatement &query) {
         const auto fill = current();
         if (eat("NONE")) sample.fill.push_back({QuestDbFillKind::None, 0, fill.range});
         else if (eat("NULL")) sample.fill.push_back({QuestDbFillKind::Null, 0, fill.range});
-        else if (eat("PREV")) sample.fill.push_back({QuestDbFillKind::Previous, 0, fill.range});
-        else if (eat("LINEAR")) sample.fill.push_back({QuestDbFillKind::Linear, 0, fill.range});
+        else if (eat("PREV")) {
+          ExprId value = 0;
+          if (eat("(")) {
+            value = expression();
+            requireScalar(value);
+            expect(")");
+          }
+          sample.fill.push_back({QuestDbFillKind::Previous, value, {fill.range.begin, previous().range.end}});
+        } else if (eat("LINEAR")) sample.fill.push_back({QuestDbFillKind::Linear, 0, fill.range});
         else {
           const auto value = expression();
           requireScalar(value);
@@ -215,6 +224,8 @@ struct QuestDbTimeAxis {
   State state = State::Unknown;
   std::string column;
   std::optional<int> precision;
+  // Ordinary joins can feed SAMPLE BY even when they expose no timestamp to a time-series join.
+  bool sampleOrderUnknown = false;
 };
 
 struct QuestDbJoinKeyLookup {
@@ -364,6 +375,40 @@ QuestDbTimeAxis questDbProjectionAxis(const ModelStatement &query, QuestDbTimeAx
     }
   return axis; // QuestDB preserves a designated timestamp hidden by a simple projection.
 }
+void validateQuestDbSample(Compilation &c, const ModelStatement &query, const QuestDbTimeAxis &axis) {
+  if (!query.questDbSample) return;
+  const auto &sample = *query.questDbSample;
+  using AxisState = QuestDbTimeAxis::State;
+  if (!query.from || (!axis.sampleOrderUnknown &&
+      (axis.state == AxisState::Absent || axis.state == AxisState::Descending)))
+    c.report(DiagnosticCode::InvalidQueryShape, sample.origin,
+             "QuestDB SAMPLE BY requires an ascending designated timestamp in its source");
+  if (sample.fill.empty()) return;
+  if (sample.fill.size() > 1) {
+    const auto none = std::find_if(sample.fill.begin(), sample.fill.end(),
+        [](const auto &fill) { return fill.kind == QuestDbFillKind::None; });
+    if (none != sample.fill.end()) {
+      c.report(DiagnosticCode::InvalidQueryShape, none->origin, "QuestDB FILL(NONE) must be used alone");
+      return;
+    }
+  } else if (sample.fill.front().kind != QuestDbFillKind::Value) {
+    return; // A single named strategy can be applied to several aggregates.
+  }
+  // Equal aggregate calls may share a single fill slot on the server. Count only
+  // distinct known aggregate names at the projection level to get a lower bound.
+  std::set<std::string> aggregateNames;
+  for (const auto &projection : query.projections) {
+    checkStop(c);
+    const auto &value = query.expressions.at(projection.expression);
+    if (value.kind != ExprKind::Call || value.window || value.name.size() != 1) continue;
+    const auto routine = builtinOperator(c.dialect, value.name, value.nameQuoted, value.argumentCount());
+    if (routine && routine->kind == RoutineKind::Aggregate)
+      aggregateNames.insert(asciiUpper(value.name.front()));
+  }
+  if (sample.fill.size() < aggregateNames.size())
+    c.report(DiagnosticCode::InvalidQueryShape, sample.fill.back().origin,
+             "QuestDB SAMPLE BY has too few FILL values for its aggregate outputs");
+}
 } // namespace
 
 void validateQuestDbTimeJoins(Compilation &c, const std::vector<QueryId> &bindingOrder) {
@@ -372,7 +417,10 @@ void validateQuestDbTimeJoins(Compilation &c, const std::vector<QueryId> &bindin
   for (const auto id : bindingOrder) {
     checkStop(c);
     auto &query = c.model.queries.at(id - 1);
-    if (!query.from) continue;
+    if (!query.from) {
+      validateQuestDbSample(c, query, {});
+      continue;
+    }
     std::vector<QuestDbTimeAxis> axes(query.relations.size() + 1);
     for (std::size_t i = 0; i < query.relations.size(); ++i) {
       checkStop(c);
@@ -409,6 +457,7 @@ void validateQuestDbTimeJoins(Compilation &c, const std::vector<QueryId> &bindin
         }
       } else if (!relation.questDbTimeJoin) {
         axis.state = State::Absent;
+        axis.sampleOrderUnknown = true;
       } else {
         auto time = std::make_shared<ModelQuestDbTimeJoin>(*relation.questDbTimeJoin);
         const auto requireAxis = [&](const QuestDbTimeAxis &input, const char *side) {
@@ -428,7 +477,9 @@ void validateQuestDbTimeJoins(Compilation &c, const std::vector<QueryId> &bindin
         relation.questDbTimeJoin = std::move(time);
       }
     }
-    output[id] = questDbProjectionAxis(query, axes.at(query.from));
+    const auto &source = axes.at(query.from);
+    validateQuestDbSample(c, query, source);
+    output[id] = questDbProjectionAxis(query, source);
   }
 }
 

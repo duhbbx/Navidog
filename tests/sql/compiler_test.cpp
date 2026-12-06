@@ -2256,6 +2256,14 @@ void timeSeriesSqlFrontends() {
   CHECK(sample.amount == 5 && sample.unit == 'm' && sample.alignment == QuestDbSampleAlignment::Calendar);
   CHECK(sample.fill.size() == 1 && sample.fill.front().kind == QuestDbFillKind::Value);
   CHECK(query.expressions.at(sample.fill.front().value).value == "0");
+  const auto previous = compile(Dialect::QuestDb, "CREATE TABLE ticks (ts TIMESTAMP, v DOUBLE) TIMESTAMP(ts); "
+      "SELECT ts, MAX(v) AS maximum, MIN(v) AS minimum FROM ticks SAMPLE BY 1h FILL(PREV(minimum), 0);");
+  success(*previous);
+  const auto &previousQuery = previous->model.at(previous->model.roots.back() - 1);
+  const auto &fill = previousQuery.questDbSample->fill.front();
+  CHECK(fill.kind == QuestDbFillKind::Previous && fill.value);
+  CHECK(previousQuery.expressions.at(fill.value).name == std::vector<std::string>{"minimum"});
+  CHECK(previous->source.slice(fill.origin) == "PREV(minimum)");
   CHECK(quest->source.slice(sample.origin) == "SAMPLE BY 5m FILL(0) ALIGN TO CALENDAR");
   CHECK(dumpAST(*quest).find("\"questDbSample\":") != std::string::npos);
 

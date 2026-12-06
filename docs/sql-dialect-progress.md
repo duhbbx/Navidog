@@ -215,7 +215,7 @@
 | Vertica | 66 | 大小写不敏感的名称查找、类型转换、LIMIT OVER、表排序与分段、标准／实时聚合／Top-K 投影、编码、分区范围及脚本内投影变化。MATCH_COLUMNS、UDTF 投影和服务端目录同步待接入 |
 | Teradata | 97 | 名称查找、QUALIFY、TOP WITH TIES、主索引、SAMPLE、CTAS 源列、统计选项和提交后行策略。服务端对照待补 |
 | Exasol | 122 | 模式与字段绑定、分页、分布键、分区键、Skyline、层次查询、父级关系、路径函数、LOCAL 和 QUALIFY |
-| QuestDB | 71 | 时间戳、分区、采样和补点、ASOF／LT／SPLICE、时间戳继承、TOLERANCE、连接键绑定和 LIMIT |
+| QuestDB | 91 | 时间戳、分区、采样及补点校验、ASOF／LT／SPLICE、时间戳继承、TOLERANCE、连接键绑定和 LIMIT |
 | InfluxDB 3 Core SQL | 14 | API 具名参数、DataFusion 转换和分桶、补点缺少时间边界、选择器结构及字段绑定 |
 | CnosDB | 93 | 隐式 time、TAGS、字段编码、目录绑定、INSERT 和分桶、数据库选项、字段变更、SHOW 和 DESCRIBE |
 | TDengine | 19 | 超级表、子表与标签校验、时间窗口及偏移、步长、补点与窗口列类型 |
@@ -756,3 +756,5 @@ ctest --test-dir build/compiler --output-on-failure
 
 - 2026-12-06 · MonetDB 新增 58 条用例，覆盖普通、IMPRINTS、ORDERED 索引、列绑定、存在性保护、表读写模式、事务隔离、保存点和回滚。11.55.1 服务端对照确认 `CREATE UNIQUE INDEX` 只保留写法，唯一性应由独立约束保证。字符串 IMPRINTS 的最小行数由实库检查。 [MonetDB 索引](https://www.monetdb.org/documentation-Dec2025/user-guide/sql-manual/data-definition/index-definitions/) · [事务](https://www.monetdb.org/documentation-Dec2025/user-guide/sql-manual/transactions/)
 - 2026-12-06 · CnosDB 新增 16 条元数据语句用例，支持 `SHOW TABLES`、`SHOW DATABASES`、`SHOW QUERIES`、`DESCRIBE TABLE` 和 `DESCRIBE DATABASE`。返回列与 2.4.3.4 隔离实例对照，目录范围明确时检查表名。 [CnosDB 查询语法](https://docs.cnosdb.com/en/docs/reference/sql/dql/)
+
+- 2026-12-06 · QuestDB 新增 20 条 `SAMPLE BY` 用例，核对 9.1.0 的时间戳指定、派生表排序、连接输入、`FILL(NONE)` 和已知聚合的补点数量下界。AST 和 IR 保留 `PREV(...)` 参数及范围。9.1.0 实测该参数仍采用当前聚合列的前值。按版本绑定其他列以及带边界和时区的采样仍待覆盖。 [QuestDB SAMPLE BY](https://questdb.com/docs/query/sql/sample-by/)

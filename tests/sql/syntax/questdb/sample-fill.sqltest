@@ -1,0 +1,72 @@
+catalog traffic <<SQL
+CREATE TABLE ticks (ts TIMESTAMP, code SYMBOL, value DOUBLE) TIMESTAMP(ts) PARTITION BY DAY;
+CREATE TABLE quotes (ts TIMESTAMP, code SYMBOL, other DOUBLE) TIMESTAMP(ts);
+CREATE TABLE unmarked (ts TIMESTAMP, code SYMBOL, value DOUBLE);
+SQL
+case sample-from-known-unmarked-table semantic-error InvalidQueryShape catalog=traffic <<SQL
+SELECT ts, MAX(value) FROM unmarked SAMPLE BY 1s;
+SQL
+case sample-from-specified-timestamp valid catalog=traffic <<SQL
+SELECT ts, MAX(value) FROM unmarked TIMESTAMP(ts) SAMPLE BY 1s;
+SQL
+case explicit-timestamp-must-be-known semantic-error UnknownColumn catalog=traffic <<SQL
+SELECT ts, MAX(value) FROM unmarked TIMESTAMP(missing) SAMPLE BY 1s;
+SQL
+case sample-from-derived-timestamp valid catalog=traffic <<SQL
+SELECT logged, MAX(value) FROM (SELECT ts AS logged, value FROM ticks) SAMPLE BY 1s;
+SQL
+case sample-can-use-projected-away-timestamp valid catalog=traffic <<SQL
+SELECT MAX(value) FROM (SELECT value FROM ticks) SAMPLE BY 1s;
+SQL
+case sample-rejects-descending-timestamp semantic-error InvalidQueryShape catalog=traffic <<SQL
+SELECT ts, MAX(value) FROM (SELECT ts, value FROM ticks ORDER BY ts DESC) SAMPLE BY 1s;
+SQL
+case explicit-timestamp-designation-after-descending-source valid catalog=traffic <<SQL
+SELECT ts, MAX(value) FROM (SELECT ts, value FROM ticks ORDER BY ts DESC) TIMESTAMP(ts) SAMPLE BY 1s;
+SQL
+case sample-rejects-known-source-ordered-by-non-timestamp semantic-error InvalidQueryShape catalog=traffic <<SQL
+SELECT ts, MAX(value) FROM (SELECT ts, value FROM ticks ORDER BY value) SAMPLE BY 1s;
+SQL
+case sample-after-ordinary-join valid catalog=traffic <<SQL
+SELECT ticks.ts, MAX(quotes.other)
+  FROM ticks JOIN quotes ON ticks.code=quotes.code SAMPLE BY 1s;
+SQL
+case sample-after-derived-ordinary-join valid catalog=traffic <<SQL
+SELECT ts, MAX(other) FROM (SELECT ticks.ts, quotes.other
+  FROM ticks JOIN quotes ON ticks.code=quotes.code) SAMPLE BY 1s;
+SQL
+case sample-after-time-join valid catalog=traffic <<SQL
+SELECT ticks.ts, MAX(quotes.other) FROM ticks ASOF JOIN quotes ON(code) SAMPLE BY 1s;
+SQL
+case sample-after-unknown-source-defers-validity valid <<SQL
+SELECT MAX(value) FROM unknown_ticks SAMPLE BY 1s;
+SQL
+case fill-none-cannot-be-mixed semantic-error InvalidQueryShape catalog=traffic <<SQL
+SELECT ts, MIN(value), MAX(value) FROM ticks SAMPLE BY 1s FILL(NONE, 10);
+SQL
+case fill-too-few-known-aggregate-slots semantic-error InvalidQueryShape catalog=traffic <<SQL
+SELECT ts, MIN(value), MAX(value), AVG(value) FROM ticks SAMPLE BY 1s FILL(PREV, 1);
+SQL
+case numeric-fill-does-not-broadcast semantic-error InvalidQueryShape catalog=traffic <<SQL
+SELECT ts, MIN(value), MAX(value) FROM ticks SAMPLE BY 1s FILL(1);
+SQL
+case fill-single-strategy-broadcasts valid catalog=traffic <<SQL
+SELECT ts, MIN(value), MAX(value) FROM ticks SAMPLE BY 1s FILL(NULL);
+SELECT ts, MIN(value), MAX(value) FROM ticks SAMPLE BY 1s FILL(PREV);
+SELECT ts, MIN(value), MAX(value) FROM ticks SAMPLE BY 1s FILL(LINEAR);
+SQL
+case duplicate-aggregate-may-share-slot valid catalog=traffic <<SQL
+SELECT ts, MAX(value) AS first_max, MAX(value) AS second_max FROM ticks SAMPLE BY 1s FILL(1);
+SQL
+case surplus-fill-values-accepted valid catalog=traffic <<SQL
+SELECT ts, MAX(value) FROM ticks SAMPLE BY 1s FILL(1, 2);
+SQL
+case keyed-linear-native-support valid catalog=traffic <<SQL
+SELECT ts, code, MAX(value) FROM ticks SAMPLE BY 1s FILL(LINEAR);
+SQL
+case previous-argument-kept-without-catalog-column-check valid catalog=traffic <<SQL
+SELECT ts, MAX(value) AS max_value, MIN(value) AS min_value
+  FROM ticks SAMPLE BY 1s FILL(PREV(min_value), 1);
+SELECT ts, MAX(value) AS max_value
+  FROM ticks SAMPLE BY 1s FILL(PREV(absent_name));
+SQL

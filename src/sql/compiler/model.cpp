@@ -4839,7 +4839,9 @@ public:
     }
     if (m.questDbSample)
       for (const auto &fill : m.questDbSample->fill)
-        bind(m, fill.value, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
+        // QuestDB 9.1 retains the PREV argument in the syntax and uses the current slot for interpolation.
+        if (fill.kind == QuestDbFillKind::Value)
+          bind(m, fill.value, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
     bind(m, m.systemTime, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
     if (m.limitBy) {
       bind(m, m.limitBy->count, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
