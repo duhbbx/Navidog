@@ -12797,7 +12797,7 @@ void trinoRowFields() {
     success(*compile(dialect, formatted.sql, options));
     const auto expanded = compile(dialect,
         "WITH records(payload) AS (SELECT CAST(ROW(1,TRUE) AS ROW(item_id BIGINT, ready BOOLEAN))) "
-        "SELECT payload.* AS (renamed, ready_flag), records.* AS (original) FROM records ORDER BY 2, renamed", options);
+        "SELECT records.payload.* AS (renamed, ready_flag), records.* AS (original) FROM records ORDER BY 2, renamed", options);
     success(*expanded);
     const auto &rowQuery = expanded->model.at(expanded->model.roots.back() - 1);
     CHECK(rowQuery.hasCompositeExpansion && rowQuery.projections.size() == 2);
@@ -12805,7 +12805,7 @@ void trinoRowFields() {
     CHECK(expandedRow.columns.size() == 2 && expandedRow.columns.front().name == "RENAMED");
     CHECK(expandedRow.columns[0].sqlType->bits == 64 && expandedRow.columns[1].type == ValueType::Boolean);
     const auto &expandedRelation = rowQuery.projections[1];
-    CHECK(expandedRelation.trinoWildcardRelation && expandedRelation.trinoWildcardColumns.size() == 1);
+    CHECK(expandedRelation.trinoWildcardRelations.size() == 1 && expandedRelation.trinoWildcardColumns.size() == 1);
     CHECK(expandedRelation.compositeFields->columns.front().name == "ORIGINAL");
     const auto &ordinal = rowQuery.expressions.at(rowQuery.orderBy.front().expression);
     CHECK(ordinal.outputColumn == 0 && ordinal.expandedOutputField == 2);

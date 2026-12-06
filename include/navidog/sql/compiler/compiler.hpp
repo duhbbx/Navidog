@@ -6341,8 +6341,8 @@ struct ModelProjection {
   std::shared_ptr<const TableDefinition> duckDbExpanded = {};
   std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerAssignment = {};
   std::vector<std::string> trinoWildcardAliases;
-  std::optional<std::size_t> trinoWildcardRelation;
-  std::vector<std::size_t> trinoWildcardColumns;
+  std::vector<std::size_t> trinoWildcardRelations;
+  std::vector<ColumnBinding> trinoWildcardColumns;
   std::shared_ptr<const TableDefinition> compositeFields = {};
 };
 enum class OracleSynonymResolution { None, Resolved, Provisional, Unresolved, Remote, Broken, Cycle, DepthLimit };

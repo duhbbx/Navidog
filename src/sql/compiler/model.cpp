@@ -5908,14 +5908,41 @@ public:
     auto &expression = query.expressions.at(projection.expression);
     if (expression.kind != ExprKind::TrinoRelationOrRowWildcard) return;
     const auto &operand = query.expressions.at(expression.operands.front());
-    const auto relation = std::find_if(visible.begin(), visible.end(), [&](auto index) {
-      return matchesTable(query, index, operand.name);
-    });
-    if (relation == visible.end()) {
+    const auto parts = operand.name.size();
+    std::vector<std::size_t> relations;
+    if (parts <= 3) {
+      for (const auto index : visible) {
+        checkStop(c);
+        if (matchesTable(query, index, operand.name)) relations.push_back(index);
+      }
+    }
+    if (relations.empty() && parts != 1) {
       expression.kind = ExprKind::TrinoRowWildcard;
       return;
     }
-    if (!projection.trinoWildcardAliases.empty()) projection.trinoWildcardRelation = *relation;
+    if (relations.empty()) {
+      c.report(DiagnosticCode::UnknownTable, operand.origin,
+               "Trino wildcard requires a visible relation or a qualified ROW field");
+    } else if (parts >= 2) {
+      const std::vector<std::string> prefix{operand.name.front()};
+      for (const auto index : visible) {
+        checkStop(c);
+        const auto &table = query.tables.at(index).definition;
+        if (!table || !matchesTable(query, index, prefix)) continue;
+        const auto hasRow = std::any_of(table->columns.begin(), table->columns.end(), [&](const auto &field) {
+          const auto &type = field.sqlType;
+          return type && type->structured && type->structured->kind == StructuredTypeKind::Row &&
+                 !type->arrayDimensions && columnEquals(field.name, operand.name[1]);
+        });
+        if (hasRow) {
+          c.report(DiagnosticCode::AmbiguousColumn, operand.origin,
+                   "Trino wildcard matches both a relation name and a ROW field");
+          break;
+        }
+      }
+    }
+    if (!projection.trinoWildcardAliases.empty())
+      projection.trinoWildcardRelations = std::move(relations);
     expression.kind = ExprKind::Star;
     expression.name = operand.name;
     expression.name.push_back("*");
@@ -5927,20 +5954,30 @@ public:
   void bindCompositeProjection(ModelSelect &query, ModelProjection &projection) {
     auto &whole = query.expressions.at(projection.expression);
     const bool trino = whole.kind == ExprKind::TrinoRowWildcard;
-    if (!trino && !projection.trinoWildcardRelation && whole.kind != ExprKind::PostgresCompositeWildcard) return;
+    const bool relationAliases = whole.kind == ExprKind::Star && !projection.trinoWildcardAliases.empty();
+    if (!trino && !relationAliases && whole.kind != ExprKind::PostgresCompositeWildcard) return;
     whole.expandsComposite = true;
     query.hasCompositeExpansion = true;
     auto fields = std::make_shared<TableDefinition>();
     const auto &aliases = projection.trinoWildcardAliases;
-    if (projection.trinoWildcardRelation) {
-      const auto &relation = query.tables.at(*projection.trinoWildcardRelation);
-      if (relation.definition && relation.definition->arityKnown) {
-        for (std::size_t i = 0; i < relation.definition->columns.size(); ++i) {
-          checkStop(c);
-          const auto &field = relation.definition->columns[i];
-          if (field.hidden) continue;
-          fields->columns.push_back(field);
-          projection.trinoWildcardColumns.push_back(i);
+    if (relationAliases) {
+      const auto &relations = projection.trinoWildcardRelations;
+      const auto known = !relations.empty() && std::all_of(relations.begin(), relations.end(), [&](auto index) {
+        const auto &definition = query.tables.at(index).definition;
+        return definition && definition->arityKnown;
+      });
+      if (known) {
+        for (const auto table : relations) {
+          const auto &definition = *query.tables.at(table).definition;
+          for (std::size_t i = 0; i < definition.columns.size(); ++i) {
+            checkStop(c);
+            const auto &field = definition.columns[i];
+            if (field.hidden) continue;
+            if (fields->columns.size() >= c.options.limits.columnsPerQuery)
+              limit("Trino relation expansion exceeds the column limit");
+            fields->columns.push_back(field);
+            projection.trinoWildcardColumns.push_back({table, i, query.id});
+          }
         }
         chargeColumns(fields->columns.size());
         if (aliases.size() != fields->columns.size())

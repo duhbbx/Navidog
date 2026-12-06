@@ -1081,9 +1081,9 @@ class Inference {
     if (!projection.compositeFields || column >= projection.compositeFields->columns.size()) return {};
     const auto &whole = query.expressions.at(projection.expression);
     const auto &field = projection.compositeFields->columns[column];
-    if (projection.trinoWildcardRelation) {
+    if (whole.kind == ExprKind::Star && !projection.trinoWildcardAliases.empty()) {
       if (column < projection.trinoWildcardColumns.size())
-        return binding({*projection.trinoWildcardRelation, projection.trinoWildcardColumns[column], query.id}, depth + 1);
+        return binding(projection.trinoWildcardColumns[column], depth + 1);
       return field.sqlType ? *field.sqlType : categoryType(field.type);
     }
     const auto &input = query.expressions.at(whole.operands.front());

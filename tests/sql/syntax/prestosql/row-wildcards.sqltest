@@ -14,7 +14,7 @@ case nested-row-fields-expand valid catalog=inputs <<SQL
 SELECT e.payload.totals.* FROM catalog.public.events e;
 SQL
 case wildcard-width-through-derived-table valid catalog=inputs <<SQL
-SELECT a.bid FROM (SELECT payload.totals.* FROM catalog.public.events) a;
+SELECT a.bid FROM (SELECT events.payload.totals.* FROM catalog.public.events) a;
 SQL
 case rejects-incorrect-wildcard-width semantic-error InvalidQueryShape <<SQL
 SELECT (ROW(1, TRUE)).* AS (new_id);

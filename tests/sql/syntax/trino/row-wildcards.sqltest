@@ -1,6 +1,7 @@
 catalog inputs <<SQL
 CREATE TABLE catalog.public.events (id BIGINT, payload ROW(region VARCHAR, totals ROW(bid BIGINT, ask BIGINT)), active BOOLEAN);
 CREATE TABLE catalog.public.shadow (id BIGINT, payload ROW(region VARCHAR, totals ROW(bid BIGINT, ask BIGINT)));
+CREATE TABLE catalog.n.r (id INTEGER);
 SQL
 case standalone-typed-row-expansion valid <<SQL
 SELECT (CAST(ROW(1, TRUE) AS ROW(item_id BIGINT, active BOOLEAN))).*;
@@ -17,7 +18,7 @@ SQL
 case qualified-row-column-wildcard valid catalog=inputs <<SQL
 SELECT data.payload.* FROM catalog.public.events data;
 SQL
-case unqualified-row-column-wildcard valid catalog=inputs <<SQL
+case unqualified-row-column-must-use-relation-qualifier semantic-error UnknownTable catalog=inputs <<SQL
 SELECT payload.* FROM catalog.public.events;
 SQL
 case nested-row-field-wildcard valid catalog=inputs <<SQL
@@ -32,10 +33,10 @@ SELECT p."currentbid", p.ask_price FROM projected p;
 SQL
 case trino-outer-derived-table-binds-output-types valid catalog=inputs <<SQL
 SELECT t.highest_bid + t.lowest_ask FROM
- (SELECT payload.totals.* AS (highest_bid, lowest_ask) FROM catalog.public.events) t;
+ (SELECT events.payload.totals.* AS (highest_bid, lowest_ask) FROM catalog.public.events) t;
 SQL
 case incoming-result-undefined-field semantic-error UnknownColumn catalog=inputs <<SQL
-SELECT t.missing FROM (SELECT payload.totals.* FROM catalog.public.events) t;
+SELECT t.missing FROM (SELECT events.payload.totals.* FROM catalog.public.events) t;
 SQL
 case unaliased-anonymous-fields-do-not-have-synthetic-sql-identifiers semantic-error UnknownColumn <<SQL
 WITH unnamed AS (SELECT ROW(1,2).*) SELECT unnamed._col0 FROM unnamed;
@@ -59,7 +60,7 @@ case aliased-relation-wildcard-visible-through-cte valid <<SQL
 WITH result AS (SELECT t.* AS (new_id, pos) FROM (VALUES (1, 2)) t(id, size))
 SELECT new_id FROM result;
 SQL
-case ambiguous-row-column-across-input-joins semantic-error AmbiguousColumn catalog=inputs <<SQL
+case unqualified-row-column-with-two-input-sources semantic-error UnknownTable catalog=inputs <<SQL
 SELECT payload.* FROM catalog.public.events e CROSS JOIN catalog.public.shadow s;
 SQL
 case caseless-member-name-in-wildcard-receiver valid catalog=inputs <<SQL
@@ -75,7 +76,7 @@ case row-field-position-yields-nested-row valid <<SQL
 SELECT ROW(CAST(ROW(1, TRUE) AS ROW(item_id BIGINT, active BOOLEAN)))[1].*;
 SQL
 case outer-projection-refers-to-expanded-nested-type valid catalog=inputs <<SQL
-SELECT a.totals.bid FROM (SELECT payload.* FROM catalog.public.events) a;
+SELECT a.totals.bid FROM (SELECT events.payload.* FROM catalog.public.events) a;
 SQL
 case array-itself-is-not-row semantic-error InvalidQueryShape <<SQL
 SELECT (ARRAY[CAST(ROW(1) AS ROW(a BIGINT))]).*;
@@ -128,4 +129,14 @@ SELECT ROW(1, TRUE).* AS (r1, r2) ORDER BY r2;
 SQL
 case bad-order-position-after-relation-and-row-expand semantic-error InvalidQueryShape catalog=inputs <<SQL
 SELECT b.* AS (r1,r2,r3), b.payload.totals.* FROM catalog.public.events b ORDER BY 6;
+SQL
+case parenthesized-unqualified-row-name-still-requires-relation semantic-error UnknownTable catalog=inputs <<SQL
+SELECT (payload).* FROM catalog.public.events;
+SQL
+case computed-row-expansion-can-use-unqualified-column valid catalog=inputs <<SQL
+SELECT COALESCE(payload, payload).* FROM catalog.public.events;
+SQL
+case ambiguous-qualified-relation-and-row semantic-error AmbiguousColumn catalog=inputs <<SQL
+SELECT n.r.* FROM (VALUES (CAST(ROW(7) AS ROW(x INTEGER)), 1)) n(r,tag)
+CROSS JOIN catalog.n.r;
 SQL
