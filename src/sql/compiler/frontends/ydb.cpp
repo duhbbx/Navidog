@@ -219,7 +219,94 @@ std::optional<Statement> YdbParser::dialectStatement() {
 }
 
 bool YdbParser::customAliasBoundary() const {
-  return at("SET") || (at("WITH") && at("(", 1));
+  return at("SET") || at("VIEW") || (at("WITH") && at("(", 1));
+}
+
+bool YdbParser::customInlineIndexAhead(std::size_t offset) const {
+  return at("INDEX", offset);
+}
+
+BasicTableIndex<NamePart> YdbParser::customInlineIndex(const DdlSyntax &ddl) {
+  syntaxNode();
+  BasicTableIndex<NamePart> result;
+  result.origin.begin = current().range.begin;
+  expect("INDEX");
+  result.name = namePart();
+  auto options = std::make_shared<BasicYdbIndexOptions<NamePart>>();
+  options->nameOrigin = result.name->range;
+  if (at("LOCAL"))
+    fail("YDB local indexes require a specialized index method", DiagnosticCode::UnsupportedSyntax);
+  expect("GLOBAL");
+  result.global = true;
+  result.unique = eat("UNIQUE");
+  if (eat("ASYNC")) {
+    options->asynchronous = true;
+    if (result.unique)
+      context_.report(DiagnosticCode::UnsupportedSyntax, previous().range,
+                      "YDB does not support asynchronous unique indexes");
+  } else {
+    eat("SYNC");
+  }
+  if (at("USING"))
+    fail("this YDB index method requires a specialized index definition", DiagnosticCode::UnsupportedSyntax);
+  expect("ON");
+  expect("(");
+  do {
+    syntaxNode();
+    if (options->keyColumns.size() >= context_.options.limits.columnsPerQuery)
+      fail("YDB index key column limit exceeded", DiagnosticCode::ResourceLimit);
+    if (completionNameAhead()) noteTableColumn(ddl.name);
+    const auto column = namePart();
+    options->keyColumns.push_back(column);
+    options->keyOrigins.push_back(column.range);
+  } while (eat(","));
+  expect(")");
+  if (eat("COVER")) {
+    expect("(");
+    do {
+      syntaxNode();
+      if (options->coveredColumns.size() >= context_.options.limits.columnsPerQuery)
+        fail("YDB index covering column limit exceeded", DiagnosticCode::ResourceLimit);
+      if (completionNameAhead()) noteTableColumn(ddl.name);
+      const auto column = namePart();
+      options->coveredColumns.push_back(column);
+      options->coveredOrigins.push_back(column.range);
+    } while (eat(","));
+    expect(")");
+  }
+  result.ydb = std::move(options);
+  result.origin.end = previous().range.end;
+  return result;
+}
+
+bool YdbParser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &action) {
+  if (at("RENAME") && at("COLUMN", 1)) fail("YDB does not support RENAME COLUMN");
+  if (!(at("DROP") || at("RENAME")) || !at("INDEX", 1)) return false;
+  const bool rename = eat("RENAME");
+  if (!rename) expect("DROP");
+  expect("INDEX");
+  if (at("IF") && at("EXISTS", 1)) fail("YDB DROP INDEX has no IF EXISTS clause");
+  action.name = namePart();
+  action.kind = rename ? AlterKind::RenameIndex : AlterKind::DropIndex;
+  if (rename) {
+    expect("TO");
+    action.newName = namePart();
+  }
+  return true;
+}
+
+void YdbParser::tableRevision(TableSource &source, bool rowSource) {
+  if (!rowSource || !eat("VIEW")) return;
+  auto &view = source.ydbIndexView.emplace();
+  view.origin.begin = previous().range.begin;
+  if (completionNameAhead()) nameCompletionProbe_->keywords = {"PRIMARY KEY"};
+  if (eat("PRIMARY")) {
+    expect("KEY");
+  } else {
+    view.index = namePart();
+    view.nameOrigin = view.index->range;
+  }
+  view.origin.end = previous().range.end;
 }
 
 bool YdbParser::customTableOption(DdlSyntax &ddl) {
@@ -249,8 +336,13 @@ bool YdbParser::customTableOption(DdlSyntax &ddl) {
 }
 
 void YdbParser::validateDialectStatement(const Statement &statement) {
-  if (statement.kind != StatementKind::Create || !statement.ddl ||
-      statement.ddl->object != ObjectKind::Table) return;
+  if (statement.kind != StatementKind::Create || !statement.ddl) return;
+  if (statement.ddl->object == ObjectKind::Index) {
+    context_.report(DiagnosticCode::ExpectedToken, statement.ddl->name.front().range,
+                    "YDB secondary indexes are defined within CREATE TABLE or ALTER TABLE");
+    return;
+  }
+  if (statement.ddl->object != ObjectKind::Table) return;
   for (const auto &column : statement.ddl->definitions)
     for (const auto &constraint : column.constraints)
       if (constraint.kind == ConstraintKind::PrimaryKey)
@@ -369,7 +461,10 @@ void validateYdbTable(Compilation &c, const ModelStatement &query, const TableDe
   if (!query.ddl || query.ddl->object != ObjectKind::Table) return;
   const auto &ddl = *query.ddl;
   const bool creating = query.kind == StatementKind::Create;
-  if (!creating && !ddl.ydbTable) return;
+  if (!creating && !ddl.ydbTable &&
+      std::none_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
+        return action.index && action.index->ydb;
+      })) return;
   const auto *layout = ddl.ydbTable ? &*ddl.ydbTable : nullptr;
   const auto storage = layout && layout->storage ? layout->storage :
       creating ? std::optional<Storage>(Storage::Row) : std::nullopt;
@@ -396,6 +491,54 @@ void validateYdbTable(Compilation &c, const ModelStatement &query, const TableDe
     }
   } else if (table) {
     for (const auto &column : table->columns) columns.emplace(column.name, column.sqlType ? *column.sqlType : SqlType{});
+    if (table->primaryKeyKnown) primary.insert(table->primaryKey.begin(), table->primaryKey.end());
+  }
+  std::set<std::string_view> indexNames;
+  const auto checkIndex = [&](const BasicTableIndex<std::string> &index) {
+    if (!index.ydb || !index.name) return;
+    checkStop(c);
+    const auto &options = *index.ydb;
+    if (!indexNames.insert(*index.name).second)
+      c.report(DiagnosticCode::InvalidQueryShape, options.nameOrigin, "duplicate YDB secondary index: " + *index.name);
+    std::set<std::string_view> used;
+    const auto checkColumns = [&](const auto &names, const auto &origins, bool key) {
+      for (std::size_t i = 0; i < names.size(); ++i) {
+        checkStop(c);
+        const auto &column = names[i];
+        const auto origin = origins[i];
+        if (!used.insert(column).second || (!key && primary.count(column))) {
+          c.report(DiagnosticCode::InvalidQueryShape, origin, "overlapping YDB index column: " + column);
+          continue;
+        }
+        const auto found = columns.find(column);
+        if (found == columns.end()) {
+          if (creating ? !query.source : table && table->complete)
+            c.report(DiagnosticCode::UnknownColumn, origin, "unknown YDB index column: " + column);
+          continue;
+        }
+        const auto &type = found->second;
+        if (key && type.family != TypeFamily::Decimal && type.family != TypeFamily::Numeric &&
+            !comparableKey(type))
+          c.report(DiagnosticCode::InvalidQueryShape, origin, "unsupported YDB secondary index key type for " + column);
+      }
+    };
+    checkColumns(options.keyColumns, options.keyOrigins, true);
+    checkColumns(options.coveredColumns, options.coveredOrigins, false);
+    if (!primary.empty() && std::all_of(options.keyColumns.begin(), options.keyColumns.end(),
+                                       [&](const auto &column) { return primary.count(column); }))
+      c.report(DiagnosticCode::InvalidQueryShape, options.keyOrigins.front(),
+               "YDB secondary index needs a key outside the table primary key");
+  };
+  for (const auto &index : ddl.tableIndexes) checkIndex(index);
+  const BasicTableIndex<std::string> *added = nullptr;
+  for (const auto &action : ddl.actions) {
+    if (!action.index || !action.index->ydb) continue;
+    if (added)
+      c.report(DiagnosticCode::InvalidQueryShape, action.index->ydb->nameOrigin,
+               "YDB ALTER TABLE adds only one index per statement");
+    else
+      added = &*action.index;
+    checkIndex(*action.index);
   }
   if (!layout) return;
   if (!creating && layout->storage)
@@ -435,6 +578,64 @@ void validateYdbTable(Compilation &c, const ModelStatement &query, const TableDe
         if (!tier.externalSource.empty())
           c.report(DiagnosticCode::InvalidQueryShape, tier.origin, "YDB eviction tiers require column storage");
   }
+}
+
+namespace {
+std::vector<std::string> ydbIndexColumns(const BasicYdbIndexOptions<std::string> &index) {
+  auto columns = index.keyColumns;
+  columns.insert(columns.end(), index.coveredColumns.begin(), index.coveredColumns.end());
+  return columns;
+}
+} // namespace
+
+void declareYdbIndexes(TableDefinition &table, const ModelDdl &ddl) {
+  auto indexes = std::make_shared<TableDefinition::YdbIndexes>();
+  for (const auto &index : ddl.tableIndexes)
+    if (index.ydb && index.name) indexes->emplace(*index.name, ydbIndexColumns(*index.ydb));
+  table.ydbIndexes = std::move(indexes);
+}
+
+std::optional<Diagnostic> applyYdbIndexChanges(TableDefinition &table, const ModelDdl &ddl) {
+  std::shared_ptr<TableDefinition::YdbIndexes> updated;
+  const auto edit = [&]() -> TableDefinition::YdbIndexes & {
+    if (!updated) updated = std::make_shared<TableDefinition::YdbIndexes>(*table.ydbIndexes);
+    return *updated;
+  };
+  for (const auto &action : ddl.actions) {
+    if (action.kind == AlterKind::DropColumn && action.name && table.primaryKeyKnown &&
+        std::find(table.primaryKey.begin(), table.primaryKey.end(), *action.name) != table.primaryKey.end())
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin, "YDB cannot drop a primary key column"};
+    if (!table.ydbIndexes) continue;
+    const auto &indexes = updated ? *updated : *table.ydbIndexes;
+    if (action.index && action.index->ydb && action.index->name) {
+      const auto &name = *action.index->name;
+      if (indexes.count(name))
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, action.index->ydb->nameOrigin,
+                          "YDB secondary index already exists: " + name};
+      edit().emplace(name, ydbIndexColumns(*action.index->ydb));
+    } else if ((action.kind == AlterKind::DropIndex || action.kind == AlterKind::RenameIndex) && action.name) {
+      const auto &name = *action.name;
+      const auto current = indexes.find(name);
+      if (current == indexes.end())
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin, "unknown YDB secondary index: " + name};
+      if (action.kind == AlterKind::RenameIndex && action.newName) {
+        if (indexes.count(*action.newName))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin, "YDB secondary index already exists: " + *action.newName};
+        auto entry = edit().extract(name);
+        entry.key() = *action.newName;
+        edit().insert(std::move(entry));
+      } else {
+        edit().erase(name);
+      }
+    } else if (action.kind == AlterKind::DropColumn && action.name) {
+      for (const auto &[name, columns] : indexes)
+        if (std::find(columns.begin(), columns.end(), *action.name) != columns.end())
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin,
+                            "YDB column belongs to secondary index " + name + ": " + *action.name};
+    }
+  }
+  if (updated) table.ydbIndexes = std::move(updated);
+  return {};
 }
 
 void validateYdbNumericLiterals(Compilation &c) {

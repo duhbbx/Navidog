@@ -115,6 +115,8 @@ SqlType inferCrateDbSubscript(Compilation &, const ModelStatement &, const Model
 void validateHologresDdl(Compilation &, const ModelStatement &, const TableDefinition *);
 void validateMonetDbDdl(Compilation &, const ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 void validateYdbTable(Compilation &, const ModelStatement &, const TableDefinition *);
+void declareYdbIndexes(TableDefinition &, const ModelDdl &);
+std::optional<Diagnostic> applyYdbIndexChanges(TableDefinition &, const ModelDdl &);
 void validateYdbNumericLiterals(Compilation &);
 void validateSpannerDdl(Compilation &, ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 void validateSpannerViewQuery(Compilation &, ModelStatement &);

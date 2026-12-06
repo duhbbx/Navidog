@@ -48,6 +48,16 @@ public:
     out << int(index.method);
     if (index.mysqlSpecialIndex) mysqlSpecialIndex(*index.mysqlSpecialIndex);
     if (index.polarDbX) polarDbXIndex(*index.polarDbX);
+    if (index.ydb) {
+      key("ydbIndex");
+      out << "{\"asynchronous\":";
+      value(index.ydb->asynchronous);
+      key("keyColumns");
+      list(index.ydb->keyColumns);
+      key("coveredColumns");
+      list(index.ydb->coveredColumns);
+      out << '}';
+    }
     if (index.visibility) mysqlIndexVisibility(*index.visibility);
     if (index.predicate) {
       key("predicate");

@@ -1062,6 +1062,7 @@ public:
       for (const auto &bound : point.bounds) scalar(bound.expression, "tablet split bounds");
     std::set<std::string> indexNames;
     const auto tableIndex = [&](const auto &index) {
+      if (index.ydb) return; // The YDB frontend validates native, case-sensitive keys and names.
       if (index.name) {
         const auto indexName=asciiUpper(*index.name);
         if (indexName=="PRIMARY" || !indexNames.insert(indexName).second)

@@ -545,6 +545,16 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     result.method = index.method;
     result.origin = index.origin;
     result.mysqlSpecialIndex = lowerSpecialIndex(index.mysqlSpecialIndex);
+    if (index.ydb) {
+      auto options = std::make_shared<BasicYdbIndexOptions<std::string>>();
+      options->asynchronous = index.ydb->asynchronous;
+      options->nameOrigin = index.ydb->nameOrigin;
+      options->keyColumns = qualified(index.ydb->keyColumns);
+      options->keyOrigins = index.ydb->keyOrigins;
+      options->coveredColumns = qualified(index.ydb->coveredColumns);
+      options->coveredOrigins = index.ydb->coveredOrigins;
+      result.ydb = std::move(options);
+    }
     result.visibility = index.visibility;
     result.predicate = id(index.predicate);
     result.comment = index.comment;

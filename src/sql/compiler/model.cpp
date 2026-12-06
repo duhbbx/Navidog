@@ -2124,6 +2124,11 @@ public:
         out.sourceNameOrigin={t.name.front().range.begin,t.name.back().range.end};
       if (out.informixLocation) out.sourceNameOrigin = out.informixLocation->origin;
       out.alias = t.alias ? identifier(c, *t.alias) : "";
+      if (t.ydbIndexView) {
+        const auto &view = *t.ydbIndexView;
+        out.ydbIndexView = {view.index ? std::optional{identifier(c, *view.index)} : std::nullopt,
+                            view.origin, view.nameOrigin};
+      }
       if (t.couchbaseSource) {
         const auto &written = *t.couchbaseSource;
         auto &source = out.couchbaseSource.emplace();
@@ -2846,6 +2851,14 @@ public:
           addColumn("_SYS_END", Nullability::Nullable);
           out.definition = std::make_shared<const TableDefinition>(std::move(definition));
         }
+      }
+      if (const auto &view = out.ydbIndexView) {
+        if (out.query || (out.definition && out.definition->kindKnown &&
+                          out.definition->kind != ObjectKind::Table))
+          c.report(DiagnosticCode::InvalidQueryShape, view->origin, "YDB VIEW requires a base table access path");
+        else if (view->index && out.definition && out.definition->ydbIndexes &&
+                 !out.definition->ydbIndexes->count(*view->index))
+          c.report(DiagnosticCode::InvalidQueryShape, view->nameOrigin, "unknown YDB secondary index: " + *view->index);
       }
       if (out.definition && out.definition->verticaProjectionEnabled == false)
         c.report(DiagnosticCode::InvalidQueryShape, out.sourceNameOrigin,
@@ -5665,7 +5678,9 @@ public:
         if (layout.subpartition) bindKey(layout.subpartition->keyExpression);
         bindPartitionValues(layout.definitions);
       };
-      if (std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) { return bool(action.index); })) {
+      if (std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
+            return action.index && !action.index->ydb;
+          })) {
         Visible indexScope = visible;
         auto indexShape = ddlShape;
         if (visible.size() == 1 && c.dialect != Dialect::TiDB &&

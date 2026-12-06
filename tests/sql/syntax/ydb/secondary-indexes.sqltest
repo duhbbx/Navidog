@@ -1,0 +1,169 @@
+catalog indexed <<SQL
+CREATE TABLE Records (
+  id Uint64, email Utf8, tenant Utf8, flag Bool, payload Json, ratio Double,
+  amount Decimal(10, 2), PRIMARY KEY(id),
+  INDEX by_email GLOBAL ON(email) COVER(tenant)
+);
+SQL
+case inline-global-sync valid <<SQL
+CREATE TABLE T (id Uint64, email Utf8, tenant Utf8, PRIMARY KEY(id), INDEX ix GLOBAL SYNC ON(email) COVER(tenant));
+SQL
+case inline-index-before-columns valid <<SQL
+CREATE TABLE T (INDEX ix GLOBAL ON(email), id Uint64, email Utf8, PRIMARY KEY(id));
+SQL
+case implicit-mode-is-sync valid <<SQL
+CREATE TABLE T (id Uint64, email Utf8, PRIMARY KEY(id), INDEX ix GLOBAL ON(email));
+SQL
+case async-covering-index valid <<SQL
+CREATE TABLE T (id Uint64, email Utf8, doc Json, PRIMARY KEY(id), INDEX ix GLOBAL ASYNC ON(email) COVER(doc));
+SQL
+case unique-global valid <<SQL
+CREATE TABLE T (id Uint64, email Utf8, PRIMARY KEY(id), INDEX ix GLOBAL UNIQUE ON(email));
+SQL
+case unique-explicit-sync valid <<SQL
+CREATE TABLE T (id Uint64, email Utf8, PRIMARY KEY(id), INDEX ix GLOBAL UNIQUE SYNC ON(email));
+SQL
+case unique-async-unsupported unsupported <<SQL
+CREATE TABLE T (id Uint64, email Utf8, PRIMARY KEY(id), INDEX ix GLOBAL UNIQUE ASYNC ON(email));
+SQL
+case sync-precedes-key-list syntax-error ExpectedToken <<SQL
+CREATE TABLE T (id Uint64, email Utf8, PRIMARY KEY(id), INDEX ix GLOBAL SYNC UNIQUE ON(email));
+SQL
+case requires-explicit-global syntax-error ExpectedToken <<SQL
+CREATE TABLE T (id Uint64, email Utf8, PRIMARY KEY(id), INDEX ix ON(email));
+SQL
+case standalone-index-unavailable syntax-error <<SQL
+CREATE INDEX ix ON Records(email);
+SQL
+case noncomparable-json-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE T (id Uint64, doc Json, PRIMARY KEY(id), INDEX ix GLOBAL ON(doc));
+SQL
+case double-key-unsupported semantic-error InvalidQueryShape catalog=indexed <<SQL
+ALTER TABLE Records ADD INDEX by_ratio GLOBAL ON(ratio);
+SQL
+case decimal-key-supported valid catalog=indexed <<SQL
+ALTER TABLE Records ADD INDEX by_amount GLOBAL ON(amount);
+SQL
+case bool-key-supported valid catalog=indexed <<SQL
+ALTER TABLE Records ADD INDEX by_flag GLOBAL ON(flag);
+SQL
+case unknown-index-key semantic-error UnknownColumn <<SQL
+CREATE TABLE T (id Uint64, PRIMARY KEY(id), INDEX ix GLOBAL ON(missing));
+SQL
+case unknown-index-cover semantic-error UnknownColumn catalog=indexed <<SQL
+ALTER TABLE Records ADD INDEX by_tenant GLOBAL ON(tenant) COVER(missing);
+SQL
+case unknown-index-key-case-sensitive semantic-error UnknownColumn catalog=indexed <<SQL
+ALTER TABLE Records ADD INDEX by_tenant GLOBAL ON(Tenant);
+SQL
+case key-must-be-identifier syntax-error ExpectedToken <<SQL
+CREATE TABLE T (id Uint64, email Utf8, PRIMARY KEY(id), INDEX ix GLOBAL ON(lower(email)));
+SQL
+case empty-key-list syntax-error ExpectedToken <<SQL
+CREATE TABLE T (id Uint64, PRIMARY KEY(id), INDEX ix GLOBAL ON());
+SQL
+case duplicate-index-name semantic-error InvalidQueryShape <<SQL
+CREATE TABLE T (id Uint64, email Utf8, PRIMARY KEY(id), INDEX ix GLOBAL ON(email), INDEX ix GLOBAL ASYNC ON(email));
+SQL
+case index-names-case-sensitive valid <<SQL
+CREATE TABLE T (id Uint64, email Utf8, PRIMARY KEY(id), INDEX ix GLOBAL ON(email), INDEX IX GLOBAL ON(email));
+SQL
+case duplicate-index-key semantic-error InvalidQueryShape <<SQL
+CREATE TABLE T (id Uint64, email Utf8, PRIMARY KEY(id), INDEX ix GLOBAL ON(email,email));
+SQL
+case duplicate-cover-column semantic-error InvalidQueryShape catalog=indexed <<SQL
+ALTER TABLE Records ADD INDEX by_flag GLOBAL ON(flag) COVER(tenant,tenant);
+SQL
+case key-and-cover-overlap semantic-error InvalidQueryShape catalog=indexed <<SQL
+ALTER TABLE Records ADD INDEX by_flag GLOBAL ON(flag) COVER(flag);
+SQL
+case primary-key-cover-overlap semantic-error InvalidQueryShape catalog=indexed <<SQL
+ALTER TABLE Records ADD INDEX by_flag GLOBAL ON(flag) COVER(id);
+SQL
+case secondary-index-needs-nonprimary-key semantic-error InvalidQueryShape catalog=indexed <<SQL
+ALTER TABLE Records ADD INDEX by_id GLOBAL ON(id);
+SQL
+case allows-primary-with-other-key valid catalog=indexed <<SQL
+ALTER TABLE Records ADD INDEX by_tenant GLOBAL ON(id,tenant);
+SQL
+case column-storage-can-contain-global-index valid <<SQL
+CREATE TABLE T (id Uint64 NOT NULL, email Utf8, PRIMARY KEY(id), INDEX ix GLOBAL ON(email)) WITH(STORE=COLUMN);
+SQL
+case read-index-view valid catalog=indexed <<SQL
+SELECT id, payload FROM Records VIEW by_email WHERE email = 'sample'u;
+SQL
+case read-index-before-alias valid catalog=indexed <<SQL
+SELECT a.email FROM Records VIEW by_email AS a;
+SQL
+case reject-index-view-after-alias unsupported catalog=indexed <<SQL
+SELECT a.email FROM Records a VIEW by_email;
+SQL
+case read-primary-index valid catalog=indexed <<SQL
+SELECT id FROM Records VIEW PRIMARY KEY;
+SQL
+case index-view-in-without-catalog valid <<SQL
+SELECT email FROM UnknownTable VIEW by_email;
+SQL
+case unknown-index-view semantic-error InvalidQueryShape catalog=indexed <<SQL
+SELECT id FROM Records VIEW By_Email;
+SQL
+case update-target-cannot-use-view syntax-error catalog=indexed <<SQL
+UPDATE Records VIEW by_email SET flag = TRUE WHERE id = 1ul;
+SQL
+case delete-target-cannot-use-view unsupported catalog=indexed <<SQL
+DELETE FROM Records VIEW by_email WHERE id = 1ul;
+SQL
+case add-followed-by-read valid catalog=indexed <<SQL
+ALTER TABLE Records ADD INDEX by_tenant GLOBAL ASYNC ON(tenant);
+SELECT r.id FROM Records VIEW by_tenant r;
+SQL
+case rename-followed-by-read valid catalog=indexed <<SQL
+ALTER TABLE Records RENAME INDEX by_email TO by_address;
+SELECT id FROM Records VIEW by_address;
+SQL
+case stale-name-after-rename semantic-error InvalidQueryShape catalog=indexed <<SQL
+ALTER TABLE Records RENAME INDEX by_email TO by_address;
+SELECT id FROM Records VIEW by_email;
+SQL
+case removed-name-after-drop semantic-error InvalidQueryShape catalog=indexed <<SQL
+ALTER TABLE Records DROP INDEX by_email;
+SELECT id FROM Records VIEW by_email;
+SQL
+case duplicate-add semantic-error InvalidQueryShape catalog=indexed <<SQL
+ALTER TABLE Records ADD INDEX by_email GLOBAL ON(tenant);
+SQL
+case rename-to-existing-index semantic-error InvalidQueryShape catalog=indexed <<SQL
+ALTER TABLE Records ADD INDEX by_tenant GLOBAL ON(tenant);
+ALTER TABLE Records RENAME INDEX by_email TO by_tenant;
+SQL
+case drop-requires-present-index semantic-error InvalidQueryShape catalog=indexed <<SQL
+ALTER TABLE Records DROP INDEX absent;
+SQL
+case drop-no-if-exists syntax-error ExpectedToken catalog=indexed <<SQL
+ALTER TABLE Records DROP INDEX IF EXISTS absent;
+SQL
+case drop-key-column-requires-dropping-index semantic-error InvalidQueryShape catalog=indexed <<SQL
+ALTER TABLE Records DROP COLUMN email;
+SQL
+case drop-cover-column-requires-dropping-index semantic-error InvalidQueryShape catalog=indexed <<SQL
+ALTER TABLE Records DROP COLUMN tenant;
+SQL
+case after-drop-index-column-can-be-dropped valid catalog=indexed <<SQL
+ALTER TABLE Records DROP INDEX by_email;
+ALTER TABLE Records DROP COLUMN tenant;
+SQL
+case alter-add-index-cannot-use-new-column-same-statement semantic-error UnknownColumn catalog=indexed <<SQL
+ALTER TABLE Records ADD COLUMN x Uint64, ADD INDEX by_x GLOBAL ON(x);
+SQL
+case alter-add-one-index-per-statement semantic-error InvalidQueryShape catalog=indexed <<SQL
+ALTER TABLE Records ADD INDEX by_flag GLOBAL ON(flag), ADD INDEX by_amount GLOBAL ON(amount);
+SQL
+case index-can-use-column-added-in-prior-statement valid catalog=indexed <<SQL
+ALTER TABLE Records ADD COLUMN x Uint64;
+ALTER TABLE Records ADD INDEX by_x GLOBAL ON(x);
+SELECT id FROM Records VIEW by_x;
+SQL
+case index-can-have-quoted-primary-name valid <<SQL
+CREATE TABLE T (id Uint64, email Utf8, PRIMARY KEY(id), INDEX `PRIMARY` GLOBAL ON(email));
+SELECT id FROM T VIEW `PRIMARY`;
+SQL

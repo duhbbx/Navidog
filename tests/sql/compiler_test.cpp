@@ -3135,6 +3135,40 @@ void ydbTableAndParameterModel() {
   CHECK(dump.find("\"ydbDeclaration\":") != std::string::npos);
   CHECK(dump.find("\"ydbTable\":") != std::string::npos);
 }
+void ydbIndexesThroughScriptContext() {
+  const auto dialect = Dialect::Ydb;
+  const std::string sql =
+      "CREATE TABLE records (id Uint64, email Utf8, flag Bool, PRIMARY KEY(id), "
+      "INDEX i GLOBAL ASYNC ON(email) COVER(flag)); "
+      "ALTER TABLE records RENAME INDEX i TO renamed; "
+      "SELECT r.flag FROM records VIEW renamed AS r; "
+      "SELECT id FROM records VIEW PRIMARY KEY;";
+  const auto verify = [&](const std::string &source) {
+    auto parsed = compile(dialect, source);
+    success(*parsed);
+    const auto &index = parsed->model.at(0).ddl->tableIndexes.front();
+    CHECK(index.name == "i" && index.global && !index.unique);
+    CHECK(index.ydb && index.ydb->asynchronous);
+    CHECK(index.ydb->keyColumns == std::vector<std::string>{"email"});
+    CHECK(index.ydb->coveredColumns == std::vector<std::string>{"flag"});
+    CHECK(parsed->source.slice(index.ydb->coveredOrigins.front()) == "flag");
+    const auto &table = parsed->model.at(2).tables.front();
+    CHECK(table.ydbIndexView && table.ydbIndexView->index == "renamed");
+    CHECK(table.definition && table.definition->ydbIndexes->count("renamed") == 1);
+    CHECK(table.definition->ydbIndexes->count("i") == 0);
+    const auto &primary = parsed->model.at(3).tables.front().ydbIndexView;
+    CHECK(primary && !primary->index);
+    CHECK(dumpAST(*parsed).find("\"ydbIndexView\":") != std::string::npos);
+    CHECK(dumpModel(*parsed).find("\"ydbIndex\":") != std::string::npos);
+  };
+  verify(sql);
+  const auto formatted = formatSql(dialect, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  verify(formatted.sql);
+  const auto stale = compile(dialect, sql + " SELECT id FROM records VIEW i;");
+  CHECK(!stale->ok() && has(*stale, DiagnosticCode::InvalidQueryShape));
+  CHECK(stale->source.slice(stale->diagnostics.back().range) == "i");
+}
 void monetDbMergeTableModel() {
   const auto result = compile(Dialect::MonetDb,
       "CREATE MERGE TABLE audit (id INT, event_date DATE) PARTITION BY RANGE ON(event_date); "
@@ -13739,6 +13773,7 @@ int main() {
       {"CrateDB sharding, object paths and index options are modeled", crateDbTableModel},
       {"CrateDB object fields, projected arrays and the effective key policy reach the model", crateDbObjectExpressionModel},
       {"YDB parameters and table layout retain their types", ydbTableAndParameterModel},
+      {"YDB secondary indexes and view hints persist across DDL", ydbIndexesThroughScriptContext},
       {"GBase table placement, logging and fragment predicates survive lowering", gBaseSqlFrontends},
       {"IoTDB tree paths, aligned schema and script types survive lowering", ioTDbTreeFrontend},
       {"XuguDB and GBase 8c preserve partition and distribution clauses", xuguAndGBase8cFrontends},

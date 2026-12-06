@@ -1149,6 +1149,11 @@ struct DrillFileRead {
   SourceRange origin;
 };
 
+template <class Name> struct BasicYdbIndexView {
+  std::optional<Name> index; // An absent name selects the primary key.
+  SourceRange origin, nameOrigin;
+};
+
 struct TableSource {
   QualifiedName name;
   bool xuguSubpartition = false;
@@ -1203,6 +1208,7 @@ struct TableSource {
   ExprId derbyTableFunction = 0;
   std::shared_ptr<const DrillFileRead> drillFileRead;
   std::shared_ptr<const BasicInformixRelationLocation<NamePart>> informixLocation;
+  std::optional<BasicYdbIndexView<NamePart>> ydbIndexView;
 };
 struct ClickHouseOrderFill {
   ExprId from = 0, to = 0, step = 0, staleness = 0;
@@ -3443,6 +3449,13 @@ template <class Name> struct BasicMySqlSpecialIndex {
   SourceRange origin;
 };
 template <class Name> struct BasicPolarDbXIndex;
+template <class Name> struct BasicYdbIndexOptions {
+  bool asynchronous = false;
+  SourceRange nameOrigin;
+  std::vector<Name> keyColumns, coveredColumns;
+  std::vector<SourceRange> keyOrigins, coveredOrigins;
+};
+
 template <class Name> struct BasicTableIndex {
   std::optional<Name> name;
   std::vector<IndexElement> keys;
@@ -3454,6 +3467,7 @@ template <class Name> struct BasicTableIndex {
   ExprId predicate = 0; // TiDB partial index on CREATE TABLE or ALTER TABLE.
   std::optional<std::string> comment;
   SourceRange origin;
+  std::shared_ptr<const BasicYdbIndexOptions<Name>> ydb;
 };
 template <class Name, class Qualified> struct BasicAlterAction {
   AlterKind kind = AlterKind::AddColumn;
@@ -5969,6 +5983,10 @@ struct TableDefinition {
   bool db2BusinessPeriodKnown = false;
   std::optional<BasicDb2BusinessPeriod<std::string>> db2BusinessPeriod;
   std::shared_ptr<const HsqlDbTemporalCatalog> hsqlDbTemporal;
+  // Null means unknown. A present map records exact index names and their key
+  // and covering columns as declared in the script.
+  using YdbIndexes = std::map<std::string, std::vector<std::string>, std::less<>>;
+  std::shared_ptr<const YdbIndexes> ydbIndexes;
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;
@@ -6505,6 +6523,7 @@ struct ModelTable {
   ExprId derbyTableFunction = 0;
   std::shared_ptr<const DrillFileRead> drillFileRead;
   std::shared_ptr<const BasicInformixRelationLocation<std::string>> informixLocation;
+  std::optional<BasicYdbIndexView<std::string>> ydbIndexView;
 };
 struct ScopeSymbol {
   std::string name;

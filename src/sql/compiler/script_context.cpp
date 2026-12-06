@@ -519,6 +519,11 @@ struct ScriptContext::Impl {
         for (const auto &column : ref.projectedColumns) charge += sizeof(column) + column.size();
       }
     for (const auto &name : relation.table.primaryKey) charge += sizeof(name) + name.size();
+    if (relation.table.ydbIndexes)
+      for (const auto &[name, columns] : *relation.table.ydbIndexes) {
+        charge += sizeof(name) + name.size() + sizeof(columns);
+        for (const auto &column : columns) charge += sizeof(column) + column.size();
+      }
     if (relation.table.spannerKeyDescending) charge += (relation.table.spannerKeyDescending->size() + 7) / 8;
     if (relation.table.postgresTemporalKeys)
       for (const auto &key : *relation.table.postgresTemporalKeys) {
@@ -5913,6 +5918,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       table.monetDbTableKind = ddl.monetDbTable ? ddl.monetDbTable->kind : MonetDbTableKind::Regular;
       table.monetDbPartitionStrategy = ddl.monetDbTable ? ddl.monetDbTable->strategy : MonetDbPartitionStrategy::None;
     }
+    if (d->dialect == Dialect::Ydb && ddl.object == ObjectKind::Table)
+      declareYdbIndexes(table, ddl);
     table.noDescendantsKnown = d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table &&
         !ddl.postgresPartition && !ddl.postgresForeignTable;
     if (d->dialect == Dialect::PostgreSQL && ddl.object == ObjectKind::Table) {
@@ -6259,6 +6266,8 @@ std::optional<Diagnostic> applyTableAlterations(
       profile.extension == SqlExtension::MySqlNdb || profile.extension == SqlExtension::SpannerPostgres ||
       profile.extension == SqlExtension::Redshift || dialect == Dialect::H2
           ? profile : DialectProfile{dialect};
+  if (dialect == Dialect::Ydb)
+    if (auto error = applyYdbIndexChanges(table, ddl)) return error;
   if (profile.extension == SqlExtension::AuroraDsql) {
     if (auto error = applyAuroraDsqlTableChanges(table, ddl)) return error;
     const bool metadataOnly = !ddl.actions.empty() && std::all_of(ddl.actions.begin(), ddl.actions.end(),
@@ -6372,8 +6381,14 @@ std::optional<Diagnostic> applyTableAlterations(
         })) return {};
   // Constraint changes/dependencies need a dedicated key model. Never
   // keep a primary-key exemption after an unmodeled ALTER.
-  table.primaryKeyKnown = false;
-  table.primaryKey.clear();
+  const bool ydbNonKeyAlter = dialect == Dialect::Ydb && std::all_of(ddl.actions.begin(), ddl.actions.end(),
+      [](const auto &action) {
+        return action.kind == AlterKind::AddColumn || action.kind == AlterKind::DropColumn || mysqlIndexAlteration(action.kind);
+      });
+  if (!ydbNonKeyAlter) {
+    table.primaryKeyKnown = false;
+    table.primaryKey.clear();
+  }
   table.spannerKeyDescending.reset();
   if (dialect == Dialect::PostgreSQL) {
     const bool onlyAddedConstraints = !ddl.actions.empty() && std::all_of(ddl.actions.begin(), ddl.actions.end(),

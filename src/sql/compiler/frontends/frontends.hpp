@@ -478,6 +478,10 @@ private:
   DdlGrammar ddlGrammar() const override { return {}; }
   DmlGrammar dmlGrammar() const override { return {}; }
   bool customAliasBoundary() const override;
+  bool customInlineIndexAhead(std::size_t offset) const override;
+  BasicTableIndex<NamePart> customInlineIndex(const DdlSyntax &) override;
+  bool alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &) override;
+  void tableRevision(TableSource &, bool rowSource) override;
   bool customTableOption(DdlSyntax &) override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
   std::pair<std::string, int> binaryOperator() const override;

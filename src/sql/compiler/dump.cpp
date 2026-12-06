@@ -1192,6 +1192,17 @@ void doltRevisionJson(std::ostream &out, const std::optional<DoltTableRevision> 
   if (revision->explicitSystemTime) out << ",\"explicitSystemTime\":true";
   out << '}';
 }
+template<class Name, class IndexName>
+void ydbIndexViewJson(std::ostream &out, const std::optional<BasicYdbIndexView<Name>> &view,
+                      IndexName indexName) {
+  if (!view) return;
+  out << ",\"ydbIndexView\":{\"range\":";
+  range(out, view->origin);
+  if (view->index) out << ",\"index\":" << json(indexName(*view->index));
+  else out << ",\"primary\":true";
+  out << '}';
+}
+
 void tiDbSnapshotJson(std::ostream &out, const std::optional<TiDbSnapshot> &snapshot) {
   if (!snapshot) return;
   out << ",\"tiDbSnapshot\":{\"timestamp\":" << snapshot->timestamp
@@ -5312,6 +5323,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     netezzaTimeTravelJson(out, t.netezzaTimeTravel);
     snowflakeTimeTravelJson(out, t.snowflakeTimeTravel);
     hsqlDbHistoryJson(out, t.hsqlDbHistory);
+    ydbIndexViewJson(out, t.ydbIndexView, [&](const auto &name) { return c.ast.identifier(name.identifier); });
     tiDbSnapshotJson(out, t.tiDbSnapshot);
     doltRevisionJson(out, t.doltRevision);
     postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { names(out, c, {n}); });
@@ -5908,6 +5920,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       netezzaTimeTravelJson(out, t.netezzaTimeTravel);
       snowflakeTimeTravelJson(out, t.snowflakeTimeTravel);
       hsqlDbHistoryJson(out, t.hsqlDbHistory);
+      ydbIndexViewJson(out, t.ydbIndexView, [](const auto &name) -> const auto & { return name; });
       tiDbSnapshotJson(out, t.tiDbSnapshot);
       doltRevisionJson(out, t.doltRevision);
       postgresTableFunctionJson(out, c, t.postgresTableFunction, [&](const auto &n) { out << json(n); });
