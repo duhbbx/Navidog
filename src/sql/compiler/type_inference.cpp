@@ -33,6 +33,7 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
   const auto dialect = profile.dialect;
   ColumnDefinition column;column.name=syntax.name;
   column.cqlStatic = syntax.cqlStatic;
+  column.cnosDbRole = syntax.cnosDbRole;
   column.db2iSystemColumn = syntax.db2iSystemColumn;
   if (profile.extension == SqlExtension::MySqlNdb) {
     column.mysqlNdbBit = !syntax.type.name.empty() && asciiUpper(syntax.type.name.back()) == "BIT";

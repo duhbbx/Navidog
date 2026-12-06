@@ -2177,6 +2177,44 @@ void questDbTimeJoinModel() {
   CHECK(formatted.ok() && formatted.syntaxSupported);
   verify(formatted.sql);
 }
+void cnosDbDatabaseAndSchemaModel() {
+  constexpr auto dialect = Dialect::CnosDb;
+  const std::string sql =
+      "CREATE DATABASE recordings WITH TTL '1h30m25us' SHARD 2 PRECISION 'ms' WAL_SYNC 'true'; "
+      "ALTER DATABASE recordings SET VNODE_DURATION '7d'; "
+      "CREATE TABLE recordings.readings (speed DOUBLE, TAGS(device)); "
+      "ALTER TABLE recordings.readings ADD FIELD battery BIGINT CODEC(DELTA); "
+      "ALTER TABLE recordings.readings RENAME COLUMN device TO unit_name; "
+      "ALTER TABLE recordings.readings ALTER speed SET CODEC(QUANTILE); "
+      "SELECT time, unit_name, battery FROM recordings.readings;";
+  const auto verify = [&](const std::string &text) {
+    const auto compiled = compile(dialect, text);
+    success(*compiled);
+    const auto &root = compiled->model.roots;
+    const auto &options = compiled->model.at(root.at(0) - 1).ddl->cnosDbDatabaseOptions;
+    CHECK(options.size() == 4);
+    const auto &ttl = std::get<CnosDbDuration>(options.front().value);
+    CHECK(ttl.seconds == 5400 && ttl.nanoseconds == 25000 && !ttl.unlimited);
+    CHECK(compiled->source.slice(options.front().valueOrigin) == "'1h30m25us'");
+    CHECK(std::get<CnosDbPrecision>(options.at(2).value) == CnosDbPrecision::Millisecond);
+    CHECK(std::get<bool>(options.back().value));
+    const auto &codec = compiled->model.at(root.at(5) - 1).ddl->actions.front();
+    CHECK(codec.kind == AlterKind::CnosDbSetCodec && codec.cnosDbCodec && codec.cnosDbCodec->name == "QUANTILE");
+    const auto &select = compiled->model.at(root.back() - 1);
+    const auto &definition = *select.tables.front().definition;
+    CHECK(definition.database == "recordings" && definition.columns.size() == 4);
+    CHECK(definition.columns[0].cnosDbRole == CnosDbColumnRole::Time);
+    CHECK(definition.columns[1].cnosDbRole == CnosDbColumnRole::Tag && definition.columns[1].name == "unit_name");
+    CHECK(definition.columns[3].cnosDbRole == CnosDbColumnRole::Field && definition.columns[3].name == "battery");
+    const auto &timeType = compiled->model.types.get(select.expressions.at(select.projections.front().expression).sqlType);
+    CHECK(timeType.family == TypeFamily::Timestamp && timeType.precision == 3);
+    CHECK(dumpAST(*compiled).find("\"cnosDbDatabaseOptions\":") != std::string::npos);
+  };
+  verify(sql);
+  const auto formatted = formatSql(dialect, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  verify(formatted.sql);
+}
 void timeSeriesSqlFrontends() {
   const auto quest = compile(Dialect::QuestDb, "CREATE TABLE ticks (code SYMBOL, ts TIMESTAMP_NS, v DOUBLE) "
       "TIMESTAMP(ts) PARTITION BY DAY; SELECT ts, AVG(v) FROM ticks SAMPLE BY 5m FILL(0) ALIGN TO CALENDAR;");
@@ -13810,6 +13848,7 @@ int main() {
       {"Kylin, SAP HANA and Phoenix preserve pagination, mutations and storage in IR", enterpriseSqlFrontends},
       {"Informix, Vertica, Teradata and Exasol preserve pagination and tables in IR", mppAndInformixFrontends},
       {"QuestDB, InfluxDB 3 and CnosDB preserve time and schema semantics in IR", timeSeriesSqlFrontends},
+      {"CnosDB database options and altered schema survive lowering", cnosDbDatabaseAndSchemaModel},
       {"QuestDB temporal joins preserve timestamp overrides, typed keys and tolerance", questDbTimeJoinModel},
       {"TDengine and IoTDB preserve windows, table roles and TTL in IR", telemetrySqlFrontends},
       {"Cloudberry, RisingWave and Materialize retain DDL semantics in IR", streamingSqlFrontends},

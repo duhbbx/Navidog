@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include <array>
 #include <charconv>
 #include <limits>
 
@@ -481,15 +482,304 @@ bool CnosDbParser::customTableElement(DdlSyntax &ddl) {
   return true;
 }
 
+namespace {
+constexpr auto cnosDbOptions = std::array{
+    "TTL", "SHARD", "VNODE_DURATION", "REPLICA", "PRECISION", "MAX_MEMCACHE_SIZE",
+    "MEMCACHE_PARTITIONS", "WAL_MAX_FILE_SIZE", "WAL_SYNC", "STRICT_WRITE", "MAX_CACHE_READERS"};
+
+std::optional<std::uint64_t> cnosDbUnsigned(std::string_view text) {
+  if (text.empty()) return std::nullopt;
+  std::uint64_t value = 0;
+  const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+  if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) return std::nullopt;
+  return value;
+}
+
+std::optional<CnosDbDuration> cnosDbDuration(std::string_view text) {
+  if (asciiUpper(text) == "INF") return CnosDbDuration{0, 0, true};
+  constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
+  constexpr std::uint64_t nanosPerSecond = 1000000000;
+  if (const auto days = cnosDbUnsigned(text.size() && text.front() == '+' ? text.substr(1) : text)) {
+    if (*days > maximum / 86400) return std::nullopt;
+    return CnosDbDuration{*days * 86400, 0, false};
+  }
+  const auto spaces = [](std::string_view &value) {
+    const auto start = value.find_first_not_of(" \t\r\n\f\v");
+    value = start == std::string_view::npos ? std::string_view{} : value.substr(start);
+  };
+  CnosDbDuration result;
+  bool any = false;
+  spaces(text);
+  while (!text.empty()) {
+    static constexpr std::pair<std::string_view, std::uint64_t> units[]{
+      {"ns", 1}, {"nsec", 1}, {"us", 1000}, {"usec", 1000}, {"ms", 1000000}, {"msec", 1000000},
+      {"s", nanosPerSecond}, {"sec", nanosPerSecond}, {"second", nanosPerSecond}, {"seconds", nanosPerSecond},
+      {"m", 60000000000ULL}, {"min", 60000000000ULL}, {"minute", 60000000000ULL}, {"minutes", 60000000000ULL},
+      {"h", 3600000000000ULL}, {"hr", 3600000000000ULL}, {"hrs", 3600000000000ULL},
+      {"hour", 3600000000000ULL}, {"hours", 3600000000000ULL},
+      {"d", 86400000000000ULL}, {"day", 86400000000000ULL}, {"days", 86400000000000ULL},
+      {"w", 604800000000000ULL}, {"wk", 604800000000000ULL}, {"wks", 604800000000000ULL},
+      {"week", 604800000000000ULL}, {"weeks", 604800000000000ULL},
+      {"M", 2630016000000000ULL}, {"month", 2630016000000000ULL}, {"months", 2630016000000000ULL},
+      {"y", 31557600000000000ULL}, {"yr", 31557600000000000ULL}, {"yrs", 31557600000000000ULL},
+      {"year", 31557600000000000ULL}, {"years", 31557600000000000ULL}};
+    const auto split = text.find_first_not_of("0123456789");
+    if (!split || split == std::string_view::npos) return std::nullopt;
+    const auto amount = cnosDbUnsigned(text.substr(0, split));
+    if (!amount) return std::nullopt;
+    text.remove_prefix(split);
+    spaces(text);
+    const auto unitEnd = text.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    const auto unit = text.substr(0, unitEnd);
+    const auto found = std::find_if(std::begin(units), std::end(units),
+                                   [&](const auto &entry) { return entry.first == unit; });
+    if (found == std::end(units)) return std::nullopt;
+    const auto factor = found->second;
+    std::uint64_t seconds = 0, fraction = result.nanoseconds;
+    if (factor < nanosPerSecond) {
+      const auto unitsPerSecond = nanosPerSecond / factor;
+      seconds = *amount / unitsPerSecond;
+      fraction += (*amount % unitsPerSecond) * factor;
+    } else {
+      if (*amount > maximum / (factor / nanosPerSecond)) return std::nullopt;
+      seconds = *amount * (factor / nanosPerSecond);
+    }
+    const auto carry = fraction / nanosPerSecond;
+    if (seconds > maximum - result.seconds || carry > maximum - result.seconds - seconds)
+      return std::nullopt;
+    result.seconds += seconds + carry;
+    result.nanoseconds = static_cast<std::uint32_t>(fraction % nanosPerSecond);
+    text.remove_prefix(unit.size());
+    spaces(text);
+    any = true;
+  }
+  return any ? std::optional<CnosDbDuration>(result) : std::nullopt;
+}
+} // namespace
+
+const char *cnosDbDatabaseOptionName(CnosDbDatabaseOptionKind option) {
+  const auto index = static_cast<std::size_t>(option);
+  return index < cnosDbOptions.size() ? cnosDbOptions[index] : "";
+}
+
+CnosDbDatabaseOption CnosDbParser::databaseOption(bool alter) {
+  using Kind = CnosDbDatabaseOptionKind;
+  syntaxNode();
+  const auto key = current();
+  const auto found = std::find(cnosDbOptions.begin(), cnosDbOptions.end(), asciiUpper(key.value));
+  if (key.kind != TokenKind::Word || found == cnosDbOptions.end()) fail("expected a CnosDB database option");
+  const auto kind = static_cast<Kind>(found - cnosDbOptions.begin());
+  if (alter && kind >= Kind::Precision)
+    fail("CnosDB ALTER DATABASE can change only TTL, SHARD, VNODE_DURATION or REPLICA");
+  take();
+  const auto value = current();
+  CnosDbDatabaseOption option{kind, std::uint64_t{0}, value.value, {key.range.begin, value.range.end}, value.range};
+  if (kind == Kind::Shard || kind == Kind::Replica || kind == Kind::MemcachePartitions ||
+      kind == Kind::MaxCacheReaders) {
+    const auto number = value.kind == TokenKind::Number ? cnosDbUnsigned(value.value) : std::nullopt;
+    if (!number || (!*number && (kind == Kind::Shard || kind == Kind::Replica)))
+      fail("CnosDB SHARD and REPLICA require positive integers, and cache counts require unsigned integers",
+           DiagnosticCode::InvalidQueryShape);
+    option.value = *number;
+  } else {
+    if (value.kind != TokenKind::String) fail("CnosDB database option requires a quoted string");
+    if (kind == Kind::Ttl || kind == Kind::VnodeDuration) {
+      const auto duration = cnosDbDuration(value.value);
+      if (!duration) fail("invalid CnosDB database duration", DiagnosticCode::InvalidQueryShape);
+      option.value = *duration;
+    } else if (kind == Kind::Precision) {
+      const auto precision = asciiUpper(value.value);
+      if (precision == "MS") option.value = CnosDbPrecision::Millisecond;
+      else if (precision == "US") option.value = CnosDbPrecision::Microsecond;
+      else if (precision == "NS") option.value = CnosDbPrecision::Nanosecond;
+      else fail("CnosDB PRECISION requires ms, us or ns", DiagnosticCode::InvalidQueryShape);
+    } else if (kind == Kind::WalSync || kind == Kind::StrictWrite) {
+      if (value.value != "true" && value.value != "false")
+        fail("CnosDB boolean database options require 'true' or 'false'", DiagnosticCode::InvalidQueryShape);
+      option.value = value.value == "true";
+    } else {
+      // The engine accepts storage-size text that may fall back to a default.
+      option.value = value.value;
+    }
+  }
+  take();
+  return option;
+}
+
+bool CnosDbParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
+  if (ddl.object == ObjectKind::Table && ddl.name.size() > 2)
+    fail("CnosDB table names permit at most a database qualifier");
+  if (ddl.object != ObjectKind::Database) return false;
+  if (ddl.name.size() != 1 || ddl.orReplace || ddl.temporary || ddl.unlogged)
+    fail("CnosDB CREATE DATABASE requires an unqualified database name");
+  if (eat("WITH")) {
+    do {
+      if (completionNameAhead())
+        nameCompletionProbe_->keywords.assign(cnosDbOptions.begin(), cnosDbOptions.end());
+      ddl.cnosDbDatabaseOptions.push_back(databaseOption(false));
+    } while (current().kind != TokenKind::End && !at(";"));
+  }
+  return true;
+}
+
+bool CnosDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+  if (ddl.object == ObjectKind::Database) {
+    if (ddl.name.size() != 1) fail("CnosDB ALTER DATABASE requires an unqualified database name");
+    expect("SET");
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"TTL", "SHARD", "VNODE_DURATION", "REPLICA"};
+    ddl.cnosDbDatabaseOptions.push_back(databaseOption(true));
+  } else if (ddl.object == ObjectKind::Table) {
+    if (ddl.name.size() > 2) fail("CnosDB table names permit at most a database qualifier");
+    auto &action = ddl.actions.emplace_back();
+    action.origin.begin = current().range.begin;
+    if (eat("ADD")) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"FIELD", "TAG"};
+      action.kind = AlterKind::AddColumn;
+      if (eat("TAG")) {
+        auto &column = action.column.emplace();
+        column.name = namePart();
+        column.type.name.push_back({context_.ast.intern("STRING"), false, column.name.range});
+        column.origin = column.name.range;
+        column.cnosDbRole = CnosDbColumnRole::Tag;
+      } else {
+        expect("FIELD");
+        action.column = columnSpec();
+        action.column->cnosDbRole = CnosDbColumnRole::Field;
+        if (action.column->defaultValue || !action.column->constraints.empty() ||
+            action.column->nullable || action.column->generated || action.column->identity != IdentityKind::None)
+          fail("CnosDB ADD FIELD accepts a type and optional CODEC");
+      }
+    } else if (eat("DROP")) {
+      action.kind = AlterKind::DropColumn;
+      if (at("COLUMN")) fail("CnosDB DROP takes the column name directly");
+      if (completionNameAhead()) noteTableColumn(ddl.name);
+      action.name = namePart();
+    } else if (eat("RENAME")) {
+      expect("COLUMN");
+      action.kind = AlterKind::RenameColumn;
+      if (completionNameAhead()) noteTableColumn(ddl.name);
+      action.name = namePart();
+      expect("TO");
+      action.newName = namePart();
+    } else if (eat("ALTER")) {
+      action.kind = AlterKind::CnosDbSetCodec;
+      if (completionNameAhead()) noteTableColumn(ddl.name);
+      action.name = namePart();
+      expect("SET");
+      expect("CODEC");
+      action.cnosDbCodec = cnosDbCodec(true);
+    } else {
+      fail("expected ADD FIELD, ADD TAG, ALTER, DROP or RENAME COLUMN");
+    }
+    action.origin.end = previous().range.end;
+  } else return false;
+  if (current().kind != TokenKind::End && !at(";"))
+    fail("CnosDB ALTER accepts one action per statement");
+  return true;
+}
+
+void CnosDbParser::validateDialectStatement(const Statement &statement) {
+  if (statement.kind != StatementKind::Drop || !statement.ddl ||
+      statement.ddl->object != ObjectKind::Database) return;
+  const auto &ddl = *statement.ddl;
+  if (ddl.name.size() != 1 || ddl.names.size() != 1 || ddl.dropBehavior != DropBehavior::Default)
+    context_.report(DiagnosticCode::ExpectedToken, statement.range, "CnosDB DROP DATABASE accepts one unqualified name");
+}
+
+CodecOption CnosDbParser::cnosDbCodec(bool requireKnown) {
+  expect("(");
+  const auto codec = current();
+  const auto name = asciiUpper(codec.value);
+  constexpr auto names = std::array{"DEFAULT", "NULL", "DELTA", "QUANTILE", "GORILLA",
+                                   "BITPACK", "GZIP", "BZIP", "SNAPPY", "ZSTD", "ZLIB"};
+  if (codec.kind != TokenKind::Word || (requireKnown && std::find(names.begin(), names.end(), name) == names.end()))
+    fail("CnosDB CODEC requires a supported encoding name", DiagnosticCode::InvalidQueryShape);
+  take();
+  expect(")");
+  return {name, codec.range};
+}
+
+void validateCnosDbDdl(Compilation &c, const ModelStatement &query) {
+  if (!query.ddl || query.ddl->object != ObjectKind::Table) return;
+  const auto &ddl = *query.ddl;
+  const auto checkField = [&](const auto &column) {
+    if (column.cnosDbRole != CnosDbColumnRole::Field) return;
+    const auto &declaration = column.type;
+    const auto type = declaration.name.empty() ? std::string{} : asciiUpper(declaration.name.back());
+    if (declaration.name.size() != 1 || (!declaration.nameQuoted.empty() && declaration.nameQuoted.front()) ||
+        !declaration.arguments.empty() || declaration.arrayDimensions ||
+        (type != "BIGINT" && type != "DOUBLE" && type != "BOOLEAN" && type != "STRING")) {
+      c.report(DiagnosticCode::InvalidQueryShape, declaration.origin,
+               "CnosDB fields use BIGINT, BIGINT UNSIGNED, DOUBLE, BOOLEAN or STRING");
+      return;
+    }
+    if (type != "BIGINT" && !declaration.modifiers.empty())
+      c.report(DiagnosticCode::InvalidQueryShape, declaration.origin,
+               "CnosDB UNSIGNED applies to BIGINT fields");
+    if (!column.cnosDbCodec) return;
+    const auto &codec = column.cnosDbCodec->name;
+    const bool compatible = codec == "DEFAULT" || codec == "NULL" ||
+        (type == "BIGINT" && (codec == "DELTA" || codec == "QUANTILE")) ||
+        (type == "DOUBLE" && (codec == "GORILLA" || codec == "QUANTILE")) ||
+        (type == "BOOLEAN" && codec == "BITPACK") ||
+        (type == "STRING" && (codec == "GZIP" || codec == "BZIP" || codec == "SNAPPY" ||
+                              codec == "ZSTD" || codec == "ZLIB"));
+    if (!compatible)
+      c.report(DiagnosticCode::InvalidQueryShape, column.cnosDbCodec->origin,
+               "CnosDB encoding " + codec + " is unavailable for " + type);
+  };
+  if (query.kind == StatementKind::Create) {
+    std::unordered_set<std::string_view> names;
+    for (const auto &column : ddl.definitions) {
+      checkStop(c);
+      if (!names.insert(column.name).second)
+        c.report(DiagnosticCode::InvalidQueryShape, column.origin,
+                 "CnosDB field, tag and implicit time names must be distinct: " + column.name);
+      checkField(column);
+    }
+  } else if (query.kind == StatementKind::Alter) {
+    for (const auto &action : ddl.actions)
+      if (action.column) checkField(*action.column);
+  }
+}
+
+std::optional<Diagnostic> validateCnosDbTableAlteration(const TableDefinition &table, const ModelDdl &ddl) {
+  using Role = CnosDbColumnRole;
+  for (const auto &action : ddl.actions) {
+    if (!action.name) continue;
+    const auto found = std::find_if(table.columns.begin(), table.columns.end(),
+                                   [&](const auto &column) { return column.name == *action.name; });
+    const auto invalid = [&](std::string message) {
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin, std::move(message)};
+    };
+    if (action.kind == AlterKind::RenameColumn && action.newName &&
+        std::any_of(table.columns.begin(), table.columns.end(),
+                    [&](const auto &column) { return column.name == *action.newName; }))
+      return invalid("CnosDB column already exists: " + *action.newName);
+    if (found == table.columns.end()) {
+      if (table.complete)
+        return Diagnostic{DiagnosticCode::UnknownColumn, action.origin, "unknown CnosDB column: " + *action.name};
+      continue;
+    }
+    if (found->cnosDbRole == Role::Time)
+      return invalid("CnosDB does not rename, drop or re-encode the implicit time column");
+    if (found->cnosDbRole == Role::Tag &&
+        (action.kind == AlterKind::DropColumn || action.kind == AlterKind::CnosDbSetCodec))
+      return invalid("CnosDB tags cannot be dropped or re-encoded");
+    if (action.kind == AlterKind::DropColumn && found->cnosDbRole == Role::Field && table.complete &&
+        std::all_of(table.columns.begin(), table.columns.end(),
+                    [](const auto &column) { return column.cnosDbRole.has_value(); }) &&
+        std::count_if(table.columns.begin(), table.columns.end(),
+                      [](const auto &column) { return column.cnosDbRole == Role::Field; }) == 1)
+      return invalid("CnosDB table must retain at least one field");
+  }
+  return std::nullopt;
+}
+
 bool CnosDbParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
   if (!eat("CODEC")) return false;
   if (column.cnosDbCodec) fail("duplicate CnosDB CODEC clause");
-  expect("(");
-  const auto codec = current();
-  if (codec.kind != TokenKind::Word) fail("CnosDB CODEC requires an encoding name");
-  take();
-  expect(")");
-  column.cnosDbCodec = CodecOption{asciiUpper(codec.value), codec.range};
+  column.cnosDbCodec = cnosDbCodec();
   return true;
 }
 

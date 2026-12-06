@@ -1,0 +1,210 @@
+catalog sensor <<SQL
+CREATE TABLE readings (temperature DOUBLE CODEC(GORILLA), pressure DOUBLE, battery BIGINT, TAGS(device));
+SQL
+case database-defaults valid <<SQL
+CREATE DATABASE recording;
+SQL
+case database-with-full-options valid <<SQL
+CREATE DATABASE recording WITH TTL '180d' SHARD 1 VNODE_DURATION '7d' REPLICA 1 PRECISION 'ms';
+SQL
+case database-option-names-ignore-case valid <<SQL
+create database recording with TtL '5d' shArD 2 PrEcIsIoN 'US';
+SQL
+case repeated-options-last-wins valid <<SQL
+CREATE DATABASE recording WITH TTL '1d' TTL '2d' PRECISION 'ns' PRECISION 'ms';
+SQL
+case quoted-bare-duration-is-days valid <<SQL
+CREATE DATABASE recording WITH TTL '365' VNODE_DURATION '+7';
+SQL
+case multi-unit-duration valid <<SQL
+CREATE DATABASE recording WITH TTL '2 d 3h30m' VNODE_DURATION '1h 4s';
+SQL
+case valid-months-weeks-seconds valid <<SQL
+CREATE DATABASE recording WITH TTL '1year2months 3hours' VNODE_DURATION '14s';
+SQL
+case unlimited-duration valid <<SQL
+CREATE DATABASE recording WITH TTL 'inf' VNODE_DURATION 'INF';
+SQL
+case zero-duration valid <<SQL
+CREATE DATABASE recording WITH TTL '0d' VNODE_DURATION '0d';
+SQL
+case unquoted-duration-rejected syntax-error LexicalError <<SQL
+CREATE DATABASE recording WITH TTL 180d;
+SQL
+case numeric-duration-must-be-quoted syntax-error ExpectedToken <<SQL
+CREATE DATABASE recording WITH TTL 365;
+SQL
+case duration-uppercase-unit-rejected syntax-error InvalidQueryShape <<SQL
+CREATE DATABASE recording WITH TTL '1D';
+SQL
+case duration-fraction-rejected syntax-error InvalidQueryShape <<SQL
+CREATE DATABASE recording WITH TTL '1.5h';
+SQL
+case duration-negative-rejected syntax-error InvalidQueryShape <<SQL
+CREATE DATABASE recording WITH TTL '-1h';
+SQL
+case duration-unknown-unit-rejected syntax-error InvalidQueryShape <<SQL
+CREATE DATABASE recording WITH TTL '17frobs';
+SQL
+case duration-saturating-multiplier-rejected syntax-error InvalidQueryShape <<SQL
+CREATE DATABASE recording WITH TTL '18446744073709551615w';
+SQL
+case durations-can-use-max-seconds valid <<SQL
+CREATE DATABASE recording WITH TTL '18446744073709551615s';
+SQL
+case no-comma-between-options syntax-error ExpectedToken <<SQL
+CREATE DATABASE recording WITH TTL '5d', SHARD 2;
+SQL
+case database-qualified-name-invalid syntax-error ExpectedToken <<SQL
+CREATE DATABASE tenant.recording;
+SQL
+case positive-shards-required syntax-error InvalidQueryShape <<SQL
+CREATE DATABASE recording WITH SHARD 0;
+SQL
+case positive-replicas-required syntax-error InvalidQueryShape <<SQL
+CREATE DATABASE recording WITH REPLICA 0;
+SQL
+case replica-node-count-is-runtime valid <<SQL
+CREATE DATABASE recording WITH REPLICA 4;
+SQL
+case shard-count-is-64-bit valid <<SQL
+CREATE DATABASE recording WITH SHARD 4294967296;
+SQL
+case invalid-precision syntax-error InvalidQueryShape <<SQL
+CREATE DATABASE recording WITH PRECISION 's';
+SQL
+case empty-with-clause syntax-error ExpectedToken <<SQL
+CREATE DATABASE recording WITH;
+SQL
+case cache-and-wal-settings valid <<SQL
+CREATE DATABASE recording WITH MAX_MEMCACHE_SIZE '32MiB' MEMCACHE_PARTITIONS 4
+  WAL_MAX_FILE_SIZE '64MiB' WAL_SYNC 'true' STRICT_WRITE 'false' MAX_CACHE_READERS 4;
+SQL
+case size-setting-preserves-opaque-override valid <<SQL
+CREATE DATABASE recording WITH MAX_MEMCACHE_SIZE '9bits';
+SQL
+case wal-boolean-quoted syntax-error ExpectedToken <<SQL
+CREATE DATABASE recording WITH WAL_SYNC TRUE;
+SQL
+case wal-boolean-case-sensitive syntax-error InvalidQueryShape <<SQL
+CREATE DATABASE recording WITH WAL_SYNC 'TRUE';
+SQL
+case cache-partitions-may-be-zero valid <<SQL
+CREATE DATABASE recording WITH MEMCACHE_PARTITIONS 0 MAX_CACHE_READERS 0;
+SQL
+case alter-database-timing-settings valid <<SQL
+ALTER DATABASE recording SET TTL '5d';
+ALTER DATABASE recording SET VNODE_DURATION '1d';
+SQL
+case alter-database-cluster-settings valid <<SQL
+ALTER DATABASE recording SET SHARD 2;
+ALTER DATABASE recording SET REPLICA 2;
+SQL
+case alter-precision-rejected syntax-error ExpectedToken <<SQL
+ALTER DATABASE recording SET PRECISION 'ms';
+SQL
+case alter-strict-write-rejected syntax-error ExpectedToken <<SQL
+ALTER DATABASE recording SET STRICT_WRITE 'true';
+SQL
+case alter-requires-set syntax-error ExpectedToken <<SQL
+ALTER DATABASE recording;
+SQL
+case alter-database-one-option-only syntax-error ExpectedToken <<SQL
+ALTER DATABASE recording SET TTL '5d' SHARD 2;
+SQL
+case database-reopen-guard-retains-first-options valid <<SQL
+CREATE DATABASE recording WITH PRECISION 'ms';
+CREATE DATABASE IF NOT EXISTS recording WITH PRECISION 'ns';
+CREATE TABLE recording.samples (value DOUBLE);
+SELECT time FROM recording.samples;
+SQL
+case database-duplicate-known-name semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE Recording;
+CREATE DATABASE RECORDING;
+SQL
+case database-drop-rejects-later-alter semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE recording;
+DROP DATABASE recording;
+ALTER DATABASE recording SET TTL '7d';
+SQL
+case table-cannot-be-created-in-dropped-database semantic-error InvalidQueryShape <<SQL
+CREATE DATABASE recording;
+DROP DATABASE recording;
+CREATE TABLE recording.samples (value DOUBLE);
+SQL
+case other-database-preserves-existing-tables semantic-error UnknownColumn catalog=sensor <<SQL
+CREATE DATABASE recording;
+ALTER DATABASE recording SET VNODE_DURATION '1d';
+SELECT no_such_field FROM readings;
+SQL
+case add-tag-and-access valid catalog=sensor <<SQL
+ALTER TABLE readings ADD TAG Region;
+SELECT region, temperature FROM readings;
+SQL
+case add-field-and-access valid catalog=sensor <<SQL
+ALTER TABLE readings ADD FIELD humidity DOUBLE CODEC(QUANTILE);
+SELECT humidity FROM readings;
+SQL
+case add-field-type-must-be-supported semantic-error InvalidQueryShape catalog=sensor <<SQL
+ALTER TABLE readings ADD FIELD city VARCHAR(50);
+SQL
+case add-field-codec-checked semantic-error InvalidQueryShape catalog=sensor <<SQL
+ALTER TABLE readings ADD FIELD issue BIGINT CODEC(GORILLA);
+SQL
+case tag-does-not-accept-type syntax-error ExpectedToken catalog=sensor <<SQL
+ALTER TABLE readings ADD TAG issue DOUBLE;
+SQL
+case field-type-is-required syntax-error ExpectedToken catalog=sensor <<SQL
+ALTER TABLE readings ADD FIELD issue;
+SQL
+case generic-add-column-unavailable syntax-error ExpectedToken catalog=sensor <<SQL
+ALTER TABLE readings ADD COLUMN issue DOUBLE;
+SQL
+case known-duplicate-tag semantic-error InvalidQueryShape catalog=sensor <<SQL
+ALTER TABLE readings ADD TAG Device;
+SQL
+case rename-tag-and-access valid catalog=sensor <<SQL
+ALTER TABLE readings RENAME COLUMN device TO serial_no;
+SELECT serial_no FROM readings;
+SQL
+case rename-to-duplicate-name semantic-error InvalidQueryShape catalog=sensor <<SQL
+ALTER TABLE readings RENAME COLUMN device TO battery;
+SQL
+case rename-to-current-name semantic-error InvalidQueryShape catalog=sensor <<SQL
+ALTER TABLE readings RENAME COLUMN device TO device;
+SQL
+case drop-field-no-longer-available semantic-error UnknownColumn catalog=sensor <<SQL
+ALTER TABLE readings DROP pressure;
+SELECT pressure FROM readings;
+SQL
+case drop-tag-is-rejected semantic-error InvalidQueryShape catalog=sensor <<SQL
+ALTER TABLE readings DROP device;
+SQL
+case drop-time-is-rejected semantic-error InvalidQueryShape catalog=sensor <<SQL
+ALTER TABLE readings DROP time;
+SQL
+case last-field-required semantic-error InvalidQueryShape <<SQL
+CREATE TABLE only_one (battery BIGINT);
+ALTER TABLE only_one DROP battery;
+SQL
+case drop-column-keyword-unavailable syntax-error ExpectedToken catalog=sensor <<SQL
+ALTER TABLE readings DROP COLUMN temperature;
+SQL
+case set-field-codec valid catalog=sensor <<SQL
+ALTER TABLE readings ALTER temperature SET CODEC(QUANTILE);
+SQL
+case set-tag-codec-rejected semantic-error InvalidQueryShape catalog=sensor <<SQL
+ALTER TABLE readings ALTER device SET CODEC(DEFAULT);
+SQL
+case set-time-codec-rejected semantic-error InvalidQueryShape catalog=sensor <<SQL
+ALTER TABLE readings ALTER time SET CODEC(DEFAULT);
+SQL
+case unknown-codec-word syntax-error InvalidQueryShape catalog=sensor <<SQL
+ALTER TABLE readings ALTER battery SET CODEC(BADNAME);
+SQL
+case rename-time-rejected semantic-error InvalidQueryShape catalog=sensor <<SQL
+ALTER TABLE readings RENAME COLUMN time TO sample_time;
+SQL
+case table-alter-one-action-only syntax-error ExpectedToken catalog=sensor <<SQL
+ALTER TABLE readings ADD TAG region, ADD TAG zone;
+SQL

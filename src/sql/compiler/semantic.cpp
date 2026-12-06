@@ -2413,51 +2413,6 @@ void validateTdengine(Compilation &c) {
   }
 }
 
-void validateCnosDbTables(Compilation &c) {
-  for (const auto &query : c.model.queries) {
-    checkStop(c);
-    if (query.kind != StatementKind::Create || !query.ddl || query.ddl->object != ObjectKind::Table)
-      continue;
-    const auto &ddl = *query.ddl;
-    if (ddl.definitions.empty()) continue;
-    std::unordered_set<std::string> names{"time"};
-    const auto fieldStart = 1 + ddl.cnosDbTags.size();
-    for (std::size_t i = 1; i < ddl.definitions.size(); ++i) {
-      checkStop(c);
-      const auto &column = ddl.definitions[i];
-      if (!names.insert(column.name).second) {
-        c.report(DiagnosticCode::InvalidQueryShape, column.origin,
-                 "CnosDB field, tag and implicit time names must be distinct: " + column.name);
-        continue;
-      }
-      if (i < fieldStart) continue;
-      const auto &declaration = column.type;
-      const auto type = declaration.name.empty() ? std::string{} : asciiUpper(declaration.name.back());
-      if (declaration.name.size() != 1 || (!declaration.nameQuoted.empty() && declaration.nameQuoted.front()) ||
-          !declaration.arguments.empty() || declaration.arrayDimensions ||
-          (type != "BIGINT" && type != "DOUBLE" && type != "BOOLEAN" && type != "STRING")) {
-        c.report(DiagnosticCode::InvalidQueryShape, declaration.origin,
-                 "CnosDB fields use BIGINT, BIGINT UNSIGNED, DOUBLE, BOOLEAN or STRING");
-        continue;
-      }
-      if (type != "BIGINT" && !declaration.modifiers.empty())
-        c.report(DiagnosticCode::InvalidQueryShape, declaration.origin,
-                 "CnosDB UNSIGNED applies to BIGINT fields");
-      if (!column.cnosDbCodec) continue;
-      const auto &codec = column.cnosDbCodec->name;
-      const bool compatible = codec == "DEFAULT" || codec == "NULL" ||
-          (type == "BIGINT" && (codec == "DELTA" || codec == "QUANTILE")) ||
-          (type == "DOUBLE" && (codec == "GORILLA" || codec == "QUANTILE")) ||
-          (type == "BOOLEAN" && codec == "BITPACK") ||
-          (type == "STRING" && (codec == "GZIP" || codec == "BZIP" || codec == "SNAPPY" ||
-                                codec == "ZSTD" || codec == "ZLIB"));
-      if (!compatible)
-        c.report(DiagnosticCode::InvalidQueryShape, column.cnosDbCodec->origin,
-                 "CnosDB encoding " + codec + " is unavailable for " + type);
-    }
-  }
-}
-
 void validateQuestDbQueries(Compilation &c) {
   for (const auto &query : c.model.queries) {
     checkStop(c);
@@ -2589,7 +2544,6 @@ void validateModelSemantics(Compilation &c, const std::vector<QueryId> &bindingO
   if (c.options.extension == SqlExtension::SpannerPostgres) validateSpannerPostgres(c);
   if (c.dialect == Dialect::Databend) validateDatabendClustering(c);
   if (c.dialect == Dialect::Phoenix) validatePhoenixUpsert(c);
-  if (c.dialect == Dialect::CnosDb) validateCnosDbTables(c);
   if (c.dialect == Dialect::InfluxDb3) validateInfluxGapFill(c);
   if (c.dialect == Dialect::IoTDbTable) validateIoTDbTables(c);
   if (c.dialect == Dialect::Tdengine) validateTdengine(c);

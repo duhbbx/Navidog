@@ -420,7 +420,8 @@ struct ScriptContext::Impl {
       out.database = name[0];
       out.schema = name[1];
     } else if (name.size() == 2) {
-      if ((mysql(dialect) && !ctx.separateMySqlSchema) || dialect == Dialect::Pinot)
+      if ((mysql(dialect) && !ctx.separateMySqlSchema) ||
+          dialect == Dialect::Pinot || dialect == Dialect::CnosDb)
         out.database = name[0];
       else
         out.schema = name[0];
@@ -464,6 +465,8 @@ struct ScriptContext::Impl {
     if (kind == CatalogObjectKind::Role || kind == CatalogObjectKind::TableGroup ||
         (dialect == Dialect::PostgreSQL && kind == CatalogObjectKind::Database))
       return {kind, {{}, {}, name.empty() ? std::string{} : name.back()}, {}};
+    if (dialect == Dialect::CnosDb && kind == CatalogObjectKind::Database)
+      return {kind, {{}, ctx.schema, name.empty() ? std::string{} : canonical(name.back())}, {}};
     if (kind == CatalogObjectKind::MySqlAccount)
       return {kind, {{}, fold(ctx.schema), name.empty() ? std::string{} : name.back()}, {}};
     auto object = key(ctx, name);
@@ -4937,6 +4940,68 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     return {};
   }
+  if (d->dialect == Dialect::CnosDb && ddl.object == ObjectKind::Database && !ddl.name.empty()) {
+    using Kind = CnosDbDatabaseOptionKind;
+    const auto &name = ddl.name.back();
+    const auto identity = d->objectKey(CatalogObjectKind::Database, q.context, {name}, {});
+    const auto prior = d->objects.find(identity);
+    const bool created = q.kind == StatementKind::Create;
+    const bool dropped = q.kind == StatementKind::Drop;
+    if (created && prior != d->objects.end() && prior->second) {
+      if (ddl.ifNotExists) return {};
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "CnosDB database already exists: " + name};
+    }
+    if (!created && prior != d->objects.end() && !prior->second) {
+      if (dropped && ddl.ifExists) return {};
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "CnosDB database was dropped: " + name};
+    }
+    const auto charge = sizeof(identity) + sizeof(CatalogObjectDefinition) + name.size() * 2;
+    if ((prior == d->objects.end() && d->objects.size() >= 1024) || charge > 8 * 1024 * 1024 - d->bytes)
+      return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "CnosDB database declarations exceed the context budget"};
+    if (dropped) {
+      std::vector<Key> tables;
+      const auto physical = d->canonical(name);
+      auto required = charge;
+      for (const auto &[key, entry] : d->relations) {
+        if (key.database != physical || key.schema != q.context.schema || entry.state != State::Present) continue;
+        tables.push_back(key);
+        required += d->relationCharge(key, {State::Absent, {}});
+      }
+      if ((!tables.empty() && d->relations.size() >= 1024) || required > 8 * 1024 * 1024 - d->bytes)
+        return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "CnosDB database drop exceeds the context budget"};
+      for (auto &key : tables)
+        if (auto error = d->put(std::move(key), {State::Absent, {}}, q.origin)) return error;
+      d->bytes += charge;
+      d->putObject(identity, std::nullopt);
+    } else {
+      std::vector<CnosDbDatabaseOption> options;
+      if (prior != d->objects.end() && prior->second && prior->second->cnosDbDatabaseOptions)
+        options = *prior->second->cnosDbDatabaseOptions;
+      for (const auto &option : ddl.cnosDbDatabaseOptions) {
+        const auto previous = std::find_if(options.begin(), options.end(),
+                                           [&](const auto &other) { return other.kind == option.kind; });
+        if (previous == options.end()) options.push_back(option);
+        else *previous = option;
+      }
+      const bool certainCreate = created && (!ddl.ifNotExists || (prior != d->objects.end() && !prior->second));
+      if (certainCreate && std::none_of(options.begin(), options.end(),
+                                       [](const auto &option) { return option.kind == Kind::Precision; }))
+        options.push_back({Kind::Precision, CnosDbPrecision::Nanosecond, {}, {}, {}});
+      if (created && !certainCreate) options.clear();
+      std::size_t values = 0;
+      for (const auto &option : options) {
+        values += sizeof(option) + option.spelling.size();
+        if (const auto *text = std::get_if<std::string>(&option.value)) values += text->size();
+      }
+      if (values > 8 * 1024 * 1024 - d->bytes - charge)
+        return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "CnosDB database options exceed the context budget"};
+      d->bytes += charge + values;
+      CatalogObjectDefinition object{CatalogObjectKind::Database, {}, q.context.schema, name};
+      object.cnosDbDatabaseOptions = std::make_shared<const std::vector<CnosDbDatabaseOption>>(std::move(options));
+      d->putObject(identity, std::move(object));
+    }
+    return {};
+  }
   if (ddl.object == ObjectKind::Database || ddl.object == ObjectKind::Schema) {
     if (d->dialect == Dialect::Db2) d->clearDeclarations();
     else invalidate();
@@ -5736,6 +5801,22 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     table.schema = key.schema;
     table.name = ddl.name.back();
     table.kind = ddl.object;
+    if (d->dialect == Dialect::CnosDb && table.kind == ObjectKind::Table && !key.database.empty()) {
+      const auto database = d->objects.find(d->objectKey(CatalogObjectKind::Database, q.context, {key.database}, {}));
+      if (database != d->objects.end() && !database->second)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "CnosDB table belongs to a dropped database"};
+      if (database != d->objects.end() && database->second->cnosDbDatabaseOptions)
+        for (const auto &option : *database->second->cnosDbDatabaseOptions) {
+          const auto *precision = std::get_if<CnosDbPrecision>(&option.value);
+          if (!precision) continue;
+          for (auto &column : table.columns)
+            if (column.cnosDbRole == CnosDbColumnRole::Time && column.sqlType) {
+              auto type = *column.sqlType;
+              type.precision = static_cast<int>(*precision);
+              column.sqlType = std::make_shared<const SqlType>(std::move(type));
+            }
+        }
+    }
     if (q.spannerViewReferences) {
       table.spannerViewReferences = q.spannerViewReferences;
       const auto priorView = ddl.orReplace ? findTable(q.context, ddl.name) : std::optional<TableDefinition>{};
@@ -6268,6 +6349,8 @@ std::optional<Diagnostic> applyTableAlterations(
           ? profile : DialectProfile{dialect};
   if (dialect == Dialect::Ydb)
     if (auto error = applyYdbIndexChanges(table, ddl)) return error;
+  if (dialect == Dialect::CnosDb)
+    if (auto error = validateCnosDbTableAlteration(table, ddl)) return error;
   if (profile.extension == SqlExtension::AuroraDsql) {
     if (auto error = applyAuroraDsqlTableChanges(table, ddl)) return error;
     const bool metadataOnly = !ddl.actions.empty() && std::all_of(ddl.actions.begin(), ddl.actions.end(),

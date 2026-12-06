@@ -188,7 +188,8 @@ MemoryCatalog::findTable(const NameResolutionContext &ctx,
     database = name[0];
     schema = name[1];
   } else if (name.size() == 2) {
-    if ((isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema) || ctx.dialect == Dialect::SQLite)
+    if ((isMySqlDialect(ctx.dialect) && !ctx.separateMySqlSchema) ||
+        ctx.dialect == Dialect::SQLite || ctx.dialect == Dialect::CnosDb)
       database = name[0];
     else
       schema = name[0];
@@ -12244,6 +12245,8 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
     c.model.roots.push_back(root);
     if (c.dialect == Dialect::Cubrid && c.diagnostics.size() == errors)
       validateCubrid(c, root, script);
+    if (c.dialect == Dialect::CnosDb)
+      validateCnosDbDdl(c, c.model.at(root - 1));
     if (c.dialect == Dialect::SqlAnywhere && c.diagnostics.size() == errors)
       validateSqlAnywhere(c, root, script);
     if (c.dialect == Dialect::KsqlDb && c.diagnostics.size() == errors)

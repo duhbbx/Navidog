@@ -121,6 +121,8 @@ void validateYdbNumericLiterals(Compilation &);
 void validateQuestDbTimeJoins(Compilation &, const std::vector<QueryId> &);
 std::string_view exasolProjectionName(const ModelProjection &, const ModelExpression &);
 void bindExasolLocalAliases(Compilation &, ModelStatement &);
+void validateCnosDbDdl(Compilation &, const ModelStatement &);
+std::optional<Diagnostic> validateCnosDbTableAlteration(const TableDefinition &, const ModelDdl &);
 void validateSpannerDdl(Compilation &, ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 void validateSpannerViewQuery(Compilation &, ModelStatement &);
 void validateSpannerChangeReads(Compilation &);

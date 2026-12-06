@@ -123,7 +123,7 @@ std::string canonicalIdentifier(Dialect d, std::string value, bool quoted) {
       d == Dialect::Kylin || d == Dialect::SapHana || d == Dialect::Phoenix || d == Dialect::Exasol || d == Dialect::KsqlDb || d == Dialect::Netezza || d == Dialect::VoltDb ||
       isIgniteSql(d) || isEmbeddedJavaSql(d))
     return asciiUpper(value);
-  if (d == Dialect::PostgreSQL || d == Dialect::Informix || d == Dialect::Cassandra || d == Dialect::MonetDb || isLakehouseSql(d) || isDataFusionSql(d) || d == Dialect::IoTDbTable)
+  if (d == Dialect::PostgreSQL || d == Dialect::Informix || d == Dialect::Cassandra || d == Dialect::MonetDb || d == Dialect::CnosDb || isLakehouseSql(d) || isDataFusionSql(d) || d == Dialect::IoTDbTable)
     for (char &c : value)
       if (c >= 'A' && c <= 'Z')
         c += 'a' - 'A';

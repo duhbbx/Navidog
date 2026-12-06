@@ -812,6 +812,11 @@ public:
       }
       value(std::string(role));
     }
+    if (col.cnosDbRole) {
+      constexpr const char *roles[]{"time", "tag", "field"};
+      key("cnosDbRole");
+      value(std::string(roles[static_cast<std::size_t>(*col.cnosDbRole)]));
+    }
     if (col.cnosDbCodec) {
       key("codec");
       value(col.cnosDbCodec->name);
@@ -1249,6 +1254,10 @@ public:
       }
       postgresForeignOptions(a.postgresForeignOptions);
       if (a.auroraDsqlStorage) auroraDsqlStorage(*a.auroraDsqlStorage);
+      if (a.cnosDbCodec) {
+        key("cnosDbCodec"); value(a.cnosDbCodec->name);
+        key("cnosDbCodecRange"); range(a.cnosDbCodec->origin);
+      }
       if (a.auroraDsqlDeferrable) { key("deferrable"); value(a.auroraDsqlDeferrable); }
       if (a.auroraDsqlInitiallyDeferred) { key("initiallyDeferred"); value(a.auroraDsqlInitiallyDeferred); }
       if (a.kind == AlterKind::PostgresReplicaIdentity)
@@ -2265,6 +2274,33 @@ public:
         range(layout.partitionRange);
       }
       out << '}';
+    }
+    if (!d.cnosDbDatabaseOptions.empty()) {
+      key("cnosDbDatabaseOptions");
+      out << '[';
+      bool comma = false;
+      for (const auto &option : d.cnosDbDatabaseOptions) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"name\":";
+        value(std::string(cnosDbDatabaseOptionName(option.kind)));
+        key("spelling"); value(option.spelling);
+        key("range"); range(option.origin);
+        key("valueRange"); range(option.valueOrigin);
+        if (const auto *duration = std::get_if<CnosDbDuration>(&option.value)) {
+          key("unlimited"); value(duration->unlimited);
+          key("seconds"); out << duration->seconds;
+          key("nanoseconds"); out << duration->nanoseconds;
+        } else if (const auto *number = std::get_if<std::uint64_t>(&option.value)) {
+          key("number"); out << *number;
+        } else if (const auto *precision = std::get_if<CnosDbPrecision>(&option.value)) {
+          key("fractionalDigits"); out << static_cast<int>(*precision);
+        } else if (const auto *flag = std::get_if<bool>(&option.value)) {
+          key("enabled"); value(*flag);
+        }
+        out << '}';
+      }
+      out << ']';
     }
     if (!d.cnosDbTags.empty()) {
       key("cnosDbTags");

@@ -1153,6 +1153,11 @@ public:
 private:
   bool customTableElement(DdlSyntax &) override;
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  CnosDbDatabaseOption databaseOption(bool alter);
+  CodecOption cnosDbCodec(bool requireKnown = false);
+  void validateDialectStatement(const Statement &) override;
 };
 class TdengineParser final : public Parser {
 public:

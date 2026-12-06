@@ -2904,7 +2904,7 @@ enum class AlterKind {
   PostgresTriggerMode,
   PostgresRuleMode,
   PostgresReplicaIdentity, PostgresForeignOptions, SetColumnVisibility,
-  ValidateConstraint, RenameConstraint, SetConstraintTiming, SetColumnStorage
+  ValidateConstraint, RenameConstraint, SetConstraintTiming, SetColumnStorage, CnosDbSetCodec
 };
 enum class PgTableFireMode { Origin, Disabled, Replica, Always };
 enum class PgTriggerSelector { Named, All, User };
@@ -3297,6 +3297,24 @@ struct PgForeignOption {
 };
 struct ColumnVisibility { bool visible; SourceRange origin; };
 struct CodecOption { std::string name; SourceRange origin; };
+enum class CnosDbColumnRole { Time, Tag, Field };
+enum class CnosDbPrecision { Millisecond = 3, Microsecond = 6, Nanosecond = 9 };
+enum class CnosDbDatabaseOptionKind {
+  Ttl, Shard, VnodeDuration, Replica, Precision, MaxMemcacheSize, MemcachePartitions,
+  WalMaxFileSize, WalSync, StrictWrite, MaxCacheReaders
+};
+struct CnosDbDuration {
+  std::uint64_t seconds = 0;
+  std::uint32_t nanoseconds = 0;
+  bool unlimited = false;
+};
+struct CnosDbDatabaseOption {
+  CnosDbDatabaseOptionKind kind;
+  std::variant<CnosDbDuration, std::uint64_t, CnosDbPrecision, bool, std::string> value;
+  std::string spelling;
+  SourceRange origin, valueOrigin;
+};
+const char *cnosDbDatabaseOptionName(CnosDbDatabaseOptionKind);
 enum class IoTDbColumnRole { Time, Tag, Attribute, Field };
 struct ManticoreTextProperties {
   bool indexed = false, stored = false, attribute = false;
@@ -3433,6 +3451,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   SourceRange nullabilityOrigin;
   std::optional<ColumnVisibility> visibility = {};
   std::optional<CodecOption> cnosDbCodec;
+  std::optional<CnosDbColumnRole> cnosDbRole;
   std::optional<IoTDbColumnRole> iotDbRole;
   std::optional<bool> identityCycle;
   std::optional<ManticoreTextProperties> manticoreText;
@@ -3515,6 +3534,7 @@ template <class Name, class Qualified> struct BasicAlterAction {
   std::optional<ColumnVisibility> columnVisibility = {};
   std::optional<AuroraDsqlColumnStorage> auroraDsqlStorage;
   std::optional<bool> auroraDsqlDeferrable, auroraDsqlInitiallyDeferred;
+  std::optional<CodecOption> cnosDbCodec;
 };
 enum class YugabyteSplitBoundKind { Expression, Minimum, Maximum };
 struct YugabyteSplitBound {
@@ -5335,6 +5355,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<BasicMaterializeView<Name>> materializeView;
   std::optional<BasicQuestDbTable<Name>> questDbTable;
   std::vector<Name> cnosDbTags;
+  std::vector<CnosDbDatabaseOption> cnosDbDatabaseOptions;
   std::optional<bool> teradataMultiset;
   std::optional<TeradataCtas> teradataCtas;
   std::optional<SourceRange> informixNoLog;
@@ -5917,6 +5938,7 @@ struct ColumnDefinition {
   bool edbSystemRowId = false;
   std::optional<HsqlDbRowBoundary> hsqlDbBoundary;
   bool derbyIdentityAlways = false;
+  std::optional<CnosDbColumnRole> cnosDbRole;
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &, DialectProfile);
@@ -6219,6 +6241,7 @@ struct CatalogObjectDefinition {
   std::shared_ptr<const PostgresTypeDefinition> postgresType = {};
   std::shared_ptr<const TableDefinition> sqlServerTableType = {};
   std::shared_ptr<const SqlType> h2SequenceType = {};
+  std::shared_ptr<const std::vector<CnosDbDatabaseOption>> cnosDbDatabaseOptions;
 };
 // Providers receive dialect-normalized names. Database-specific catalogue
 // matching (e.g. MySQL lower_case_table_names) belongs to the snapshot

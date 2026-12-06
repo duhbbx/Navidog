@@ -293,6 +293,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.nullable = col.nullable;
     out.visibility = col.visibility;
     out.cnosDbCodec = col.cnosDbCodec;
+    out.cnosDbRole = col.cnosDbRole;
     out.iotDbRole = col.iotDbRole;
     out.manticoreText = col.manticoreText;
     out.vastbaseCompression = col.vastbaseCompression;
@@ -413,17 +414,20 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.columns.push_back(name(n));
   for (const auto &n : in.includeColumns)
     out.includeColumns.push_back(name(n));
+  out.cnosDbDatabaseOptions = in.cnosDbDatabaseOptions;
   if (c.dialect == Dialect::CnosDb && in.object == ObjectKind::Table && !in.definitions.empty()) {
     // The storage engine exposes the implicit time column before tags and fields.
     auto &time = out.definitions.emplace_back();
     time.name = "time";
     time.type.name = {"TIMESTAMP"};
     time.nullable = false;
+    time.cnosDbRole = CnosDbColumnRole::Time;
     for (const auto &tag : in.cnosDbTags) {
       out.cnosDbTags.push_back(name(tag));
       auto &column = out.definitions.emplace_back();
       column.name = out.cnosDbTags.back();
       column.type.name = {"STRING"};
+      column.cnosDbRole = CnosDbColumnRole::Tag;
       column.origin = tag.range;
     }
   }
@@ -438,6 +442,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   }
   for (const auto &col : in.definitions) {
     auto &entry = out.definitions.emplace_back(column(col));
+    if (c.dialect == Dialect::CnosDb) entry.cnosDbRole = CnosDbColumnRole::Field;
     if (c.dialect == Dialect::IoTDbTable && !entry.iotDbRole)
       entry.iotDbRole = IoTDbColumnRole::Field;
   }
@@ -581,6 +586,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     if (a.index)
       action.index = lowerTableIndex(*a.index);
     action.indexVisibility = a.indexVisibility;
+    action.cnosDbCodec = a.cnosDbCodec;
     action.columnVisibility = a.columnVisibility;
     action.auroraDsqlStorage = a.auroraDsqlStorage;
     action.auroraDsqlDeferrable = a.auroraDsqlDeferrable;

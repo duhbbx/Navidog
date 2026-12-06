@@ -587,6 +587,12 @@ class Layout {
         "REPEATABLE","UNCOMMITTED", "COMMITTED", "INOUT",      "OUT", "IN",
         "OF",        "BEFORE",      "AFTER",     "INSTEAD",    "ENABLE",
         "EXTRACT", "YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND", "MICROSECOND", "YEAR_MONTH", "DAY_HOUR", "DAY_MINUTE", "DAY_SECOND", "HOUR_MINUTE", "HOUR_SECOND", "MINUTE_SECOND", "DAY_MICROSECOND", "HOUR_MICROSECOND", "MINUTE_MICROSECOND", "SECOND_MICROSECOND", "EPOCH", "DOW", "DOY", "ISODOW", "ISOYEAR", "TIMEZONE", "TIMEZONE_HOUR", "TIMEZONE_MINUTE", "TIMEZONE_REGION", "TIMEZONE_ABBR", "DATE", "TIME", "TIMESTAMP", "INTERVAL", "ZONE", "WITHOUT", "LOCAL", "DISABLE", "SHOW", "DESCRIBE", "DATABASES", "SCHEMAS", "TABLES", "COLUMNS", "FIELDS", "INDEXES", "KEYS", "STATUS", "VARIABLES", "GLOBAL", "SESSION", "PROCESSLIST", "EXTENDED", "EVENT", "SCHEDULE", "EVERY", "STARTS", "ENDS", "COMPLETION", "PRESERVE", "REPLICA"};
+    const bool cnosDbKeyword = dialect == Dialect::CnosDb &&
+        (token.up == "CODEC" || token.up == "FIELD" || token.up == "TAG" || token.up == "TAGS" ||
+         token.up == "TTL" || token.up == "SHARD" || token.up == "VNODE_DURATION" ||
+         token.up == "REPLICA" || token.up == "PRECISION" || token.up == "MAX_MEMCACHE_SIZE" ||
+         token.up == "MEMCACHE_PARTITIONS" || token.up == "WAL_MAX_FILE_SIZE" ||
+         token.up == "WAL_SYNC" || token.up == "STRICT_WRITE" || token.up == "MAX_CACHE_READERS");
     const bool questDbJoinKeyword = dialect == Dialect::QuestDb &&
         (token.up == "ASOF" || token.up == "LT" || token.up == "SPLICE" || token.up == "TOLERANCE");
     const bool arithmeticKeyword = mysql(dialect) && (token.up == "DIV" || token.up == "MOD");
@@ -664,7 +670,7 @@ class Layout {
     const bool sqlServerStatisticsKeyword = dialect == Dialect::SQLServer &&
         sqlServerStatisticsKeywords.count(token.up);
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
-        (!token.contextualKeyword && !arithmeticKeyword && !questDbJoinKeyword && !informixSession && !exasolPreference && !teradataSample && !distributedKeyword && !hierarchyKeyword &&
+        (!token.contextualKeyword && !arithmeticKeyword && !questDbJoinKeyword && !cnosDbKeyword && !informixSession && !exasolPreference && !teradataSample && !distributedKeyword && !hierarchyKeyword &&
          !hsqlPeriodKeyword && !identityOverrideKeyword && !damengAutoIncrementKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword && !firebirdKeyword &&
          !oracleTypeKeyword && !oracleCompileKeyword && !oracleWaitKeyword && !mysqlFullTextKeyword && !mysqlIndexVisibilityKeyword && !cockroachIndexKeyword &&
          !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !windowNullKeyword && !keywords.count(token.up)))
