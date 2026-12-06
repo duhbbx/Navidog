@@ -906,6 +906,26 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void exasolUsesModifyColumnAndNativeSchemaScope() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Exasol;
+        TableDefinition before;
+        before.node.kind="table";
+        before.node.schema="WAREHOUSE";
+        before.node.object="EVENTS";
+        before.exists=true;
+        TableColumn id;
+        id.originalName=id.name="ID";
+        id.type="DECIMAL(12,0)";
+        id.nullable=false;
+        before.columns<<id;
+        auto after=before;
+        after.columns.front().nullable=true;
+        QCOMPARE(tableChangeSql(profile,before,after),
+            QStringList{"ALTER TABLE \"WAREHOUSE\".\"EVENTS\" MODIFY COLUMN \"ID\" DECIMAL(12,0) NULL"});
+        QVERIFY(supportsNamespace(profile.driver,NamespaceKind::Schema));
+    }
+
     void teradataUsesDatabaseScopeAndNativeStructureCopy() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Teradata;

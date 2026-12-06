@@ -882,6 +882,10 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     if(result.rows.isEmpty() || (!teradataView && result.rows.size()!=1))fail("对象不存在或无法唯一定位");int column=0;
     if(mysql(p.driver) || (node.kind=="materializedView" && (p.driver==K::Databend || hasOlapWorkbench(p.driver))) || (node.kind=="view" && (isAnalyticalMySql(p.driver) || p.driver==K::Databend))){column=-1;for(int i=0;i<result.columns.size();++i){auto name=result.columns[i].toLower();if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && (name=="character_set_client" || name=="collation_connection" || name=="database collation"))out.creationContext[name]=result.rows[0][i].toString();if(name=="create "+node.kind || (node.kind=="materializedView" && ((hasOlapWorkbench(p.driver) && name=="create materialized view") || (p.driver==K::GreatSql && name=="create materialized view") || ((usesStandardMySqlDialect(p.driver) || p.driver==K::PolarDbMySql) && name=="create view") || (p.driver==K::OceanBase && (name=="create view" || name=="create table")))) || (node.kind=="view" && p.driver==K::Databend && name=="create table") || (node.kind=="trigger" && name=="sql original statement"))column=i;if(name=="sql_mode")out.sqlMode=result.rows[0][i].toString();}if(column<0)fail("服务器未返回完整 CREATE 定义");}
     if(p.driver==K::CockroachDb && node.kind=="view")column=1;
+    if (p.driver==K::Exasol && node.kind=="view") {
+        const auto scope=result.rows.front().value(1).toString();
+        if (!scope.isEmpty()) out.creationContext["exaScope"]=scope;
+    }
     if(column>=result.rows[0].size())fail("服务器未返回完整 CREATE 定义");
     out.sql=result.rows[0][column].toString();
     if (p.driver==K::Teradata && node.kind=="view") {
@@ -890,6 +894,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         if (out.sql.startsWith("REPLACE ",Qt::CaseInsensitive)) out.sql.replace(0,7,"CREATE");
     }
     if(out.sql.trimmed().isEmpty())fail("无权读取完整对象定义，或对象定义已加密");out.exists=true;
+    if (p.driver==K::Exasol && node.kind=="view") out.sql=rewriteSourceTarget(out.sql,p,node);
     if ((usesStandardMySqlDialect(p.driver) || p.driver == K::OceanBase || p.driver == K::PolarDbMySql) &&
         isSourceRelation(node.kind) &&
         isMySqlMaterializedViewDefinition(out.sql) != (node.kind == "materializedView"))
@@ -1130,7 +1135,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if(isSourceRelation(node.kind) && before.exists && (before.node.kind!=node.kind || before.node.object!=node.object ||
             before.node.database!=node.database || before.node.schema!=node.schema))
             fail("编辑目标与原对象不一致，请重新打开对象；重命名请使用导航菜单");
-        if (hasOlapWorkbench(p.driver) && isSystemCatalogNode(p.driver,node)) fail("此菜单只操作用户对象。");
+        if ((hasOlapWorkbench(p.driver) || hasAnalyticalJdbcWorkbench(p.driver)) && isSystemCatalogNode(p.driver,node)) fail("此菜单只操作用户对象。");
         if(!remove && before.exists && node.kind=="materializedView" && !clickHouseMaterializedView && !heatWaveView && !postgresMaterializedView && !cockroachView && p.driver!=K::Snowflake && p.driver!=K::DatabricksSql && p.driver!=K::BigQuery)
             fail("修改物化视图定义请先生成专用迁移 SQL");
         QString statement;if(!remove){if(sql.contains(QChar(0)))fail("对象定义包含空字符");const auto bytes=sql.toUtf8();if(bytes.size()>4*1024*1024)fail("定义超过 4 MB");
@@ -1228,7 +1233,12 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if (isSystemCatalogNode(original.driver,node)) fail("此菜单只操作用户对象。");
             connection.advanced.initialSql.clear();
         }
+        if (p.driver==K::Exasol) connection.advanced.initialSql.clear();
         db=connectDatabase(connection);
+        if (p.driver==K::Exasol && node.kind=="view" && !remove) {
+            const auto scope=before.exists?before.creationContext.value("exaScope").toString():node.schema;
+            checked(*db,scope.isEmpty()?QString("CLOSE SCHEMA"):"OPEN SCHEMA "+quoteIdentifier(scope,p.driver),cancel);
+        }
         if (p.driver==K::BigQuery) db->setQuerySchema(node.schema,cancel);
         if (hasGaussDatabaseNode(original.driver) || usesPostgresDatabaseCatalogJdbc(original.driver) || usesGaussWireCatalog(original.driver) || usesPostgresCoordinator(original.driver))
             requirePostgresJdbcDatabase(*db,node.database,cancel,original.driver);

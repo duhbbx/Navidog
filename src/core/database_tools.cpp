@@ -206,6 +206,7 @@ bool isSystemSchema(K driver, const QString& schema) {
     const auto name = schema.toCaseFolded();
     if (driver==K::BigQuery) return name=="information_schema" || name.startsWith("_script") || name.startsWith("_session");
     if (isSpanner(driver)) return name=="information_schema" || name=="spanner_sys";
+    if (driver==K::Exasol) return name=="sys" || name=="exa_statistics" || name=="information_schema";
     if (driver==K::Vertica) return name=="v_catalog" || name=="v_monitor" || name=="v_internal" || name=="information_schema";
     if (driver==K::SapHana) return name=="sys" || name=="information_schema" || name.startsWith("_sys_");
     if (usesTranswarpWarehouse(driver)) return name=="system" || name=="information_schema";

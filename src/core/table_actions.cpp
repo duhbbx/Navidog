@@ -621,6 +621,7 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if (k==K::Exasol && (a==A::Analyze || a==A::GrantPrivileges || a==A::TablePrivileges)) return false;
     if (k==K::Teradata && (a==A::Analyze || a==A::Truncate || a==A::GrantPrivileges || a==A::TablePrivileges))
         return false;
     if (hasAnalyticalJdbcWorkbench(k))
@@ -702,6 +703,10 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     const auto table=tableQualifiedName(p,task.node);const auto k=p.driver;
     if (hasAnalyticalJdbcWorkbench(k)) {
         if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)) fail("系统目录仅供查看。");
+        if (k==K::Exasol && task.action==A::Rename) {
+            validName(task.targetName,k);
+            return "RENAME TABLE "+table+" TO "+quoteIdentifier(task.targetName,k);
+        }
         if (k==K::Teradata && task.action==A::Rename) {
             validName(task.targetName,k);
             auto target=task.node;
@@ -727,6 +732,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             auto target=task.node;
             target.object=task.targetName;
             const auto name=tableQualifiedName(p,target);
+            if (k==K::Exasol) return "CREATE TABLE "+name+" (LIKE "+table+" INCLUDING DEFAULTS INCLUDING COMMENTS)";
             if (k==K::Teradata) return "CREATE TABLE "+name+" AS "+table+(task.action==A::CopyData?" WITH DATA":" WITH NO DATA");
             return "CREATE TABLE "+name+" LIKE "+table+" INCLUDING PROJECTIONS";
         }
@@ -1217,9 +1223,17 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 if (output.write(bytes)!=bytes.size()) fail(output.errorString());
             };
             if (a==A::ExportSql) {
-                const auto ddl=checked(*db,analyticalJdbcDefinitionSql(p,schema.node),cancel,{512,16*1024*1024,2*1024*1024});
-                if (ddl.rows.isEmpty() || ddl.truncated || ddl.cellTruncated) fail("未取得完整建表定义。");
-                for (const auto& row:ddl.rows) write(row.value(0).toString().toUtf8()+"\n");
+                if (p.driver==K::Exasol) {
+                    auto structure=readTableDefinition(*db,p,schema.node,cancel,true);
+                    structure.exists=false;
+                    for (auto& column:structure.columns) column.originalName.clear();
+                    for (auto& object:structure.objects) object.originalName.clear();
+                    write(analyticalJdbcTableChanges(p,{},structure).join(";\n").toUtf8()+";\n");
+                } else {
+                    const auto ddl=checked(*db,analyticalJdbcDefinitionSql(p,schema.node),cancel,{512,16*1024*1024,2*1024*1024});
+                    if (ddl.rows.isEmpty() || ddl.truncated || ddl.cellTruncated) fail("未取得完整建表定义。");
+                    for (const auto& row:ddl.rows) write(row.value(0).toString().toUtf8()+"\n");
+                }
             }
             if (a==A::ExportCsv || task.withData) {
                 const auto limit=std::clamp(task.maxRows,1,100000);

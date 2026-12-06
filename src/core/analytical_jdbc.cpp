@@ -41,7 +41,7 @@ QString fieldDefinition(const TableColumn& column,K kind) {
 }
 
 bool hasAnalyticalJdbcWorkbench(K kind) {
-    return kind==K::Vertica || kind==K::Teradata;
+    return kind==K::Vertica || kind==K::Teradata || kind==K::Exasol;
 }
 
 bool analyticalJdbcDatabaseScope(K kind) {
@@ -82,6 +82,8 @@ QString exportVerticaSchema(const ConnectionProfile& p,const CatalogNode& node,c
 
 QString analyticalJdbcSchemaSql(K kind,const QString& schema) {
     design::name(schema);
+    if (kind==K::Exasol)
+        return "SELECT schema_name,schema_owner,schema_comment FROM EXA_ALL_SCHEMAS WHERE schema_name="+design::lit(schema,kind);
     if (kind==K::Vertica)
         return "SELECT schema_name,schema_owner FROM v_catalog.schemata WHERE schema_name="+design::lit(schema,kind);
     return {};
@@ -94,6 +96,9 @@ QString analyticalJdbcDefinitionSql(const ConnectionProfile& p,const CatalogNode
         return "SELECT DatabaseName,OwnerName,PermSpace,SpoolSpace,TempSpace FROM DBC.DatabasesV WHERE DatabaseName="+design::lit(node.database,kind);
     if (node.kind!="table" && node.kind!="view") return {};
     const auto name=analyticalJdbcName(p,node);
+    if (kind==K::Exasol && node.kind=="view")
+        return "SELECT view_text,scope_schema FROM EXA_ALL_VIEWS WHERE view_schema="+design::lit(node.schema,kind)+
+            " AND view_name="+design::lit(node.object,kind);
     if (kind==K::Teradata) return QString(node.kind=="view"?"SHOW VIEW ":"SHOW TABLE ")+name;
     if (kind==K::Vertica) {
         if (node.kind=="view")
@@ -112,6 +117,46 @@ TableDefinition readAnalyticalJdbcTable(Database& db,const ConnectionProfile& p,
     if (p.driver==K::Teradata) lookup.schema=node.database;
     auto table=readJdbcTable(db,lookup,cancel,node.kind=="table");
     table.node=node;
+    if (details && p.driver==K::Exasol && node.kind=="table") {
+        const auto schema=design::lit(node.schema,p.driver);
+        const auto relation=design::lit(node.object,p.driver);
+        const auto info=design::read(db,"SELECT table_comment,table_is_virtual FROM EXA_ALL_TABLES WHERE table_schema="+
+            schema+" AND table_name="+relation,cancel);
+        if (info.rows.size()!=1 || info.rows.front().value(1).toBool())
+            fail("请选择 Exasol 本地用户表。");
+        table.comment=info.rows.front().value(0).toString();
+        const auto keys=design::read(db,"SELECT c.constraint_name,c.column_name,c.referenced_schema,c.referenced_table,"
+            "c.referenced_column,k.constraint_enabled FROM EXA_ALL_CONSTRAINT_COLUMNS c JOIN EXA_ALL_CONSTRAINTS k "
+            "ON k.constraint_schema=c.constraint_schema AND k.constraint_table=c.constraint_table AND k.constraint_name=c.constraint_name "
+            "WHERE c.constraint_type='FOREIGN KEY' AND c.constraint_schema="+schema+" AND c.constraint_table="+relation+
+            " ORDER BY c.constraint_name,c.ordinal_position",cancel);
+        for (const auto& row:keys.rows) {
+            const auto name=row.value(0).toString();
+            if (table.objects.isEmpty() || table.objects.last().name!=name) {
+                TableObject key;
+                key.kind=TableObjectKind::ForeignKey;
+                key.name=key.originalName=name;
+                key.referenceSchema=row.value(2).toString();
+                key.referenceTable=row.value(3).toString();
+                key.enabled=row.value(5).toBool();
+                table.objects<<key;
+            }
+            table.objects.last().columns<<row.value(1).toString();
+            table.objects.last().referenceColumns<<row.value(4).toString();
+        }
+        const auto placement=design::read(db,"SELECT column_name,column_is_distribution_key,column_partition_key_ordinal_position "
+            "FROM EXA_ALL_COLUMNS WHERE column_schema="+schema+" AND column_table="+relation+
+            " ORDER BY column_ordinal_position",cancel);
+        QStringList distribution;
+        QMap<int,QString> partition;
+        for (const auto& row:placement.rows) {
+            const auto field=row.value(0).toString();
+            if (row.value(1).toBool()) distribution<<field;
+            if (!row.value(2).isNull()) partition.insert(row.value(2).toInt(),field);
+        }
+        table.node.tableProperties["exasolDistribution"]=distribution;
+        table.node.tableProperties["exasolPartition"]=QStringList(partition.values());
+    }
     if (details && p.driver==K::Teradata && node.kind=="table") {
         const auto raw=design::read(db,analyticalJdbcDefinitionSql(p,node),cancel);
         for (const auto& row:raw.rows) table.rawSql+=row.value(0).toString();
@@ -186,7 +231,7 @@ QStringList analyticalJdbcTableChanges(const ConnectionProfile& p,const TableDef
         }
     }
     for (const auto& object:after.objects) {
-        if (kind==K::Teradata || object.kind==TableObjectKind::Trigger || object.kind==TableObjectKind::Index)
+        if (kind==K::Teradata || (kind==K::Exasol && object.kind!=TableObjectKind::ForeignKey) || object.kind==TableObjectKind::Trigger || object.kind==TableObjectKind::Index)
             fail("请使用此引擎的原生投影或约束工具。");
         if (object.kind==TableObjectKind::ForeignKey && (object.onDelete!="NO ACTION" || object.onUpdate!="NO ACTION" ||
             object.deferrable || object.initiallyDeferred))
@@ -196,8 +241,15 @@ QStringList analyticalJdbcTableChanges(const ConnectionProfile& p,const TableDef
     if (!before.exists) {
         QStringList fields;
         for (const auto& column:after.columns) fields<<fieldDefinition(column,kind);
-        if (!keys.isEmpty()) fields<<"PRIMARY KEY ("+keys.values().join(", ")+")";
+        if (!keys.isEmpty()) fields<<(after.primaryKeyName.isEmpty()?QString{}:"CONSTRAINT "+quoteIdentifier(after.primaryKeyName,kind)+" ")+
+            "PRIMARY KEY ("+keys.values().join(", ")+")";
         fields+=tableConstraints(p,after);
+        if (kind==K::Exasol) {
+            const auto distribution=after.node.tableProperties.value("exasolDistribution").toStringList();
+            const auto partition=after.node.tableProperties.value("exasolPartition").toStringList();
+            if (!distribution.isEmpty()) fields<<"DISTRIBUTE BY "+formatIdentifierList(distribution,kind);
+            if (!partition.isEmpty()) fields<<"PARTITION BY "+formatIdentifierList(partition,kind);
+        }
         out<<QString(kind==K::Teradata?"CREATE MULTISET TABLE ":"CREATE TABLE ")+name+" (\n    "+fields.join(",\n    ")+"\n)";
         out+=tableObjectCreates(p,{},after);
     } else {
@@ -222,6 +274,9 @@ QStringList analyticalJdbcTableChanges(const ConnectionProfile& p,const TableDef
             if (!column.protectedReason.isEmpty()) fail(column.protectedReason);
             const auto old=quoteIdentifier(column.name,kind);
             if (next==after.columns.cend()) {
+                if (kind==K::Exasol && (before.node.tableProperties.value("exasolDistribution").toStringList().contains(column.name) ||
+                    before.node.tableProperties.value("exasolPartition").toStringList().contains(column.name)))
+                    fail("请通过原生 SQL 调整分布键或分区键后再删除字段。");
                 out<<alter+(kind==K::Teradata?"DROP ":"DROP COLUMN ")+old;
                 continue;
             }
@@ -232,11 +287,14 @@ QStringList analyticalJdbcTableChanges(const ConnectionProfile& p,const TableDef
                 continue;
             }
             const auto prefix=alter+"ALTER COLUMN "+quoteIdentifier(next->name,kind);
-            if (next->type!=column.type) {
+            if (kind==K::Exasol && (next->type!=column.type || next->nullable!=column.nullable)) {
+                const auto definition=fieldDefinition(*next,kind);
+                out<<alter+"MODIFY COLUMN "+definition+(next->nullable?" NULL":"");
+            } else if (next->type!=column.type) {
                 fieldDefinition(*next,kind);
                 out<<prefix+" SET DATA TYPE "+next->type.simplified();
             }
-            if (next->nullable!=column.nullable) out<<prefix+(next->nullable?" DROP NOT NULL":" SET NOT NULL");
+            if (kind!=K::Exasol && next->nullable!=column.nullable) out<<prefix+(next->nullable?" DROP NOT NULL":" SET NOT NULL");
             if (next->defaultExpression!=column.defaultExpression) {
                 design::expression(next->defaultExpression,kind);
                 out<<prefix+(next->defaultExpression.isEmpty()?" DROP DEFAULT":" SET DEFAULT "+next->defaultExpression);

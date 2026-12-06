@@ -805,7 +805,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
     if (driver==K::ClickHouse || driver==K::Databend || hasOlapWorkbench(driver)) return kind=="database";
-    if (driver==K::SapHana || driver==K::Vertica) return kind=="schema" || kind=="table";
+    if (driver==K::SapHana || driver==K::Vertica || driver==K::Exasol) return kind=="schema" || kind=="table";
     if (driver==K::Neo4j) return kind=="database";
     if (driver==K::BigQuery) return kind=="schema";
     if (driver==K::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver)) return kind=="schema";
@@ -1170,7 +1170,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if (node.kind == "table") sql = "DROP TABLE " + tableQualifiedName(profile, node);
     else if (supportsSourceDesign(kind, node.kind)) sql = sourceDropSql(original, node);
     else fail("此对象不支持删除");
-    if (cascade) sql += (usesOracleSql(kind) || kind == K::YashanDb) ? " CASCADE CONSTRAINTS" : " CASCADE";
+    if (cascade) sql += (usesOracleSql(kind) || kind == K::YashanDb || kind==K::Exasol) ? " CASCADE CONSTRAINTS" : " CASCADE";
     return sql;
 }
 
