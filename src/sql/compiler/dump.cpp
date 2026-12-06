@@ -3067,6 +3067,21 @@ void oracleDatabaseLinkReferenceJson(std::ostream &out, const std::optional<Orac
   range(out, link->origin);
   out << '}';
 }
+void informixDatabaseSessionJson(std::ostream &out, const std::shared_ptr<const InformixDatabaseSession> &session) {
+  if (!session) return;
+  out << ",\"informixDatabaseSession\":{\"action\":" << json(session->close ? "close" : "open")
+      << ",\"range\":";
+  range(out, session->origin);
+  if (!session->close) {
+    out << ",\"database\":" << json(session->database) << ",\"nameRange\":";
+    range(out, session->nameOrigin);
+    if (!session->server.empty()) out << ",\"server\":" << json(session->server);
+    if (session->exclusive) out << ",\"exclusive\":true";
+    if (session->quoted) out << ",\"quoted\":true";
+    if (session->path) out << ",\"path\":true";
+  }
+  out << '}';
+}
 template<class Name, class WriteName>
 void informixLocationJson(std::ostream &out, const std::shared_ptr<const BasicInformixRelationLocation<Name>> &location,
                           WriteName writeName) {
@@ -5026,6 +5041,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     athenaUnloadJson(out, *s.athenaUnload, [&](const NamePart &name) { out << json(c.ast.identifier(name.identifier)); });
   damengIdentityInsertJson(out, s.damengIdentityInsert, [&](const auto &q) { names(out, c, q); });
   postgresSearchPathJson(out, s.postgresSearchPath.get());
+  informixDatabaseSessionJson(out, s.informixDatabaseSession);
   if (s.useSchema) out << ",\"useSchema\":" << json(c.ast.identifier(s.useSchema->identifier));
   if (s.vitessTarget) vitessTargetJson(out, *s.vitessTarget);
   if (s.vitessVSchema)
@@ -5473,6 +5489,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       athenaUnloadJson(out, *m.athenaUnload, [&](const std::string &name) { out << json(name); });
     damengIdentityInsertJson(out, m.damengIdentityInsert, [&](const auto &q) { strings(out, q); });
     postgresSearchPathJson(out, m.postgresSearchPath.get());
+    informixDatabaseSessionJson(out, m.informixDatabaseSession);
     if (m.useSchema) out << ",\"useSchema\":" << json(*m.useSchema);
     if (m.vitessTarget) vitessTargetJson(out, *m.vitessTarget);
     if (m.vitessVSchema)

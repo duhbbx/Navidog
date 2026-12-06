@@ -11,6 +11,84 @@ BasicMppTableLayout<NamePart> &mppLayout(DdlSyntax &ddl, std::size_t start) {
 }
 }
 
+bool InformixParser::validInformixDatabaseName(std::string_view name) const {
+  const auto alphabetic = [](unsigned char ch) {
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch >= 128;
+  };
+  return !name.empty() && name.size() <= 128 && alphabetic(static_cast<unsigned char>(name.front())) &&
+      std::all_of(name.begin() + 1, name.end(), [&](unsigned char ch) {
+        return alphabetic(ch) || (ch >= '0' && ch <= '9') || ch == '_';
+      });
+}
+
+std::optional<Statement> InformixParser::dialectStatement() {
+  const bool close = at("CLOSE") && at("DATABASE", 1);
+  if (!close && !at("DATABASE")) {
+    if (at("CLOSE") && nameCompletionProbe_ && cursor_ + 1 < tokens_.size() &&
+        tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset)
+      nameCompletionProbe_->keywords.emplace_back("DATABASE");
+    return {};
+  }
+  const auto begin = take().range.begin;
+  InformixDatabaseSession session;
+  session.close = close;
+  const bool gbase = context_.options.extension == SqlExtension::GBase8s;
+  if (close) {
+    expect("DATABASE");
+    if (current().kind != TokenKind::End && !at(";")) fail("CLOSE DATABASE does not accept a database name");
+  } else {
+    const auto nameBegin = current().range.begin;
+    if (current().kind == TokenKind::String ||
+        (current().kind == TokenKind::Identifier && current().value.compare(0, 2, "//") == 0)) {
+      const auto token = take();
+      const std::string_view literal = token.value;
+      session.quoted = true;
+      session.path = literal.compare(0, 2, "//") == 0;
+      if (session.path) {
+        const auto path = literal.substr(2);
+        const auto slash = path.find('/');
+        if (slash == std::string_view::npos)
+          fail("database path requires //server/database");
+        session.server = path.substr(0, slash);
+        session.database = path.substr(slash + 1);
+        if (!validInformixDatabaseName(session.server))
+          fail("database path requires a valid server name");
+      } else if (gbase) {
+        session.database = literal;
+      } else {
+        fail("quoted Informix database names require //server/database form");
+      }
+    } else {
+      noteReferencedName(NameCompletionKind::Database);
+      const auto database = namePart();
+      if (database.quoted) fail("database name cannot be a delimited identifier");
+      session.database = context_.ast.identifier(database.identifier);
+      if (at("@")) {
+        const auto separator = take();
+        if (!gbase && (database.range.end != separator.range.begin || separator.range.end != current().range.begin))
+          fail("Informix database and server names must be adjacent to @");
+        const auto server = namePart();
+        session.server = context_.ast.identifier(server.identifier);
+        if (server.quoted || !validInformixDatabaseName(session.server))
+          fail("DATABASE requires an undelimited server name of at most 128 bytes");
+      }
+    }
+    if (!validInformixDatabaseName(session.database))
+      fail("DATABASE requires a name of at most 128 bytes");
+    if (!gbase && session.server.find_first_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos)
+      fail("Informix DATABASE requires a lowercase server name");
+    session.nameOrigin = {nameBegin, previous().range.end};
+    if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("EXCLUSIVE");
+    session.exclusive = eat("EXCLUSIVE");
+    if (session.exclusive && at("EXCLUSIVE")) fail("duplicate DATABASE EXCLUSIVE option");
+  }
+  session.origin = {begin, previous().range.end};
+  Statement s;
+  s.kind = StatementKind::InformixDatabaseSession;
+  s.informixDatabaseSession = std::make_shared<const InformixDatabaseSession>(std::move(session));
+  return s;
+}
+
 bool InformixParser::nameToken() const {
   if (at("FIRST") || at("SKIP") || at("LIMIT")) {
     if (cursor_ + 1 >= tokens_.size()) return true;

@@ -1,0 +1,47 @@
+catalog environments <<SQL
+CREATE TABLE ops.public.shipment (current_id INTEGER);
+CREATE TABLE archive.public.shipment (history_id BIGINT);
+SQL
+case session-opens-database valid <<SQL
+DATABASE archive EXCLUSIVE;
+SQL
+case accepts-spaced-server-and-uppercase valid <<SQL
+DATABASE archive @ EAST;
+SQL
+case accepts-single-quoted-database valid <<SQL
+DATABASE 'archive';
+SQL
+case accepts-double-quoted-path valid <<SQL
+DATABASE "//EAST/archive";
+SQL
+case no-database-before-at syntax-error <<SQL
+DATABASE @east;
+SQL
+case switch-and-query-verified-schema script-valid catalog=environments <<SQL
+DATABASE archive;
+SELECT history_id FROM public.shipment;
+DATABASE 'ops';
+SELECT current_id FROM public.shipment;
+SQL
+case closing-removes-implicit-scope script-error InvalidQueryShape <<SQL
+DATABASE archive;
+CLOSE DATABASE;
+SELECT history_id FROM shipment;
+SQL
+case create-with-log-selects-database script-valid <<SQL
+CREATE DATABASE scratch WITH LOG;
+CREATE TABLE orders (id BIGINT);
+SELECT id FROM orders;
+SQL
+case close-then-reopen-local script-valid catalog=environments <<SQL
+DATABASE ops;
+CLOSE DATABASE;
+DATABASE archive;
+SELECT history_id FROM public.shipment;
+SQL
+case close-with-uncommitted-transaction script-error InvalidQueryShape <<SQL
+DATABASE archive;
+BEGIN WORK;
+CLOSE DATABASE;
+ROLLBACK WORK;
+SQL

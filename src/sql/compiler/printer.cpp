@@ -5897,6 +5897,8 @@ public:
       put(h2ModeName(q.h2SetMode->extension));
       break;
     }
+    case StatementKind::InformixDatabaseSession:
+      fail("Informix database session commands require native database selection");
     case StatementKind::UseSchema:
       fail("schema selection requires native session semantics");
       break;

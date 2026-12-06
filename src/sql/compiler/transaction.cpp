@@ -20,6 +20,7 @@ bool Parser::transactionAhead() const {
       return true;
   }
   if (context_.dialect == Dialect::Oracle && at("SET") && at("TRANSACTION", 1)) return true;
+  if (context_.dialect == Dialect::Informix && at("BEGIN")) return true;
   return setTransactionCharacteristicsAhead() || at("COMMIT") || at("ROLLBACK") ||
          (!mssql && at("SAVEPOINT")) || (mssql && at("SAVE")) ||
          ((pg || sqlite || dmlGrammar().mysql) && at("RELEASE")) ||
@@ -207,6 +208,9 @@ Statement Parser::transactionStatement() {
       else if (eat("IMMEDIATE")) control.mode = TransactionStartMode::Immediate;
       else if (eat("EXCLUSIVE")) control.mode = TransactionStartMode::Exclusive;
       eat("TRANSACTION");
+    } else if (context_.dialect == Dialect::Informix) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"WORK"};
+      expect("WORK");
     } else if (!eat("WORK") && (pg || context_.dialect == Dialect::H2)) {
       eat("TRANSACTION");
     }

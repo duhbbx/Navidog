@@ -961,7 +961,9 @@ public:
 private:
   DmlGrammar dmlGrammar() const override { return {}; }
   DdlGrammar ddlGrammar() const override { return {}; }
+  std::optional<Statement> dialectStatement() override;
   bool nameToken() const override;
+  bool validInformixDatabaseName(std::string_view) const;
   bool informixLocationAhead() const;
   BasicInformixRelationLocation<NamePart> informixLocation();
   ExprId specializedValue() override;

@@ -693,6 +693,14 @@ template <class Name> struct BasicInformixRelationLocation {
   SourceRange origin;
 };
 
+enum class InformixDatabaseScope { Inherited, Local, Remote, Closed };
+struct InformixDatabaseSession {
+  bool close = false, exclusive = false;
+  bool quoted = false, path = false;
+  std::string database, server;
+  SourceRange origin, nameOrigin;
+};
+
 struct Expr {
   ExprKind kind = ExprKind::Null;
   SourceRange range;
@@ -1579,7 +1587,7 @@ enum class StatementKind {
   UseSchema,
   YdbDeclare,
   DrillCommand, PinotSetOption, SqlAnywhereSetOption, SqlAnywhereVariable, NetezzaMaintenance, AthenaUnload, AthenaRepairTable, H2SetMode, MySqlNdbStorage,
-  SpannerChangeStream
+  SpannerChangeStream, InformixDatabaseSession
 };
 
 enum class SqlServerSetOption {
@@ -5619,6 +5627,7 @@ struct Statement {
   std::optional<BasicDamengIdentityInsert<QualifiedName>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::optional<NamePart> useSchema;
+  std::shared_ptr<const InformixDatabaseSession> informixDatabaseSession = {};
   std::shared_ptr<const VitessRoutingTarget> vitessTarget;
   std::shared_ptr<const VitessVSchemaSyntax> vitessVSchema;
   std::shared_ptr<const VitessShowSyntax> vitessShow;
@@ -6024,6 +6033,7 @@ struct NameResolutionContext {
   bool oracleGroupByPositionEnabled = false;
   bool db2SchemaUnknown = false;
   bool derbySchemaUnknown = false;
+  InformixDatabaseScope informixDatabaseScope = InformixDatabaseScope::Inherited;
   // In *SYS mode an unset current schema uses the server's ordered library list.
   bool db2iLibraryLookup = false;
   std::shared_ptr<const std::vector<std::string>> db2iLibraryList = {};
@@ -6549,6 +6559,7 @@ struct ModelStatement {
   std::optional<BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert;
   std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
   std::optional<std::string> useSchema;
+  std::shared_ptr<const InformixDatabaseSession> informixDatabaseSession = {};
   std::shared_ptr<const VitessRoutingTarget> vitessTarget;
   std::shared_ptr<const ModelVitessVSchema> vitessVSchema;
   std::shared_ptr<const ModelVitessShow> vitessShow;

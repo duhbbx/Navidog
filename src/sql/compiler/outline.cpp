@@ -465,6 +465,11 @@ std::unique_ptr<Compilation> syntaxOnly(Dialect dialect, std::string input,
 
 std::string statementName(const Compilation &parsed, const Statement &stmt,
                           const std::string &verb) {
+  if (stmt.informixDatabaseSession) {
+    const auto &session = *stmt.informixDatabaseSession;
+    if (session.close) return "CLOSE DATABASE";
+    return withName("DATABASE", session.database + (session.server.empty() ? "" : "@" + session.server));
+  }
   if (stmt.postgresEventTrigger)
     return withName(verb + " EVENT TRIGGER", parsed.ast.identifier(stmt.postgresEventTrigger->name.identifier));
   if (stmt.postgresForeignData) {

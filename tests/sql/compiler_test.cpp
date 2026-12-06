@@ -13036,6 +13036,35 @@ void hsqlDbPeriodPredicates() {
   CHECK(!generateSql(compiled->model, Dialect::PostgreSQL).ok());
 }
 
+void informixDatabaseSessions() {
+  constexpr auto dialect = Dialect::Informix;
+  const NameResolutionContext names{"app", "public", dialect};
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "public", "ledger", {{"app_id", ValueType::Integer}}});
+  catalog.tables.push_back({"archive", "public", "ledger", {{"historic_id", ValueType::Integer}}});
+  const auto parsed = compile(dialect,
+      "DATABASE archive EXCLUSIVE; SELECT historic_id FROM ledger; "
+      "CLOSE DATABASE; DATABASE '//edge/archive'; SELECT remote_id FROM ledger;",
+      {}, &catalog, names);
+  success(*parsed);
+  CHECK(parsed->model.roots.size() == 5);
+  const auto root = [&](std::size_t i) -> const ModelStatement & {
+    return parsed->model.at(parsed->model.roots.at(i) - 1);
+  };
+  CHECK(root(0).informixDatabaseSession && root(0).informixDatabaseSession->exclusive);
+  CHECK(root(1).context.database == "archive" && root(1).context.informixDatabaseScope == InformixDatabaseScope::Local);
+  CHECK(root(1).tables.front().definition->database == "archive");
+  CHECK(root(2).informixDatabaseSession && root(2).informixDatabaseSession->close);
+  CHECK(root(3).informixDatabaseSession && root(3).informixDatabaseSession->path);
+  CHECK(root(4).context.informixDatabaseScope == InformixDatabaseScope::Remote);
+  CHECK(!root(4).tables.front().definition && !root(4).catalogChecked);
+  CHECK(dumpAST(*parsed).find("\"exclusive\":true") != std::string::npos);
+  CHECK(dumpModel(*parsed).find("\"action\":\"close\"") != std::string::npos);
+  const auto formatted = formatSql(dialect, "database archive@edge exclusive; close database;");
+  CHECK(formatted.syntaxSupported && formatted.sql.find("DATABASE archive@edge EXCLUSIVE") != std::string::npos);
+  success(*compile(dialect, formatted.sql, {}, &catalog, names));
+}
+
 void informixQualifiedRelations() {
   constexpr auto dialect = Dialect::Informix;
   MemoryCatalog catalog;
@@ -13550,6 +13579,7 @@ int main() {
       {"Derby MERGE binds write targets and table function source columns", derbyMergeModel},
       {"Derby triggers bind transition rows and preserve native definitions", derbyTriggerScopes},
       {"Informix preserves database and server qualifiers without local catalog contamination", informixQualifiedRelations},
+      {"Informix database selection changes verified script scope", informixDatabaseSessions},
       {"Exasol preference terms bind to row sources and retain native order", exasolSkylineModel},
       {"Exasol hierarchy keeps native query ranges, cycle mode and bound output", exasolHierarchyModel},
       {"Trino and PrestoSQL preserve row field names, positions and type facets", trinoRowFields},

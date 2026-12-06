@@ -587,6 +587,8 @@ public:
       c.report(DiagnosticCode::InvalidQueryShape, m.db2Schema->origin,
                "SET SCHEMA DEFAULT selects the IBM i library list");
     m.postgresSearchPath = s.postgresSearchPath;
+    m.informixDatabaseSession = s.informixDatabaseSession;
+    if (m.informixDatabaseSession) m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
     if (s.useSchema) {
       m.useSchema = identifier(c, *s.useSchema);
       if (c.dialect == Dialect::H2) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
@@ -883,7 +885,8 @@ public:
     if ((c.dialect == Dialect::Oracle || c.dialect == Dialect::TiDB || c.dialect == Dialect::Db2 || c.dialect == Dialect::Trino ||
          c.dialect == Dialect::PostgreSQL || c.dialect == Dialect::Firebird || c.dialect == Dialect::Drill ||
          c.dialect == Dialect::Cassandra || c.dialect == Dialect::Pinot || c.dialect == Dialect::SqlAnywhere ||
-         c.dialect == Dialect::H2 || names.separateMySqlSchema || c.options.extension == SqlExtension::Vitess) &&
+         c.dialect == Dialect::H2 || c.dialect == Dialect::Informix ||
+         names.separateMySqlSchema || c.options.extension == SqlExtension::Vitess) &&
         loweringDepth == 1)
       if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
         names = script->namesAtStatement(std::move(names));
@@ -2655,7 +2658,9 @@ public:
           }
         }
         m.catalogChecked = false;
-      } else if (out.oracleDatabaseLink || (out.informixLocation && out.informixLocation->server)) {
+      } else if (out.oracleDatabaseLink || (out.informixLocation && out.informixLocation->server) ||
+                 names.informixDatabaseScope == InformixDatabaseScope::Remote ||
+                 names.informixDatabaseScope == InformixDatabaseScope::Closed) {
         // The local catalog, including its negative lookups, has no authority
         // over a remote relation's columns or existence.
         m.catalogChecked = false;

@@ -1,0 +1,135 @@
+catalog environments <<SQL
+CREATE TABLE ops.public.shipment (current_id INTEGER);
+CREATE TABLE archive.public.shipment (history_id BIGINT);
+SQL
+case open-current-db valid <<SQL
+DATABASE ops;
+SQL
+case open-exclusive valid <<SQL
+DATABASE ops EXCLUSIVE;
+SQL
+case close-current-db valid <<SQL
+CLOSE DATABASE;
+SQL
+case named-server valid <<SQL
+DATABASE ops@east;
+SQL
+case path-to-remote-db valid <<SQL
+DATABASE '//east/ops' EXCLUSIVE;
+SQL
+case named-server-rejects-uppercase syntax-error <<SQL
+DATABASE ops@EAST;
+SQL
+case path-rejects-uppercase-server syntax-error <<SQL
+DATABASE '//EAST/ops';
+SQL
+case named-server-must-be-adjacent syntax-error <<SQL
+DATABASE ops @ east;
+SQL
+case database-is-required syntax-error <<SQL
+DATABASE;
+SQL
+case malformed-path syntax-error <<SQL
+DATABASE '//east';
+SQL
+case empty-server-in-path syntax-error <<SQL
+DATABASE '///ops';
+SQL
+case empty-db-in-path syntax-error <<SQL
+DATABASE '//east/';
+SQL
+case extra-separator-in-path syntax-error <<SQL
+DATABASE '//east/team/ops';
+SQL
+case delimited-database-is-invalid syntax-error <<SQL
+DATABASE "Ops";
+SQL
+case close-does-not-accept-db-name syntax-error <<SQL
+CLOSE DATABASE ops;
+SQL
+case duplicate-exclusive syntax-error <<SQL
+DATABASE ops EXCLUSIVE EXCLUSIVE;
+SQL
+case runtime-host-variable-isnt-a-direct-database-name syntax-error <<SQL
+DATABASE :db;
+SQL
+case begin-work syntax-error <<SQL
+BEGIN TRANSACTION;
+SQL
+case begin-work-with-rollback valid <<SQL
+BEGIN WORK;
+ROLLBACK WORK;
+SQL
+case script-selects-db-before-bindings script-valid catalog=environments <<SQL
+DATABASE archive;
+SELECT history_id FROM public.shipment;
+DATABASE ops;
+SELECT current_id FROM public.shipment;
+SQL
+case selected-database-does-not-use-column-from-other-db script-error UnknownColumn catalog=environments <<SQL
+DATABASE archive;
+SELECT current_id FROM public.shipment;
+SQL
+case remote-is-unverified-even-when-database-name-matches-local script-valid catalog=environments <<SQL
+DATABASE archive@east;
+SELECT remote_id FROM public.shipment;
+DATABASE archive;
+SELECT history_id FROM public.shipment;
+SQL
+case close-then-read-before-reopen script-error InvalidQueryShape <<SQL
+DATABASE archive;
+CLOSE DATABASE;
+SELECT * FROM shipment;
+SQL
+case close-then-qualified-read-before-reopen script-error InvalidQueryShape <<SQL
+DATABASE archive;
+CLOSE DATABASE;
+SELECT history_id FROM archive:public.shipment;
+SQL
+case reopen-after-close script-valid catalog=environments <<SQL
+DATABASE ops;
+CLOSE DATABASE;
+DATABASE archive EXCLUSIVE;
+SELECT history_id FROM public.shipment;
+SQL
+case double-close script-error InvalidQueryShape <<SQL
+DATABASE ops;
+CLOSE DATABASE;
+CLOSE DATABASE;
+SQL
+case database-switch-blocked-by-active-transaction script-error InvalidQueryShape catalog=environments <<SQL
+DATABASE ops;
+BEGIN WORK;
+DATABASE archive;
+SELECT current_id FROM public.shipment;
+ROLLBACK WORK;
+SQL
+case close-blocked-by-active-transaction script-error InvalidQueryShape <<SQL
+DATABASE ops;
+BEGIN WORK;
+CLOSE DATABASE;
+ROLLBACK WORK;
+SQL
+case transaction-ends-before-close script-valid <<SQL
+DATABASE ops;
+BEGIN WORK;
+COMMIT WORK;
+CLOSE DATABASE;
+SQL
+case creating-db-opens-the-new-context script-valid <<SQL
+DATABASE ops;
+CLOSE DATABASE;
+CREATE DATABASE scratch;
+CREATE TABLE shipment (id INTEGER);
+SELECT id FROM shipment;
+SQL
+case dropping-current-db-while-open script-error InvalidQueryShape <<SQL
+DATABASE ops;
+DROP DATABASE ops;
+SQL
+case dropping-current-db-after-close script-valid <<SQL
+DATABASE ops;
+CLOSE DATABASE;
+DROP DATABASE ops;
+DATABASE archive;
+SQL

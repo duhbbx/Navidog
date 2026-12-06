@@ -10481,6 +10481,11 @@ class Completer {
     if (expect == Expect::Statement) {
       words={"SELECT","INSERT INTO","UPDATE","DELETE FROM","CREATE","ALTER","DROP",
              "WITH","BEGIN","COMMIT","ROLLBACK","TRUNCATE","SET"};
+      if (dialect == Dialect::Informix) {
+        words.insert(words.end(), {"DATABASE", "CLOSE DATABASE", "BEGIN WORK"});
+        if (names.informixDatabaseScope == InformixDatabaseScope::Closed)
+          words = {"DATABASE", "CREATE DATABASE", "DROP DATABASE"};
+      }
       if (dialect == Dialect::Db2)
         words.insert(words.end(), {"VALUES", "SET SCHEMA", "SET PATH", "SET CURRENT ISOLATION",
                                   "LOCK TABLE", "SET CURRENT LOCK TIMEOUT", "EXPLAIN", "MERGE INTO"});

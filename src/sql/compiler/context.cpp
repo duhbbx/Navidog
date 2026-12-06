@@ -297,6 +297,8 @@ const char *statementKindName(StatementKind k) {
     return "REFRESH MATERIALIZED VIEW";
   case StatementKind::MySqlSignal:
     return "SIGNAL";
+  case StatementKind::InformixDatabaseSession:
+    return "DATABASE";
   case StatementKind::UseSchema:
     return "USE SCHEMA";
   case StatementKind::MySqlDo:

@@ -46,6 +46,11 @@ struct Key {
   }
 };
 enum class State { Present, Absent, Unknown };
+
+bool informixCatalogVisible(const NameResolutionContext &context) {
+  return context.informixDatabaseScope != InformixDatabaseScope::Remote &&
+         context.informixDatabaseScope != InformixDatabaseScope::Closed;
+}
 struct DeclaredRelation {
   State state = State::Unknown;
   TableDefinition table;
@@ -1245,6 +1250,7 @@ void ScriptContext::invalidate() {
   d->trinoCatalog.reset();
   d->trinoSchema.reset();
   d->selectedSchema.reset();
+  d->names.informixDatabaseScope = InformixDatabaseScope::Inherited;
   d->vitessTarget.reset();
   d->vitessInTransaction = false;
   d->vitessVSchema.reset();
@@ -1292,6 +1298,11 @@ std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, st
 NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext result) const {
   if (d->oracleSessionSchema) result.schema = *d->oracleSessionSchema;
   if (d->selectedSchema) result.schema = *d->selectedSchema;
+  if (d->dialect == Dialect::Informix &&
+      d->names.informixDatabaseScope != InformixDatabaseScope::Inherited) {
+    result.database = d->names.database;
+    result.informixDatabaseScope = d->names.informixDatabaseScope;
+  }
   if (d->dialect == Dialect::Derby && d->selectedSchema)
     result.derbySchemaUnknown = d->selectedSchema->empty();
   if (d->vitessTarget) {
@@ -1475,6 +1486,7 @@ const CatalogSnapshot *ScriptContext::Impl::unscopedBaseCatalog() const {
 std::optional<TableDefinition>
 ScriptContext::findTable(const NameResolutionContext &ctx,
                          const std::vector<std::string> &name) const {
+  if (!informixCatalogVisible(ctx)) return {};
   if (d->dialect == Dialect::IoTDbTree) {
     if (name.empty()) return {};
     if (const auto found = d->iotDbDevices.find(name); found != d->iotDbDevices.end()) {
@@ -1669,6 +1681,7 @@ ScriptContext::OracleRelation ScriptContext::resolveOracleRelation(
 bool ScriptContext::tableLookupComplete(
     const NameResolutionContext &ctx,
     const std::vector<std::string> &name) const {
+  if (!informixCatalogVisible(ctx)) return false;
   if (name.empty() || name.size() > 3)
     return false;
   if (ctx.db2iLibraryLookup && name.size() == 1) return db2iLibraryRelation(ctx, name.front()).second;
@@ -2565,6 +2578,7 @@ std::optional<Diagnostic> ScriptContext::Impl::observePostgresForeignData(const 
 
 std::vector<CatalogObjectDefinition>
 ScriptContext::listObjects(const NameResolutionContext &ctx,CatalogObjectKind kind,std::size_t limit) const {
+  if (kind != CatalogObjectKind::Database && !informixCatalogVisible(ctx)) return {};
   const bool account = kind == CatalogObjectKind::MySqlAccount;
   const bool postgresDatabase = d->dialect == Dialect::PostgreSQL && kind == CatalogObjectKind::Database;
   auto out = (account ? d->baseMySqlAccountsCurrent() : d->baseCurrent())
@@ -2694,6 +2708,7 @@ ScriptContext::listRelations(const NameResolutionContext &ctx,
 std::vector<TableDefinition>
 ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t limit,
                                  const RelationNameFilter &accept) const {
+  if (!informixCatalogVisible(ctx)) return {};
   const auto moves = d->postgresSchemaMoves(ctx.database);
   const auto visible=[&](const std::string &database,const std::string &schema,
                          const std::string &name, ObjectKind kind) {
@@ -2855,6 +2870,7 @@ std::vector<RoutineDefinition>
 ScriptContext::findRoutines(const NameResolutionContext &ctx,
                             const std::vector<std::string> &name,
                             bool procedure) const {
+  if (!informixCatalogVisible(ctx)) return {};
   if (d->dialect == Dialect::Db2 && name.size() == 1) {
     std::vector<RoutineDefinition> routines;
     if (!routineLookupComplete(ctx, name, procedure)) return routines;
@@ -2911,6 +2927,7 @@ ScriptContext::findRoutines(const NameResolutionContext &ctx,
 bool ScriptContext::routineLookupComplete(const NameResolutionContext &ctx,
                                           const std::vector<std::string> &name,
                                           bool procedure) const {
+  if (!informixCatalogVisible(ctx)) return false;
   if (d->dialect == Dialect::Db2 && name.size() == 1) {
     if (!ctx.db2RoutinePath || !d->baseCurrent() ||
         (!procedure && builtinOperator(Dialect::Db2, name, {}, 0))) return false;
@@ -2951,6 +2968,7 @@ ScriptContext::listRoutines(const NameResolutionContext &ctx, bool procedure,
 std::vector<RoutineDefinition>
 ScriptContext::matchingRoutines(const NameResolutionContext &ctx,bool procedure,std::size_t limit,
                                 const RoutineNameFilter &accept) const {
+  if (!informixCatalogVisible(ctx)) return {};
   const auto moves = d->postgresSchemaMoves(ctx.database);
   auto out = d->baseCurrent() ? d->base->matchingRoutines(ctx, procedure, limit,
       [&](const auto &database, const auto &schema, const auto &package, const auto &name) {
@@ -3454,6 +3472,48 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
                       {},
                       "invalid script statement reference"};
   const auto &q = program.queries[id - 1];
+  if (d->dialect == Dialect::Informix) {
+    using Scope = InformixDatabaseScope;
+    const auto transition = [&](Scope scope, const std::string &database) {
+      d->names.informixDatabaseScope = scope;
+      d->names.database = canonicalIdentifier(Dialect::Informix, database, false);
+      d->cursors.clear();
+      d->cursorNamespaceComplete = true;
+    };
+    if (q.informixDatabaseSession) {
+      const auto &session = *q.informixDatabaseSession;
+      if (d->transactionStart)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, session.origin,
+                          "end the active transaction before changing the Informix database"};
+      if (session.close && q.context.informixDatabaseScope == Scope::Closed)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, session.origin, "no Informix database is open"};
+      transition(session.close ? Scope::Closed : session.server.empty() ? Scope::Local : Scope::Remote,
+                 session.database);
+      return {};
+    }
+    if (q.ddl && q.ddl->object == ObjectKind::Database && q.ddl->name.size() == 1) {
+      const auto &database = q.ddl->name.front();
+      if (d->transactionStart)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                          "end the active transaction before changing Informix databases"};
+      if (q.kind == StatementKind::Create) {
+        transition(Scope::Local, database);
+        return {};
+      }
+      if (q.kind == StatementKind::Drop) {
+        if (q.context.informixDatabaseScope != Scope::Remote &&
+            canonicalIdentifier(Dialect::Informix, q.context.database, false) == database)
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                            "close the current Informix database before dropping it"};
+        for (auto &[name, relation] : d->relations)
+          if (name.database == database) relation = {State::Absent, {}};
+        return {};
+      }
+    }
+    if (q.context.informixDatabaseScope == Scope::Closed)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "no Informix database is open"};
+    if (q.context.informixDatabaseScope == Scope::Remote && !q.transaction) return {};
+  }
   if (q.mysqlNdbDisk) {
     if (!d->mysqlNdbDisk) {
       const auto *previous = d->visibleNdbDisk();
@@ -4154,7 +4214,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         snapshot.reset();
     }
     const bool tracked = d->dialect == Dialect::PostgreSQL || d->dialect == Dialect::SQLite ||
-        d->dialect == Dialect::Netezza || d->dialect == Dialect::H2 || d->dialect == Dialect::Snowflake;
+        d->dialect == Dialect::Netezza || d->dialect == Dialect::H2 || d->dialect == Dialect::Snowflake ||
+        d->dialect == Dialect::Informix;
     if (!tracked) {
       if (control.release == TransactionEndOption::Yes)
         invalidate();
@@ -4166,6 +4227,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     switch (control.action) {
     case TransactionAction::Begin:
+      if (d->dialect == Dialect::Informix && d->transactionStart)
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "Informix transaction is already active"};
       d->begin();
       break;
     case TransactionAction::Commit:
@@ -4180,7 +4243,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       if (d->transactionStart) {
         d->rewind(*d->transactionStart, program.sourceExtension == SqlExtension::YugabyteDb);
         d->finish();
-      } else if (d->dialect != Dialect::H2 && d->dialect != Dialect::Snowflake) {
+      } else if (d->dialect != Dialect::H2 && d->dialect != Dialect::Snowflake &&
+                 d->dialect != Dialect::Informix) {
         invalidate();
       }
       if (control.chain == TransactionEndOption::Yes) d->begin();

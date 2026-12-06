@@ -7160,6 +7160,17 @@ int main() {
             "Informix leaked a local column into a remote relation");
       check(!find(informix("SELECT * FROM archive@edge:finance.le|"), "ledger", CompletionKind::Table),
             "Informix suggested a local cached relation for a remote server");
+      catalog.objects.push_back({CatalogObjectKind::Database, {}, {}, "archive"});
+      catalog.tables.push_back({"archive", "public", "local_ledger", {{"historic_balance", ValueType::Integer}}});
+      expect(informix("DATA|"), "DATABASE", CompletionKind::Keyword);
+      expect(informix("DATABASE ar|"), "archive", CompletionKind::Database);
+      expect(informix("DATABASE archive EXCL|"), "EXCLUSIVE", CompletionKind::Keyword);
+      expect(informix("CLOSE DATA|"), "DATABASE", CompletionKind::Keyword);
+      expect(informix("DATABASE archive; SELECT hist| FROM local_ledger"), "historic_balance", CompletionKind::Column);
+      check(!find(informix("DATABASE archive@edge; SELECT hist| FROM local_ledger"),
+                  "historic_balance", CompletionKind::Column), "Informix offered local metadata in a remote session");
+      check(!find(informix("DATABASE archive; CLOSE DATABASE; SELECT hist| FROM local_ledger"),
+                  "historic_balance", CompletionKind::Column), "Informix offered columns after CLOSE DATABASE");
     }
     {
       auto at = [&](std::string text) {
