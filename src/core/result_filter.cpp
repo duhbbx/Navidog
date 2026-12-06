@@ -367,7 +367,7 @@ QVector<int> filterCachedDocuments(const QueryResult& result, const QString& fil
 }
 
 bool supportsCachedSqlWhere(DatabaseKind driver) {
-    return usesTimeSeriesHttpQuery(driver) || driver==DatabaseKind::IoTDb || driver==DatabaseKind::QuestDb || driver==DatabaseKind::Tdengine || isGraphDatabase(driver) || driver==DatabaseKind::Phoenix || driver==DatabaseKind::SapHana || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return usesTimeSeriesHttpQuery(driver) || driver==DatabaseKind::CnosDb || driver==DatabaseKind::IoTDb || driver==DatabaseKind::QuestDb || driver==DatabaseKind::Tdengine || isGraphDatabase(driver) || driver==DatabaseKind::Phoenix || driver==DatabaseKind::SapHana || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
@@ -407,6 +407,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     QHash<QString,QString> identifiers;
     for (int i = 0; i < result.columns.size(); ++i) {
         auto declared=result.columnTypes.value(i);
+        if (driver==DatabaseKind::CnosDb && declared=="TIMESTAMP") declared="TEXT";
         if (driver==DatabaseKind::IoTDb && (declared=="INT64" || declared=="INT32" || declared=="TIMESTAMP"))
             declared="BIGINT";
         if (driver==DatabaseKind::QuestDb) {

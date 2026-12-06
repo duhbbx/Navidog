@@ -1,3 +1,4 @@
+#include "navidog/cnosdb.hpp"
 #include "navidog/iotdb.hpp"
 #include "teradata_source.hpp"
 #include "navidog/analytical_jdbc.hpp"
@@ -72,7 +73,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    return kind==K::QuestDb || kind==K::Tdengine || kind==K::IoTDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
+    return kind==K::QuestDb || kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
 
@@ -801,6 +802,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
         "function","procedure","sequence","trigger"}.contains(kind);
     if (driver==K::Neo4j) return kind=="database";
     if (driver==K::IoTDb && kind=="iotdbDevice") return true;
+    if (driver==K::CnosDb && kind=="cnosStream") return true;
     if (driver==K::Access)
         return QStringList{"table","view","accessSavedQuery","column","index","primaryKey","foreignKey","check"}.contains(kind);
     if (driver==K::ManticoreSearch)
@@ -821,7 +823,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
-    if (driver==K::IoTDb || driver==K::Teradata || driver==K::GBase8a || driver==K::ClickHouse || driver==K::Databend || hasOlapWorkbench(driver)) return kind=="database";
+    if (driver==K::IoTDb || driver==K::CnosDb || driver==K::Teradata || driver==K::GBase8a || driver==K::ClickHouse || driver==K::Databend || hasOlapWorkbench(driver)) return kind=="database";
     if (driver==K::Phoenix) return kind=="table" || kind=="view";
     if (driver==K::SapHana || driver==K::Vertica || driver==K::Exasol) return kind=="schema" || kind=="table";
     if (driver==K::Neo4j) return kind=="database";
@@ -1222,6 +1224,35 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
 
 CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProfile& original,
                                               const CatalogNode& node, const Cancellation& cancel) {
+    if (original.driver==K::CnosDb) {
+        CatalogObjectDetails details;
+        try {
+            add(details.properties,"名称",node.name.isEmpty()?node.object:node.name);
+            add(details.properties,"数据库",node.database);
+            if (node.kind=="database") {
+                const auto result=read(db,cnosDbDefinitionSql(node),cancel,2);
+                if (!result.rows.isEmpty()) addRow(details,result);
+            } else {
+                const auto schema=readCnosDbTable(db,original,node,cancel,node.kind!="column");
+                add(details.properties,"表引擎",schema.engine);
+                if (node.kind=="column") {
+                    const auto field=std::find_if(schema.columns.cbegin(),schema.columns.cend(),[&](const auto& item) {
+                        return item.name==node.name;
+                    });
+                    if (field==schema.columns.cend()) fail("CnosDB 字段已变化，请刷新目录");
+                    add(details.properties,"字段类型",field->type);
+                    add(details.properties,"字段类别",field->attributes);
+                    add(details.properties,"编码",field->collation);
+                } else {
+                    add(details.properties,"字段数",QString::number(schema.columns.size()));
+                    details.sql=schema.rawSql;
+                }
+            }
+        } catch (const std::exception& error) {
+            if (!cancel->load()) details.warning=QString::fromUtf8(error.what());
+        }
+        return details;
+    }
     if (original.driver==K::IoTDb) {
         CatalogObjectDetails details;
         try {

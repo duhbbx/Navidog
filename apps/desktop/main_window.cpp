@@ -867,7 +867,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                     [&](const auto& p) { return p.id == pane->profileId; });
                 if (profile == profiles_.cend() || profile->readOnly ||
                     (!navidog::supportsDataEditing(profile->driver) && profile->driver != navidog::DatabaseKind::QuestDb &&
-                     profile->driver != navidog::DatabaseKind::Tdengine && profile->driver!=navidog::DatabaseKind::IoTDb) ||
+                     profile->driver != navidog::DatabaseKind::Tdengine && profile->driver!=navidog::DatabaseKind::IoTDb && profile->driver!=navidog::DatabaseKind::CnosDb) ||
                     service_.operationBusy())
                     return;
                 if (source.editableSnapshot) {
@@ -1036,10 +1036,15 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 node.tableProperties.value("kyuubiSparkCatalog").toBool();
             const bool opensData = !definition && sparkObjects &&
                 (node.kind == "table" || node.kind == "view" || node.kind == "materializedView" ||
-                 (p.driver==navidog::DatabaseKind::IoTDb && node.kind=="iotdbDevice")) &&
+                 (p.driver==navidog::DatabaseKind::IoTDb && node.kind=="iotdbDevice") ||
+                 (p.driver==navidog::DatabaseKind::CnosDb && node.kind=="cnosStream")) &&
                 navidog::supportsDataBrowsing(p.driver);
             if (opensData ? service_.operationBusy() : service_.busy()) {
                 status_->setText("请等待当前操作完成");
+                return;
+            }
+            if (definition && p.driver==navidog::DatabaseKind::CnosDb && node.kind=="table") {
+                showObjectProperties(id,node);
                 return;
             }
             if ((definition || node.kind=="accessSavedQuery") &&

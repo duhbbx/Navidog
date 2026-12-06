@@ -144,10 +144,19 @@ public:
     QueryResult run(const QString &sql,QueryLimits limits,const Cancellation &cancel,int timeout) {
         native::Collector collector(limits);
         auto &out = collector.result;
+        bool submittedWrite=false;
         try {
-            native::validate(sql,sql::Dialect::PostgreSQL);
+            native::validate(sql,sql::Dialect::CnosDb);
+            const auto bytes=sql.toUtf8();
+            const auto lexed=sql::lex(bytes.toStdString(),sql::Dialect::CnosDb);
+            for (const auto& token:lexed.tokens) {
+                if (token.kind==sql::TokenKind::Comment) continue;
+                const auto verb=bytes.sliced(token.begin,token.end-token.begin).toUpper();
+                submittedWrite=QList<QByteArray>{"UPDATE","DELETE","INSERT","ALTER","CREATE","DROP","COPY","GRANT","REVOKE"}.contains(verb);
+                break;
+            }
             CsvResult csv(collector);
-            const auto response = http_.request("POST",target_,sql.toUtf8(),
+            const auto response = http_.request("POST",target_,bytes,
                 {{"Accept","application/csv"},{"Authorization",authorization_},{"Content-Type","text/plain; charset=utf-8"}},
                 cancel,timeout,[&](const QByteArray &part) {
                     const auto before = out.rows.size();
@@ -156,12 +165,16 @@ public:
                     return more;
                 });
             if (!response.cancelled) {
-                if (response.status < 200 || response.status >= 300) fail(httpError(response));
+                if (response.status < 200 || response.status >= 300) {
+                    submittedWrite &= response.status==0 || response.status>=500;
+                    fail(httpError(response));
+                }
                 csv.finish();
                 if (out.columns.size()==1 && out.columns.first()=="rows" && out.rows.size()==1)
                     out.affectedRows = out.rows.first().value(0).toLongLong();
-            }
+            } else out.executionUnknown=submittedWrite;
         } catch (const std::exception &e) {
+            out.executionUnknown=submittedWrite;
             if (!cancel->load()) out.error = QString::fromUtf8(e.what());
         }
         out.cancelled = cancel->load();

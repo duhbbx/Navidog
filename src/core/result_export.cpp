@@ -1,5 +1,6 @@
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
+#include "navidog/cnosdb.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/hana.hpp"
@@ -426,7 +427,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const bool clickhouse=kind==DatabaseKind::ClickHouse;
         const bool databend=kind==DatabaseKind::Databend;
         const bool olap=hasOlapWorkbench(kind);
-        const bool typed=quest || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
+        const bool typed=quest || kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
             kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
             usesPostgresResultValues(kind) || kind==DatabaseKind::Phoenix || manticore || access || bigquery || spanner || clickhouse || databend || olap || kind==DatabaseKind::SapHana;
@@ -515,6 +516,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields<<manticoreValue(value,field);
                 } else if (kind==DatabaseKind::Tdengine) {
                     fields<<tdengineLiteral(value,result.columnTypes.value(column));
+                } else if (kind==DatabaseKind::CnosDb) {
+                    fields<<cnosDbLiteral(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::QuestDb) {
                     fields<<questDbInsertLiteral(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::Phoenix) {

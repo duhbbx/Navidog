@@ -473,8 +473,10 @@ void QueryPane::updateResultColumnActions() {
     resultColumnJump_->setEnabled(available);
     const bool hasSource = dataSource_ && resultTabs->currentWidget() == table && available;
     resultSource_->setVisible(hasSource);
+    const bool cachedAutocommit=hasSource && dataSource_->editableSnapshot &&
+        transactionState==navidog::TransactionState::Unavailable;
     resultSource_->setEnabled(hasSource && canRun(activity_.exclusiveOperation) &&
-        transactionState == navidog::TransactionState::Idle && !sessionContextChanged);
+        (transactionState==navidog::TransactionState::Idle || cachedAutocommit) && !sessionContextChanged);
     if (hasSource) {
         QStringList location{dataSource_->database};
         if (!dataSource_->schema.isEmpty() && dataSource_->schema != dataSource_->database)

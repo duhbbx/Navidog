@@ -1,6 +1,7 @@
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
+#include "navidog/cnosdb.hpp"
 #include "navidog/statement_templates.hpp"
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
@@ -13,6 +14,23 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
     if(definition.columns.isEmpty())throw std::runtime_error("未读取到字段，无法生成 SQL");
     const auto table=tableQualifiedName(p,definition.node);QStringList all,writable,editable;
     if (p.driver==DatabaseKind::Access && kind==StatementTemplate::Select) return "SELECT TOP 100 * FROM "+table+";\n";
+    if (p.driver==DatabaseKind::CnosDb) {
+        if (kind==StatementTemplate::Select) return cnosDbSelect(definition,{}, {},100,0)+";\n";
+        if (!cnosDbCanWrite(p,definition)) throw std::runtime_error("请选择 CnosDB 时序表");
+        QStringList keys, placeholders, changes;
+        for (const auto& field:definition.columns) {
+            const auto name=cnosDbIdentifier(field.name);
+            all<<name;
+            placeholders<<"NULL";
+            if (field.primaryKey) keys<<name+" = NULL";
+            if (field.attributes=="FIELD") changes<<name+" = "+name;
+        }
+        const auto where=" WHERE "+keys.join(" AND ")+";\n";
+        if (kind==StatementTemplate::Delete) return "-- 填写目标时间戳和标签。\nDELETE FROM "+table+where;
+        if (kind==StatementTemplate::Update) return "-- 填写目标时间戳、标签和新值。\nUPDATE "+table+" SET "+changes.join(", ")+where;
+        return "-- 填写时间戳、标签和字段值。\nINSERT INTO "+table+" ("+all.join(", ")+") VALUES ("+
+            placeholders.join(", ")+");\n";
+    }
     if (p.driver==DatabaseKind::IoTDb) {
         if (kind==StatementTemplate::Select) return iotdbSelect(p,definition,{}, {},100,0)+";\n";
         if (!iotdbCanWrite(p,definition)) throw std::runtime_error("请选择物理表或设备");

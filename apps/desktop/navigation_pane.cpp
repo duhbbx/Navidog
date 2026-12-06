@@ -61,7 +61,7 @@ bool isCountableCatalogFolder(const QString &kind) {
     static const QSet<QString> folders{
         "tables", "views", "materializedViews", "functions", "procedures", "columns",
         "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "sequences", "packages",
-        "tdStables", "tdChildren", "iotdbDevices", "iotdbMeasurements", "hivePartitions", "impalaPartitions",
+        "tdStables", "tdChildren", "cnosStreams", "iotdbDevices", "iotdbMeasurements", "hivePartitions", "impalaPartitions",
         "timescaleHypertables", "timescaleAggregates", "streamTables", "streamViews",
         "streamSources", "streamSinks", "neoLabels", "neoTypes", "neoIndexes", "neoConstraints", "nebulaTags", "nebulaEdges",
         "rabbitVhosts", "rabbitQueues", "rabbitExchanges", "kafkaTopics", "kafkaGroups",
@@ -120,7 +120,7 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
         add("database-inactive", {"inactiveDatabase"});
         add("schema", {"schema"});
         add("folder", {"redisQuery", "connectionGroup", "tableGroup", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory"});
-        add("table", {"table", "tables", "dynamoTable", "dynamoTables", "hbaseTable", "hbaseTables", "couchdbDatabase", "mongoCollection", "mongoCollections", "tdChildren", "tdStables"});
+        add("table", {"table", "tables", "dynamoTable", "dynamoTables", "hbaseTable", "hbaseTables", "couchdbDatabase", "mongoCollection", "mongoCollections", "tdChildren", "tdStables", "cnosStreams", "cnosStream"});
         add("view", {"view", "views", "kylinLogicalViews", "kylinLogicalView"});
         add("materialized-view", {"materializedView", "materializedViews", "kylinInternalTables", "kylinInternalTable"});
         add("procedure", {"procedure", "procedures"});
@@ -1797,7 +1797,7 @@ void NavigationPane::queueRefresh(const QString &profileId) {
     const QStringList folders{
         "tables",  "views", "materializedViews", "functions", "procedures", "columns",
         "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "packages", "package", "mongoCollection", "tablespaces",
-        "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "rocketTopics", "rocketTopic", "rocketGroups", "zooNode", "tdStables", "tdChildren", "hivePartitions", "impalaPartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements", "iotdbTableDevices", "neoLabels", "neoTypes", "neoIndexes", "neoConstraints", "nebulaSpace", "nebulaTags", "nebulaEdges"};
+        "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "rocketTopics", "rocketTopic", "rocketGroups", "zooNode", "tdStables", "tdChildren", "cnosStreams", "cnosStream", "hivePartitions", "impalaPartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements", "iotdbTableDevices", "neoLabels", "neoTypes", "neoIndexes", "neoConstraints", "nebulaSpace", "nebulaTags", "nebulaEdges"};
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
         auto *item = *it;
         if (item->data(0, ProfileRole).toString() != profileId ||

@@ -1,6 +1,7 @@
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
+#include "navidog/cnosdb.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "clickhouse_table.hpp"
@@ -657,7 +658,9 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     const bool cql=isCqlFamily(driver);
     const bool tdengine=driver==K::Tdengine;
     const bool iotdb=driver==K::IoTDb;
+    const bool cnos=driver==K::CnosDb;
     const auto table = readTableDefinition(db, profile, task.node, cancel);
+    if (cnos && !task.generation.preview && !cnosDbCanWrite(profile,table)) fail("请选择可写的 CnosDB 时序表");
     if (iotdb && !task.generation.preview && !iotdbCanWrite(profile,table))
         fail("请选择可写的 IoTDB 表或设备");
     if (tdengine && !task.generation.preview && !tdengineCanWrite(profile,table))
@@ -683,8 +686,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     if (!task.generation.preview && isMySqlFamily(driver) && driver != K::Dolt &&
         table.engine.compare("InnoDB", Qt::CaseInsensitive) != 0)
         fail("写入整批数据需要 InnoDB 事务表");
-    const auto charset = iotdb?QString("utf8"):dbCharset(db, driver, table, cancel);
-    const auto foreign = (cql || tdengine || iotdb || driver==K::QuestDb) ? QVector<TableObject>{} : readForeignKeys(db, profile, table, cancel, literal);
+    const auto charset = (iotdb || cnos)?QString("utf8"):dbCharset(db, driver, table, cancel);
+    const auto foreign = (cql || tdengine || iotdb || cnos || driver==K::QuestDb) ? QVector<TableObject>{} : readForeignKeys(db, profile, table, cancel, literal);
     const auto keys = driver==K::ClickHouse ? QVector<QVector<int>>{} : uniqueKeys(table, driver);
     QVector<Field> fields;
     QSet<QString> known;
@@ -899,7 +902,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         if (progress) progress(outcome.rows,count);
         return;
     }
-    if (cql || tdengine || iotdb) {
+    if (cql || tdengine || iotdb || cnos) {
+        if (cnos && count>1000) fail("CnosDB 单次生成最多 1000 行");
         if (iotdb && count>1000) fail("IoTDB 单次生成最多 1000 行");
         qint64 ticksPerMillisecond=0;
         if (iotdb) {
@@ -943,7 +947,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 }
                 if (outcome.cancelled) break;
                 const auto inserted=cql?appendCqlRows(db,profile,table,pending,cancel):
-                    iotdb?writeIoTDbRows(db,profile,table,pending,cancel):writeTdengineRows(db,profile,table,pending,cancel);
+                    iotdb?writeIoTDbRows(db,profile,table,pending,cancel):
+                    cnos?writeCnosDbRows(db,profile,table,pending,cancel):writeTdengineRows(db,profile,table,pending,cancel);
                 outcome.rows+=inserted.inserted;
                 outcome.cancelled=inserted.cancelled;
                 outcome.commitUnknown=inserted.commitUnknown;

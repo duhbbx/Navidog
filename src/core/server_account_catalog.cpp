@@ -7,6 +7,7 @@
 #include "server_accounts_internal.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
+#include "navidog/cnosdb.hpp"
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
 #include <QRegularExpression>
@@ -412,7 +413,7 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
     switch (accountEngine(p.driver)) {
     case E::Mongo: return p.database.isEmpty() ? QString("admin") : p.database;
     case E::Redis: case E::Cassandra: case E::Manticore: case E::Exasol: case E::QuestDb: return {};
-    case E::IoTDb: case E::Tdengine: return p.database;
+    case E::CnosDb: case E::IoTDb: case E::Tdengine: return p.database;
     case E::Oracle: case E::Spanner: case E::Hana: return p.database;
     case E::Databricks: return firstColumn(read(db,"SELECT current_catalog()",cancel)).value(0);
     case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
@@ -437,6 +438,30 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
     case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
+    case E::CnosDb: {
+        QMap<QString,QString> members;
+        readSection(out.notice,cancel,"租户成员",[&] {
+            for (const auto& row:read(db,"SELECT user_name, role_name FROM information_schema.members ORDER BY user_name",cancel).rows)
+                members.insert(row.value(0).toString(),row.value(1).toString());
+        });
+        readSection(out.notice,cancel,"全局用户",[&] {
+            for (const auto& row:read(db,"SELECT user_name, is_admin FROM cluster_schema.users ORDER BY user_name",cancel).rows) {
+                const auto name=row.value(0).toString();
+                if (!name.isEmpty() && !members.contains(name)) members.insert(name,{});
+            }
+        });
+        for (auto it=members.cbegin();it!=members.cend();++it)
+            if (!it.key().isEmpty()) out.principals<<ServerPrincipal{it.key(),{},P::User,it.value(),
+                it.key().compare("root",Qt::CaseInsensitive)==0 || it.key()==p.user};
+        readSection(out.notice,cancel,"租户角色",[&] {
+            for (const auto& row:read(db,"SELECT role_name, role_type FROM information_schema.roles ORDER BY role_name",cancel).rows) {
+                const auto name=row.value(0).toString();
+                if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::Role,row.value(1).toString(),
+                    name=="owner" || name=="member"};
+            }
+        });
+        break;
+    }
     case E::IoTDb:
         readSection(out.notice,cancel,"IoTDB 用户",[&] {
             const auto result=read(db,"LIST USER",cancel);
@@ -763,6 +788,25 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     ServerAccountDetails details;
     switch (engine) {
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
+    case E::CnosDb: {
+        const auto name=cnosDbLiteral(principal.name);
+        if (principal.kind==P::Role) {
+            readSection(details.notice,cancel,"数据库授权",[&] {
+                appendRows(details,read(db,"SELECT database_name, privilege_type FROM information_schema.database_privileges "
+                    "WHERE role_name = "+name,cancel),"直接授权");
+            });
+            readSection(details.notice,cancel,"角色成员",[&] {
+                appendRows(details,read(db,"SELECT user_name FROM information_schema.members WHERE role_name = "+
+                    name,cancel),"成员");
+            });
+        } else {
+            readSection(details.notice,cancel,"租户角色",[&] {
+                appendRows(details,read(db,"SELECT role_name FROM information_schema.members WHERE user_name = "+
+                    name,cancel),"角色");
+            });
+        }
+        break;
+    }
     case E::IoTDb: {
         const bool role=principal.kind==P::Role;
         auto name=quoteIdentifier(principal.name,p.driver);
@@ -1067,7 +1111,7 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
         return names;
     }
     case E::Hive: case E::Impala: case E::Databend: return firstColumn(read(db,"SHOW DATABASES",cancel));
-    case E::IoTDb: case E::GBase8a: {
+    case E::CnosDb: case E::IoTDb: case E::GBase8a: {
         auto names=firstColumn(read(db,"SHOW DATABASES",cancel));
         names.removeIf([&](const QString& name) {
             CatalogNode node;

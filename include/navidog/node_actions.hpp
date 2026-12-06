@@ -100,14 +100,14 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
         if(usesOracleSql(driver) || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss ||
            supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana)a<<A::NewSchema;
-        if (driver==DatabaseKind::IoTDb) a<<A::NewDatabase;
+        if (driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::NewDatabase;
         a<<A::NewQuery;
-        if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access || driver==DatabaseKind::QuestDb || driver==DatabaseKind::Tdengine || driver==DatabaseKind::IoTDb) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
+        if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access || driver==DatabaseKind::QuestDb || driver==DatabaseKind::Tdengine || driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::NebulaGraph) a<<A::DesignGraphObject;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
-        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala || driver==DatabaseKind::Kylin || driver==DatabaseKind::SapHana || usesTranswarpWarehouse(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) && !isTrinoFamily(driver) && (!isHiveThrift(driver) || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql) && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
+        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala || driver==DatabaseKind::Kylin || driver==DatabaseKind::SapHana || usesTranswarpWarehouse(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) && !isTrinoFamily(driver) && (!isHiveThrift(driver) || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql) && driver != DatabaseKind::Databend && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
     }
     if (driver==DatabaseKind::ManticoreSearch) {
@@ -677,6 +677,28 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
 }
 
 inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown){
+    if (driver==DatabaseKind::CnosDb) {
+        using A=NodeAction;
+        const auto& kind=n.kind;
+        const bool system=isSystemCatalogNode(driver,n);
+        if (kind=="database") {
+            QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,
+                A::SearchDatabase,A::Refresh,A::CopyName,A::NamespaceProperties};
+            if (!system) actions<<A::NewDatabase<<A::DropCascade<<A::NewTable<<A::DumpDatabaseSql<<A::ClearAllTables<<A::DropAllTables;
+            return actions;
+        }
+        if (kind=="tables") return system?QVector<A>{A::Refresh}:QVector<A>{A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="table") {
+            QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::ExportTable,A::Refresh,A::CopyName};
+            if (!system && n.detail=="TSKV") actions<<A::AlterTable<<A::ImportTable<<A::DumpTable<<A::DropTable
+                <<A::DeleteRows<<A::GenerateSql<<A::MaintainTable<<A::Dictionary<<A::CopyTable<<A::ServerAccounts<<A::GenerateTableData;
+            return actions;
+        }
+        if (kind=="cnosStreams") return {A::Refresh,A::CopyName};
+        if (kind=="cnosStream") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
+        if (kind=="columns") return {A::Refresh,A::CopyName};
+        if (kind=="column") return {A::ObjectProperties,A::CopyName};
+    }
     if (driver==DatabaseKind::IoTDb) {
         using A=NodeAction;
         const auto& kind=n.kind;

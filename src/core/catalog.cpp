@@ -23,6 +23,7 @@
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
+#include "navidog/cnosdb.hpp"
 #include "databend_table.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/server_accounts.hpp"
@@ -154,11 +155,10 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   CatalogResult out;
   if (cancel->load()) { out.cancelled = true; return out; }
   const bool databend = p.driver == DatabaseKind::Databend;
-  const bool cnos = p.driver == DatabaseKind::CnosDb;
   const bool trino = p.driver == DatabaseKind::Trino;
-  if (parent.kind == "schema" || ((databend || cnos) && parent.kind == "database")) {
+  if (parent.kind == "schema" || (databend && parent.kind == "database")) {
     out.nodes << child(parent,"tables","表");
-    if (!cnos) out.nodes << child(parent,"views","视图");
+    out.nodes << child(parent,"views","视图");
     if (trino || databend) out.nodes << child(parent, "materializedViews", "物化视图");
     return out;
   }
@@ -193,7 +193,7 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   }
   QString sql, kind;
   if (parent.kind == "connection") {
-    sql = databend || cnos ? "SHOW DATABASES" : "SHOW CATALOGS";
+    sql = databend ? "SHOW DATABASES" : "SHOW CATALOGS";
     kind = "database";
   } else if (parent.kind == "database") {
     sql = "SHOW SCHEMAS FROM " + quoteIdentifier(parent.database,p.driver);
@@ -203,9 +203,7 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
     sql="SHOW MATERIALIZED VIEWS FROM "+quoteIdentifier(parent.database,p.driver);
   } else if (parent.kind == "tables" || parent.kind == "views") {
     kind = parent.kind == "tables" ? "table" : "view";
-    if (cnos)
-      sql = "SHOW TABLES";
-    else if (databend)
+    if (databend)
       sql = "SELECT name, engine FROM system.tables WHERE catalog=current_catalog() AND database=" + databendString(parent.database) +
             (kind == "table" ? " AND engine NOT IN ('VIEW','MATERIALIZED VIEW') AND table_type<>'MATERIALIZED VIEW'" : " AND engine='VIEW'") + " ORDER BY name";
     else
@@ -215,8 +213,7 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
             " ORDER BY table_name";
   } else if (parent.kind == "columns") {
     kind = "column";
-    sql = cnos ? "DESCRIBE TABLE " + quoteIdentifier(parent.object,p.driver) :
-          "DESCRIBE " + analyticalObjectName(parent,p.driver);
+    sql = "DESCRIBE " + analyticalObjectName(parent,p.driver);
   } else {
     return out;
   }
@@ -869,7 +866,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   }
   if (p.driver == DatabaseKind::IoTDb)
     return iotdbPreviewSql(p,node);
-  if (p.driver==DatabaseKind::CnosDb) return "SELECT * FROM " + quoteIdentifier(node.object,p.driver) + " LIMIT 100";
+  if (p.driver==DatabaseKind::CnosDb) return "SELECT * FROM " + cnosDbName(node) + " LIMIT 100";
   if (p.driver==DatabaseKind::Tdengine) {
     if (node.kind=="table" || node.kind=="view")
       return "SELECT * FROM "+tdengineName(node)+" LIMIT 100";
@@ -999,7 +996,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(n);
   if (p.driver == DatabaseKind::IoTDb)
     return iotdbDefinitionSql(p,n);
-  if (p.driver==DatabaseKind::CnosDb) return "DESCRIBE TABLE " + quoteIdentifier(n.object,p.driver);
+  if (p.driver==DatabaseKind::CnosDb) return cnosDbDefinitionSql(n);
   if (p.driver==DatabaseKind::Tdengine) return tdengineDefinitionSql(n);
   if (isCqlFamily(p.driver))
     return "SELECT column_name, type, kind, position, clustering_order FROM system_schema.columns WHERE keyspace_name=" +
@@ -1375,7 +1372,8 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::Ignite3) return loadIgniteCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Tdengine) return loadTdengineCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::ZooKeeper) return loadZooKeeperCatalog(db,p,n,cancel);
-  if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend || p.driver==DatabaseKind::CnosDb) return loadAnalyticalCatalog(db,p,n,cancel);
+  if (p.driver==DatabaseKind::CnosDb) return loadCnosDbCatalog(db,p,n,cancel);
+  if (isTrinoFamily(p.driver) || p.driver==DatabaseKind::Databend) return loadAnalyticalCatalog(db,p,n,cancel);
   if (isRedisFamily(p.driver)) {
     CatalogResult out;
     if (n.kind == "connection") return db.nativeCatalog(n, cancel);

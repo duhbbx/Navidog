@@ -1,6 +1,7 @@
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
+#include "navidog/cnosdb.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/manticore.hpp"
 #include "navidog/access.hpp"
@@ -129,6 +130,21 @@ bool truth(const QVariant& value) {
 QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, CatalogNode scope, const Cancellation& cancel) {
     QVector<CatalogNode> out;
     const auto k=p.driver;
+    if (k==K::CnosDb) {
+        if (isSystemCatalogNode(k,scope)) design::fail("请选择 CnosDB 用户库");
+        scope.kind="tables";
+        const auto listed=loadCnosDbCatalog(db,p,scope,cancel);
+        if (listed.cancelled || cancel->load()) design::fail("操作已停止");
+        if (!listed.error.isEmpty()) design::fail(listed.error);
+        if (listed.truncated || listed.nodes.size()>2000) design::fail("CnosDB 表目录超过批量维护上限");
+        for (auto node:listed.nodes) {
+            if (node.detail!="TSKV") continue;
+            node.key=readCnosDbTable(db,p,node,cancel,true).rawSql;
+            if (node.key.isEmpty()) design::fail("无法核对 CnosDB 表定义");
+            out<<std::move(node);
+        }
+        return out;
+    }
     if (k==K::IoTDb) {
         if (!p.iotdbTable || isSystemCatalogNode(k,scope)) design::fail("请选择 IoTDB 表模型的用户库");
         scope.kind="tables";
@@ -425,7 +441,7 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
 }
 
 bool supportsBulkTables(DatabaseKind k,const QString& node) {
-    if (k==K::IoTDb) return node=="database" || node=="tables";
+    if (k==K::IoTDb || k==K::CnosDb) return node=="database" || node=="tables";
     if (k==K::Tdengine) return node=="database" || node=="tables" || node=="tdChildren";
     if (k==K::ManticoreSearch || k==K::Access || k==K::QuestDb) return node=="tables" || node=="table";
     if (isRedisFamily(k)) return false;
@@ -486,6 +502,20 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
                 "{\"delete\":"+name+",\"deletes\":[{\"q\":{},\"limit\":0}]}",{out.tables[i]});
         }
         out.notes<<"集合命令逐个提交，遇到错误会报告已完成的集合。";
+        return out;
+    }
+
+    if (k==K::CnosDb) {
+        for (int index=0;index<in.tables.size();++index) {
+            const auto& node=in.tables[index];
+            if (node.detail!="TSKV" || node.key.isEmpty() || isSystemCatalogNode(k,node)) {
+                out.blockers<<label(node)+" 缺少可核对的 CnosDB 时序表定义";
+                continue;
+            }
+            out.dependencyProof<<QStringList{node.database,node.object,node.key};
+            add(QString(action==A::Drop?"DROP TABLE ":"DELETE FROM ")+cnosDbName(node),{out.tables[index]});
+        }
+        out.notes<<"按时序表逐项提交，错误会显示已经完成的表。";
         return out;
     }
 

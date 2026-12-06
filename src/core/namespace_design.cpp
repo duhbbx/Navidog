@@ -10,6 +10,7 @@
 #include "navidog/namespace_design.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
+#include "navidog/cnosdb.hpp"
 #include "navidog/sqlserver_dependency_drop.hpp"
 #include "navidog/database.hpp"
 #include "navidog/database_tools.hpp"
@@ -203,7 +204,7 @@ static QString firebirdDatabaseCharset(QString input) {
 }
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
-    if (driver==DatabaseKind::Teradata || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Neo4j || driver==DatabaseKind::Databend || driver==DatabaseKind::Tdengine || driver==DatabaseKind::IoTDb) return kind==NamespaceKind::Database;
+    if (driver==DatabaseKind::Teradata || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Neo4j || driver==DatabaseKind::Databend || driver==DatabaseKind::Tdengine || driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) return kind==NamespaceKind::Database;
     if (driver==DatabaseKind::Phoenix) return kind==NamespaceKind::Schema;
     if (driver==DatabaseKind::Exasol || driver==DatabaseKind::Vertica || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) return kind==NamespaceKind::Schema;
     if (driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) return true;
@@ -226,6 +227,13 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
     require(!profile.readOnly,"只读连接不能删除数据库或 Schema。");
     require(supportsNamespaceDrop(profile.driver,kind),"此驱动不支持删除该类型对象。");
     if (profile.driver==DatabaseKind::IoTDb) return "DROP DATABASE "+iotdbNamespaceName(profile,name)+";";
+    if (profile.driver==DatabaseKind::CnosDb) {
+        CatalogNode node;
+        node.kind="database";
+        node.database=name;
+        require(!isSystemCatalogNode(profile.driver,node),"请选择 CnosDB 用户数据库");
+        return "DROP DATABASE "+cnosDbIdentifier(name)+";";
+    }
     if (profile.driver==DatabaseKind::Tdengine) {
         CatalogNode node;
         node.kind="database";
@@ -519,9 +527,9 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
             administration.advanced.initialSql.clear();
         }
         if (profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql) administration.advanced.initialSql.clear();
-        if ((profile.driver==DatabaseKind::DatabricksSql || profile.driver==DatabaseKind::Tdengine || profile.driver==DatabaseKind::IoTDb) &&
+        if ((profile.driver==DatabaseKind::DatabricksSql || profile.driver==DatabaseKind::Tdengine || profile.driver==DatabaseKind::IoTDb || profile.driver==DatabaseKind::CnosDb) &&
             kind==NamespaceKind::Database) administration.database.clear();
-        if (profile.driver==DatabaseKind::Tdengine || profile.driver==DatabaseKind::IoTDb) administration.advanced.initialSql.clear();
+        if (profile.driver==DatabaseKind::Tdengine || profile.driver==DatabaseKind::IoTDb || profile.driver==DatabaseKind::CnosDb) administration.advanced.initialSql.clear();
         if (profile.driver == DatabaseKind::SQLServer && kind == NamespaceKind::Schema && cascade) {
             administration.advanced.initialSql.clear();
             auto db=connectDatabase(administration);
@@ -674,6 +682,13 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     }
     if (p.driver==DatabaseKind::Neo4j) return neo4jDatabaseDdl(d.name.trimmed(),false);
     if (p.driver==DatabaseKind::IoTDb) return "CREATE DATABASE "+iotdbNamespaceName(p,d.name)+";";
+    if (p.driver==DatabaseKind::CnosDb) {
+        CatalogNode node;
+        node.kind="database";
+        node.database=d.name;
+        require(!isSystemCatalogNode(p.driver,node),"请选择 CnosDB 用户数据库");
+        return "CREATE DATABASE "+cnosDbIdentifier(d.name)+";";
+    }
     if (p.driver==DatabaseKind::SapHana) {
         const auto name=d.name.trimmed();
         require(!name.isEmpty() && !name.contains(QChar(0)),"请输入 Schema 名称。");
@@ -878,9 +893,9 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
                 administration.advanced.initialSql.clear();
             }
             if (p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql) administration.advanced.initialSql.clear();
-            if ((p.driver==DatabaseKind::DatabricksSql || p.driver==DatabaseKind::Tdengine || p.driver==DatabaseKind::IoTDb) &&
+            if ((p.driver==DatabaseKind::DatabricksSql || p.driver==DatabaseKind::Tdengine || p.driver==DatabaseKind::IoTDb || p.driver==DatabaseKind::CnosDb) &&
                 d.kind==NamespaceKind::Database) administration.database.clear();
-            if (p.driver==DatabaseKind::Tdengine || p.driver==DatabaseKind::IoTDb) administration.advanced.initialSql.clear();
+            if (p.driver==DatabaseKind::Tdengine || p.driver==DatabaseKind::IoTDb || p.driver==DatabaseKind::CnosDb) administration.advanced.initialSql.clear();
             if (isCqlFamily(p.driver)) administration.database.clear();
             if (isMongoFamily(p.driver)) administration.database = d.name;
             if (p.driver==DatabaseKind::BigQuery) {

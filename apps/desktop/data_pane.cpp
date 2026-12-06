@@ -577,9 +577,10 @@ Qt::ItemFlags DataGridModel::flags(const QModelIndex& i)const {
          schema.node.tableProperties.value("phoenixWritable").toBool());
     const bool fixedTdengine = schema.node.tableProperties.value("tdengineDataGrid").toBool() &&
         (navidog::tdengineTag(column) || (state!=State::Inserted && column.primaryKey));
-    const bool fixedIoTDb=schema.node.tableProperties.value("iotdbDataGrid").toBool() &&
+    const bool fixedSeriesKey=(schema.node.tableProperties.value("iotdbDataGrid").toBool() ||
+        schema.node.tableProperties.value("cnosDataGrid").toBool()) &&
         state!=State::Inserted && column.primaryKey;
-    if (canEdit && !fixedIoTDb && !fixedTdengine && !fixedShardKey && !fixedPrimaryKey && column.protectedReason.isEmpty() && column.generatedExpression.isEmpty())
+    if (canEdit && !fixedSeriesKey && !fixedTdengine && !fixedShardKey && !fixedPrimaryKey && column.protectedReason.isEmpty() && column.generatedExpression.isEmpty())
         flags |= Qt::ItemIsEditable;
     return flags;
 }
@@ -771,7 +772,7 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     QMenu* dataMenu = nullptr;
     QToolButton* resultTools = nullptr;
     const bool toolsInResult = navidog::hasAnalyticalJdbcWorkbench(driver_) || navidog::hasOlapWorkbench(driver_) || driver_==navidog::DatabaseKind::SQLite || driver_==navidog::DatabaseKind::Kylin ||
-        driver_==navidog::DatabaseKind::Tdengine || driver_==navidog::DatabaseKind::IoTDb || driver_==navidog::DatabaseKind::Db2 || driver_==navidog::DatabaseKind::Access || driver_==navidog::DatabaseKind::ManticoreSearch ||
+        driver_==navidog::DatabaseKind::Tdengine || driver_==navidog::DatabaseKind::IoTDb || driver_==navidog::DatabaseKind::CnosDb || driver_==navidog::DatabaseKind::Db2 || driver_==navidog::DatabaseKind::Access || driver_==navidog::DatabaseKind::ManticoreSearch ||
         driver_==navidog::DatabaseKind::ClickHouse || driver_==navidog::DatabaseKind::DuckDb || driver_==navidog::DatabaseKind::Databend ||
         navidog::isCqlFamily(driver_) || usesTranswarpWarehouse(driver_) ||
         navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
@@ -967,7 +968,7 @@ void DataPane::updateActions() {
                                ? QString("%1 行待提交，记录尚未写入。").arg(model->pendingCount())
                            : (page.canInsertSingleRow || page.canModifyCqlRow) && dirty
                                ? QString("%1 行待提交。服务器会核对主键和原始记录。").arg(model->pendingCount())
-                           : (driver_==navidog::DatabaseKind::Tdengine || driver_==navidog::DatabaseKind::IoTDb) ? page.readOnlyReason
+                           : (driver_==navidog::DatabaseKind::Tdengine || driver_==navidog::DatabaseKind::IoTDb || driver_==navidog::DatabaseKind::CnosDb) ? page.readOnlyReason
                            : !page.editable ? page.readOnlyReason
                            : dirty ? QString("%1 行待提交；修改尚未写入数据库").arg(model->pendingCount())
                                    : "修改暂存在当前页，提交时使用独立事务；失败整批回滚。");
@@ -1051,7 +1052,7 @@ void DataPane::commitChanges() {
     const auto id = QUuid::createUuid().toString(QUuid::Id128);
     if (profile && service_.commitData(*profile, model->schema, model->changes(), id))
         startOperation(Operation::Commit, id, navidog::isCqlFamily(driver_) ? "正在提交 CQL 记录…" :
-            (driver_==navidog::DatabaseKind::Tdengine || driver_==navidog::DatabaseKind::IoTDb) ? "正在逐条提交记录…" : "正在事务中提交修改…");
+            (driver_==navidog::DatabaseKind::Tdengine || driver_==navidog::DatabaseKind::IoTDb || driver_==navidog::DatabaseKind::CnosDb) ? "正在逐条提交记录…" : "正在事务中提交修改…");
 }
 
 void DataPane::startOperation(Operation operation, const QString &id, const QString &message) {
@@ -1335,7 +1336,7 @@ void DataPane::updateSortIndicator() {
 
 void DataPane::exportData() {
     const bool inceptor=usesTranswarpWarehouse(driver_);
-    const bool hasAuthoritativeCache = driver_==navidog::DatabaseKind::IoTDb || driver_==navidog::DatabaseKind::Tdengine || driver_==navidog::DatabaseKind::ClickHouse || driver_==navidog::DatabaseKind::DuckDb || driver_==navidog::DatabaseKind::Databend || navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
+    const bool hasAuthoritativeCache = driver_==navidog::DatabaseKind::CnosDb || driver_==navidog::DatabaseKind::IoTDb || driver_==navidog::DatabaseKind::Tdengine || driver_==navidog::DatabaseKind::ClickHouse || driver_==navidog::DatabaseKind::DuckDb || driver_==navidog::DatabaseKind::Databend || navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
         inceptor || driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || driver_==navidog::DatabaseKind::Hive || navidog::usesSparkObjectDialect(driver_) || driver_==navidog::DatabaseKind::Impala || navidog::usesTypedPgwireValues(driver_);
     auto result = hasAuthoritativeCache ? page.result : cachedRows();
     if (hasAuthoritativeCache)
@@ -1348,7 +1349,7 @@ void DataPane::exportData() {
         const auto path = navidog::ui::exportCachedResult(
             this, result, exportContext_, "表数据-" + node.object, driver_, node.object,
             driver_==navidog::DatabaseKind::IoTDb ? &page.schema :
-            (inceptor || driver_==navidog::DatabaseKind::Tdengine || driver_ == navidog::DatabaseKind::ClickHouse || driver_ == navidog::DatabaseKind::DuckDb || driver_==navidog::DatabaseKind::Databend || driver_ == navidog::DatabaseKind::SQLServer || driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || driver_==navidog::DatabaseKind::Hive || navidog::usesSparkObjectDialect(driver_) || driver_==navidog::DatabaseKind::Impala ||
+            (inceptor || driver_==navidog::DatabaseKind::CnosDb || driver_==navidog::DatabaseKind::Tdengine || driver_ == navidog::DatabaseKind::ClickHouse || driver_ == navidog::DatabaseKind::DuckDb || driver_==navidog::DatabaseKind::Databend || driver_ == navidog::DatabaseKind::SQLServer || driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || driver_==navidog::DatabaseKind::Hive || navidog::usesSparkObjectDialect(driver_) || driver_==navidog::DatabaseKind::Impala ||
              navidog::usesTypedPgwireValues(driver_)) && node.kind == "table" ? &page.schema : nullptr);
         if (!path.isEmpty())
             emit statusChanged("已提交导出任务：" + path);

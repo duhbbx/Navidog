@@ -1,6 +1,7 @@
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
+#include "navidog/cnosdb.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
@@ -761,11 +762,12 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
             return condition==DataFilter::Contains ? "strpos("+expression+", "+text+") > 0" :
                 "starts_with("+expression+", "+text+")";
         }
-        if (kind == K::IoTDb) {
+        if (kind == K::IoTDb || kind==K::CnosDb) {
             auto pattern=value.toString().replace("!", "!!").replace("%", "!%").replace("_", "!_");
             if (condition==DataFilter::Contains) pattern.prepend('%');
             pattern.append('%');
-            return "CAST("+column+" AS TEXT) LIKE "+iotdbLiteral(pattern,"TEXT")+" ESCAPE '!'";
+            return "CAST("+column+" AS "+(kind==K::CnosDb?"STRING":"TEXT")+") LIKE "+
+                (kind==K::CnosDb?cnosDbLiteral(pattern):iotdbLiteral(pattern,"TEXT"))+" ESCAPE '!'";
         }
         if (kind == K::Tdengine) {
             QString pattern = condition == DataFilter::StartsWith ? "^" : "";
@@ -800,6 +802,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
     if (kind==K::Databend) return column+comparison+databendScalar(value,info.type);
     if (kind==K::Tdengine) return column+comparison+tdengineLiteral(value,info.type);
     if (kind==K::IoTDb) return column+comparison+iotdbLiteral(value,info.type);
+    if (kind==K::CnosDb) return column+comparison+cnosDbLiteral(value,info.type);
     return column + comparison + bindColumn(args, value, kind, info);
 }
 
@@ -1519,7 +1522,7 @@ DataCommitResult writeManticoreRows(Database& db,const TableDefinition& schema,c
     }
 }
 bool supportsDataBrowsing(DatabaseKind kind) {
-    return supportsDataEditing(kind) || kind==K::IoTDb || kind==K::Tdengine || kind==K::QuestDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind==K::Databend || kind==K::Kylin || kind==K::Hive || kind == K::ClickHouse || kind == K::Trino || isCqlFamily(kind);
+    return supportsDataEditing(kind) || kind==K::CnosDb || kind==K::IoTDb || kind==K::Tdengine || kind==K::QuestDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind==K::Databend || kind==K::Kylin || kind==K::Hive || kind == K::ClickHouse || kind == K::Trino || isCqlFamily(kind);
 }
 QString bindDataColumn(QVector<QVariant>& bindings, const QVariant& value, DatabaseKind driver, const TableColumn& column) {
     return bindColumn(bindings, value, driver, column);
@@ -1729,7 +1732,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
     try {
         if(!supportsDataBrowsing(p.driver))fail("此引擎暂使用查询预览");
         if(request.node.kind!="table" && request.node.kind!="view" && request.node.kind!="materializedView" &&
-            !(p.driver==K::IoTDb && request.node.kind=="iotdbDevice"))
+            !(p.driver==K::IoTDb && request.node.kind=="iotdbDevice") &&
+            !(p.driver==K::CnosDb && request.node.kind=="cnosStream"))
             fail("请选择表或视图");
         if(request.pageSize<1 || request.pageSize>1000 || request.offset<0 || request.offset>1000000000)fail("分页范围无效");
         if (cancel->load()) { out.cancelled = true; return out; }
@@ -1939,7 +1943,11 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             if (out.result.cellTruncated) out.readOnlyReason += "部分单元格超过显示上限，已截断。";
             return out;
         }
-        if (k==K::IoTDb) {
+        if (k==K::IoTDb || k==K::CnosDb) {
+            const bool cnos=k==K::CnosDb;
+            const auto quoteColumn=[&](const TableColumn& field) {
+                return cnos?cnosDbIdentifier(field.name):iotdbColumnName(p,field);
+            };
             QStringList terms;
             QVector<QVariant> unused;
             if (request.filters.size()>maxDataFilterTerms) fail("筛选条件数量超出上限");
@@ -1952,24 +1960,26 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 }
                 for (const auto& filter:filters) {
                     const auto& field=out.schema.columns[dataColumn(out.schema,filter.column)];
-                    terms<<filterPredicate(iotdbColumnName(p,field),field,filter.operation,filter.value,unused,k);
+                    terms<<filterPredicate(quoteColumn(field),field,filter.operation,filter.value,unused,k);
                 }
             } else terms<<dataWhereExpression(k,request.filterExpression,p.iotdbTable);
             QStringList ordering;
             for (const auto& [index,descending]:resolveOrder(out.schema,request,primaryKeyColumns(out.schema)))
-                ordering<<iotdbColumnName(p,out.schema.columns[index])+(descending?" DESC":" ASC");
-            const auto sql=iotdbSelect(p,out.schema,terms.join(request.matchAny?" OR ":" AND "),ordering,
-                request.pageSize+1,request.offset);
+                ordering<<quoteColumn(out.schema.columns[index])+(descending?" DESC":" ASC");
+            const auto where=terms.join(request.matchAny?" OR ":" AND ");
+            const auto sql=cnos?cnosDbSelect(out.schema,where,ordering,request.pageSize+1,request.offset):
+                iotdbSelect(p,out.schema,where,ordering,request.pageSize+1,request.offset);
             QueryLimits limits;
             limits.maxRows=request.pageSize+1;
             out.result=db->execute(sql,limits,cancel);
             if (out.result.cancelled || cancel->load()) { out.cancelled=true; return out; }
             if (!out.result.error.isEmpty()) fail(out.result.error);
-            iotdbNormalizeResult(p,out.schema,out.result);
+            if (cnos) cnosDbTypeRows(out.result,out.schema);
+            else iotdbNormalizeResult(p,out.schema,out.result);
             out.hasMore=out.result.rows.size()>request.pageSize || out.result.truncated;
             if (out.result.rows.size()>request.pageSize) out.result.rows.removeLast();
             out.versions.resize(out.result.rows.size());
-            out.editable=iotdbCanWrite(p,out.schema) && !out.result.cellTruncated && !out.result.truncated;
+            out.editable=(cnos?cnosDbCanWrite(p,out.schema):iotdbCanWrite(p,out.schema)) && !out.result.cellTruncated && !out.result.truncated;
             out.readOnlyReason=out.editable?"逐条提交。写入前核对原记录，失败时显示已提交行数。":"此对象仅供查看。";
             return out;
         }
@@ -2221,12 +2231,14 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             return result;
         }
     }
-    if (p.driver==K::IoTDb) {
+    if (p.driver==K::IoTDb || p.driver==K::CnosDb) {
         try {
             auto target=p;
+            if (p.driver==K::CnosDb) target.database=schema.node.database;
             target.advanced.initialSql.clear();
             auto db=connectDatabase(target);
-            return writeIoTDbRows(*db,target,schema,changes,cancel);
+            return p.driver==K::CnosDb?writeCnosDbRows(*db,target,schema,changes,cancel):
+                writeIoTDbRows(*db,target,schema,changes,cancel);
         } catch (const std::exception& error) {
             DataCommitResult result;
             result.cancelled=cancel->load();

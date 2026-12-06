@@ -412,8 +412,10 @@ public:
             }
             outcome.transactionState=active.db->transactionState();
             const bool bigquery=profile.driver==DatabaseKind::BigQuery;
-            if (options.trackResultSource && (options.autoCommit || bigquery) && options.bindings.isEmpty() &&
-                (outcome.transactionState == TransactionState::Idle || bigquery) && !outcome.sessionContextChanged &&
+            const bool autocommitOnly=(profile.driver==DatabaseKind::CnosDb || profile.driver==DatabaseKind::IoTDb ||
+                profile.driver==DatabaseKind::Tdengine) && outcome.transactionState==TransactionState::Unavailable;
+            if (options.trackResultSource && (options.autoCommit || bigquery || autocommitOnly) && options.bindings.isEmpty() &&
+                (outcome.transactionState == TransactionState::Idle || bigquery || autocommitOnly) && !outcome.sessionContextChanged &&
                 !outcome.explained && !outcome.analyzedOnly && outcome.result.error.isEmpty() &&
                 !outcome.result.cancelled && outcome.executedStatements == 1 &&
                 outcome.statements.size() == 1 && outcome.results.size() == 1 &&

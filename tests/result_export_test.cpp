@@ -2,6 +2,7 @@
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
+#include "navidog/cnosdb.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/statement_templates.hpp"
@@ -1065,6 +1066,41 @@ public:
     }
 };
 
+class OfflineCnosDb final : public Database {
+public:
+    QueryResult samples;
+    QStringList operations;
+    QStringList tables() override { return {"sensors"}; }
+    QString serverVersion() override { return "2.5.0"; }
+    QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+        const auto make=[](QStringList names,QVector<QVector<QVariant>> values) {
+            QueryResult result;
+            result.columns=std::move(names);
+            result.rows=std::move(values);
+            return result;
+        };
+        if (sql=="SHOW DATABASES") return make({"database_name"},{{"weather"}});
+        if (sql.startsWith("SELECT table_name, table_engine FROM information_schema.tables")) {
+            if (!sql.contains("table_tenant = 'sample_tenant'")) throw std::runtime_error("Missing fixture tenant");
+            auto result=make({"table_name","table_engine"},{{"sensors","TSKV"}});
+            if (!sql.contains("AND table_name")) result.rows<<QVector<QVariant>{"raw_stream","STREAM"};
+            return result;
+        }
+        if (sql.startsWith("SELECT column_name, data_type, column_type"))
+            return make({"column_name","data_type","column_type","is_nullable","compression_codec"},
+                {{"time","TIMESTAMP(NANOSECOND)","TIME",false,"DEFAULT"},{"region","STRING","TAG",true,"DEFAULT"},
+                {"sensor","STRING","TAG",true,"DEFAULT"},{"reading","BIGINT UNSIGNED","FIELD",true,"NULL"}});
+        if (sql.startsWith("SELECT \"time\", \"region\"")) return samples;
+        if (sql.startsWith("INSERT INTO") || sql.startsWith("UPDATE ") || sql.startsWith("DELETE FROM")) {
+            operations<<sql;
+            auto result=make({"rows"},{{1}});
+            result.affectedRows=1;
+            return result;
+        }
+        throw std::runtime_error("Unexpected offline CnosDB SQL: "+sql.toStdString());
+    }
+};
+
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
@@ -1262,6 +1298,88 @@ private slots:
         const auto capped = decodeVictoriaMetrics(response, limits, cancel);
         QCOMPARE(capped.rows.size(), 2);
         QVERIFY(capped.truncated);
+    }
+
+    void cnosDbCatalogAndTableDesignKeepNativeTypes() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::CnosDb;
+        profile.cnosTenant="sample_tenant";
+        profile.database="weather";
+        OfflineCnosDb db;
+        const auto cancel=cancellation();
+        const auto roots=loadCatalog(db,profile,{},cancel);
+        QVERIFY2(roots.error.isEmpty(),qPrintable(roots.error));
+        QCOMPARE(roots.nodes.front().kind,"database");
+        QCOMPARE(roots.nodes.front().database,"weather");
+        const auto folders=loadCatalog(db,profile,roots.nodes.front(),cancel);
+        QCOMPARE(folders.nodes.size(),2);
+        const auto tables=loadCatalog(db,profile,folders.nodes.front(),cancel);
+        QCOMPARE(tables.nodes.size(),1);
+        QCOMPARE(tables.nodes.front().detail,"TSKV");
+        const auto streams=loadCatalog(db,profile,folders.nodes.back(),cancel);
+        QCOMPARE(streams.nodes.front().kind,"cnosStream");
+        const auto original=readCnosDbTable(db,profile,tables.nodes.front(),cancel,true);
+        QVERIFY(original.rawSql.contains("BIGINT UNSIGNED CODEC(NULL)"));
+        QVERIFY(original.rawSql.contains("TAGS (\"region\", \"sensor\")"));
+        auto designed=original;
+        designed.columns.last().collation="DELTA";
+        QCOMPARE(cnosDbTableChanges(original,designed).front(),
+            "ALTER TABLE \"weather\".\"sensors\" ALTER \"reading\" SET CODEC(DELTA)");
+        designed.columns.removeAt(1);
+        QVERIFY_EXCEPTION_THROWN(cnosDbTableChanges(original,designed),std::runtime_error);
+        ServerAccountChange role;
+        role.principal={"auditor",{},PrincipalKind::Role};
+        QCOMPARE(previewServerAccountChange(profile,role),"CREATE ROLE \"auditor\" INHERIT member");
+        role.action=AccountAction::Grant;
+        role.schema="weather";
+        role.scope=AccountScope::Schema;
+        role.privilege="READ";
+        QCOMPARE(previewServerAccountChange(profile,role),"GRANT READ ON DATABASE \"weather\" TO ROLE \"auditor\"");
+    }
+
+    void cnosDbEditsAndDeletesRequireTheFullSeriesKey() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::CnosDb;
+        profile.cnosTenant="sample_tenant";
+        profile.database="weather";
+        OfflineCnosDb db;
+        const auto cancel=cancellation();
+        CatalogNode node{"table","sensors","weather",{},"sensors"};
+        const auto schema=readCnosDbTable(db,profile,node,cancel,false);
+        const QString time="2026-12-07T02:01:49.123456789";
+        db.samples.columns={"time","region","sensor","reading"};
+        db.samples.rows={{time,"south","meter'7","18446744073709551614"}};
+        auto typed=db.samples;
+        cnosDbTypeRows(typed,schema);
+        QCOMPARE(typed.rows.front().back().toULongLong(),18446744073709551614ULL);
+        DataRowChange edit;
+        edit.state=DataRowState::Modified;
+        edit.original=db.samples.rows.front();
+        edit.values=edit.original;
+        edit.values[3]="18446744073709551615";
+        edit.touched={3};
+        const auto updated=writeCnosDbRows(db,profile,schema,{edit},cancel);
+        QVERIFY2(updated.error.isEmpty(),qPrintable(updated.error));
+        QCOMPARE(updated.updated,1);
+        QVERIFY(db.operations.front().contains("arrow_cast('18446744073709551615', 'UInt64')"));
+        QVERIFY(db.operations.front().contains("AND \"reading\" = arrow_cast('18446744073709551614', 'UInt64')"));
+        edit.values[3]={};
+        const auto clear=writeCnosDbRows(db,profile,schema,{edit},cancel);
+        QVERIFY(clear.error.contains("不能清空单个字段"));
+        QCOMPARE(db.operations.size(),1);
+        edit.state=DataRowState::Deleted;
+        edit.values=edit.original;
+        const auto deleted=writeCnosDbRows(db,profile,schema,{edit},cancel);
+        QCOMPARE(deleted.deleted,1);
+        QCOMPARE(db.operations.back(),"DELETE FROM \"weather\".\"sensors\" WHERE (\"region\" = 'south' AND \"sensor\" = 'meter''7') "
+            "AND \"time\" = '2026-12-07T02:01:49.123456789'");
+        edit.original[1]={};
+        QVERIFY(writeCnosDbRows(db,profile,schema,{edit},cancel).error.contains("空标签"));
+        QCOMPARE(db.operations.size(),2);
+        const auto snapshot=queryDataSource(db,profile,"SELECT * FROM weather.sensors",cancel,&typed);
+        QVERIFY(snapshot && snapshot->editableSnapshot);
+        QVERIFY(exportInsertRows(typed,profile.driver,"weather","sensors",cancel)
+            .contains("arrow_cast('18446744073709551614', 'UInt64')"));
     }
 
     void ioTDbTableAndTreeCatalogUseModelSpecificSql() {

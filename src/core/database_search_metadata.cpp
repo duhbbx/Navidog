@@ -1,6 +1,7 @@
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
+#include "navidog/cnosdb.hpp"
 #include "navidog/kylin_catalog.hpp"
 #include "postgres_catalog_names.hpp"
 #include "navidog/package_design.hpp"
@@ -87,6 +88,60 @@ MetadataSnapshot collectQuestDb(Database& db, const ConnectionProfile& profile, 
         }
     }
     return snapshot;
+}
+
+MetadataSnapshot collectCnosDb(Database& db,const ConnectionProfile& profile,const Cancellation& cancel,bool fields) {
+    MetadataSnapshot out;
+    out.driver=profile.driver;
+    out.profileId=profile.id;
+    out.database=profile.database;
+    out.identity=metadataIdentity(profile);
+    out.key=metadataKey(profile,profile.database,{});
+    out.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+    out.serverVersion=db.serverVersion();
+    out.verified=true;
+    out.tablesComplete=out.routinesComplete=out.columnsComplete=true;
+    out.definitionsRead=out.definitionsComplete=out.commentsRead=out.commentsComplete=true;
+    if (profile.database.isEmpty()) return out;
+    MetadataObject database;
+    database.kind="database";
+    database.database=database.name=profile.database;
+    out.objects<<database;
+    for (const auto& kind:{QString("tables"),QString("cnosStreams")}) {
+        CatalogNode root;
+        root.kind=kind;
+        root.database=profile.database;
+        const auto catalog=loadCnosDbCatalog(db,profile,root,cancel);
+        if (catalog.cancelled || cancel->load()) throw std::runtime_error("CnosDB 搜索已停止");
+        if (!catalog.error.isEmpty() || catalog.truncated) {
+            out.tablesComplete=false;
+            out.objectWarning=catalog.error.left(512);
+        }
+        for (const auto& entry:catalog.nodes) {
+            MetadataObject object;
+            object.kind=entry.kind;
+            object.name=entry.name;
+            object.database=entry.database;
+            object.type=entry.detail;
+            if (fields) {
+                try {
+                    const auto schema=readCnosDbTable(db,profile,entry,cancel,false);
+                    for (const auto& field:schema.columns) {
+                        MetadataColumn column;
+                        column.name=field.name;
+                        column.type=field.type;
+                        column.ordinal=object.columns.size();
+                        object.columns<<std::move(column);
+                    }
+                } catch (const std::exception& error) {
+                    out.columnsComplete=false;
+                    out.objectWarning=QString::fromUtf8(error.what()).left(512);
+                }
+            }
+            out.objects<<std::move(object);
+        }
+    }
+    return out;
 }
 
 MetadataSnapshot collectIoTDb(Database& db,const ConnectionProfile& profile,const Cancellation& cancel,bool fields) {

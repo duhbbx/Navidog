@@ -3,6 +3,7 @@
 #include "server_accounts_internal.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
+#include "navidog/cnosdb.hpp"
 #include "navidog/manticore.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/namespace_design.hpp"
@@ -417,6 +418,42 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::CnosDb) {
+        const auto& principal=change.principal;
+        const bool role=principal.kind==P::Role;
+        if (principal.name.compare("root",Qt::CaseInsensitive)==0 || (!role && principal.name==p.user) ||
+            (role && (principal.name=="owner" || principal.name=="member")))
+            fail("请选择 CnosDB 非内置账号或自定义角色");
+        const auto target=cnosDbIdentifier(principal.name);
+        const auto scope=cnosDbIdentifier(p.cnosTenant.isEmpty()?QString("cnosdb"):p.cnosTenant);
+        const auto secret=[&] {
+            if (change.password.isEmpty()) fail("请输入 CnosDB 密码");
+            return preview?QString("'••••••'"):cnosDbLiteral(change.password);
+        };
+        switch (change.action) {
+        case A::Create:
+            return role?"CREATE ROLE "+target+" INHERIT member":"CREATE USER "+target+" WITH PASSWORD = "+secret();
+        case A::Drop:
+            return role?"DROP ROLE "+target:"DROP USER "+target;
+        case A::Password:
+            return "ALTER USER "+target+" SET PASSWORD = "+secret();
+        case A::Grant: case A::Revoke: {
+            const bool grant=change.action==A::Grant;
+            if (change.scope==S::Membership) {
+                if (!grant) return "ALTER TENANT "+scope+" REMOVE USER "+target;
+                const auto verb=principal.status.isEmpty()?" ADD USER ":" SET USER ";
+                return "ALTER TENANT "+scope+verb+target+" AS "+cnosDbIdentifier(change.object);
+            }
+            CatalogNode node;
+            node.kind="database";
+            node.database=change.schema;
+            if (isSystemCatalogNode(p.driver,node)) fail("请选择 CnosDB 用户数据库");
+            return QString(grant?"GRANT ":"REVOKE ")+change.privilege+" ON DATABASE "+
+                cnosDbIdentifier(change.schema)+(grant?" TO ROLE ":" FROM ROLE ")+target;
+        }
+        default: fail("当前 CnosDB 账号操作不受支持");
+        }
+    }
     if (engine==E::IoTDb) {
         const auto& principal=change.principal;
         const bool role=principal.kind==P::Role;
