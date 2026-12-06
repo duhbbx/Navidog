@@ -589,6 +589,8 @@ struct ScriptContext::Impl {
     return {};
   }
   std::optional<Diagnostic> observePostgresPublication(const ModelPgPublication &, const NameResolutionContext &);
+  std::optional<Diagnostic> observeSpannerChangeStream(const ModelSpannerStream &, const NameResolutionContext &);
+  std::optional<Diagnostic> spannerStreamDependency(const ModelStatement &) const;
   std::optional<Diagnostic> observePostgresSubscription(const ModelPgSubscription &, const NameResolutionContext &);
   std::optional<Diagnostic> observePostgresRole(const ModelPgRole &role) {
     using Action = PgRoleAction;
@@ -821,6 +823,121 @@ struct ScriptContext::Impl {
     return out;
   }
 };
+
+std::optional<Diagnostic> ScriptContext::Impl::observeSpannerChangeStream(
+    const ModelSpannerStream &command, const NameResolutionContext &context) {
+  using Action = SpannerStreamAction;
+  constexpr auto kind = CatalogObjectKind::ChangeStream;
+  const auto identity = objectKey(kind, context, command.name, {});
+  const auto &key = std::get<1>(identity);
+  const std::optional<CatalogObjectDefinition> *known = nullptr;
+  for (auto scope = this; scope;) {
+    const auto entry = scope->objects.find(identity);
+    if (entry != scope->objects.end()) {
+      known = &entry->second;
+      break;
+    }
+    const auto *parent = scope->baseCurrent() ? dynamic_cast<const ScriptContext *>(scope->base) : nullptr;
+    scope = parent && parent->d->dialect == Dialect::PostgreSQL ? parent->d.get() : nullptr;
+  }
+  const bool present = known && known->has_value();
+  const auto issue = [&](DiagnosticCode code, std::string text) {
+    return Diagnostic{code, command.origin, std::move(text)};
+  };
+  if (command.action == Action::Create && present) {
+    if (command.guarded) return {};
+    return issue(DiagnosticCode::DuplicateAlias, "Spanner change stream already exists: " + key.name);
+  }
+  if (command.action != Action::Create && known && !present) {
+    if (command.action == Action::Drop && command.guarded) return {};
+    return issue(DiagnosticCode::InvalidQueryShape, "Spanner change stream was dropped earlier: " + key.name);
+  }
+  const auto keyBytes = sizeof(ObjectKey) + key.database.size() + key.schema.size() + key.name.size();
+  const auto exceedsCatalogBudget = [&](std::size_t charge) {
+    return (!objects.count(identity) && objects.size() >= 4096) || charge > 8 * 1024 * 1024 - bytes;
+  };
+  if (command.action == Action::Drop) {
+    if (exceedsCatalogBudget(keyBytes))
+      return issue(DiagnosticCode::ResourceLimit, "Spanner change stream catalog limit exceeded");
+    putObject(identity, {});
+    bytes += keyBytes;
+    return {};
+  }
+  const auto prior = present ? (*known)->spannerChangeStream : nullptr;
+  auto updated = prior ? std::make_shared<ModelSpannerStream>(*prior) : std::make_shared<ModelSpannerStream>(command);
+  if (command.action == Action::SetTracking || command.action == Action::DropTracking) {
+    if (command.action == Action::DropTracking && prior && prior->tracking == SpannerStreamTracking::None &&
+        prior->action != Action::SetOptions && prior->action != Action::ResetOptions)
+      return issue(DiagnosticCode::InvalidQueryShape, "Spanner change stream has no tracking clause to remove");
+    updated->tracking = command.tracking;
+    updated->targets = command.targets;
+    updated->action = command.action;
+  } else if (command.action == Action::SetOptions || command.action == Action::ResetOptions) {
+    for (const auto &option : command.options) {
+      auto &options = updated->options;
+      options.erase(std::remove_if(options.begin(), options.end(),
+                                  [&](const auto &old) { return old.kind == option.kind; }), options.end());
+      if (!std::holds_alternative<std::monostate>(option.value)) options.push_back(option);
+    }
+  }
+  auto charge = keyBytes + sizeof(CatalogObjectDefinition) + sizeof(ModelSpannerStream);
+  for (const auto &part : updated->name) charge += sizeof(part) + part.size();
+  for (const auto &option : updated->options) {
+    charge += sizeof(option);
+    if (const auto *duration = std::get_if<SpannerStreamDuration>(&option.value)) charge += duration->spelling.size();
+  }
+  for (const auto &target : updated->targets) {
+    charge += sizeof(target);
+    for (const auto &part : target.table) charge += sizeof(part) + part.size();
+    if (target.columns)
+      for (const auto &column : *target.columns) charge += sizeof(column) + column.size();
+  }
+  if (exceedsCatalogBudget(charge))
+    return issue(DiagnosticCode::ResourceLimit, "Spanner change stream catalog limit exceeded");
+  CatalogObjectDefinition entry{kind, key.database, key.schema, key.name, {}, "Spanner change stream"};
+  entry.spannerChangeStream = std::move(updated);
+  putObject(identity, std::move(entry));
+  bytes += charge;
+  return {};
+}
+
+std::optional<Diagnostic> ScriptContext::Impl::spannerStreamDependency(const ModelStatement &query) const {
+  const auto &ddl = *query.ddl;
+  const bool dropsTable = query.kind == StatementKind::Drop;
+  const bool dropsColumns = query.kind == StatementKind::Alter &&
+      std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) { return action.kind == AlterKind::DropColumn; });
+  if (!dropsTable && !dropsColumns) return {};
+  const auto tableKey = [&](const auto &name) {
+    auto identity = key(query.context, name);
+    if (identity.schema.empty()) identity.schema = "public";
+    return std::make_pair(identity.schema, identity.name);
+  };
+  const auto database = canonical(query.context.database);
+  std::set<ObjectKey> seen;
+  for (auto scope = this; scope;) {
+    for (const auto &[identity, value] : scope->objects) {
+      if (std::get<0>(identity) != CatalogObjectKind::ChangeStream ||
+          std::get<1>(identity).database != database || !seen.insert(identity).second ||
+          !value || !value->spannerChangeStream) continue;
+      for (const auto &target : value->spannerChangeStream->targets) {
+        const auto tracked = tableKey(target.table);
+        if (dropsTable && (tracked == tableKey(ddl.name) ||
+            std::any_of(ddl.names.begin(), ddl.names.end(), [&](const auto &name) { return tracked == tableKey(name); })))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, query.origin,
+                            "Spanner change stream " + value->name + " explicitly tracks this table"};
+        if (dropsColumns && tracked == tableKey(ddl.name) && target.columns)
+          for (const auto &action : ddl.actions)
+            if (action.kind == AlterKind::DropColumn && action.name &&
+                std::find(target.columns->begin(), target.columns->end(), *action.name) != target.columns->end())
+              return Diagnostic{DiagnosticCode::InvalidQueryShape, action.origin,
+                                "Spanner change stream " + value->name + " explicitly tracks column " + *action.name};
+      }
+    }
+    const auto *parent = scope->baseCurrent() ? dynamic_cast<const ScriptContext *>(scope->base) : nullptr;
+    scope = parent && parent->d->dialect == Dialect::PostgreSQL ? parent->d.get() : nullptr;
+  }
+  return {};
+}
 
 std::optional<Diagnostic> ScriptContext::Impl::observePostgresPublication(
     const ModelPgPublication &command, const NameResolutionContext &context) {
@@ -3771,6 +3888,12 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                       "this PostgreSQL REINDEX form must run outside the active script transaction"};
   if (q.postgresPublication) return d->observePostgresPublication(*q.postgresPublication, q.context);
+  if (q.spannerChangeStream) {
+    if (d->transactionStart)
+      return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                        "Spanner change stream DDL requires execution outside an explicit transaction"};
+    return d->observeSpannerChangeStream(*q.spannerChangeStream, q.context);
+  }
   if (q.postgresSubscription) return d->observePostgresSubscription(*q.postgresSubscription, q.context);
   if (d->transactionStart && q.postgresRepack && q.transactionEffect == TransactionEffect::ForbiddenInTransaction)
     return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
@@ -4437,6 +4560,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   const bool tableChanged = ddl.object == ObjectKind::Table &&
       (q.kind == StatementKind::Alter || q.kind == StatementKind::Drop ||
        q.kind == StatementKind::Truncate || q.kind == StatementKind::Rename);
+  if (tableChanged && program.sourceExtension == SqlExtension::SpannerPostgres)
+    if (const auto issue = d->spannerStreamDependency(q)) return issue;
   const bool indexChanged = ddl.object == ObjectKind::Index && !ddl.indexedTable.empty() &&
       (q.kind == StatementKind::Create || q.kind == StatementKind::Drop);
   if (!d->mysqlHandlers.empty() && (tableChanged || indexChanged)) {

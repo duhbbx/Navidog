@@ -107,6 +107,8 @@ void validateYdbTable(Compilation &, const ModelStatement &, const TableDefiniti
 void validateYdbNumericLiterals(Compilation &);
 void validateSpannerDdl(Compilation &, ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
 void validateSpannerGoogleTable(Compilation &, const ModelDdl &, const DdlSyntax &);
+ModelSpannerStream lowerSpannerChangeStream(Compilation &, const SpannerStreamSyntax &,
+                                           const NameResolutionContext &, const CatalogSnapshot *);
 void validateRedshiftSuperCall(Compilation &, const ModelStatement &, const ModelExpression &,
                                std::string_view, const std::vector<SqlType> &);
 std::optional<Diagnostic> checkSpannerTtl(const TableDefinition &, const BasicSpannerTtl<std::string> &);
@@ -219,6 +221,7 @@ enum class NameCompletionKind {
   None, Relation, RowSource, RowFunction, TableQuery, Table, View, MaterializedView, Procedure,
   Schema, Sequence, Database,
   TableColumn, TriggerFunction, FunctionObject, ProcedureObject, RoutineObject, QualifiedRelationColumn,
+  SpannerStreamRelation, SpannerChangeStream,
   LockRelation, Package, IndexRelation, MySqlHandlerName, MySqlHandlerIndex,
   SqlServerAlterIndexName, SqlServerAlterIndexRelation, SqlServerStatisticsName, SqlServerDropStatisticsName,
   MySqlAlterIndexName, MySqlIndexColumn, PostgresTableIndexName, PostgresTableTriggerName,
@@ -280,6 +283,7 @@ struct NameCompletionProbe {
   bool mariaDbTriggerUpdateColumn = false;
   std::vector<std::string> columnTable = {};
   std::string columnAlias = {};
+  std::optional<std::vector<std::string>> spannerStreamSelectedColumns = {};
   bool expression = false;
   std::vector<std::string> expressionKeywords = {};
   bool trimDirection = false, trimFrom = false, trimOperand = false;

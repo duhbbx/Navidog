@@ -467,6 +467,8 @@ std::string statementName(const Compilation &parsed, const Statement &stmt,
   if (stmt.oracleDatabaseLink) return withName(verb + " DATABASE LINK", stmt.oracleDatabaseLink->name);
   if (stmt.trigger) return withName(verb + " TRIGGER", nameOf(parsed.ast, stmt.trigger->name));
   if (stmt.package) return withName(verb + " PACKAGE", nameOf(parsed.ast, stmt.package->name));
+  if (stmt.spannerChangeStream)
+    return withName(verb + " CHANGE STREAM", nameOf(parsed.ast, stmt.spannerChangeStream->name));
   if (stmt.sqliteMaintenance)
     return withName(sqliteMaintenanceName(stmt.sqliteMaintenance->action), nameOf(parsed.ast, stmt.sqliteMaintenance->target));
   if (stmt.postgresRuntimeSetting && stmt.postgresRuntimeSetting->system)

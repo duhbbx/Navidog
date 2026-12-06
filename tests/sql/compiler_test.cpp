@@ -36,6 +36,39 @@ const ModelExpression &projection(const Compilation &c, std::size_t index = 0) {
   return c.model.at(0).expressions.at(
       c.model.at(0).projections.at(index).expression);
 }
+void spannerChangeStreamModel() {
+  LanguageOptions language;
+  language.extension = SqlExtension::SpannerPostgres;
+  const std::string source = "CREATE CHANGE STREAM reporting FOR events(), other_events "
+      "WITH (retention_period = '36h', value_capture_type = 'NEW_VALUES', exclude_insert = true);";
+  const auto compiled = compile(Dialect::PostgreSQL, source, language);
+  success(*compiled);
+  const auto &syntax = *compiled->statements.front().spannerChangeStream;
+  const auto &model = *compiled->model.at(0).spannerChangeStream;
+  CHECK(syntax.name.size() == 1 && model.name.size() == 2 && model.name[0] == "public");
+  CHECK(model.action == SpannerStreamAction::Create && model.tracking == SpannerStreamTracking::Tables);
+  CHECK(model.targets.size() == 2 && model.targets[0].columns && model.targets[0].columns->empty());
+  CHECK(!model.targets[1].columns);
+  CHECK(compiled->source.slice(model.targets[0].origin) == "events()");
+  CHECK(model.options.size() == 3);
+  CHECK(std::get<SpannerStreamDuration>(model.options[0].value).seconds == 129600);
+  CHECK(std::get<SpannerStreamCapture>(model.options[1].value) == SpannerStreamCapture::NewValues);
+  CHECK(std::get<bool>(model.options[2].value));
+  CHECK(dumpAST(*compiled).find("\"spannerChangeStream\"") != std::string::npos);
+  CHECK(dumpModel(*compiled).find("\"seconds\":129600") != std::string::npos);
+  const auto outline = outlineSql(Dialect::PostgreSQL, source, language);
+  CHECK(outline.roots.size() == 1 && outline.roots[0].label == "CREATE CHANGE STREAM reporting");
+
+  MemoryCatalog catalog;
+  TableDefinition view;
+  view.schema = "public";
+  view.name = "event_view";
+  view.kindKnown = true;
+  view.kind = ObjectKind::View;
+  catalog.tables.push_back(std::move(view));
+  const auto invalid = compile(Dialect::PostgreSQL, "CREATE CHANGE STREAM reporting FOR event_view;", language, &catalog);
+  CHECK(has(*invalid, DiagnosticCode::UnknownTable));
+}
 void compatibleProductFrontends() {
   for (const auto *product : {"dolt", "greatsql", "polardb-mysql", "selectdb",
                               "timescaledb", "turso", "cloudflare-d1", "rqlite"}) {
@@ -12991,6 +13024,7 @@ int main() {
       {"grouping sets and bounded expansion",groupingSetsAndBoundedExpansion},
       {"PostgreSQL grouping quantifiers normalize bound duplicates and support safe downgrade", postgresGroupingQuantifier},
       {"PostgreSQL 19 conflict selection binds incoming rows and preserves row locks", postgresConflictSelect},
+      {"Spanner PostgreSQL change streams preserve tracking modes and typed options", spannerChangeStreamModel},
       {"PostgreSQL 19 window NULL treatment preserves named frames and checks target versions", postgresWindowNullTreatments},
       {"PostgreSQL 19 COPY JSON retains stream options and gates target versions", postgresCopyJson},
       {"Oracle, MySQL and SQL Server window modifiers use their own syntax and version policy", dialectWindowModifiers},

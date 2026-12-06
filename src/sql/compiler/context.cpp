@@ -275,6 +275,8 @@ const char *statementKindName(StatementKind k) {
     return "REINDEX";
   case StatementKind::PostgresPublication:
     return "PUBLICATION";
+  case StatementKind::SpannerChangeStream:
+    return "CHANGE STREAM";
   case StatementKind::PostgresSubscription:
     return "SUBSCRIPTION";
   case StatementKind::PostgresRepack:

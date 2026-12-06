@@ -598,6 +598,7 @@ public:
   using PostgreSQLParser::PostgreSQLParser;
 
 private:
+  std::optional<Statement> dialectStatement() override;
   DmlGrammar dmlGrammar() const override;
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
   bool customTableOption(DdlSyntax &) override;

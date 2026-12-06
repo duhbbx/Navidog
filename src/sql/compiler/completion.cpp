@@ -1628,6 +1628,7 @@ class Completer {
             q.mysqlFileOutput || q.mysqlSelectInto || q.mysqlExpressionWrites || q.oracleSession ||
             q.sqlServerSet || q.postgresSearchPath || q.postgresRuntimeSetting || q.postgresNotification ||
             q.postgresRepack || q.postgresReindex || q.postgresPublication || q.postgresSubscription || q.postgresWalWait ||
+            q.spannerChangeStream ||
             q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.db2SetLockTimeout || q.firebirdSession ||
             q.kind == StatementKind::Call) {
           if (auto error = context->observe(parsed->model, root)) {
@@ -3967,6 +3968,8 @@ class Completer {
       stop();
       if (++visited > options.maxCatalogEntries) { result.truncated = true; break; }
       if (assignedColumns.count(key(column.name)) ||
+          (nameSite.spannerStreamSelectedColumns && (postgresGeneratedColumn(column.postgresGenerated) ||
+           std::find(definition->primaryKey.begin(), definition->primaryKey.end(), column.name) != definition->primaryKey.end())) ||
           (generationExpressionSlot && postgresGeneratedColumn(column.postgresGenerated)) ||
           (nameSite.postgresPeriodColumn && !possiblePostgresPeriodType(
               column.sqlType ? *column.sqlType : categoryType(column.type))) ||
@@ -8304,6 +8307,15 @@ class Completer {
           add(word, word + " ", "Oracle RETURNING row version", CompletionKind::Keyword, 150);
       return;
     }
+    if (nameSite.kind == NameCompletionKind::SpannerStreamRelation ||
+        nameSite.kind == NameCompletionKind::SpannerChangeStream) {
+      if (!quotedPrefix && !parameterPrefix && qualifier.empty())
+        keywordChoices = std::move(nameSite.keywords);
+      objectKind = nameSite.kind == NameCompletionKind::SpannerStreamRelation
+          ? CatalogObjectKind::Table : CatalogObjectKind::ChangeStream;
+      expect = Expect::CatalogObject;
+      return;
+    }
     if (!nameSite.keywords.empty() && !firebirdScalar) {
       if (nameSite.kind == NameCompletionKind::MaterializedView) {
         if (!quotedPrefix && !parameterPrefix && qualifier.empty())
@@ -8499,8 +8511,13 @@ class Completer {
     if (mysqlViewHeaderGrammar()) return;
     if (alterTableGrammar()) return;
     switch (nameSite.kind) {
+    case NameCompletionKind::SpannerStreamRelation:
+    case NameCompletionKind::SpannerChangeStream:
+      return;
     case NameCompletionKind::TableColumn:
       expect = Expect::WriteColumn;
+      if (nameSite.spannerStreamSelectedColumns)
+        for (const auto &column : *nameSite.spannerStreamSelectedColumns) assignedColumns.insert(key(column));
       if (qualifier.empty() || (qualifier.size() == 1 && key(qualifier.front()) == key(nameSite.columnAlias)))
         columnListTarget = std::move(nameSite.columnTable);
       return;
@@ -9710,7 +9727,8 @@ class Completer {
       {CatalogObjectKind::Synonym,CompletionKind::Synonym},{CatalogObjectKind::Package,CompletionKind::Package},
       {CatalogObjectKind::Event,CompletionKind::Event},{CatalogObjectKind::Role,CompletionKind::Keyword},
       {CatalogObjectKind::TableGroup,CompletionKind::TableGroup},
-      {CatalogObjectKind::Publication,CompletionKind::Keyword},{CatalogObjectKind::Subscription,CompletionKind::Keyword}};
+      {CatalogObjectKind::Publication,CompletionKind::Keyword},{CatalogObjectKind::Subscription,CompletionKind::Keyword},
+      {CatalogObjectKind::ChangeStream,CompletionKind::Keyword}};
     auto found=kinds.find(kind);if(found==kinds.end())return;
     auto lookup = qualifiedCatalogContext();
     if (dialect == Dialect::Trino && kind == CatalogObjectKind::Database) lookup.database.clear();
@@ -10695,6 +10713,7 @@ public:
         names(std::move(context)), options(std::move(o)),
         allowEmbeddedSql(allowEmbedded), recoverLiteral(recover) {
     names.dialect = d;
+    if (options.language.extension == SqlExtension::SpannerPostgres && names.schema.empty()) names.schema = "public";
     options.maxItems =
         std::max<std::size_t>(1, std::min<std::size_t>(512, options.maxItems));
     options.maxCatalogEntries = std::max<std::size_t>(

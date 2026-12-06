@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -240,6 +241,157 @@ std::optional<std::int64_t> ttlDays(Compilation &c, std::string_view interval, S
   return {};
 }
 } // namespace
+
+std::optional<Statement> SpannerPostgresParser::dialectStatement() {
+  if ((!at("CREATE") && !at("ALTER") && !at("DROP")) || !at("CHANGE", 1) || !at("STREAM", 2))
+    return {};
+  const bool create = at("CREATE"), drop = at("DROP");
+  const auto begin = take().range.begin;
+  expect("CHANGE");
+  expect("STREAM");
+  auto stream = std::make_shared<SpannerStreamSyntax>();
+  stream->action = create ? SpannerStreamAction::Create : SpannerStreamAction::Drop;
+  if ((create || drop) && eat("IF")) {
+    if (create) expect("NOT");
+    expect("EXISTS");
+    stream->guarded = true;
+  }
+  if (completionNameAhead() && (create || drop) && !stream->guarded)
+    nameCompletionProbe_->keywords.emplace_back(create ? "IF NOT EXISTS" : "IF EXISTS");
+  stream->name = create ? qualifiedName() : referencedName(NameCompletionKind::SpannerChangeStream);
+  const auto tracking = [&] {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("ALL");
+    if (eat("ALL")) {
+      stream->tracking = SpannerStreamTracking::All;
+      return;
+    }
+    stream->tracking = SpannerStreamTracking::Tables;
+    do {
+      syntaxNode();
+      auto &target = stream->targets.emplace_back();
+      target.origin.begin = current().range.begin;
+      target.table = referencedName(NameCompletionKind::SpannerStreamRelation);
+      if (eat("(")) {
+        auto &columns = target.columns.emplace();
+        if (!eat(")")) {
+          do {
+            syntaxNode();
+            noteTableColumn(target.table);
+            if (completionNameAhead()) {
+              auto &selected = nameCompletionProbe_->spannerStreamSelectedColumns.emplace();
+              for (const auto &column : columns)
+                selected.push_back(canonicalIdentifier(context_.dialect,
+                    context_.ast.identifier(column.identifier), column.quoted));
+            }
+            columns.push_back(namePart());
+          } while (eat(","));
+          expect(")");
+        }
+      }
+      target.origin.end = previous().range.end;
+    } while (eat(","));
+  };
+  constexpr std::array<std::string_view, 7> optionNames{
+      "RETENTION_PERIOD", "VALUE_CAPTURE_TYPE", "EXCLUDE_TTL_DELETES", "EXCLUDE_INSERT",
+      "EXCLUDE_UPDATE", "EXCLUDE_DELETE", "ALLOW_TXN_EXCLUSION"};
+  const auto options = [&](bool reset) {
+    expect("(");
+    std::array<bool, optionNames.size()> seen{};
+    do {
+      syntaxNode();
+      if (completionNameAhead())
+        for (std::size_t i = 0; i < optionNames.size(); ++i)
+          if (reset || !seen[i]) nameCompletionProbe_->keywords.emplace_back(optionNames[i]);
+      const auto name = asciiUpper(current().value);
+      const auto found = std::find(optionNames.begin(), optionNames.end(), name);
+      if ((current().kind != TokenKind::Word && current().kind != TokenKind::Identifier) ||
+          found == optionNames.end())
+        fail("unknown Spanner change stream option");
+      const auto origin = take().range;
+      const auto ordinal = static_cast<std::size_t>(found - optionNames.begin());
+      if (!reset && seen[ordinal]) fail("duplicate Spanner change stream option: " + name);
+      seen[ordinal] = true;
+      SpannerStreamOption option{static_cast<SpannerStreamOptionKind>(ordinal), {}, origin};
+      if (!reset) {
+        expect("=");
+        if (!eat("NULL")) {
+          const auto &value = current();
+          const auto invalid = [&](const char *message) {
+            context_.report(DiagnosticCode::InvalidQueryShape, value.range, message);
+            throw ParseFailure{};
+          };
+          if (option.kind == SpannerStreamOptionKind::RetentionPeriod) {
+            if (value.kind != TokenKind::String || value.value.size() < 2)
+              invalid("Spanner retention_period requires a quoted duration");
+            constexpr std::array<char, 4> units{'s', 'm', 'h', 'd'};
+            constexpr std::array<std::uint32_t, 4> sizes{1, 60, 3600, 86400};
+            const auto unit = std::find(units.begin(), units.end(), value.value.back());
+            const auto end = value.value.data() + value.value.size() - 1;
+            std::uint32_t amount = 0;
+            const auto parsed = std::from_chars(value.value.data(), end, amount);
+            if (unit == units.end() || parsed.ec != std::errc{} || parsed.ptr != end)
+              invalid("Spanner retention_period must be an integer duration with s, m, h or d units");
+            const auto seconds = std::uint64_t(amount) * sizes[static_cast<std::size_t>(unit - units.begin())];
+            if (seconds < 86400 || seconds > 30 * 86400)
+              invalid("Spanner retention_period must be between 24 hours and 30 days");
+            option.value = SpannerStreamDuration{value.value, static_cast<std::uint32_t>(seconds)};
+          } else if (option.kind == SpannerStreamOptionKind::ValueCaptureType) {
+            constexpr std::array<std::string_view, 4> captureNames{
+                "OLD_AND_NEW_VALUES", "NEW_ROW", "NEW_VALUES", "NEW_ROW_AND_OLD_VALUES"};
+            const auto capture = std::find(captureNames.begin(), captureNames.end(), value.value);
+            if (value.kind != TokenKind::String || capture == captureNames.end())
+              invalid("invalid Spanner value_capture_type");
+            option.value = static_cast<SpannerStreamCapture>(capture - captureNames.begin());
+          } else {
+            const auto boolean = asciiUpper(value.value);
+            const bool yes = boolean == "TRUE" || (value.kind == TokenKind::String &&
+                (boolean == "ON" || boolean == "YES" || boolean == "1" || boolean == "T"));
+            const bool no = boolean == "FALSE" || (value.kind == TokenKind::String &&
+                (boolean == "OFF" || boolean == "NO" || boolean == "0" || boolean == "F"));
+            if ((value.kind != TokenKind::Word && value.kind != TokenKind::String) || (!yes && !no))
+              invalid("Spanner change stream filter option requires a Boolean");
+            option.value = yes;
+          }
+          take();
+        }
+        option.origin.end = previous().range.end;
+      }
+      stream->options.push_back(std::move(option));
+    } while (eat(","));
+    expect(")");
+  };
+  if (create) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("FOR");
+    if (eat("FOR")) tracking();
+    if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("WITH");
+    if (eat("WITH")) options(false);
+  } else if (!drop) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords = {"SET", "DROP FOR ALL", "RESET"};
+    if (eat("SET")) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("FOR");
+      if (eat("FOR")) {
+        stream->action = SpannerStreamAction::SetTracking;
+        tracking();
+      } else {
+        stream->action = SpannerStreamAction::SetOptions;
+        options(false);
+      }
+    } else if (eat("DROP")) {
+      expect("FOR");
+      expect("ALL");
+      stream->action = SpannerStreamAction::DropTracking;
+    } else {
+      expect("RESET");
+      stream->action = SpannerStreamAction::ResetOptions;
+      options(true);
+    }
+  }
+  stream->origin = {begin, previous().range.end};
+  Statement statement;
+  statement.kind = StatementKind::SpannerChangeStream;
+  statement.spannerChangeStream = std::move(stream);
+  return statement;
+}
 
 Parser::DmlGrammar SpannerPostgresParser::dmlGrammar() const {
   auto grammar = PostgreSQLParser::dmlGrammar();
@@ -662,6 +814,75 @@ std::optional<Diagnostic> checkSpannerTtlColumnChange(
                         "the Spanner TTL column must remain a scalar timestamp with time-zone support"};
   }
   return {};
+}
+
+ModelSpannerStream lowerSpannerChangeStream(Compilation &c, const SpannerStreamSyntax &syntax,
+                                           const NameResolutionContext &names, const CatalogSnapshot *catalog) {
+  const auto name = [&](const NamePart &part) {
+    return canonicalIdentifier(c.dialect, c.ast.identifier(part.identifier), part.quoted);
+  };
+  const auto qualified = [&](const QualifiedName &parts) {
+    std::vector<std::string> result;
+    for (const auto &part : parts) result.push_back(name(part));
+    return result;
+  };
+  ModelSpannerStream result;
+  result.name = qualified(syntax.name);
+  result.action = syntax.action;
+  result.tracking = syntax.tracking;
+  result.guarded = syntax.guarded;
+  result.options = syntax.options;
+  result.origin = syntax.origin;
+  if (result.name.size() == 1) result.name.insert(result.name.begin(), "public");
+  if (result.name.size() != 2 || result.name.front() != "public")
+    c.report(DiagnosticCode::InvalidQueryShape, syntax.name.front().range,
+             "Spanner change streams must use the public schema");
+  else if (result.action == SpannerStreamAction::Create && catalog && catalog->current() &&
+           catalog->findTable(names, result.name))
+    c.report(DiagnosticCode::DuplicateAlias, syntax.name.back().range,
+             "Spanner change stream name conflicts with a relation: " + result.name.back());
+  std::set<std::vector<std::string>> seenTables;
+  for (const auto &input : syntax.targets) {
+    checkStop(c);
+    auto &target = result.targets.emplace_back();
+    target.table = qualified(input.table);
+    target.origin = input.origin;
+    const auto table = catalog ? catalog->findTable(names, target.table) : std::nullopt;
+    auto identity = target.table;
+    if (identity.size() == 1) {
+      const auto &schema = table && !table->schema.empty() ? table->schema : names.schema;
+      identity.insert(identity.begin(), schema.empty() ? "public" : schema);
+    }
+    if (target.table.size() > 2)
+      c.report(DiagnosticCode::InvalidQueryShape, input.origin,
+               "Spanner change stream table names permit a single schema qualifier");
+    if (!seenTables.insert(identity).second)
+      c.report(DiagnosticCode::DuplicateAlias, input.origin, "duplicate Spanner change stream table");
+    if ((!table && catalog && catalog->current() && catalog->tableLookupComplete(names, target.table)) ||
+        (table && table->kindKnown && table->kind != ObjectKind::Table))
+      c.report(DiagnosticCode::UnknownTable, input.origin, "Spanner change streams require an existing base table");
+    target.table = std::move(identity);
+    if (!input.columns) continue;
+    auto &columns = target.columns.emplace();
+    std::set<std::string> seenColumns;
+    for (const auto &part : *input.columns) {
+      checkStop(c);
+      const auto &column = columns.emplace_back(name(part));
+      if (!seenColumns.insert(column).second)
+        c.report(DiagnosticCode::DuplicateAlias, part.range, "duplicate Spanner change stream column: " + column);
+      if (!table) continue;
+      const auto *field = findColumn(*table, column);
+      if (table->complete && !field)
+        c.report(DiagnosticCode::UnknownColumn, part.range, "Spanner change stream column not found: " + column);
+      if (std::find(table->primaryKey.begin(), table->primaryKey.end(), column) != table->primaryKey.end())
+        c.report(DiagnosticCode::InvalidQueryShape, part.range,
+                 "Spanner change streams track primary keys automatically: " + column);
+      else if (field && postgresGeneratedColumn(field->postgresGenerated))
+        c.report(DiagnosticCode::InvalidQueryShape, part.range,
+                 "Spanner change streams cannot explicitly track this generated column: " + column);
+    }
+  }
+  return result;
 }
 
 void validateSpannerDdl(Compilation &c, ModelStatement &query, const TableDefinition *table,

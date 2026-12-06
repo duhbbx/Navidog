@@ -2421,6 +2421,54 @@ void postgresSearchPathJson(std::ostream &out, const PgSearchPath *setting) {
   }
   out << "]}";
 }
+template<class Spec, class WriteNames>
+void spannerStreamJson(std::ostream &out, const std::shared_ptr<const Spec> &stream, WriteNames writeNames) {
+  if (!stream) return;
+  constexpr std::array<std::string_view, 6> actions{
+      "create", "drop", "set-tracking", "drop-tracking", "set-options", "reset-options"};
+  constexpr std::array<std::string_view, 3> modes{"none", "all", "tables"};
+  constexpr std::array<std::string_view, 7> options{
+      "retention_period", "value_capture_type", "exclude_ttl_deletes", "exclude_insert",
+      "exclude_update", "exclude_delete", "allow_txn_exclusion"};
+  constexpr std::array<std::string_view, 4> captures{
+      "OLD_AND_NEW_VALUES", "NEW_ROW", "NEW_VALUES", "NEW_ROW_AND_OLD_VALUES"};
+  out << ",\"spannerChangeStream\":{\"action\":" << json(actions.at(static_cast<std::size_t>(stream->action)))
+      << ",\"tracking\":" << json(modes.at(static_cast<std::size_t>(stream->tracking)))
+      << ",\"guarded\":" << (stream->guarded ? "true" : "false") << ",\"name\":";
+  writeNames(stream->name);
+  out << ",\"origin\":";
+  range(out, stream->origin);
+  out << ",\"targets\":[";
+  bool comma = false;
+  for (const auto &target : stream->targets) {
+    if (std::exchange(comma, true)) out << ',';
+    out << "{\"table\":";
+    writeNames(target.table);
+    out << ",\"columns\":";
+    if (target.columns) writeNames(*target.columns);
+    else out << "null";
+    out << ",\"origin\":";
+    range(out, target.origin);
+    out << '}';
+  }
+  out << "],\"options\":[";
+  comma = false;
+  for (const auto &option : stream->options) {
+    if (std::exchange(comma, true)) out << ',';
+    out << "{\"name\":" << json(options.at(static_cast<std::size_t>(option.kind))) << ",\"value\":";
+    if (const auto *duration = std::get_if<SpannerStreamDuration>(&option.value))
+      out << "{\"spelling\":" << json(duration->spelling) << ",\"seconds\":" << duration->seconds << '}';
+    else if (const auto *capture = std::get_if<SpannerStreamCapture>(&option.value))
+      out << json(captures.at(static_cast<std::size_t>(*capture)));
+    else if (const auto *flag = std::get_if<bool>(&option.value))
+      out << (*flag ? "true" : "false");
+    else out << "null";
+    out << ",\"origin\":";
+    range(out, option.origin);
+    out << '}';
+  }
+  out << "]}";
+}
 template<class Spec, class WriteNames, class WriteFilter>
 void postgresPublicationJson(std::ostream &out, const std::shared_ptr<const Spec> &command,
                              WriteNames writeNames, WriteFilter writeFilter) {
@@ -4813,6 +4861,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
   oracleStorageJson(out, s.oracleStorage, [&](const auto &n) { out << json(c.ast.identifier(n.identifier)); });
   postgresNotificationJson(out, s.postgresNotification, [&](const auto &part) { namePartJson(out, c, part); });
   postgresReindexJson(out, s.postgresReindex, [&](const auto &n) { names(out, c, n); });
+  spannerStreamJson(out, s.spannerChangeStream, [&](const auto &n) { names(out, c, n); });
   postgresPublicationJson(out, s.postgresPublication,
       [&](const auto &n) { names(out, c, n); },
       [&](ExprId filter) { out << ",\"filterExpression\":" << filter; });
@@ -5240,6 +5289,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     oracleStorageJson(out, m.oracleStorage, [&](const auto &n) { out << json(n); });
     postgresNotificationJson(out, m.postgresNotification, [&](const auto &part) { out << json(part); });
     postgresReindexJson(out, m.postgresReindex, [&](const auto &n) { strings(out, n); });
+    spannerStreamJson(out, m.spannerChangeStream, [&](const auto &n) { strings(out, n); });
     postgresPublicationJson(out, m.postgresPublication, [&](const auto &n) { strings(out, n); },
         [&](const ModelPgPublicationPredicate &filter) {
           out << ",\"filterScope\":" << filter.scope << ",\"filterExpression\":" << filter.expression;

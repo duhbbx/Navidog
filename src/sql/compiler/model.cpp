@@ -982,6 +982,11 @@ public:
           [&](const auto &predicateScope) { return run(predicateScope); });
       m.transactionEffect = TransactionEffect::TransactionalDdl;
     }
+    if (s.spannerChangeStream) {
+      m.spannerChangeStream = std::make_shared<const ModelSpannerStream>(
+          lowerSpannerChangeStream(c, *s.spannerChangeStream, names, catalog));
+      m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
+    }
     if (s.postgresSubscription) {
       m.postgresSubscription = lowerPgSubscription(c, *s.postgresSubscription);
       m.transactionEffect = pgSubscriptionEffect(*m.postgresSubscription);
@@ -11178,6 +11183,7 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
   if (c.options.extension == SqlExtension::Db2ForISystem && names.schema.empty() && !names.db2SchemaUnknown)
     names.db2iLibraryLookup = true;
   if (c.dialect == Dialect::Druid && names.schema.empty()) names.schema = "druid";
+  if (c.options.extension == SqlExtension::SpannerPostgres && names.schema.empty()) names.schema = "public";
   ScriptContext script(c.dialect, catalog, names);
   std::vector<QueryId> bindingOrder;
   Lowering lower(c, &script, names, bindingOrder);

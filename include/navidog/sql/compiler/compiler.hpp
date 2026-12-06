@@ -1463,7 +1463,8 @@ enum class StatementKind {
   MySqlDo,
   UseSchema,
   YdbDeclare,
-  DrillCommand, PinotSetOption, SqlAnywhereSetOption, SqlAnywhereVariable, NetezzaMaintenance, AthenaUnload, AthenaRepairTable, H2SetMode, MySqlNdbStorage
+  DrillCommand, PinotSetOption, SqlAnywhereSetOption, SqlAnywhereVariable, NetezzaMaintenance, AthenaUnload, AthenaRepairTable, H2SetMode, MySqlNdbStorage,
+  SpannerChangeStream
 };
 
 enum class SqlServerSetOption {
@@ -4043,6 +4044,37 @@ template <class Qualified> struct BasicSpannerInterleave {
   SourceRange origin;
 };
 enum class SpannerTtlAction { Create, Add, Alter, Drop };
+enum class SpannerStreamAction { Create, Drop, SetTracking, DropTracking, SetOptions, ResetOptions };
+enum class SpannerStreamTracking { None, All, Tables };
+enum class SpannerStreamOptionKind {
+  RetentionPeriod, ValueCaptureType, ExcludeTtlDeletes, ExcludeInsert, ExcludeUpdate, ExcludeDelete, AllowTxnExclusion
+};
+enum class SpannerStreamCapture { OldAndNewValues, NewRow, NewValues, NewRowAndOldValues };
+struct SpannerStreamDuration {
+  std::string spelling;
+  std::uint32_t seconds = 0;
+};
+struct SpannerStreamOption {
+  SpannerStreamOptionKind kind = SpannerStreamOptionKind::RetentionPeriod;
+  std::variant<std::monostate, SpannerStreamDuration, SpannerStreamCapture, bool> value;
+  SourceRange origin;
+};
+template<class Name, class Qualified> struct BasicSpannerStream {
+  struct Target {
+    Qualified table;
+    std::optional<std::vector<Name>> columns;
+    SourceRange origin;
+  };
+  SpannerStreamAction action = SpannerStreamAction::Create;
+  SpannerStreamTracking tracking = SpannerStreamTracking::None;
+  Qualified name;
+  std::vector<Target> targets;
+  std::vector<SpannerStreamOption> options;
+  bool guarded = false;
+  SourceRange origin;
+};
+using SpannerStreamSyntax = BasicSpannerStream<NamePart, QualifiedName>;
+using ModelSpannerStream = BasicSpannerStream<std::string, std::vector<std::string>>;
 template<class Name> struct BasicSpannerTtl {
   SpannerTtlAction action = SpannerTtlAction::Create;
   std::optional<Name> column;
@@ -5389,6 +5421,7 @@ struct Statement {
   std::shared_ptr<const PgRepackSyntax> postgresRepack = {};
   std::shared_ptr<const PgReindexSyntax> postgresReindex = {};
   std::shared_ptr<const PgPublicationSyntax> postgresPublication = {};
+  std::shared_ptr<const SpannerStreamSyntax> spannerChangeStream = {};
   std::shared_ptr<const PgSubscriptionSyntax> postgresSubscription = {};
   std::shared_ptr<const BasicPgPrivilegeChange<NamePart, QualifiedName>> postgresPrivilege = {};
   std::shared_ptr<const BasicOraclePrivilegeChange<NamePart, QualifiedName>> oraclePrivilege = {};
@@ -5820,7 +5853,7 @@ bool oraclePackagedRoutineMatches(const NameResolutionContext &, const RoutineDe
 // negative existence proofs. Entries do not imply a live server connection.
 enum class CatalogObjectKind { Database, Schema, Table, View, MaterializedView,
   Index, Sequence, Trigger, Function, Procedure, Type, Synonym, Package, Event, Statistic, Role, MySqlAccount,
-  Publication, Subscription, DatabaseLink, ForeignDataWrapper, ForeignServer, EventTrigger, TableGroup };
+  Publication, Subscription, DatabaseLink, ForeignDataWrapper, ForeignServer, EventTrigger, TableGroup, ChangeStream };
 enum class PgPublicationScope { Empty, Explicit, AllTables, AllSequences, AllTablesAndSequences };
 struct PgSubscriptionState {
   std::optional<bool> enabled, hasSlot;
@@ -5846,6 +5879,7 @@ struct CatalogObjectDefinition {
   std::vector<std::string> indexKeys = {};
   std::shared_ptr<const OracleSynonymReference> oracleSynonym = {};
   std::optional<PgPublicationScope> postgresPublicationScope = {};
+  std::shared_ptr<const ModelSpannerStream> spannerChangeStream = {};
   std::shared_ptr<const PgSubscriptionState> postgresSubscriptionState = {};
   std::shared_ptr<const OracleDatabaseLinkState> oracleDatabaseLinkState = {};
   std::shared_ptr<const PostgresTypeDefinition> postgresType = {};
@@ -6281,6 +6315,7 @@ struct ModelStatement {
   std::shared_ptr<const ModelPgRepack> postgresRepack = {};
   std::shared_ptr<const ModelPgReindex> postgresReindex = {};
   std::shared_ptr<const ModelPgPublication> postgresPublication = {};
+  std::shared_ptr<const ModelSpannerStream> spannerChangeStream = {};
   std::shared_ptr<const ModelPgSubscription> postgresSubscription = {};
   std::shared_ptr<const BasicPgPrivilegeChange<std::string, std::vector<std::string>>> postgresPrivilege = {};
   std::shared_ptr<const BasicOraclePrivilegeChange<std::string, std::vector<std::string>>> oraclePrivilege = {};

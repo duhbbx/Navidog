@@ -118,6 +118,27 @@ int main() {
       expect(candidates, "current_stock", CompletionKind::Variable);
     }
     {
+      auto catalog = fixture();
+      catalog.tables[1].primaryKey = {"id"};
+      catalog.tables[1].primaryKeyKnown = true;
+      CompletionOptions options;
+      options.language.extension = SqlExtension::SpannerPostgres;
+      const auto completeStream = [&](std::string text) {
+        lastCompletionInput = text;
+        return completeSql(Dialect::PostgreSQL, text, text.size(), &catalog, {"app", "", Dialect::PostgreSQL}, options);
+      };
+      expect(completeStream("CREATE CHANGE STREAM changes FOR or"), "orders", CompletionKind::Table);
+      expect(completeStream("CREATE CHANGE STREAM changes FOR public.orders(am"), "amount", CompletionKind::Column);
+      const auto candidates = completeStream("CREATE CHANGE STREAM changes FOR orders(amount, ");
+      expect(candidates, "user_id", CompletionKind::Column);
+      check(!find(candidates, "amount", CompletionKind::Column), "change stream offered a selected column");
+      check(!find(candidates, "id", CompletionKind::Column), "change stream offered an implicitly watched primary key");
+      const auto optionsList = completeStream("ALTER CHANGE STREAM changes SET (retention_period = '2d', val");
+      expect(optionsList, "VALUE_CAPTURE_TYPE", CompletionKind::Keyword);
+      const auto stream = completeStream("CREATE CHANGE STREAM change_log; ALTER CHANGE STREAM change_l");
+      expect(stream, "change_log", CompletionKind::Keyword);
+    }
+    {
       constexpr auto snow = Dialect::Snowflake;
       expect(complete(snow, "SELECT * FROM TAB|"), "TABLE", CompletionKind::Function);
       expect(complete(snow, "SELECT * FROM (SELECT [1] items) d, LATERAL FLA|"),
