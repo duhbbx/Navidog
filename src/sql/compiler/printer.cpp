@@ -3752,6 +3752,8 @@ class Printer {
     if (projections.empty())
       fail("empty projection list", DiagnosticCode::InvalidQueryShape);
     separated(projections, [&](const auto &p) {
+      if (!p.trinoWildcardAliases.empty() || expression(q, p.expression).kind == ExprKind::TrinoRowWildcard)
+        fail("Trino ROW wildcard expansion requires native output shape semantics");
       if (!p.excludedColumns.empty())
         fail("wildcard exclusions require a verified target-specific rewrite");
       if (!p.replacements.empty() || !p.renames.empty())

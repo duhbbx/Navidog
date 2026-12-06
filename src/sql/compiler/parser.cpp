@@ -509,7 +509,8 @@ ExprId Parser::node(Expr expr) {
 }
 void Parser::requireScalar(ExprId expression) {
   const auto &syntax = context_.ast.expression(expression);
-  if (syntax.kind == ExprKind::PostgresCompositeWildcard)
+  if (syntax.kind == ExprKind::PostgresCompositeWildcard || syntax.kind == ExprKind::TrinoRowWildcard ||
+      syntax.kind == ExprKind::TrinoRelationOrRowWildcard)
     fail("composite wildcard is only supported as a projection", DiagnosticCode::UnsupportedSyntax);
   if (syntax.kind != ExprKind::Star) return;
   if (postgresTriggerPredicate_ && syntax.name.size() == 2) {

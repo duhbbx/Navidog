@@ -1,0 +1,131 @@
+catalog inputs <<SQL
+CREATE TABLE catalog.public.events (id BIGINT, payload ROW(region VARCHAR, totals ROW(bid BIGINT, ask BIGINT)), active BOOLEAN);
+CREATE TABLE catalog.public.shadow (id BIGINT, payload ROW(region VARCHAR, totals ROW(bid BIGINT, ask BIGINT)));
+SQL
+case standalone-typed-row-expansion valid <<SQL
+SELECT (CAST(ROW(1, TRUE) AS ROW(item_id BIGINT, active BOOLEAN))).*;
+SQL
+case standalone-row-expansion-with-output-aliases valid <<SQL
+SELECT CAST(ROW(1, TRUE) AS ROW(item_id BIGINT, active BOOLEAN)).* AS (x, y);
+SQL
+case anonymous-row-fields valid <<SQL
+SELECT ROW(1, 'example').*;
+SQL
+case anonymous-fields-with-explicit-output-names valid <<SQL
+SELECT ROW(1, 'example').* AS (id, label);
+SQL
+case qualified-row-column-wildcard valid catalog=inputs <<SQL
+SELECT data.payload.* FROM catalog.public.events data;
+SQL
+case unqualified-row-column-wildcard valid catalog=inputs <<SQL
+SELECT payload.* FROM catalog.public.events;
+SQL
+case nested-row-field-wildcard valid catalog=inputs <<SQL
+SELECT data.payload.totals.* FROM catalog.public.events data;
+SQL
+case source-relation-and-row-fields-in-same-select valid catalog=inputs <<SQL
+SELECT data.*, data.payload.totals.*, data.id FROM catalog.public.events data;
+SQL
+case trino-outer-cte-binds-aliases valid catalog=inputs <<SQL
+WITH projected AS (SELECT e.payload.totals.* AS ("CurrentBid", ask_price) FROM catalog.public.events e)
+SELECT p."currentbid", p.ask_price FROM projected p;
+SQL
+case trino-outer-derived-table-binds-output-types valid catalog=inputs <<SQL
+SELECT t.highest_bid + t.lowest_ask FROM
+ (SELECT payload.totals.* AS (highest_bid, lowest_ask) FROM catalog.public.events) t;
+SQL
+case incoming-result-undefined-field semantic-error UnknownColumn catalog=inputs <<SQL
+SELECT t.missing FROM (SELECT payload.totals.* FROM catalog.public.events) t;
+SQL
+case unaliased-anonymous-fields-do-not-have-synthetic-sql-identifiers semantic-error UnknownColumn <<SQL
+WITH unnamed AS (SELECT ROW(1,2).*) SELECT unnamed._col0 FROM unnamed;
+SQL
+case relation-alias-precedes-row-column valid <<SQL
+SELECT r.* FROM (VALUES (CAST(ROW(1) AS ROW(item_id BIGINT)), 42)) AS r(r, item_id);
+SQL
+case aliased-relation-precedes-parenthesized-row-name valid <<SQL
+SELECT (r).* FROM (VALUES (CAST(ROW(1) AS ROW(item_id BIGINT)), 42)) AS r(r, item_id);
+SQL
+case explicitly-cast-receiver-bypasses-relation-resolution valid <<SQL
+SELECT CAST(r AS ROW(item_id BIGINT)).* FROM (VALUES (CAST(ROW(1) AS ROW(item_id BIGINT)), 42)) AS r(r, other_id);
+SQL
+case relation-wildcard-can-rename-known-columns valid <<SQL
+SELECT t.* AS (id, description) FROM (VALUES (1, 'ok')) AS t(a, b);
+SQL
+case aliased-relation-wildcard-arity semantic-error InvalidQueryShape <<SQL
+SELECT t.* AS (description) FROM (VALUES (1, 'ok')) AS t(a, b);
+SQL
+case aliased-relation-wildcard-visible-through-cte valid <<SQL
+WITH result AS (SELECT t.* AS (new_id, pos) FROM (VALUES (1, 2)) t(id, size))
+SELECT new_id FROM result;
+SQL
+case ambiguous-row-column-across-input-joins semantic-error AmbiguousColumn catalog=inputs <<SQL
+SELECT payload.* FROM catalog.public.events e CROSS JOIN catalog.public.shadow s;
+SQL
+case caseless-member-name-in-wildcard-receiver valid catalog=inputs <<SQL
+SELECT e.PAYLOAD.TOTALS.* FROM catalog.public.events e;
+SQL
+case array-index-yields-row valid <<SQL
+SELECT (ARRAY[CAST(ROW(1, TRUE) AS ROW(item_id BIGINT, active BOOLEAN))])[1].*;
+SQL
+case map-lookup-yields-row valid <<SQL
+SELECT MAP(ARRAY['a'], ARRAY[CAST(ROW(1, TRUE) AS ROW(item_id BIGINT, active BOOLEAN))])['a'].*;
+SQL
+case row-field-position-yields-nested-row valid <<SQL
+SELECT ROW(CAST(ROW(1, TRUE) AS ROW(item_id BIGINT, active BOOLEAN)))[1].*;
+SQL
+case outer-projection-refers-to-expanded-nested-type valid catalog=inputs <<SQL
+SELECT a.totals.bid FROM (SELECT payload.* FROM catalog.public.events) a;
+SQL
+case array-itself-is-not-row semantic-error InvalidQueryShape <<SQL
+SELECT (ARRAY[CAST(ROW(1) AS ROW(a BIGINT))]).*;
+SQL
+case scalar-is-not-expandable semantic-error InvalidQueryShape <<SQL
+SELECT (1).*;
+SQL
+case map-itself-is-not-row semantic-error InvalidQueryShape <<SQL
+SELECT (MAP(ARRAY['a'], ARRAY[1])).*;
+SQL
+case row-output-short-alias-list semantic-error InvalidQueryShape <<SQL
+SELECT ROW(1,TRUE).* AS (single);
+SQL
+case row-output-long-alias-list semantic-error InvalidQueryShape <<SQL
+SELECT ROW(1,TRUE).* AS (slot_a, slot_b, slot_c);
+SQL
+case duplicate-output-aliases-are-legal-at-selection valid <<SQL
+SELECT ROW(1,TRUE).* AS (repeated, repeated);
+SQL
+case duplicate-output-aliases-ambiguous-in-each-scope semantic-error AmbiguousColumn <<SQL
+WITH x AS (SELECT ROW(1,TRUE).* AS (repeat_name, repeat_name)) SELECT repeat_name FROM x;
+SQL
+case aliases-need-parenthesized-list syntax-error <<SQL
+SELECT ROW(1,TRUE).* AS alias;
+SQL
+case alias-list-needs-as syntax-error <<SQL
+SELECT ROW(1,TRUE).* (a,b);
+SQL
+case wildcard-only-supported-in-projection unsupported <<SQL
+SELECT 1 WHERE (ROW(1,TRUE)).* IS NULL;
+SQL
+case typed-null-row-preserves-output-arity valid <<SQL
+SELECT CAST(NULL AS ROW(id BIGINT, active BOOLEAN)).*;
+SQL
+case case-merged-row-has-output-fields valid <<SQL
+WITH q AS (SELECT (CASE WHEN TRUE THEN CAST(ROW(1,TRUE) AS ROW(item_id BIGINT, active BOOLEAN))
+ ELSE CAST(NULL AS ROW(item_id BIGINT, active BOOLEAN)) END).*)
+SELECT q.item_id, q.active FROM q;
+SQL
+case coalesce-merged-row-has-output-fields valid <<SQL
+WITH q AS (SELECT COALESCE(CAST(NULL AS ROW(item_id BIGINT, active BOOLEAN)),
+  CAST(ROW(1,TRUE) AS ROW(item_id BIGINT, active BOOLEAN))).*)
+SELECT item_id, active FROM q;
+SQL
+case positioned-grouped-order-can-reference-wildcard-field valid <<SQL
+SELECT (CAST(ROW(1, TRUE) AS ROW(item_id BIGINT, active BOOLEAN))).* AS (r1, r2) ORDER BY 2;
+SQL
+case alias-bound-order-can-reference-wildcard-field valid <<SQL
+SELECT ROW(1, TRUE).* AS (r1, r2) ORDER BY r2;
+SQL
+case bad-order-position-after-relation-and-row-expand semantic-error InvalidQueryShape catalog=inputs <<SQL
+SELECT b.* AS (r1,r2,r3), b.payload.totals.* FROM catalog.public.events b ORDER BY 6;
+SQL

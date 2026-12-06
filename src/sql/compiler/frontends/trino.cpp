@@ -665,6 +665,35 @@ std::vector<ColumnDefinition> trinoUnnestFields(const SqlType &argument) {
   return result;
 }
 
+bool TrinoParser::customWildcardProjection(Projection &projection, std::size_t begin) {
+  if (context_.options.extension != SqlExtension::None && context_.options.extension != SqlExtension::PrestoSql)
+    return false;
+  auto operand = projection.expression;
+  const auto &written = context_.ast.expression(operand);
+  auto kind = ExprKind::TrinoRowWildcard;
+  auto end = written.range.end;
+  if (written.kind == ExprKind::Star) {
+    if (written.name.size() < 2) return false;
+    if (written.range.begin != begin) fail("Trino requires parentheses around the row expression before .*");
+    auto parts = written.name;
+    parts.pop_back();
+    const auto nameRange = SourceRange{parts.front().range.begin, parts.back().range.end};
+    operand = node({ExprKind::Name, nameRange, {}, std::move(parts), {}});
+    kind = ExprKind::TrinoRelationOrRowWildcard;
+  } else {
+    if (!at(".") || !at("*", 1)) return false;
+    take();
+    end = take().range.end;
+    if (written.kind == ExprKind::Name) kind = ExprKind::TrinoRelationOrRowWildcard;
+  }
+  projection.expression = node({kind, {begin, end}, {}, {}, {operand}});
+  if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("AS (");
+  if (eat("AS")) columnList(projection.trinoWildcardAliases);
+  else if (at("(") || nameToken())
+    fail("Trino row wildcard output aliases use AS (alias, ...)");
+  return true;
+}
+
 ExprId TrinoParser::postfix(ExprId base) {
   std::size_t depth = 0;
   while (at("[") || (at(".") && !at("*", 1))) {

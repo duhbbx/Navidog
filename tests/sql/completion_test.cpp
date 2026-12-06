@@ -651,6 +651,9 @@ int main() {
         };
         expect(trino("SELECT payload.detail.rat| FROM records"), "rating", CompletionKind::Column);
         expect(trino("SELECT r.payload.detail.la| FROM records r"), "label", CompletionKind::Column);
+        expect(trino("SELECT r.payload.detail.| FROM records r"), "*", CompletionKind::Keyword);
+        check(!find(trino("SELECT 1 FROM records r WHERE r.payload.detail.|"), "*", CompletionKind::Keyword),
+              "Trino offered projection-only ROW expansion in the predicate");
         expect(trino("SELECT CAST(ROW(1, 'x') AS ROW(quantity BIGINT, label VARCHAR)).q|"),
                "quantity", CompletionKind::Column);
         expect(trino("SELECT ARRAY[CAST(ROW(1) AS ROW(quantity BIGINT))][1].q|"),

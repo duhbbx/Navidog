@@ -1080,8 +1080,22 @@ class Inference {
                              std::size_t column, std::size_t depth) {
     if (!projection.compositeFields || column >= projection.compositeFields->columns.size()) return {};
     const auto &whole = query.expressions.at(projection.expression);
+    const auto &field = projection.compositeFields->columns[column];
+    if (projection.trinoWildcardRelation) {
+      if (column < projection.trinoWildcardColumns.size())
+        return binding({*projection.trinoWildcardRelation, projection.trinoWildcardColumns[column], query.id}, depth + 1);
+      return field.sqlType ? *field.sqlType : categoryType(field.type);
+    }
     const auto &input = query.expressions.at(whole.operands.front());
-    if (input.kind == ExprKind::Row)
+    if (whole.kind == ExprKind::TrinoRowWildcard) {
+      const auto row = expression(query.id, whole.operands.front(), depth + 1);
+      if (row.structured && !row.arrayDimensions && row.structured->kind == StructuredTypeKind::Row &&
+          column < row.structured->fields.size()) {
+        auto field = row.structured->fields[column];
+        if (row.nullability != Nullability::NotNull) field.nullability = Nullability::Nullable;
+        return field;
+      }
+    } else if (input.kind == ExprKind::Row)
       return expression(query.id, input.operands.at(column), depth + 1);
     if (input.rowBinding) {
       const auto &row = *input.rowBinding;
@@ -1089,7 +1103,6 @@ class Inference {
       if (record && record->columns.size() == projection.compositeFields->columns.size())
         return binding({row.table, column, row.scope}, depth + 1);
     }
-    const auto &field = projection.compositeFields->columns[column];
     return field.sqlType ? *field.sqlType : categoryType(field.type);
   }
   SqlType projected(QueryId query,std::size_t column,std::size_t depth) {
@@ -5017,12 +5030,39 @@ public:
     }
     if (c.dialect == Dialect::Snowflake)
       for (const auto &query : c.model.queries) validateSnowflakeFlatten(query);
+    std::size_t lateTrinoFields = 0;
     for (auto &q : c.model.queries) {
       if (!q.hasCompositeExpansion) continue;
       auto &projections = q.kind == StatementKind::Select ? q.projections : q.returning;
       for (auto &projection : projections) {
         if (!projection.compositeFields) continue;
         auto fields = *projection.compositeFields;
+        const auto &wildcard = q.expressions.at(projection.expression);
+        if (wildcard.kind == ExprKind::TrinoRowWildcard) {
+          const auto &written = projection.trinoWildcardAliases;
+          const auto receiver = expression(q.id, wildcard.operands.front(), 0);
+          if (receiver.structured && receiver.structured->kind == StructuredTypeKind::Row && !receiver.arrayDimensions) {
+            const auto &row = *receiver.structured;
+            if (!fields.arityKnown) {
+              if (row.fields.size() > c.options.limits.columnsPerQuery ||
+                  row.fields.size() > c.options.limits.inferredColumns - lateTrinoFields)
+                limit("Trino row expansion exceeds the inferred column budget");
+              lateTrinoFields += row.fields.size();
+              fields.complete = fields.arityKnown = true;
+              for (std::size_t i = 0; i < row.fields.size(); ++i)
+                fields.columns.push_back({i < row.names.size() ? row.names[i] : std::string{}});
+            } else if (!written.empty() && row.fields.size() != written.size()) {
+              const auto hasWidthError = std::any_of(c.diagnostics.begin(), c.diagnostics.end(), [&](const auto &diagnostic) {
+                return diagnostic.code == DiagnosticCode::InvalidQueryShape && diagnostic.range.begin == wildcard.origin.begin;
+              });
+              if (!hasWidthError)
+                c.report(DiagnosticCode::InvalidQueryShape, wildcard.origin,
+                         "Trino row wildcard output alias count must match the ROW field count");
+            }
+          }
+        }
+        if (fields.arityKnown && fields.columns.size() != projection.compositeFields->columns.size())
+          projection.compositeFields = std::make_shared<const TableDefinition>(fields);
         for (std::size_t i = 0; i < fields.columns.size(); ++i) {
           tick(0);
           auto type = projectedComposite(q, projection, i, 0);

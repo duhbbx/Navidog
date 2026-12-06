@@ -504,7 +504,7 @@ enum class ExprKind {
   VitessOffset,
   VitessSequenceValue,
   Db2iRelativeRecordNumber,
-  TrinoRowField
+  TrinoRowField, TrinoRowWildcard, TrinoRelationOrRowWildcard
 };
 // Subscript.value stores one kind per bracket pair. Operands start with the
 // base expression, followed by the indices and written slice bounds in order.
@@ -758,6 +758,7 @@ struct Projection {
   std::vector<WildcardRename<QualifiedName, NamePart>> renames = {};
   SourceRange renameKeyword = {};
   std::shared_ptr<const SqlServerScalarAssignment> sqlServerAssignment = {};
+  std::vector<NamePart> trinoWildcardAliases;
 };
 enum class JoinKind { First, Cross, Inner, Left, Right, Full };
 enum class SetKind { Union, Intersect, Except };
@@ -6337,6 +6338,9 @@ struct ModelProjection {
   std::vector<WildcardRename<std::vector<std::string>, std::string>> renames = {};
   std::shared_ptr<const TableDefinition> duckDbExpanded = {};
   std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerAssignment = {};
+  std::vector<std::string> trinoWildcardAliases;
+  std::optional<std::size_t> trinoWildcardRelation;
+  std::vector<std::size_t> trinoWildcardColumns;
   std::shared_ptr<const TableDefinition> compositeFields = {};
 };
 enum class OracleSynonymResolution { None, Resolved, Provisional, Unresolved, Remote, Broken, Cycle, DepthLimit };

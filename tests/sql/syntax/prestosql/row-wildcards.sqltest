@@ -1,0 +1,34 @@
+catalog inputs <<SQL
+CREATE TABLE catalog.public.events (id BIGINT, payload ROW(region VARCHAR, totals ROW(bid BIGINT, ask BIGINT)));
+SQL
+case standalone-row-expand valid <<SQL
+SELECT (CAST(ROW(1, TRUE) AS ROW(item_id BIGINT, active BOOLEAN))).*;
+SQL
+case aliased-row-expand valid <<SQL
+SELECT ROW(1, TRUE).* AS (new_id, live_flag);
+SQL
+case relation-with-wildcard-aliases valid <<SQL
+SELECT r.* AS (new_id, live_flag) FROM (VALUES (1, TRUE)) r(source_id, active);
+SQL
+case nested-row-fields-expand valid catalog=inputs <<SQL
+SELECT e.payload.totals.* FROM catalog.public.events e;
+SQL
+case wildcard-width-through-derived-table valid catalog=inputs <<SQL
+SELECT a.bid FROM (SELECT payload.totals.* FROM catalog.public.events) a;
+SQL
+case rejects-incorrect-wildcard-width semantic-error InvalidQueryShape <<SQL
+SELECT (ROW(1, TRUE)).* AS (new_id);
+SQL
+case rejects-scalar-wildcard semantic-error InvalidQueryShape <<SQL
+SELECT (1).*;
+SQL
+case multiple-output-aliases-are-valid valid <<SQL
+SELECT ROW(1, TRUE).* AS (same_name, same_name);
+SQL
+case nested-array-of-rows-expand valid <<SQL
+SELECT ARRAY[CAST(ROW(1, TRUE) AS ROW(item_id BIGINT, active BOOLEAN))][1].*;
+SQL
+case quoted-field-spelling-preserved valid <<SQL
+WITH a AS (SELECT CAST(ROW(1, TRUE) AS ROW("Camel" BIGINT, "MiXeD" BOOLEAN)).*)
+SELECT a."Camel", a."mixed" FROM a;
+SQL

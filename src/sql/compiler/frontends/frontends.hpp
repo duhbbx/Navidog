@@ -729,6 +729,7 @@ private:
   std::pair<std::string, int> binaryOperator() const override;
   void pagination(SelectStatement &) override;
   ExprId postfix(ExprId) override;
+  bool customWildcardProjection(Projection &, std::size_t) override;
   bool nameToken() const override;
   bool dialectRowSourceAhead() const override;
   TableSource dialectRowSource() override;

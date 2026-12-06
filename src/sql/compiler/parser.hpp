@@ -775,6 +775,7 @@ protected:
   virtual void selectPrefix(SelectStatement &statement);
   virtual void selectAfterProjections(SelectStatement &, bool) {}
   void projections(std::vector<Projection> &, bool selectList = false);
+  virtual bool customWildcardProjection(Projection &, std::size_t) { return false; }
   virtual bool historicalReadAhead() const { return false; }
   virtual void historicalReadClause(SelectStatement &) {}
   RelationId relation(Statement &, Relation);

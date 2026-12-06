@@ -9109,6 +9109,13 @@ class Completer {
   void columns() {
     if (trinoRowCompletion) {
       if (parameterPrefix) return;
+      if (!quotedPrefix && cursorQuery && (options.language.extension == SqlExtension::None ||
+          options.language.extension == SqlExtension::PrestoSql) &&
+          std::any_of(cursorQuery->projections.begin(), cursorQuery->projections.end(), [&](const auto &item) {
+            const auto &projection = cursorQuery->expressions.at(item.expression);
+            return projection.origin.begin <= cursor && cursor <= projection.origin.end;
+          }))
+        add("*", "*", "Expand all ROW fields", CompletionKind::Keyword, 158);
       const auto &row = *trinoRowCompletion;
       std::map<std::string, std::size_t> counts;
       for (const auto &name : row.names)

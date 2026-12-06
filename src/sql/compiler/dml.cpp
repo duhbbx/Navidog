@@ -449,6 +449,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList) {
   const bool oracleReturning = !selectList && context_.dialect == Dialect::Oracle &&
       context_.options.extension == SqlExtension::None;
   do {
+    const auto projectionBegin = current().range.begin;
     std::optional<NamePart> assignedAlias;
     auto scalarAssignment = selectList && sqlServerLocalVariableAhead() && sqlServerScalarOperatorAhead(1)
         ? sqlServerScalarAssignment() : nullptr;
@@ -480,6 +481,10 @@ void Parser::projections(std::vector<Projection> &out, bool selectList) {
     projection.expression = e;
     if (scalarAssignment) requireScalar(e);
     projection.sqlServerAssignment = std::move(scalarAssignment);
+    if (selectList && customWildcardProjection(projection, projectionBegin)) {
+      out.push_back(std::move(projection));
+      continue;
+    }
     const auto extension = context_.options.extension;
     const bool star = context_.ast.expression(e).kind == ExprKind::Star;
     const bool starRocks = extension == SqlExtension::StarRocks;

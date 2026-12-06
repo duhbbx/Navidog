@@ -456,6 +456,8 @@ const char *kind(ExprKind k) {
     return "couchbaseMissing";
   case ExprKind::CouchbaseObject:
     return "couchbaseObject";
+  case ExprKind::TrinoRowWildcard: return "trino-row-wildcard";
+  case ExprKind::TrinoRelationOrRowWildcard: return "trino-relation-or-row-wildcard";
   case ExprKind::TrinoRowField:
     return "trino-row-field";
   case ExprKind::CouchbaseField:
@@ -5104,6 +5106,10 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     comma = true;
     out << "{\"expression\":" << p.expression << ",\"alias\":";
     alias(out, c, p.alias);
+    if (!p.trinoWildcardAliases.empty()) {
+      out << ",\"trinoWildcardAliases\":";
+      names(out, c, p.trinoWildcardAliases);
+    }
     if (p.sqlServerAssignment) sqlServerAssignmentJson(out, *p.sqlServerAssignment, p.expression);
     if (!p.excludedColumns.empty()) {
       out << ",\"excludedColumns\":[";
@@ -5678,6 +5684,10 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       pc = true;
       out << "{\"expression\":" << p.expression
           << ",\"alias\":" << json(p.alias) << ",\"implicitAlias\":" << (p.implicitAlias?"true":"false");
+      if (!p.trinoWildcardAliases.empty()) {
+        out << ",\"trinoWildcardAliases\":";
+        strings(out, p.trinoWildcardAliases);
+      }
       if (p.compositeFields) {
         out << ",\"compositeWidthKnown\":" << (p.compositeFields->arityKnown ? "true" : "false")
             << ",\"expandedFields\":[";

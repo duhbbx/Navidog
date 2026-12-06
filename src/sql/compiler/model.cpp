@@ -4622,6 +4622,7 @@ public:
     if (couchbaseQuery)
       bindCouchbaseDeclarations(m, visible, ctes, outer, pendingQueries, visibleShape);
     for (auto &p : m.projections) {
+      resolveTrinoProjection(m, p, visible);
       bind(m, p.expression, visible, false, ctes, outer, pendingQueries,
            visibleShape);
       if (c.dialect == Dialect::MariaDB && m.context.environment == SemanticEnvironment::Sql &&
@@ -4753,8 +4754,8 @@ public:
     if (m.hasCompositeExpansion) {
       outputWidth = 0;
       for (const auto &p : m.projections) {
-        if (m.expressions.at(p.expression).kind == ExprKind::Star ||
-            (p.compositeFields && !p.compositeFields->arityKnown)) {
+        if (p.compositeFields ? !p.compositeFields->arityKnown :
+                               m.expressions.at(p.expression).kind == ExprKind::Star) {
           outputWidth.reset();
           break;
         }
@@ -4804,6 +4805,18 @@ public:
         // node per column. Keep that case unresolved instead of guessing.
         if (!starOutput)
           e.outputColumn = std::size_t(number - 1);
+        else if (c.dialect == Dialect::Trino && m.hasCompositeExpansion && outputWidth) {
+          for (std::size_t index = 0; index < m.projections.size(); ++index) {
+            const auto &fields = m.projections[index].compositeFields;
+            const auto width = fields ? fields->columns.size() : 1;
+            if (number <= width) {
+              e.outputColumn = index;
+              e.expandedOutputField = fields ? std::uint32_t(number) : 0;
+              break;
+            }
+            number -= width;
+          }
+        }
       } catch (const std::out_of_range &) {
         c.report(DiagnosticCode::InvalidQueryShape, e.origin,
                  std::string(clause) + " position is outside the SELECT list");
@@ -5891,14 +5904,83 @@ public:
     return std::make_shared<const std::vector<MySqlExpressionWrite>>(std::exchange(mysqlExpressionWrites, {}));
   }
 
+  void resolveTrinoProjection(ModelSelect &query, ModelProjection &projection, const Visible &visible) {
+    auto &expression = query.expressions.at(projection.expression);
+    if (expression.kind != ExprKind::TrinoRelationOrRowWildcard) return;
+    const auto &operand = query.expressions.at(expression.operands.front());
+    const auto relation = std::find_if(visible.begin(), visible.end(), [&](auto index) {
+      return matchesTable(query, index, operand.name);
+    });
+    if (relation == visible.end()) {
+      expression.kind = ExprKind::TrinoRowWildcard;
+      return;
+    }
+    if (!projection.trinoWildcardAliases.empty()) projection.trinoWildcardRelation = *relation;
+    expression.kind = ExprKind::Star;
+    expression.name = operand.name;
+    expression.name.push_back("*");
+    expression.nameQuoted = operand.nameQuoted;
+    expression.nameQuoted.push_back(false);
+    expression.operands.clear();
+  }
+
   void bindCompositeProjection(ModelSelect &query, ModelProjection &projection) {
     auto &whole = query.expressions.at(projection.expression);
-    if (whole.kind != ExprKind::PostgresCompositeWildcard) return;
+    const bool trino = whole.kind == ExprKind::TrinoRowWildcard;
+    if (!trino && !projection.trinoWildcardRelation && whole.kind != ExprKind::PostgresCompositeWildcard) return;
     whole.expandsComposite = true;
     query.hasCompositeExpansion = true;
     auto fields = std::make_shared<TableDefinition>();
+    const auto &aliases = projection.trinoWildcardAliases;
+    if (projection.trinoWildcardRelation) {
+      const auto &relation = query.tables.at(*projection.trinoWildcardRelation);
+      if (relation.definition && relation.definition->arityKnown) {
+        for (std::size_t i = 0; i < relation.definition->columns.size(); ++i) {
+          checkStop(c);
+          const auto &field = relation.definition->columns[i];
+          if (field.hidden) continue;
+          fields->columns.push_back(field);
+          projection.trinoWildcardColumns.push_back(i);
+        }
+        chargeColumns(fields->columns.size());
+        if (aliases.size() != fields->columns.size())
+          c.report(DiagnosticCode::InvalidQueryShape, whole.origin,
+                   "Trino wildcard output alias count must match the relation column count");
+        for (std::size_t i = 0; i < std::min(aliases.size(), fields->columns.size()); ++i)
+          fields->columns[i].name = aliases[i];
+      } else {
+        chargeColumns(aliases.size());
+        for (const auto &name : aliases) fields->columns.push_back({name});
+      }
+      projection.compositeFields = std::move(fields);
+      return;
+    }
     const auto &input = query.expressions.at(whole.operands.front());
-    if (input.kind == ExprKind::Row) {
+    if (trino) {
+      const auto type = earlyRowSourceType(query, whole.operands.front());
+      if (type.structured && type.structured->kind == StructuredTypeKind::Row && !type.arrayDimensions) {
+        const auto &shape = *type.structured;
+        if (!aliases.empty() && aliases.size() != shape.fields.size())
+          c.report(DiagnosticCode::InvalidQueryShape, whole.origin,
+                   "Trino row wildcard output alias count must match the ROW field count");
+        if (shape.fields.size() > c.options.limits.columnsPerQuery) limit("Trino row expansion exceeds the column limit");
+        chargeColumns(shape.fields.size());
+        for (std::size_t i = 0; i < shape.fields.size(); ++i) {
+          const auto &field = shape.fields[i];
+          const auto name = i < aliases.size() ? aliases[i] :
+              i < shape.names.size() ? shape.names[i] : std::string{};
+          fields->columns.push_back({name, valueCategory(field), std::make_shared<const SqlType>(field)});
+        }
+      } else if (type.family != TypeFamily::Unknown || type.arrayDimensions || type.structured || !type.opaqueName.empty()) {
+        c.report(DiagnosticCode::InvalidQueryShape, whole.origin, "Trino expression wildcard requires a ROW value");
+        fields->complete = fields->arityKnown = false;
+      } else if (!aliases.empty()) {
+        chargeColumns(aliases.size());
+        for (const auto &name : aliases) fields->columns.push_back({name});
+      } else {
+        fields->complete = fields->arityKnown = false;
+      }
+    } else if (input.kind == ExprKind::Row) {
       if (input.operands.size() > c.options.limits.columnsPerQuery)
         limit("composite output column limit exceeded");
       chargeColumns(input.operands.size());
@@ -6852,6 +6934,36 @@ private:
       SqlType map;
       map.structured = std::move(shape);
       return map;
+    }
+    if (c.dialect == Dialect::Trino && (value.kind == ExprKind::Case ||
+        (value.kind == ExprKind::Call && value.name.size() == 1 && asciiUpper(value.name.front()) == "COALESCE"))) {
+      std::vector<ExprId> branches;
+      if (value.kind == ExprKind::Case && !value.operands.empty()) {
+        for (std::size_t i = value.value == "simple" ? 2 : 1; i + 1 < value.operands.size(); i += 2)
+          branches.push_back(value.operands[i]);
+        branches.push_back(value.operands.back());
+      } else branches = value.operands;
+      std::shared_ptr<StructuredSqlType> shape;
+      for (const auto branch : branches) {
+        auto type = earlyRowSourceType(query, branch, depth + 1);
+        if (type.family == TypeFamily::Null && !type.arrayDimensions) continue;
+        if (!type.structured || type.structured->kind != StructuredTypeKind::Row || type.arrayDimensions) return {};
+        if (!shape) {
+          shape = std::make_shared<StructuredSqlType>(*type.structured);
+          continue;
+        }
+        const auto &other = *type.structured;
+        if (shape->fields.size() != other.fields.size()) return {};
+        for (std::size_t i = 0; i < shape->fields.size(); ++i) {
+          if (i < shape->names.size() && (i >= other.names.size() ||
+              asciiUpper(shape->names[i]) != asciiUpper(other.names[i]))) shape->names[i].clear();
+          auto &field = shape->fields[i];
+          if (field != other.fields[i] && !trinoWidenIntegers(field, other.fields[i])) field = {};
+        }
+      }
+      SqlType result;
+      result.structured = std::move(shape);
+      return result;
     }
     if (value.kind == ExprKind::ArrayConstructor && !value.query) {
       std::optional<SqlType> element;
@@ -9428,6 +9540,10 @@ private:
   }
   ModelProjection lowerProjection(const Projection &p, const std::unordered_map<ExprId, ExprId> &ids) {
     ModelProjection projection{ids.at(p.expression), {}};
+    for (const auto &alias : p.trinoWildcardAliases) {
+      auto name = identifier(c, alias);
+      projection.trinoWildcardAliases.push_back(alias.quoted ? std::move(name) : asciiUpper(name));
+    }
     for (const auto &column : p.excludedColumns)
       projection.excludedColumns.push_back({qualified(c, column),
                                             {column.front().range.begin, column.back().range.end}});

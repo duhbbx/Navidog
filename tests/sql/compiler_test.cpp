@@ -12795,6 +12795,30 @@ void trinoRowFields() {
     const auto formatted = formatSql(dialect, source, {}, format);
     CHECK(formatted.ok() && formatted.syntaxSupported);
     success(*compile(dialect, formatted.sql, options));
+    const auto expanded = compile(dialect,
+        "WITH records(payload) AS (SELECT CAST(ROW(1,TRUE) AS ROW(item_id BIGINT, ready BOOLEAN))) "
+        "SELECT payload.* AS (renamed, ready_flag), records.* AS (original) FROM records ORDER BY 2, renamed", options);
+    success(*expanded);
+    const auto &rowQuery = expanded->model.at(expanded->model.roots.back() - 1);
+    CHECK(rowQuery.hasCompositeExpansion && rowQuery.projections.size() == 2);
+    const auto &expandedRow = *rowQuery.projections[0].compositeFields;
+    CHECK(expandedRow.columns.size() == 2 && expandedRow.columns.front().name == "RENAMED");
+    CHECK(expandedRow.columns[0].sqlType->bits == 64 && expandedRow.columns[1].type == ValueType::Boolean);
+    const auto &expandedRelation = rowQuery.projections[1];
+    CHECK(expandedRelation.trinoWildcardRelation && expandedRelation.trinoWildcardColumns.size() == 1);
+    CHECK(expandedRelation.compositeFields->columns.front().name == "ORIGINAL");
+    const auto &ordinal = rowQuery.expressions.at(rowQuery.orderBy.front().expression);
+    CHECK(ordinal.outputColumn == 0 && ordinal.expandedOutputField == 2);
+    CHECK(expanded->model.types.get(ordinal.sqlType).family == TypeFamily::Boolean);
+    const auto &alias = rowQuery.expressions.at(rowQuery.orderBy.back().expression);
+    CHECK(alias.outputColumn == 0 && alias.expandedOutputField == 1);
+    CHECK(dumpAST(*expanded).find("\"trinoWildcardAliases\"") != std::string::npos);
+    CHECK(dumpModel(*expanded).find("\"trino-row-wildcard\"") != std::string::npos);
+    CHECK(!generateSql(expanded->model, Dialect::PostgreSQL).ok());
+    const auto formattedRow = formatSql(dialect,
+        "select cast(row(1,true) as row(a bigint,b boolean)).* as (id,flag)", {}, format);
+    CHECK(formattedRow.ok() && formattedRow.syntaxSupported);
+    success(*compile(dialect, formattedRow.sql, options));
   }
   const std::string invalid = "SELECT CAST(ROW(1) AS ROW(present BIGINT)).missing;";
   const auto missing = compile(dialect, invalid);
