@@ -44,7 +44,7 @@
 | 32 | MonetDB | 独立词法、Parser 和 IR。支持原始与转义字符串、十六进制 BLOB、Unicode 引用与 UESCAPE、合并表、复制表和分区成员操作。 | 补远程表、索引、分区成员生命周期和桌面官方驱动。 |
 | 33 | YDB / YQL | 独立词法、大小写敏感标识符、ANSI 字符串模式、带类型的参数作用域、行列存储和哈希分区、TTL 与目录绑定。 | 对照 YDB 26.2 验证数值类型后缀、分区主键、TTL 和 UPSERT。下一步补具名表达式、复合参数类型、二级索引及桌面驱动。 |
 | 34 | CrateDB | 独立本地前端复用兼容词法，支持嵌套对象类型、分片路由与分区、全文索引、常用建表参数和 SET／RESET，以及对象字面量、数组字段投影和未知键设置。已对照 CrateDB 6.5.1 验证。 | 补 DYNAMIC 对象的运行时字段、单分区操作、刷新语句、更多设置和桌面连接。 |
-| 35 | Apache Drill | 独立 Lexer 与 Parser，支持文件路径、可配置标识符引号、分区 CTAS、工作区、数组和对象下标及元数据查询。对照 Apache Drill 1.22.0 验证。 | 补会话引号切换、文件表函数、LATERAL、外部文件 schema 和 JDBC 桌面接入。 |
+| 35 | Apache Drill | 独立 Lexer 与 Parser，支持会话及系统引号策略、文件表函数与内联结构、分区 CTAS、工作区、数组与对象下标及元数据查询。对照 Apache Drill 1.22.0 验证。 | 补 LATERAL、运行时提供的外部文件结构及 JDBC 桌面接入。 |
 | 36 | Azure Synapse 专用 SQL 池 | T-SQL 词法和独立建表前端，保留分布方式、存储索引、CTAS、范围边界和非强制键。支持数据库级分布开关、CTAS 查询提示和脚本内表重命名。 | 补 COPY INTO 和实际专用 SQL 池验收。 |
 | 37 | Firebolt、Firebolt Core | 共享词法与建表前端，Core 提供独立配置。支持主索引、分区、列级压缩、CTAS 部分列改名、外键类型和咨询性唯一约束。Core 已实测。 | 补生成列依赖与写入限制、STRUCT、统计列，托管版和桌面 HTTP 验收。 |
 | 38 | Greenplum、Apache Cloudberry | 增加 Greenplum 独立入口，共享分布、追加优化存储、列压缩和 CTAS 规则。绑定分布键并核对唯一约束覆盖，IR 标记不强制执行的外键。 | 补传统分区、更多表级选项和两个集群的直接验收。 |
@@ -186,7 +186,7 @@
 | Firebolt | 41 | 标识符及参数、Fact／Dimension、主索引、分区表达式、存储选项、CTAS 前缀别名、CLONE、主索引维护 |
 | Firebolt Core | 43 | 运行环境特性、主索引、表与列压缩、CTAS 输出列、外键与咨询性唯一约束的目录绑定 |
 | Azure Synapse 专用 SQL 池 | 58 | Hash、Round Robin、Replicate、行存与列存索引、分区常量、CTAS 列绑定和 MAXDOP、非强制主键与唯一键、临时表、数据库兼容级别和 RENAME OBJECT |
-| Apache Drill | 49 | 文件路径、反引号、工作区、查询构造、分区 CTAS、输出别名、零基下标、元数据行过滤及诊断 |
+| Apache Drill | 105 | 文件路径、三种引号模式及跨语句切换、文件表函数及内联结构、工作区、分区 CTAS、零基下标、元数据行过滤及诊断 |
 | Apache Druid | 72 | ANSI 引号与大小写、参数、SELECT 和 VALUES 摄取、时间分区、聚簇列、覆盖谓词、UTC 半开区间及查询目录 |
 | Apache Pinot | 102 | ANSI 引号与大小写、分页、CTE、EXPLAIN、SET 和 OPTION 作用域、查询引擎语义、列角色、表属性、两种物理表、SHOW 和 DROP |
 | CUBRID | 168 | 标识符和参数、表达式分页、索引提示、SERIAL、集合元素域、构造器、成员关系与运算 |
@@ -744,3 +744,5 @@ ctest --test-dir build/compiler --output-on-failure
 
 - 2026-12-06 · CUBRID 新增 52 条用例。SET、MULTISET、LIST／SEQUENCE 支持多种元素域、字面量、多列查询构造、集合运算和成员关系。IR 保留集合类别及元素域。检查已知标量的错误赋值、转换和算术，未扩展隐式元素转换。已通过 CUBRID 11.4.7 临时实例核对。 [CUBRID 11.4.7 语法源码](https://github.com/CUBRID/cubrid/blob/v11.4.7/src/parser/csql_grammar.y)
 - 2026-12-06 · CrateDB 新增 49 条用例。对象字面量及字段选取支持嵌套、数组投影、带引号键和精确类型。SET error_on_unknown_object_key 追踪会话状态；STRICT 字段始终检查，DYNAMIC 列中运行时新增键保留未知。已在 CrateDB 6.5.1 对照。 [对象和数组](https://docs.cratedb.com/projects/crate-reference/en/latest/general/ddl/data-types.html#objects) [会话设置](https://docs.cratedb.com/projects/crate-reference/en/latest/config/session.html#error-on-unknown-object-key)
+
+- 2026-12-06 · Apache Drill 增加 56 条用例。系统和会话的引号设置依优先级生效，重置会话设置后恢复系统模式。文件表参数、内联字段及属性进入 AST 和 IR，已声明的列能绑定，未知文件列交给服务端解析。已对照 Drill 1.22.0，外部文件结构保留路径供后续解析。 [引号选项](https://drill.apache.org/docs/lexical-structure/) · [文件表](https://drill.apache.org/docs/plugin-configuration-basics/)
