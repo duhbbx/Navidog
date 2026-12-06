@@ -845,6 +845,7 @@ public:
 
 private:
   bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool allowsCreateOrReplace(ObjectKind kind) const override { return kind == ObjectKind::View; }
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
   bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &) override;
   void rowDeletionPolicy(DdlSyntax &, SpannerTtlAction, std::size_t begin);

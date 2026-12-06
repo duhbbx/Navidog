@@ -4053,6 +4053,7 @@ public:
                            s.cockroachExplain || s.oceanBaseExplain || s.damengExplain || s.trinoExplain ||
                            s.vitessExplain || createAs || prepared || (c.dialect == Dialect::Trino && m.prepared), oracleSequenceSource);
       }
+      if (m.ddl && m.ddl->spannerViewSecurity) validateSpannerViewQuery(c, m);
       if (m.vitessExplain && m.vitessExplain->executes()) {
         const auto &source = c.model.queries.at(m.source - 1);
         const bool writes = source.kind != StatementKind::Select;

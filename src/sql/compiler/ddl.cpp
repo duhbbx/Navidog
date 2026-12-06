@@ -1631,6 +1631,11 @@ void Parser::createTableQueryTail(DdlSyntax &ddl) {
 }
 
 void Parser::viewDefinition(Statement &s, DdlSyntax &d) {
+  if (d.object == ObjectKind::View && (context_.options.extension == SqlExtension::SpannerPostgres ||
+                                        context_.options.extension == SqlExtension::Spanner)) {
+    spannerViewDefinition(s, d);
+    return;
+  }
   const auto g = ddlGrammar();
   if (at("("))
     columnList(d.columns);
@@ -2701,6 +2706,17 @@ void Parser::dropDdl(DdlSyntax &d) {
       fail("multiple DROP targets are unavailable in this dialect");
   } while (eat(","));
   d.name = d.names.front();
+  if (d.object == ObjectKind::View && (context_.options.extension == SqlExtension::SpannerPostgres ||
+                                        context_.options.extension == SqlExtension::Spanner)) {
+    if (d.names.size() != 1 || d.name.size() > 2)
+      fail("Spanner DROP VIEW requires a single view with at most one schema qualifier");
+    if (at("CASCADE")) fail("Spanner DROP VIEW does not support CASCADE");
+    if (context_.options.extension == SqlExtension::SpannerPostgres && eat("RESTRICT"))
+      d.dropBehavior = DropBehavior::Restrict;
+    else if (at("RESTRICT")) fail("Spanner GoogleSQL DROP VIEW does not accept a drop mode");
+    return;
+  }
+
   if (g.oracle && context_.options.extension == SqlExtension::None && d.object == ObjectKind::MaterializedView) {
     offerOracleViewKeywords({"PRESERVE TABLE"});
     if (eat("PRESERVE")) {

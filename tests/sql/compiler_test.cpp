@@ -69,6 +69,32 @@ void spannerChangeStreamModel() {
   const auto invalid = compile(Dialect::PostgreSQL, "CREATE CHANGE STREAM reporting FOR event_view;", language, &catalog);
   CHECK(has(*invalid, DiagnosticCode::UnknownTable));
 }
+
+void spannerViewSecurityModel() {
+  LanguageOptions options;
+  options.extension = SqlExtension::SpannerPostgres;
+  const auto pg = compile(Dialect::PostgreSQL, "CREATE VIEW report WITH (security_invoker = false) "
+      "SQL SECURITY DEFINER AS SELECT 1 AS id;", options);
+  success(*pg);
+  const auto &syntax = *pg->statements.front().ddl->spannerViewSecurity;
+  const auto &model = *pg->model.at(0).ddl->spannerViewSecurity;
+  CHECK(syntax.explicitClause && syntax.postgresInvokerOption == false);
+  CHECK(model.mode == SpannerViewSecurityMode::Definer);
+  CHECK(pg->source.slice(syntax.origin) == "WITH (security_invoker = false) SQL SECURITY DEFINER");
+  CHECK(dumpAST(*pg).find("\"spannerViewSecurity\"") != std::string::npos);
+  CHECK(dumpModel(*pg).find("\"postgresInvokerOption\":false") != std::string::npos);
+
+  options.extension = SqlExtension::Spanner;
+  const std::string source = "CREATE OR REPLACE VIEW report SQL SECURITY INVOKER AS SELECT 1 AS id;";
+  const auto google = compile(Dialect::GoogleSql, source, options);
+  success(*google);
+  CHECK(google->model.at(0).ddl->spannerViewSecurity->mode == SpannerViewSecurityMode::Invoker);
+  FormatOptions formatOptions;
+  formatOptions.language = options;
+  const auto formatted = formatSql(Dialect::GoogleSql, source, {}, formatOptions);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  success(*compile(Dialect::GoogleSql, formatted.sql, options));
+}
 void compatibleProductFrontends() {
   for (const auto *product : {"dolt", "greatsql", "polardb-mysql", "selectdb",
                               "timescaledb", "turso", "cloudflare-d1", "rqlite"}) {
@@ -13056,6 +13082,7 @@ int main() {
       {"DuckDB list lambdas bind case-sensitive lexical parameters", duckDbListLambdas},
       {"DuckDB wildcard modifiers preserve expansion and binding order",duckDbWildcardModifiers},
       {"formatting configuration",formattingConfiguration},
+      {"Spanner views preserve declared security modes and source ranges", spannerViewSecurityModel},
       {"formatting keeps column length and precision with their type", formattingTypeModifiers},
       {"SQL outline and original source ranges",sourceOutlineNavigatesNestedSql},
       {"SQLite JSON row sources bind visible and hidden fields", sqliteJsonRowSources},

@@ -2157,6 +2157,17 @@ public:
       key("range"); range(d.spannerIndexInterleave->origin);
       out << '}';
     }
+    if (d.spannerViewSecurity) {
+      const auto &security = *d.spannerViewSecurity;
+      key("spannerViewSecurity"); out << "{\"mode\":";
+      value(std::string(security.mode == SpannerViewSecurityMode::Invoker ? "INVOKER" : "DEFINER"));
+      key("explicitClause"); out << (security.explicitClause ? "true" : "false");
+      if (security.postgresInvokerOption) {
+        key("postgresInvokerOption"); out << (*security.postgresInvokerOption ? "true" : "false");
+      }
+      key("range"); range(security.origin);
+      out << '}';
+    }
     if (d.spannerTtl) {
       const auto &ttl = *d.spannerTtl;
       key("spannerTtl"); out << "{\"action\":";

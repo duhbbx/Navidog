@@ -139,6 +139,21 @@ int main() {
       expect(stream, "change_log", CompletionKind::Keyword);
     }
     {
+      CompletionOptions options;
+      options.language.extension = SqlExtension::SpannerPostgres;
+      const auto completeView = [&](Dialect dialect, std::string text) {
+        lastCompletionInput = text;
+        return completeSql(dialect, text, text.size(), nullptr, {}, options);
+      };
+      expect(completeView(Dialect::PostgreSQL, "CREATE VIEW report SQL SECURITY INV"),
+             "INVOKER", CompletionKind::Keyword);
+      expect(completeView(Dialect::PostgreSQL, "CREATE VIEW report WITH (security_inv"),
+             "security_invoker", CompletionKind::Keyword);
+      options.language.extension = SqlExtension::Spanner;
+      expect(completeView(Dialect::GoogleSql, "CREATE OR REPLACE VIEW report SQL SECURITY DEF"),
+             "DEFINER", CompletionKind::Keyword);
+    }
+    {
       constexpr auto snow = Dialect::Snowflake;
       expect(complete(snow, "SELECT * FROM TAB|"), "TABLE", CompletionKind::Function);
       expect(complete(snow, "SELECT * FROM (SELECT [1] items) d, LATERAL FLA|"),

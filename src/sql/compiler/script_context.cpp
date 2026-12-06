@@ -5125,6 +5125,12 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     const bool nativeOracleView = program.sourceDialect == Dialect::Oracle &&
         usesCoreSqlGrammar(program.sourceExtension) && ddl.object == ObjectKind::View;
     const bool onPrebuilt = oracleView && oracleView->build == OracleMaterializedBuild::Prebuilt;
+    if (ddl.spannerViewSecurity) {
+      const auto target = findTable(q.context, ddl.name);
+      if (target && (!ddl.orReplace || (target->kindKnown && target->kind != ObjectKind::View)))
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
+                          "Spanner view name already belongs to a relation"};
+    }
     if (replacingView) {
       const auto target = findTable(q.context, ddl.name);
       if (!target && tableLookupComplete(q.context, ddl.name))

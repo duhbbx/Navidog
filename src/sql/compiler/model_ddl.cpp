@@ -777,6 +777,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
   out.damengAutoIncrementStart = in.damengAutoIncrementStart;
   out.onCommit = in.onCommit;
   out.viewCheck = in.viewCheck;
+  out.spannerViewSecurity = in.spannerViewSecurity;
   out.postgresEnumLabels = in.postgresEnumLabels;
   if (in.postgresTypeAlter) {
     using Names = std::vector<std::string>;

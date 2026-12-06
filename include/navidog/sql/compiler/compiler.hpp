@@ -4082,6 +4082,13 @@ template<class Name, class Qualified> struct BasicSpannerStream {
 };
 using SpannerStreamSyntax = BasicSpannerStream<NamePart, QualifiedName>;
 using ModelSpannerStream = BasicSpannerStream<std::string, std::vector<std::string>>;
+enum class SpannerViewSecurityMode { Invoker, Definer };
+struct SpannerViewSecurity {
+  SpannerViewSecurityMode mode = SpannerViewSecurityMode::Invoker;
+  bool explicitClause = false;
+  std::optional<bool> postgresInvokerOption;
+  SourceRange origin;
+};
 template<class Name> struct BasicSpannerTtl {
   SpannerTtlAction action = SpannerTtlAction::Create;
   std::optional<Name> column;
@@ -5099,6 +5106,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicRedshiftLayout<Name>> redshiftLayout;
   std::optional<BasicSpannerInterleave<Qualified>> spannerInterleave, spannerIndexInterleave;
   std::optional<BasicSpannerTtl<Name>> spannerTtl;
+  std::optional<SpannerViewSecurity> spannerViewSecurity;
   std::optional<BasicLakehouseLayout<Name>> lakehouseLayout;
   std::optional<std::uint32_t> tabletCount;
   std::vector<YugabyteSplitPoint> yugabyteSplitPoints;

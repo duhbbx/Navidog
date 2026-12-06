@@ -393,6 +393,58 @@ std::optional<Statement> SpannerPostgresParser::dialectStatement() {
   return statement;
 }
 
+void Parser::spannerViewDefinition(Statement &statement, DdlSyntax &ddl) {
+  const bool postgres = context_.options.extension == SqlExtension::SpannerPostgres;
+  if (statement.kind != StatementKind::Create)
+    fail("Spanner changes a view definition with CREATE OR REPLACE VIEW");
+  if (ddl.name.size() > 2) fail("Spanner view names permit a single schema qualifier");
+  if (at("(")) fail("Spanner view column names belong inside the SELECT list");
+  const auto offer = [&](std::initializer_list<const char *> words) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+  };
+  auto &security = ddl.spannerViewSecurity.emplace();
+  security.origin = {current().range.begin, current().range.begin};
+  if (postgres) offer({"SQL SECURITY", "WITH", "AS"});
+  else offer({"SQL SECURITY"});
+  if (postgres && eat("WITH")) {
+    expect("(");
+    offer({"security_invoker"});
+    const auto option = namePart();
+    if (asciiUpper(context_.ast.identifier(option.identifier)) != "SECURITY_INVOKER")
+      fail("Spanner CREATE VIEW supports only the security_invoker option");
+    security.postgresInvokerOption = true;
+    if (eat("=")) {
+      offer({"TRUE", "FALSE", "ON", "OFF"});
+      const auto value = asciiUpper(current().value);
+      if (value == "TRUE" || value == "ON" || value == "YES" || value == "1")
+        security.postgresInvokerOption = true;
+      else if (value == "FALSE" || value == "OFF" || value == "NO" || value == "0")
+        security.postgresInvokerOption = false;
+      else fail("Spanner security_invoker requires a Boolean option value");
+      take();
+    }
+    expect(")");
+    security.origin.end = previous().range.end;
+    offer({"SQL SECURITY", "AS"});
+  }
+  if (eat("SQL")) {
+    offer({"SECURITY"});
+    expect("SECURITY");
+    offer({"INVOKER", "DEFINER"});
+    security.explicitClause = true;
+    if (eat("DEFINER")) security.mode = SpannerViewSecurityMode::Definer;
+    else expect("INVOKER");
+    security.origin.end = previous().range.end;
+    offer({"AS"});
+  } else if (!postgres) {
+    fail("Spanner GoogleSQL views require SQL SECURITY INVOKER or DEFINER");
+  }
+  expect("AS");
+  offer({"SELECT", "WITH"});
+  statement.source = storeQuery(select(false, true));
+  if (at("WITH")) fail("Spanner views do not accept WITH CHECK OPTION");
+}
+
 Parser::DmlGrammar SpannerPostgresParser::dmlGrammar() const {
   auto grammar = PostgreSQLParser::dmlGrammar();
   grammar.updateFrom = false;
@@ -883,6 +935,72 @@ ModelSpannerStream lowerSpannerChangeStream(Compilation &c, const SpannerStreamS
     }
   }
   return result;
+}
+
+void validateSpannerViewQuery(Compilation &c, const ModelStatement &view) {
+  const bool google = c.options.extension == SqlExtension::Spanner;
+  for (auto index = static_cast<std::size_t>(view.source - 1); index < c.model.queries.size(); ++index) {
+    checkStop(c);
+    const auto &query = c.model.queries.at(index);
+    if (google && !query.ctes.empty())
+      c.report(DiagnosticCode::InvalidQueryShape, c.model.at(query.ctes.front().query - 1).origin,
+               "Spanner GoogleSQL views do not support common table expressions");
+    if (google) {
+      for (const auto &projection : query.projections) {
+        const auto &expression = query.expressions.at(projection.expression);
+        if (expression.kind == ExprKind::Star || expression.kind == ExprKind::PostgresCompositeWildcard)
+          c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                   "Spanner GoogleSQL views require explicit columns in SELECT lists");
+      }
+      if (query.tables.size() > 1 && std::any_of(query.relations.begin(), query.relations.end(),
+                                               [](const auto &relation) { return !relation.usingColumns.empty(); }))
+        c.report(DiagnosticCode::InvalidQueryShape, query.tables[1].sourceNameOrigin,
+                 "Spanner GoogleSQL views require JOIN ON with qualified columns instead of JOIN USING");
+    }
+    for (const auto &expression : query.expressions) {
+      checkStop(c);
+      if (expression.kind == ExprKind::Parameter) {
+        c.report(DiagnosticCode::InvalidQueryShape, expression.origin, "Spanner views cannot contain query parameters");
+      } else if (google && expression.kind == ExprKind::Name && expression.name.size() == 1 &&
+                 expression.binding && !expression.outputColumn && !expression.rowBinding) {
+        const auto &column = expression.name.front();
+        const auto &owner = expression.binding->scope ? c.model.at(expression.binding->scope - 1) : query;
+        const auto tableIndex = expression.binding->table;
+        const auto *table = tableIndex < owner.tables.size() ? &owner.tables[tableIndex] : nullptr;
+        const bool unnestValue = table && table->googleSqlUnnest && asciiUpper(table->alias) == asciiUpper(column);
+        if (!unnestValue && !(table && table->pseudo))
+          c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
+                   "Spanner GoogleSQL views require a qualifier for input column " + column);
+      }
+    }
+  }
+
+  auto *output = &c.model.queries.at(view.source - 1);
+  while (output->setOperation) output = &c.model.queries.at(output->setOperation->left - 1);
+  std::set<std::string> used;
+  for (auto &projection : output->projections) {
+    checkStop(c);
+    const auto &expression = output->expressions.at(projection.expression);
+    auto name = projection.alias;
+    if (name.empty() && expression.kind == ExprKind::Name && !expression.name.empty())
+      name = expression.name.back();
+    if (name.empty() && !google && expression.kind == ExprKind::Call && !expression.name.empty())
+      name = expression.name.back();
+    if (expression.kind == ExprKind::Star || expression.kind == ExprKind::PostgresCompositeWildcard) continue;
+    if (name.empty() && !google && (expression.kind == ExprKind::Binary || expression.kind == ExprKind::Unary ||
+                                    expression.kind == ExprKind::Number || expression.kind == ExprKind::String ||
+                                    expression.kind == ExprKind::Null || expression.kind == ExprKind::Boolean)) {
+      name = "?column?";
+      if (!c.model.at(view.source - 1).setOperation) {
+        projection.alias = name;
+        projection.implicitAlias = true;
+      }
+    }
+    if (name.empty() && google)
+      c.report(DiagnosticCode::InvalidQueryShape, expression.origin, "Spanner GoogleSQL view output columns must have names");
+    else if (!name.empty() && !used.insert(asciiUpper(name)).second)
+      c.report(DiagnosticCode::DuplicateAlias, expression.origin, "duplicate Spanner view output column: " + name);
+  }
 }
 
 void validateSpannerDdl(Compilation &c, ModelStatement &query, const TableDefinition *table,

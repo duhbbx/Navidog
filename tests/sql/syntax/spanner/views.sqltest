@@ -1,0 +1,91 @@
+catalog events <<SQL
+CREATE TABLE events (id INT64 NOT NULL, event_type STRING(MAX)) PRIMARY KEY (id);
+SQL
+case qualified-column-list-invoker valid catalog=events <<SQL
+CREATE VIEW audit.event_listing SQL SECURITY INVOKER AS SELECT e.id, e.event_type FROM events e;
+SQL
+case qualified-column-list-definer valid catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY DEFINER AS SELECT e.id FROM events e;
+SQL
+case no-inferred-security-mode syntax-error ExpectedToken catalog=events <<SQL
+CREATE VIEW event_listing AS SELECT e.id FROM events e;
+SQL
+case no-postgres-security-options syntax-error ExpectedToken catalog=events <<SQL
+CREATE VIEW event_listing WITH (security_invoker = true) AS SELECT e.id FROM events e;
+SQL
+case no-explicit-view-column-list syntax-error ExpectedToken catalog=events <<SQL
+CREATE VIEW event_listing (id) SQL SECURITY INVOKER AS SELECT e.id FROM events e;
+SQL
+case no-external-parameters semantic-error InvalidQueryShape <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT CAST(@id AS INT64) AS event_id;
+SQL
+case strict-no-unqualified-wildcard semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT * FROM events e;
+SQL
+case strict-no-qualified-wildcard semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT e.* FROM events e;
+SQL
+case no-wildcards-in-derived-tables semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT e.id FROM (SELECT * FROM events) e;
+SQL
+case aggregate-count-star-is-not-a-projection-wildcard valid catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT COUNT(*) AS count FROM events e;
+SQL
+case unqualified-select-column semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT id FROM events e;
+SQL
+case unqualified-predicate-column semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT e.id FROM events e WHERE event_type IS NOT NULL;
+SQL
+case strict-nested-column-is-qualified valid catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT e.id FROM (SELECT s.id FROM events s) e;
+SQL
+case select-alias-valid-in-order-clause valid catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT e.id AS event_id FROM events e ORDER BY event_id;
+SQL
+case expressions-need-output-names semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT e.id + 1 FROM events e;
+SQL
+case expressions-with-output-name valid catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT e.id + 1 AS next_id FROM events e;
+SQL
+case duplicate-empty-free-output-aliases semantic-error DuplicateAlias catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT e.id AS x, e.event_type AS `X` FROM events e;
+SQL
+case cte-in-view-is-rejected semantic-error InvalidQueryShape <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS WITH e AS (SELECT 1 AS id) SELECT e.id FROM e;
+SQL
+case join-on-is-valid valid catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT e.id FROM events e JOIN events v ON e.id = v.id;
+SQL
+case join-using-is-rejected semantic-error InvalidQueryShape catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT e.id FROM events e JOIN events v USING (id);
+SQL
+case unnamed-constant-is-rejected semantic-error InvalidQueryShape <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT 1;
+SQL
+case named-constant-without-relation valid <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT 1 AS event_id;
+SQL
+case set-query-follows-left-output-labels valid catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT e.id FROM events e UNION ALL SELECT e.id FROM events e;
+SQL
+case replace-changes-known-shape script-valid catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT e.id FROM events e;
+CREATE OR REPLACE VIEW event_listing SQL SECURITY DEFINER AS SELECT e.event_type FROM events e;
+SELECT event_type FROM event_listing;
+SQL
+case replace-cannot-overwrite-a-table script-error InvalidQueryShape catalog=events <<SQL
+CREATE OR REPLACE VIEW events SQL SECURITY INVOKER AS SELECT 1 AS id;
+SQL
+case guarded-drop-valid script-valid <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT 1 AS id;
+DROP VIEW event_listing;
+DROP VIEW IF EXISTS event_listing;
+SQL
+case drop-cascade-is-rejected syntax-error ExpectedToken <<SQL
+DROP VIEW event_listing CASCADE;
+SQL
+case drop-restrict-token-is-rejected syntax-error ExpectedToken <<SQL
+DROP VIEW event_listing RESTRICT;
+SQL

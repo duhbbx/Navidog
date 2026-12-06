@@ -1,0 +1,83 @@
+catalog events <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, event_type text);
+SQL
+case declared-invoker-security valid catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT * FROM events;
+SQL
+case declared-definer-security valid catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY DEFINER AS SELECT id FROM events;
+SQL
+case unnamed-security-uses-native-default valid catalog=events <<SQL
+CREATE VIEW event_listing AS SELECT id FROM events;
+SQL
+case named-schema-view valid catalog=events <<SQL
+CREATE VIEW audit.event_listing SQL SECURITY INVOKER AS SELECT id FROM events;
+SQL
+case no-three-part-view-name syntax-error ExpectedToken <<SQL
+CREATE VIEW db.audit.event_listing SQL SECURITY INVOKER AS SELECT 1;
+SQL
+case legacy-security-option valid catalog=events <<SQL
+CREATE VIEW event_listing WITH (security_invoker) AS SELECT id FROM events;
+SQL
+case legacy-boolean-text-option valid catalog=events <<SQL
+CREATE VIEW event_listing WITH (security_invoker = 'on') AS SELECT id FROM events;
+SQL
+case legacy-boolean-false-option valid catalog=events <<SQL
+CREATE VIEW event_listing WITH (security_invoker = false) AS SELECT id FROM events;
+SQL
+case explicit-security-after-legacy-option valid catalog=events <<SQL
+CREATE VIEW event_listing WITH (security_invoker = true) SQL SECURITY DEFINER AS SELECT id FROM events;
+SQL
+case other-postgres-view-options-are-not-supported syntax-error ExpectedToken <<SQL
+CREATE VIEW event_listing WITH (security_barrier = true) AS SELECT 1;
+SQL
+case security-type-is-strict syntax-error ExpectedToken <<SQL
+CREATE VIEW event_listing SQL SECURITY OWNER AS SELECT 1;
+SQL
+case select-must-declare-column-names-inside-query syntax-error ExpectedToken <<SQL
+CREATE VIEW event_listing (other_id) SQL SECURITY INVOKER AS SELECT 1;
+SQL
+case no-with-check-option syntax-error ExpectedToken catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT * FROM events WITH CHECK OPTION;
+SQL
+case no-create-existence-guard syntax-error ExpectedToken <<SQL
+CREATE VIEW IF NOT EXISTS event_listing SQL SECURITY INVOKER AS SELECT 1;
+SQL
+case query-parameters-are-forbidden semantic-error InvalidQueryShape <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT $1::bigint AS id;
+SQL
+case nested-query-parameters-are-forbidden semantic-error InvalidQueryShape <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT t.id FROM (SELECT $1::bigint AS id) t;
+SQL
+case duplicate-name semantic-error DuplicateAlias catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT id AS x, event_type AS x FROM events;
+SQL
+case aliases-are-checked-case-insensitively semantic-error DuplicateAlias catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT id AS x, event_type AS "X" FROM events;
+SQL
+case one-unnamed-column-is-supported script-valid catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT id + 1 FROM events;
+SELECT "?column?" FROM event_listing;
+SQL
+case two-unnamed-columns-conflict semantic-error DuplicateAlias catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT id + 1, id + 2 FROM events;
+SQL
+case create-or-replace-can-change-output-and-security script-valid catalog=events <<SQL
+CREATE VIEW event_listing SQL SECURITY INVOKER AS SELECT id FROM events;
+CREATE OR REPLACE VIEW event_listing SQL SECURITY DEFINER AS SELECT event_type AS kind FROM events;
+SELECT kind FROM event_listing;
+SQL
+case create-or-replace-cannot-replace-a-table script-error InvalidQueryShape catalog=events <<SQL
+CREATE OR REPLACE VIEW events SQL SECURITY INVOKER AS SELECT 1 AS id;
+SQL
+case drop-guard-and-restrict-valid script-valid catalog=events <<SQL
+CREATE VIEW event_listing AS SELECT id FROM events;
+DROP VIEW event_listing RESTRICT;
+DROP VIEW IF EXISTS event_listing;
+SQL
+case a-drop-cannot-contain-cascade syntax-error ExpectedToken <<SQL
+DROP VIEW event_listing CASCADE;
+SQL
+case a-drop-names-one-view syntax-error ExpectedToken <<SQL
+DROP VIEW event_listing, logged_events;
+SQL

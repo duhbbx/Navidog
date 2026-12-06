@@ -106,6 +106,7 @@ void validateMonetDbDdl(Compilation &, const ModelStatement &, const TableDefini
 void validateYdbTable(Compilation &, const ModelStatement &, const TableDefinition *);
 void validateYdbNumericLiterals(Compilation &);
 void validateSpannerDdl(Compilation &, ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
+void validateSpannerViewQuery(Compilation &, const ModelStatement &);
 void validateSpannerGoogleTable(Compilation &, const ModelDdl &, const DdlSyntax &);
 ModelSpannerStream lowerSpannerChangeStream(Compilation &, const SpannerStreamSyntax &,
                                            const NameResolutionContext &, const CatalogSnapshot *);
@@ -915,6 +916,7 @@ private:
   BasicPgRoleReference<NamePart> postgresNamespaceOwner();
   PgRoleSetting postgresStoredSetting();
   void viewDefinition(Statement &, DdlSyntax &);
+  void spannerViewDefinition(Statement &, DdlSyntax &);
   virtual void materializedViewOptions(DdlSyntax &) {}
   void sqlServerAlterIndex(DdlSyntax &);
   void dropDdl(DdlSyntax &);
