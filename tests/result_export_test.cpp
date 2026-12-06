@@ -6,6 +6,8 @@
 #include "navidog/sqlite_view_rename.hpp"
 #include "navidog/remote_sqlite.hpp"
 #include "navidog/search_index.hpp"
+#include "navidog/http_services.hpp"
+#include "navidog/solr.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
 #include "../src/core/jdbc_catalog.hpp"
@@ -708,6 +710,61 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void solrUsesDeploymentSpecificCatalogAndMutations() {
+        const auto cloud=solrMode(QJsonObject{{"mode","solrcloud"}});
+        const auto core=solrMode(QJsonObject{{"mode","std"}});
+        QCOMPARE(cloud,SolrMode::Cloud);
+        QCOMPARE(core,SolrMode::Standalone);
+        QCOMPARE(solrIndexCatalogPath(cloud,"articles"),QByteArray("/solr/admin/collections?action=CLUSTERSTATUS&collection=articles&wt=json"));
+        QCOMPARE(solrIndexCatalogPath(core,"articles"),QByteArray("/solr/admin/cores?action=STATUS&indexInfo=false&core=articles&wt=json"));
+        const auto cloudState=QJsonDocument::fromJson(R"({"responseHeader":{"status":0},"cluster":{"collections":{"articles":{"creationTimeMillis":1706228861003}}}})").object();
+        const auto coreState=QJsonDocument::fromJson(R"({"responseHeader":{"status":0},"status":{"articles":{"name":"articles","startTime":"2026-01-02T03:04:05Z","instanceDir":"/solr/articles"}}})").object();
+        const auto cloudId=solrIndexIdentity(cloud,"articles",solrIndexCatalog(cloud,cloudState).value("articles").toObject());
+        const auto coreId=solrIndexIdentity(core,"articles",solrIndexCatalog(core,coreState).value("articles").toObject());
+        QCOMPARE(cloudId.size(),64);
+        QCOMPARE(coreId.size(),64);
+        QVERIFY(cloudId!=coreId);
+        QJsonObject draft{{"operation","createIndex"},{"index","articles"},{"body",QJsonObject{{"configSet","_default"}}}};
+        QCOMPARE(solrIndexChange(cloud,false,draft).path,QByteArray("/solr/admin/collections?action=CREATE&name=articles&collection.configName=_default&numShards=1&replicationFactor=1&waitForFinalState=true&wt=json"));
+        QCOMPARE(solrIndexChange(core,false,draft).vacantCore,QString("articles"));
+        draft["operation"]="updateIndexSettings";
+        draft["uuid"]=cloudId;
+        draft["body"]=QJsonObject{{"readOnly",true}};
+        QVERIFY(solrIndexChange(cloud,false,draft).path.contains("action=MODIFYCOLLECTION&collection=articles&readOnly=true"));
+        draft["uuid"]=coreId;
+        draft["body"]=QJsonObject{{"name","articles2"}};
+        QCOMPARE(solrIndexChange(core,false,draft).vacantCore,QString("articles2"));
+        draft["operation"]="deleteIndex";
+        QVERIFY_EXCEPTION_THROWN(solrIndexChange(core,false,draft),std::runtime_error);
+        draft["confirm"]="articles";
+        QVERIFY(solrIndexChange(core,false,draft).path.contains("action=UNLOAD&core=articles&deleteIndex=true"));
+        QVERIFY(solrIndexChange(cloud,false,draft).path.contains("action=DELETE&name=articles&followAliases=false"));
+        QVERIFY_EXCEPTION_THROWN(solrIndexChange(cloud,true,draft),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(solrResourcePath("first,second"),std::runtime_error);
+    }
+
+    void solrUsesBoundedJsonQueriesAndCatalogNavigation() {
+        const auto command=QJsonDocument::fromJson(R"({"body":{"query":"type:article","filter":"active:true","limit":200,"offset":20,"facet":{"countByTag":{"type":"terms","field":"tag"}}}})").object();
+        int visible=0;
+        const auto body=solrSearchBody(command,40,visible);
+        QCOMPARE(visible,40);
+        QCOMPARE(body.value("limit").toInt(),41);
+        QCOMPARE(body.value("offset").toInt(),20);
+        QVERIFY(body.value("facet").isObject());
+        QVERIFY_EXCEPTION_THROWN(verifySolrResponse(QJsonObject{{"responseHeader",QJsonObject{{"status",3}}}}),std::runtime_error);
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Solr;
+        CatalogNode node;
+        node.kind="searchIndex";
+        node.object="articles";
+        QCOMPARE(QJsonDocument::fromJson(previewSql(profile,node).toUtf8()).object().value("operation").toString(),QString("search"));
+        QVERIFY(nodeActions(node,true,profile.driver).contains(NodeAction::ManageSearchIndex));
+        QueryResult cached;
+        cached.columns=QStringList{"文档 ID","结果"};
+        cached.rows={{"1", R"({"tag":"tech","price":10})"},{"2", R"({"tag":"science","price":40})"}};
+        QCOMPARE(filterCachedDocuments(cached,R"({"price":{"$gte":20}})",cancellation(),1),QVector<int>{1});
+    }
+
     void easysearchIndexDraftsUseNativeEndpoints() {
         constexpr auto driver=DatabaseKind::Easysearch;
         QJsonObject draft{{"operation","createIndex"},{"index","article-index"},
@@ -730,6 +787,8 @@ private slots:
     }
 
     void openSearchSupportsBasicApiKeyAndIndexSettings() {
+        QCOMPARE(httpServiceInfo(DatabaseKind::OpenSearch)->auth,HttpServiceAuth::BasicOrApiKey);
+        QCOMPARE(httpServiceInfo(DatabaseKind::Elasticsearch)->auth,HttpServiceAuth::BasicOrApiKey);
         QCOMPARE(searchServiceAuthorization("reader","sample"),QByteArray("Basic cmVhZGVyOnNhbXBsZQ=="));
         QCOMPARE(searchServiceAuthorization({},"os_sample"),QByteArray("ApiKey os_sample"));
         QVERIFY(searchServiceAuthorization({},{}).isEmpty());

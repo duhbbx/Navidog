@@ -5,7 +5,7 @@
 
 namespace navidog {
 constexpr bool supportsSearchIndexManagement(DatabaseKind kind) {
-    return kind == DatabaseKind::Elasticsearch || kind == DatabaseKind::OpenSearch || kind == DatabaseKind::Easysearch;
+    return isSearchService(kind) || kind == DatabaseKind::Solr;
 }
 
 struct SearchIndexChange {

@@ -360,12 +360,11 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                      [this, id] { connectionController_->duplicate(id); })
           ->setEnabled(idle);
       break;
-    case A::NewGroup:
-    case A::RenameGroup:
-    case A::DeleteGroup:
-    case A::MoveConnection:
     case A::ManageSearchIndex: {
-      auto *actions = addIconMenu(menu, Icon::Settings, "管理索引");
+      const bool solr=driver==navidog::DatabaseKind::Solr;
+      const bool cloud=solr && node.detail=="solrcloud";
+      const auto objectLabel=solr ? (cloud ? QString("集合") : QString("核心")) : QString("索引");
+      auto *actions = addIconMenu(menu, Icon::Settings, "管理"+objectLabel);
       actions->setEnabled(idle && !readOnly);
       const auto draft = [&](Icon icon, const QString& title, QJsonObject command, bool needsIdentity) {
         auto *entry = addIconAction(*actions, icon, title, this, [this,id,command] {
@@ -375,17 +374,26 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       };
       QJsonObject initial{{"settings",QJsonObject{{"number_of_shards",1}}},
                           {"mappings",QJsonObject{{"properties",QJsonObject{}}}}};
-      draft(Icon::Add,"新建索引",{{"operation","createIndex"},{"index",""},{"body",initial}},false);
+      if (solr) initial=cloud ? QJsonObject{{"configSet","_default"},{"numShards",1},{"replicationFactor",1}}
+                              : QJsonObject{{"configSet",""}};
+      draft(Icon::Add,"新建"+objectLabel,{{"operation","createIndex"},{"index",""},{"body",initial}},false);
       if (kind=="searchIndex") {
-        draft(Icon::Settings,"编辑索引设置",{{"operation","updateIndexSettings"},{"index",node.object},
-            {"uuid",node.key},{"body",QJsonObject{{"index",QJsonObject{{"refresh_interval","1s"}}}}}},true);
-        draft(Icon::Edit,"更新字段映射",{{"operation","updateIndexMapping"},{"index",node.object},
-            {"uuid",node.key},{"body",QJsonObject{{"properties",QJsonObject{}}}}},true);
-        draft(Icon::Remove,"删除索引",{{"operation","deleteIndex"},{"index",node.object},
+        const auto settings=solr ? (cloud ? QJsonObject{{"readOnly",false}} : QJsonObject{{"name",""}})
+                                 : QJsonObject{{"index",QJsonObject{{"refresh_interval","1s"}}}};
+        draft(Icon::Settings,solr && !cloud ? "重命名核心" : "编辑"+objectLabel+"设置",
+              {{"operation","updateIndexSettings"},{"index",node.object},{"uuid",node.key},{"body",settings}},true);
+        if (!solr)
+          draft(Icon::Edit,"更新字段映射",{{"operation","updateIndexMapping"},{"index",node.object},
+              {"uuid",node.key},{"body",QJsonObject{{"properties",QJsonObject{}}}}},true);
+        draft(Icon::Remove,"删除"+objectLabel,{{"operation","deleteIndex"},{"index",node.object},
             {"uuid",node.key},{"confirm",""}},true);
       }
       break;
     }
+    case A::NewGroup:
+    case A::RenameGroup:
+    case A::DeleteGroup:
+    case A::MoveConnection:
     case A::ManageTableGroup:
     case A::RenameTableGroup:
     case A::DeleteTableGroup:

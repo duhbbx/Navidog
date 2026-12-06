@@ -24,6 +24,7 @@
 #include "postgres_catalog_names.hpp"
 #include "extended_catalog.hpp"
 #include "navidog/redis_commands.hpp"
+#include "navidog/search_index.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/view_design.hpp"
@@ -873,7 +874,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
     else command["operation"] = "info";
     return QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Compact));
   }
-  if (isSearchService(p.driver)) {
+  if (supportsSearchIndexManagement(p.driver)) {
     if (node.kind == "searchIndexes") return R"({"operation":"indices"})";
     if (node.kind == "searchAliases") return R"({"operation":"aliases"})";
     if (node.kind == "searchIndex" || node.kind == "searchAlias")
@@ -974,8 +975,11 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (p.driver == DatabaseKind::GreatSql && n.kind == "materializedView")
     return "SHOW CREATE MATERIALIZED VIEW " + viewQualifiedName(p,n);
   if(n.kind=="sequence")return sequenceDetailsSql(p,n);
-  if (isSearchService(p.driver) && (n.kind == "searchIndex" || n.kind == "searchAlias"))
-    return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","mapping"},{"index",n.object}}).toJson(QJsonDocument::Compact));
+  if (supportsSearchIndexManagement(p.driver) && (n.kind == "searchIndex" || n.kind == "searchAlias")) {
+    QJsonObject command{{"operation","mapping"},{"index",n.object}};
+    if (p.driver==DatabaseKind::Solr && n.kind=="searchAlias") command["alias"]=true;
+    return QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Compact));
+  }
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(n);
   if (p.driver == DatabaseKind::IoTDb)
     return p.iotdbTable ? "SHOW CREATE TABLE " + analyticalObjectName(n,p.driver) : "SHOW TIMESERIES " + iotdbTreePath(n.object) + ".*";

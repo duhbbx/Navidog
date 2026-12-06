@@ -6,6 +6,7 @@
 #include "editor_sql_tools.hpp"
 #include "navidog/operation_timing.hpp"
 #include "navidog/result_filter.hpp"
+#include "navidog/search_index.hpp"
 #include <algorithm>
 #include <QDateTime>
 #include "message_dialog.hpp"
@@ -552,7 +553,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
     dialog.setWindowTitle("筛选查询结果");
     dialog.setMinimumWidth(430);
     auto* layout = new QVBoxLayout(&dialog);
-    const bool searchHits = navidog::isSearchService(resultExportDriver) &&
+    const bool searchHits = navidog::supportsSearchIndexManagement(resultExportDriver) &&
         source->result().columns == QStringList{"文档 ID","结果"};
     const int documentColumn = searchHits ? 1 : navidog::isMongoFamily(resultExportDriver) ? 0 : -1;
     const bool documentFilter = documentColumn>=0;
@@ -563,7 +564,7 @@ void QueryPane::editResultFilter(QTableView& grid) {
         mode->addItems({"按字段筛选", documentFilter ? "文档条件" : "WHERE 条件"});
         layout->addWidget(mode);
         where->setObjectName("queryResultWhereCondition");
-        where->setPlaceholderText(searchHits ? R"(例如 {"_source.status":"active","_id":{"$exists":true}})" :
+        where->setPlaceholderText(searchHits && navidog::isSearchService(resultExportDriver) ? R"(例如 {"_source.status":"active","_id":{"$exists":true}})" :
             documentFilter ? R"(例如 {"status":"active","total":{"$gte":100}})" :
             "例如 AMOUNT >= 100 AND STATUS IS NOT NULL");
         where->setMaximumHeight(110);

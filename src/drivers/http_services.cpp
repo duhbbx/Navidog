@@ -2,6 +2,7 @@
 #include "navidog/http_services.hpp"
 #include "navidog/remote_sqlite.hpp"
 #include "navidog/search_index.hpp"
+#include "navidog/solr.hpp"
 #include "collector.hpp"
 #include "http_json.hpp"
 #include "http_service_probes.hpp"
@@ -36,10 +37,10 @@ const QVector<HttpServiceInfo> services{
     {K::Couchbase,"couchbase","Couchbase",8093,Auth::Basic,"https://docs.couchbase.com/server/current/n1ql/n1ql-rest-api/index.html"},
     {K::CouchDb,"couchdb","Apache CouchDB",5984,Auth::Basic,"https://docs.couchdb.org/en/stable/api/server/common.html"},
     {K::Meilisearch,"meilisearch","Meilisearch",7700,Auth::Bearer,"https://www.meilisearch.com/docs/reference/api/version"},
-    {K::Elasticsearch,"elasticsearch","Elasticsearch",9200,Auth::Basic,"https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-info"},
-    {K::OpenSearch,"opensearch","OpenSearch",9200,Auth::Basic,"https://docs.opensearch.org/latest/api-reference/"},
+    {K::Elasticsearch,"elasticsearch","Elasticsearch",9200,Auth::BasicOrApiKey,"https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-info"},
+    {K::OpenSearch,"opensearch","OpenSearch",9200,Auth::BasicOrApiKey,"https://docs.opensearch.org/latest/api-reference/"},
     {K::Easysearch,"easysearch","Easysearch",9200,Auth::Basic,"https://docs.infinilabs.com/easysearch/"},
-    {K::Solr,"solr","Apache Solr",8983,Auth::Basic,"https://solr.apache.org/guide/solr/latest/deployment-guide/system-info-handler.html"},
+    {K::Solr,"solr","Apache Solr",8983,Auth::Basic,"https://solr.apache.org/guide/solr/latest/configuration-guide/system-info-handler.html"},
     {K::HBase,"hbase","Apache HBase REST",8080,Auth::Basic,"https://hbase.apache.org/book.html#_rest"},
     {K::Milvus,"milvus","Milvus",19530,Auth::Bearer,"https://milvus.io/api-reference/restful/","数据库："},
     {K::Pulsar,"pulsar","Apache Pulsar",8080,Auth::Bearer,"https://pulsar.apache.org/admin-rest-api/"},
@@ -74,6 +75,7 @@ class HttpServiceDatabase final : public Database {
     const QString user_;
     const int timeout_;
     QString version_;
+    SolrMode solrMode_ = SolrMode::Unknown;
 
     QByteArray get(const QByteArray &target,const Cancellation &cancel) {
         const auto response = transport_.request("GET",target,{},headers_,cancel,timeout_);
@@ -108,6 +110,24 @@ class HttpServiceDatabase final : public Database {
         const auto doc = QJsonDocument::fromJson(bytes);
         if (doc.isNull()) fail("服务返回了无效的 JSON");
         return doc;
+    }
+
+    QJsonObject searchApiObject(const QByteArray& method, const QByteArray& path, const Cancellation& cancel,
+                                const std::optional<QJsonObject>& body = {}) {
+        auto headers=headers_;
+        headers << qMakePair(QByteArray("Cache-Control"),QByteArray("no-store"));
+        if (body) headers << qMakePair(QByteArray("Content-Type"),QByteArray("application/json"));
+        const auto response=transport_.request(method,path,body ? QJsonDocument(*body).toJson(QJsonDocument::Compact) : QByteArray{},
+                                               headers,cancel,timeout_);
+        if (response.cancelled || cancel->load()) throw Interrupted{};
+        const auto document=QJsonDocument::fromJson(response.body);
+        if (response.status<200 || response.status>=300) {
+            const auto error=document.object().value("error").toObject().value("msg").toString();
+            const auto message=document.object().value("message").toString(error);
+            fail(message.isEmpty() ? QString("%1 返回 HTTP %2。").arg(info_.name).arg(response.status) : message);
+        }
+        if (!document.isObject()) fail(QString(info_.name)+" 返回无效的 JSON 响应。");
+        return document.object();
     }
 
     static QString documentText(native::Collector &out, const QJsonObject &value) {
@@ -415,6 +435,91 @@ class HttpServiceDatabase final : public Database {
         }
     }
 
+    void solrOperation(const QJsonObject& command, native::Collector& out, const Cancellation& cancel) {
+        const auto operation=command.value("operation").toString();
+        const auto name=command.value("index").toString();
+        if (isSearchIndexChange(operation)) {
+            const auto change=solrIndexChange(solrMode_,profile_.readOnly,command);
+            if (!change.identity.isEmpty()) {
+                const auto entries=solrIndexCatalog(solrMode_,searchApiObject("GET",solrIndexCatalogPath(solrMode_,name),cancel));
+                if (solrIndexIdentity(solrMode_,name,entries.value(name).toObject())!=change.identity)
+                    fail("Solr 对象身份已变化，请刷新目录后重新选择。");
+            }
+            if (!change.vacantCore.isEmpty()) {
+                const auto state=searchApiObject("GET",solrIndexCatalogPath(solrMode_,change.vacantCore),cancel);
+                const auto entries=solrIndexCatalog(solrMode_,state);
+                if (!entries.value(change.vacantCore).toObject().isEmpty() ||
+                    state.value("initFailures").toObject().contains(change.vacantCore))
+                    fail("同名 Solr 核心已存在。");
+            }
+            verifySolrResponse(searchApiObject("GET",change.path,cancel));
+            out.result.columns=QStringList{"索引","结果"};
+            out.result.columnTypes=QStringList{"TEXT","TEXT"};
+            out.add({name,"已确认"});
+            return;
+        }
+        if (operation=="indices") {
+            const auto entries=solrIndexCatalog(solrMode_,searchApiObject("GET",solrIndexCatalogPath(solrMode_),cancel));
+            out.result.columns=QStringList{"名称","属性"};
+            for (auto it=entries.constBegin();it!=entries.constEnd();++it) {
+                const auto state=it.value().toObject();
+                QJsonObject properties{{"uuid",solrIndexIdentity(solrMode_,it.key(),state)}};
+                for (const auto& key : {"configName","health","replicationFactor","readOnly","schema","startTime","isLoaded"})
+                    if (state.contains(key)) properties[key]=state.value(key);
+                if (state.value("shards").isObject()) properties["shards"]=state.value("shards").toObject().size();
+                if (!addDocument(out,it.key(),properties)) break;
+            }
+            return;
+        }
+        if (operation=="aliases" || (operation=="mapping" && command.value("alias").toBool())) {
+            if (solrMode_!=SolrMode::Cloud) fail("仅 SolrCloud 支持集合别名。");
+            const auto response=searchApiObject("GET","/solr/admin/collections?action=LISTALIASES&wt=json",cancel);
+            verifySolrResponse(response);
+            const auto aliases=response.value("aliases").toObject();
+            const auto properties=response.value("properties").toObject();
+            if (operation=="mapping" && !aliases.contains(name)) fail("集合别名已不存在，请刷新目录。");
+            out.result.columns=QStringList{"别名","定义"};
+            for (auto it=aliases.constBegin();it!=aliases.constEnd();++it) {
+                if (operation=="mapping" && it.key()!=name) continue;
+                if (!addDocument(out,it.key(),{{"collections",it.value()},{"properties",properties.value(it.key())}})) break;
+            }
+            return;
+        }
+        const auto path=solrResourcePath(name);
+        if (operation=="mapping") {
+            const auto response=searchApiObject("GET",path+"/schema?wt=json",cancel);
+            verifySolrResponse(response);
+            if (!response.value("schema").isObject()) fail("Solr 未返回 schema 对象。");
+            out.result.columns=QStringList{"名称","Schema"};
+            addDocument(out,name,response.value("schema").toObject());
+            return;
+        }
+        if (operation!="search") fail("支持 info、indices、aliases、mapping 和 search。");
+        int visibleRows=0;
+        const auto body=solrSearchBody(command,qMin(200,out.limits.maxRows),visibleRows);
+        const auto response=searchApiObject("POST",path+"/query?wt=json",cancel,body);
+        verifySolrResponse(response);
+        const auto result=response.value("response").toObject();
+        if (!result.value("docs").isArray()) fail("Solr 未返回文档数组。");
+        const auto documents=result.value("docs").toArray();
+        out.result.columns=QStringList{"文档 ID","结果"};
+        out.result.columnTypes=QStringList{"TEXT","JSON"};
+        if (visibleRows>0 && result.value("numFound").toDouble()>body.value("offset").toInt()+visibleRows)
+            out.result.truncated=true;
+        const auto idField=command.value("idField").toString("id");
+        for (int i=0;i<documents.size() && i<visibleRows;++i) {
+            const auto document=documents.at(i).toObject();
+            if (!addDocument(out,document.value(idField).toVariant(),document)) break;
+        }
+        if (response.value("facets").isObject()) {
+            native::Collector facets(out.limits);
+            facets.result.columns=QStringList{"分面","结果"};
+            facets.result.columnTypes=QStringList{"TEXT","JSON"};
+            addDocument(facets,"facets",response.value("facets").toObject());
+            out.result.moreResults<<std::move(facets.result);
+        }
+    }
+
     void changeSearchIndex(const QJsonObject& command, native::Collector& out, const Cancellation& cancel) {
         const auto request = searchIndexChange(info_.kind, profile_.readOnly, command);
         if (!request.expectedUuid.isEmpty()) {
@@ -678,7 +783,11 @@ public:
             if (info_.auth == Auth::ChromaToken) headers_ << qMakePair(QByteArray("X-Chroma-Token"),password);
             if (info_.auth == Auth::ConsulToken) headers_ << qMakePair(QByteArray("X-Consul-Token"),password);
         }
-        version_ = detect(cancellation());
+        if (info_.kind==K::Solr) {
+            const auto system=json("/solr/admin/info/system?wt=json",cancellation());
+            solrMode_=navidog::solrMode(system);
+            version_=system.value("lucene").toObject().value("solr-spec-version").toString();
+        } else version_ = detect(cancellation());
         static const QRegularExpression release(R"(^[A-Za-z0-9][A-Za-z0-9._+\-]{0,127}$)");
         if (!release.match(version_).hasMatch()) fail(QString(info_.name) + " 未返回可识别的服务版本");
     }
@@ -756,6 +865,10 @@ public:
                 couchbaseOperation(command, out, cancel);
                 return std::move(out.result);
             }
+            if (info_.kind == K::Solr && command.value("operation").toString() != "info") {
+                solrOperation(command, out, cancel);
+                return std::move(out.result);
+            }
             if (isSearchService(info_.kind) && command.value("operation").toString() != "info") {
                 searchOperation(command, out, cancel);
                 return std::move(out.result);
@@ -828,14 +941,16 @@ public:
                 node.expandable = true;
                 out.nodes << node;
             }
-            if (isSearchService(info_.kind)) {
-                for (const auto &entry : {qMakePair(QString("searchIndexes"),QString("索引")),
-                                          qMakePair(QString("searchAliases"),QString("别名"))}) {
-                    node.kind = entry.first;
-                    node.name = entry.second;
-                    node.detail.clear();
-                    node.expandable = true;
-                    out.nodes << node;
+            if (supportsSearchIndexManagement(info_.kind) && (info_.kind != K::Solr || solrMode_!=SolrMode::Unknown)) {
+                node.kind="searchIndexes";
+                node.name=info_.kind==K::Solr ? (solrMode_==SolrMode::Cloud ? "集合" : "核心") : "索引";
+                node.detail=info_.kind==K::Solr ? (solrMode_==SolrMode::Cloud ? QString("solrcloud") : QString("std")) : QString{};
+                node.expandable=true;
+                out.nodes<<node;
+                if (info_.kind!=K::Solr || solrMode_==SolrMode::Cloud) {
+                    node.kind="searchAliases";
+                    node.name="别名";
+                    out.nodes<<node;
                 }
             }
         }
@@ -906,7 +1021,7 @@ public:
                 out.nodes << std::move(node);
             }
         }
-        if (isSearchService(info_.kind) && !out.cancelled &&
+        if (supportsSearchIndexManagement(info_.kind) && !out.cancelled &&
             (parent.kind == "searchIndexes" || parent.kind == "searchAliases")) {
             const bool aliases = parent.kind == "searchAliases";
             const auto command = aliases ? R"({"operation":"aliases"})" : R"({"operation":"indices"})";

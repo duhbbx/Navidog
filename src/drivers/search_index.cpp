@@ -35,7 +35,7 @@ bool isSearchIndexChange(const QString& operation) {
 }
 
 SearchIndexChange searchIndexChange(DatabaseKind driver, bool readOnly, const QJsonObject& command) {
-    if (!supportsSearchIndexManagement(driver) || readOnly) fail("请选择可管理索引的可写连接。");
+    if (!isSearchService(driver) || readOnly) fail("请选择可管理索引的可写连接。");
     const auto operation = command.value("operation").toString();
     if (!isSearchIndexChange(operation)) fail("不支持此索引操作。");
     SearchIndexChange request;

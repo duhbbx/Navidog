@@ -236,17 +236,13 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind == "couchbaseCollection") return {A::Preview,A::CopyName};
         return {A::Preview,A::Refresh,A::CopyName};
     }
-    if (isSearchService(driver)) {
+    if (supportsSearchIndexManagement(driver)) {
         if (kind == "searchIndex") {
-            QVector<A> actions{A::Preview,A::Definition};
-            if (supportsSearchIndexManagement(driver)) actions << A::ManageSearchIndex;
-            return actions << A::Refresh << A::CopyName;
+            return {A::Preview,A::Definition,A::ManageSearchIndex,A::Refresh,A::CopyName};
         }
         if (kind == "searchAlias") return {A::Preview,A::Definition,A::CopyName};
         if (kind == "searchIndexes") {
-            QVector<A> actions{A::Preview};
-            if (supportsSearchIndexManagement(driver)) actions << A::ManageSearchIndex;
-            return actions << A::Refresh;
+            return {A::Preview,A::ManageSearchIndex,A::Refresh};
         }
         if (kind == "searchAliases") return {A::Preview,A::Refresh};
     }
