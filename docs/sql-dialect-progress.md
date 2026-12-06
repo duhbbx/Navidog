@@ -19,7 +19,7 @@
 | 7 | Spanner PostgreSQL、Redshift、Snowflake | Spanner PostgreSQL 支持交错表和索引、TTL、UPSERT、生成列、变更流和视图安全模式。Redshift 支持分布和排序键、窗口过滤、SUPER 路径、JSON 函数和 PartiQL 行源。Snowflake 支持标识符大小写、半结构化路径和函数、窗口过滤、动态表、显式事务、FLATTEN、链式 LATERAL、Time Travel 和表／模式／库克隆。 | Spanner 两种模式已解析和绑定变更流读取系统函数。仍需接入执行流式接口，以及补服务器目录中的 TTL、生成列与变更流元数据。Spanner 本地脚本已检查跨视图依赖，现有远程视图还需目录同步。Redshift 补列级编码和云端 SUPER 会话行为的对照。Snowflake 补结构化 ARRAY／MAP 的类型、对象通配符过滤、CHANGES 与 STREAM、其他对象的克隆、Stage、脚本语言和动态表增量定义。三种方言仍需云端对照。 |
 | 8 | Impala、Dremio、Databend | 三个本地前端已接入。Impala 支持分区列、排序键、存储子句和 CTAS 分区顺序。Dremio 支持 Iceberg 分区变换及本地排序。Databend 支持两种聚簇策略、限定标识符、美元引号及 `QUALIFY`。 | Impala 补 Kudu、外部表和复杂行源。Dremio 补 Nessie 版本引用、`UNNEST` 及嵌套类型。Databend 补按版本与目录类型识别分区能力、半结构化取值及 Stage。 |
 | 9 | Kylin、SAP HANA、Phoenix | 三个前端已接入。Kylin 支持只读查询、分组和窗口。SAP HANA 支持行列存储表、装载粒度及 UPSERT。Phoenix 支持原子 UPSERT、预分区和无符号整型。 | Kylin 待验证 Kylin 服务端及 Kylin 特有函数。HANA 待验证 SQLScript、临时表和实际目录。Phoenix 待验证 HBase 集群的列族和原子写入。 |
-| 10 | Informix、Vertica、Teradata、Exasol | 已接入本地前端。Informix 支持前置分页、无日志临时表、跨库或服务器限定名，以及切库和关闭状态。Vertica 支持分区限行、表分段和投影。Teradata 支持 QUALIFY、TOP、主分布索引与 SAMPLE。Exasol 支持表分布、分区键、Skyline 偏好查询和层次查询。 | 补 Informix SPL、远端服务器元数据、Vertica 投影目录、Teradata CTAS、Exasol LOCAL 别名。四种数据库的服务端验收待做。 |
+| 10 | Informix、Vertica、Teradata、Exasol | 已接入本地前端。Informix 支持前置分页、无日志临时表、跨库或服务器限定名，以及切库和关闭状态。Vertica 支持分区限行、表分段和投影。Teradata 支持 QUALIFY、TOP、主分布索引、SAMPLE 和 CTAS。Exasol 支持表分布、分区键、Skyline 偏好查询和层次查询。 | 补 Informix SPL、远端服务器元数据、Vertica 投影目录、Teradata CTAS 列属性覆盖、Exasol LOCAL 别名。四种数据库的服务端验收待做。 |
 | 11 | QuestDB、InfluxDB 3 Core SQL、CnosDB | 已接入前端并对照执行。QuestDB 支持指定时间列与采样。InfluxDB 支持 SQL 查询、选择器与补点。CnosDB 支持隐式时间列、标签及字段编码。 | 补 QuestDB 的时间序列 JOIN、动态时间列和显式采样边界，InfluxDB 补点条件推导，以及 CnosDB 的数据库选项和 ALTER。 |
 | 12 | TDengine、IoTDB 表模型 | 已接入前端并对照执行。覆盖 TDengine 超级表和间隔窗口、IoTDB 列角色、隐式时间和 TTL。 | 补 TDengine 会话和状态窗口、IoTDB 表模型设备管理。树模型见第 20 项。 |
 | 13 | Cloudberry、RisingWave、Materialize | 已接入 PostgreSQL 家族的独立前端。覆盖表分布策略、水位线与视图发出条件、物化视图集群与输出约束。 | 补 Cloudberry 传统分区、RisingWave 窗口表函数与连接器 DDL、Materialize 历史保留和 SUBSCRIBE。 |
@@ -41,7 +41,7 @@
 | 29 | Apache Kyuubi | JDBC URL 明确配置引擎时，编辑器与本地执行分析选择对应的 Spark、Hive、Trino、Flink 或 JDBC 数据库前端。 | 补从实际会话确认引擎、识别服务端默认引擎及集群测试。 |
 | 30 | SingleStore | 独立前端使用 MySQL 词法和原生协议，保留行存、列存、引用表、分片键和排序键。检查键引用、唯一性约束和时序列类型。 | 补流水线 DDL、向量、旧列存索引语法及实际服务端验收。 |
 | 31 | 阿里云 Hologres | PostgreSQL 原生协议和独立方言。支持内联表属性、存储方向、布局键、编码与数据生命周期。已接目录绑定、核心约束与版本检查。 | 补旧版 CALL 的布局语义、动态表、外表和云上验收。 |
-| 32 | MonetDB | 独立词法、Parser 和 IR。支持原始与转义字符串、十六进制 BLOB、合并表、复制表和分区成员操作。 | 补 Unicode 字面量 UESCAPE、远程表、索引、分区成员生命周期和桌面官方驱动。 |
+| 32 | MonetDB | 独立词法、Parser 和 IR。支持原始与转义字符串、十六进制 BLOB、Unicode 引用与 UESCAPE、合并表、复制表和分区成员操作。 | 补远程表、索引、分区成员生命周期和桌面官方驱动。 |
 | 33 | YDB / YQL | 独立词法、大小写敏感标识符、ANSI 字符串模式、带类型的参数作用域、行列存储和哈希分区、TTL 与目录绑定。 | 对照 YDB 26.2 验证数值类型后缀、分区主键、TTL 和 UPSERT。下一步补具名表达式、复合参数类型、二级索引及桌面驱动。 |
 | 34 | CrateDB | 独立本地前端复用兼容词法，支持嵌套对象类型、分片路由与分区、全文索引、常用建表参数和 SET／RESET。已对照 CrateDB 6.5.1 验证。 | 补查询对象字面量及下标类型、单分区操作、刷新语句、更多设置和桌面连接。 |
 | 35 | Apache Drill | 独立 Lexer 与 Parser，支持文件路径、可配置标识符引号、分区 CTAS、工作区、数组和对象下标及元数据查询。对照 Apache Drill 1.22.0 验证。 | 补会话引号切换、文件表函数、LATERAL、外部文件 schema 和 JDBC 桌面接入。 |
@@ -198,7 +198,7 @@
 | Oracle TimesTen Classic／Scaleout | 63 | 位置和命名参数、FIRST 和 ROWS、TT 原生类型、CTAS、全局临时表、哈希索引、老化和分布策略 |
 | CrateDB | 60 | 参数与标识符、数组及对象的显式类型、分片与路由列、分区列、全文索引、表设置与源位置 |
 | YDB / YQL | 80 | 字符串模式、数值字面量后缀与边界、命名参数、声明作用域和类型、行列存储、哈希分区、TTL ISO 时长、UPSERT、REPLACE INTO 及目录校验 |
-| MonetDB | 49 | 原始字符串、转义、BLOB、列名大小写、合并表的范围及列表分区、CTAS、分区成员类型与顺序检查 |
+| MonetDB | 89 | 原始字符串、转义、BLOB、Unicode 字面量和标识符、合并表分区、CTAS、分区成员类型与顺序检查 |
 | Hologres | 41 | PostgreSQL 名称和参数、建表属性与版本、分布键和主键约束、存储模式、属性列和原始值、ALTER 目录校验 |
 | SingleStore | 34 | 行存和引用表、分片和排序键、列组、时序列与自动统计选项、列绑定和唯一键覆盖 |
 | Spanner GoogleSQL | 269 | 命名参数、字节文字、数组和结构体、`UNNEST WITH OFFSET`、值表投影、表级主键及排序、交错表、行删除策略、列类型与长度、派生表列绑定、`QUALIFY` 方言边界、视图安全作用域、视图依赖及变更流定义和读取函数 |
@@ -213,7 +213,7 @@
 | Phoenix | 21 | SELECT 分页、UNSIGNED_LONG、SALT_BUCKETS、IMMUTABLE_ROWS、SPLIT ON、UPSERT VALUES／SELECT、原子更新与版本门槛 |
 | Informix | 90 | 前置 SKIP/FIRST/LIMIT、绑定参数、SERIAL8、WITH NO LOG、跨库名称、DML 目标、切库、关闭及事务限界 |
 | Vertica | 66 | 大小写不敏感的名称查找、类型转换、LIMIT OVER、表排序与分段、标准／实时聚合／Top-K 投影、编码、分区范围及脚本内投影变化。MATCH_COLUMNS、UDTF 投影和服务端目录同步待接入 |
-| Teradata | 58 | 名称查找、QUALIFY、TOP WITH TIES、SET／MULTISET、主索引、SAMPLE 行数或分数、分层谓词、替换与随机分配、SAMPLEID 作用域。待做服务端抽样对照 |
+| Teradata | 97 | 名称查找、QUALIFY、TOP WITH TIES、主索引、SAMPLE、CTAS 源列、统计选项和提交后行策略。服务端对照待补 |
 | Exasol | 89 | 模式与字段绑定、分页、分布键、分区键、Skyline、层次查询、父级关系和路径函数 |
 | QuestDB | 18 | TIMESTAMP／TIMESTAMP_NS、PARTITION BY、LATEST ON、SAMPLE BY、FILL、时间列绑定和负数行数／边界式 LIMIT |
 | InfluxDB 3 Core SQL | 14 | API 具名参数、DataFusion 转换和分桶、补点缺少时间边界、选择器结构及字段绑定 |
@@ -738,3 +738,6 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · Exasol 层次查询新增 42 条用例。支持两种 CONNECT BY 与 START WITH 顺序、NOCYCLE、PRIOR、LEVEL、根值、叶子和路径函数。按查询块绑定字段，并按版本区分无 FROM 写法。依据 Exasol 文档并通过本地回归，服务端仍待对照。 [Exasol SELECT](https://docs.exasol.com/db/latest/sql/select.htm) · [无 FROM 版本范围](https://docs.exasol.com/db/latest/changelogs/16196.htm)
 - 2026-12-06 · Informix 与 GBase 8s 新增 42 条切库和关闭数据库用例。脚本语义使用有效数据库目录，拒绝已关闭会话的读写与事务中切库，隔离明确指定的服务器。GBase 8s 8.8 临时实例核对切库、路径、EXCLUSIVE 和关闭行为。 [DATABASE](https://help.hcl-software.com/hclinformix/1410/sqs/ids_sqs_0652.html) · [CLOSE DATABASE](https://help.hcl-software.com/hclinformix/15.0/sqs/ids_sqs_0339.html)
 - 2026-12-06 · Derby JDBC 识别生成表达式、ALWAYS 自增、BY DEFAULT 自增和非空字段，保留已验证的记录供本地 DML 语义校验。目录更新和 SQLite 缓存替换使用同一套字段键。 [Derby 生成字段](https://db.apache.org/derby/docs/10.16/ref/rrefsqlj37836.html)
+
+- 2026-12-06 · Teradata 新增 39 条 CTAS 用例。IR 保留源表或 SELECT、数据复制、统计信息模式、SET／MULTISET、临时表范围和主索引。输出列名及类型参与脚本内后续绑定。列属性覆盖和服务端验收待补。 [CTAS 语法](https://docs.teradata.com/r/Enterprise_IntelliFlex_VMware/SQL-Data-Definition-Language-Syntax-and-Examples/Table-Statements/CREATE-TABLE-and-CREATE-TABLE-AS/CREATE-TABLE-AS-Syntax)
+- 2026-12-06 · MonetDB 新增 40 条 Unicode 用例。词法支持 U& 字符串、标识符、UESCAPE 及同一个 Unicode 字符串的相邻续段。保留源码范围和语义绑定，经 11.55.1 临时实例核对四位及六位转义、非法代理码位、空字符、注释和带引号的列名。连续多个独立 U& 字符串的隐式拼接仍待覆盖。 [MonetDB 11.33 发布说明](https://www.monetdb.org/release-notes/apr2019/)
