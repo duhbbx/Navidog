@@ -52,6 +52,7 @@ public:
         using K=navidog::DatabaseKind;QStringList options;
         if(kind==K::SQLite)options=QStringList{"INTEGER","TEXT","REAL","BLOB","NUMERIC"};
         else if(kind==K::Access)options=QStringList{"TEXT(255)","MEMO","LONG","SHORT","BYTE","COUNTER","YESNO","CURRENCY","DECIMAL(18,2)","SINGLE","DOUBLE","DATETIME","GUID","OLE"};
+        else if(kind==K::Spanner)options=QStringList{"INT64","STRING(MAX)","BYTES(MAX)","BOOL","NUMERIC","FLOAT64","FLOAT32","DATE","TIMESTAMP","UUID","JSON","ARRAY<STRING(MAX)>","ARRAY<FLOAT64>"};
         else if(kind==K::BigQuery)options=QStringList{"STRING","INT64","FLOAT64","NUMERIC","BIGNUMERIC","BOOL","BYTES","DATE","TIME","DATETIME","TIMESTAMP","JSON","GEOGRAPHY","ARRAY<STRING>","ARRAY<FLOAT64>"};
         else if(kind==K::ManticoreSearch)options=QStringList{"TEXT","STRING","INT","BIGINT","FLOAT","BOOL","JSON","MULTI","MULTI64","TIMESTAMP","UUID"};
         else if(navidog::usesOracleSql(kind) || kind==K::YashanDb)options=QStringList{"NUMBER","NUMBER(18,2)","VARCHAR2(255)","DATE","TIMESTAMP","CLOB","BLOB"};
@@ -133,7 +134,7 @@ bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int ro
 }
 void TableColumnModel::resetColumns(QVector<navidog::TableColumn> values){beginResetModel();columns=std::move(values);endResetModel();}
 void TableColumnModel::addColumn(navidog::DatabaseKind k){insertColumn(columns.size(),k);}
-void TableColumnModel::insertColumn(int r,navidog::DatabaseKind k){if(columns.size()>=512)return;r=qBound(0,r,int(columns.size()));navidog::TableColumn c;int n=columns.size()+1;do{c.name="column_"+QString::number(n++);}while(std::any_of(columns.begin(),columns.end(),[&](auto a){return a.name==c.name;}));c.type=k==navidog::DatabaseKind::BigQuery?"STRING":k==navidog::DatabaseKind::Access?"TEXT(255)":navidog::usesOracleSql(k)?"VARCHAR2(255)":(k==navidog::DatabaseKind::SQLite || k==navidog::DatabaseKind::ManticoreSearch)?"TEXT":"VARCHAR(255)";beginInsertRows({},r,r);columns.insert(r,c);endInsertRows();}
+void TableColumnModel::insertColumn(int r,navidog::DatabaseKind k){if(columns.size()>=512)return;r=qBound(0,r,int(columns.size()));navidog::TableColumn c;int n=columns.size()+1;do{c.name="column_"+QString::number(n++);}while(std::any_of(columns.begin(),columns.end(),[&](auto a){return a.name==c.name;}));c.type=k==navidog::DatabaseKind::Spanner?"STRING(MAX)":k==navidog::DatabaseKind::BigQuery?"STRING":k==navidog::DatabaseKind::Access?"TEXT(255)":navidog::usesOracleSql(k)?"VARCHAR2(255)":(k==navidog::DatabaseKind::SQLite || k==navidog::DatabaseKind::ManticoreSearch)?"TEXT":"VARCHAR(255)";beginInsertRows({},r,r);columns.insert(r,c);endInsertRows();}
 void TableColumnModel::removeColumn(int row) {
     if (row<0 || row>=columns.size() || !columns[row].protectedReason.isEmpty() ||
         (driver_==navidog::DatabaseKind::Access && !columns[row].originalName.isEmpty())) return;
@@ -406,6 +407,10 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         generation->clear();
         generation->addItems({"", "ALWAYS", "BY DEFAULT"});
     }
+    if (p.driver==K::Spanner) {
+        identity->hide();
+        fields->setColumnHidden(6,true);
+    }
     if (p.driver==K::BigQuery) {
         identity->hide();
         generation->hide();
@@ -665,7 +670,8 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             p.driver==K::Hive && type==O::Index ? QString("唯一约束") : navidog::tableObjectKindName(type));
         if ((p.driver==K::Hive || usesTranswarpWarehouse(p.driver)) && type==O::Trigger) sections->setTabVisible(tab,false);
         if (usesTranswarpWarehouse(p.driver) && type==O::Check) sections->setTabVisible(tab,false);
-        if (p.driver==K::Impala || (p.driver==K::BigQuery && (type==O::Check || type==O::Trigger)))
+        if (p.driver==K::Impala || (p.driver==K::BigQuery && (type==O::Check || type==O::Trigger)) ||
+            (p.driver==K::Spanner && type==O::Trigger))
             sections->setTabVisible(tab,false);
         if (p.driver==K::ManticoreSearch) sections->setTabVisible(tab,false);
         if (navidog::usesSparkObjectDialect(p.driver)) {
@@ -977,7 +983,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     }
     menu.execAt(fields->viewport()->mapToGlobal(at),fields);});
     if (p.driver == K::TdSql) baseline.tdSqlLayout = "single";
-    if(!existing){navidog::TableColumn c;c.name="id";c.type=p.driver==K::BigQuery?"INT64":p.driver==K::Access?"LONG":navidog::usesOracleSql(p.driver)?"NUMBER":p.driver==K::ManticoreSearch?"BIGINT":"INTEGER";c.primaryKey=1;c.nullable=false;model->resetColumns({c});fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
+    if(!existing){navidog::TableColumn c;c.name="id";c.type=(p.driver==K::BigQuery || p.driver==K::Spanner)?"INT64":p.driver==K::Access?"LONG":navidog::usesOracleSql(p.driver)?"NUMBER":p.driver==K::ManticoreSearch?"BIGINT":"INTEGER";c.primaryKey=1;c.nullable=false;model->resetColumns({c});fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
 }
 navidog::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
     if (storageProvider_ && !d.exists) {

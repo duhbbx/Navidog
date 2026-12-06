@@ -663,6 +663,7 @@ SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
     if (kind==K::Kylin) return {true,true};
+    if (kind==K::Spanner) return {false,true};
     if (usesTranswarpWarehouse(kind)) return {false,true};
     if (kind==K::Impala) return {true,false};
     if (kind==K::Kyuubi && !navidog::canUseSparkObjectDialect(profile)) return {};
@@ -754,6 +755,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (isCqlFamily(driver)) return {"table","view","column","schema","index"};
     if (driver==K::ManticoreSearch) return {"table","column","index","function","materializedView"};
     if (driver==K::Access) return {"table","view","accessSavedQuery","column","index"};
+    if (driver==K::Spanner) return {"table","view","column","schema","index","function"};
     if (driver==K::BigQuery) return {"table","view","materializedView","column","schema","index","function","procedure"};
     if (isCommandDatabase(driver) || driver == K::Unknown || driver == K::Ssh) return {};
     QStringList kinds{"table", "view", "column"};

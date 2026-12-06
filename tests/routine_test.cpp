@@ -507,7 +507,7 @@ private slots:
     }
     void spannerFunctionsUseOfficialDatabaseDdlAndKeepRemoteOptions() {
         auto p=profile(DatabaseKind::Spanner);p.database="projects/owned/instances/owned/databases/owned";
-        auto n=node();n.schema="owned";
+        auto n=node();n.schema="owned";n.database=p.database;
         QVERIFY(supportsSourceDesign(p.driver,"function"));QVERIFY(!supportsSourceDesign(p.driver,"procedure"));QVERIFY(!supportsSourceDesign(p.driver,"trigger"));
         QVERIFY(!supportsSourceDesign(DatabaseKind::SpannerPostgres,"function"));
         const QString sql="CREATE FUNCTION `owned.owned_routine`(value INT64) RETURNS INT64 NOT DETERMINISTIC LANGUAGE REMOTE OPTIONS(endpoint='https://owned.invalid/function', max_batching_rows=20)";
@@ -515,7 +515,7 @@ private slots:
         const auto d=readSourceDefinition(db,p,n,cancellation());QCOMPARE(d.sql,sql);QCOMPARE(d.parameters.size(),1);
         QCOMPARE(db.metadataRequests,QVector<JdbcMetadata>{JdbcMetadata::SpannerDatabaseDdl});
         const auto changed=vendorRoutineChangeSql(p,d,n,d.sql,false);
-        QVERIFY(changed.startsWith("CREATE OR REPLACE FUNCTION"));QVERIFY(changed.contains("max_batching_rows=20"));QVERIFY(changed.contains("NOT DETERMINISTIC"));
+        QVERIFY(changed.startsWith("CREATE OR REPLACE FUNCTION `owned`.`owned_routine`"));QVERIFY(changed.contains("max_batching_rows=20"));QVERIFY(changed.contains("NOT DETERMINISTIC"));
         QVERIFY_EXCEPTION_THROWN(vendorRoutineChangeSql(p,d,n,sql+"; DROP TABLE unrelated",false),std::runtime_error);
         db.replies<<rows({{sql}});db.replies[0].truncated=true;
         QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,p,n,cancellation()),std::runtime_error);

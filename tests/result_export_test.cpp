@@ -1,3 +1,4 @@
+#include "navidog/spanner.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/result_export.hpp"
 #include "navidog/cql_indexes.hpp"
@@ -1041,6 +1042,116 @@ private slots:
         database.linked=true;
         const auto linked=queryDataSource(database,profile,"SELECT * FROM [Order Items]",cancel,&cache);
         QVERIFY(linked && !linked->editableSnapshot);
+    }
+
+    void spannerNativeDdlScopeAndBoundTypes() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Spanner;
+        profile.database="projects/example/instances/instance/databases/database";
+        TableDefinition table;
+        table.node.kind="table";
+        table.node.database=profile.database;
+        table.node.schema="inventory";
+        table.node.object="orders";
+        TableColumn id;
+        id.name="id";
+        id.type="INT64";
+        id.primaryKey=1;
+        id.nullable=false;
+        TableColumn amount;
+        amount.name="amount";
+        amount.type="NUMERIC";
+        amount.defaultExpression="1";
+        table.columns={id,amount};
+        TableObject check;
+        check.kind=TableObjectKind::Check;
+        check.name="positive_amount";
+        check.expression="amount > 0";
+        table.objects<<check;
+        const auto create=spannerTableChanges(profile,{},table);
+        QCOMPARE(create.size(),1);
+        QCOMPARE(create.front(),QString("CREATE TABLE `inventory`.`orders` (\n    `id` INT64 NOT NULL,\n    "
+                                         "`amount` NUMERIC DEFAULT (1),\n    CONSTRAINT `positive_amount` CHECK (amount > 0)\n)"
+                                         " PRIMARY KEY (`id`)"));
+        table.exists=true;
+        table.columns[0].originalName=id.name;
+        table.columns[1].originalName=amount.name;
+        auto edited=table;
+        edited.columns[1].defaultExpression="2";
+        QCOMPARE(spannerTableChanges(profile,table,edited),
+                 QStringList{"ALTER TABLE `inventory`.`orders` ALTER COLUMN `amount` SET DEFAULT (2)"});
+        edited.columns[0].primaryKey=0;
+        QVERIFY_EXCEPTION_THROWN(spannerTableChanges(profile,table,edited),std::runtime_error);
+        NamespaceDraft draft;
+        draft.kind=NamespaceKind::Schema;
+        draft.name="inventory";
+        QCOMPARE(namespaceSql(profile,draft),QString("CREATE SCHEMA `inventory`;"));
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Schema,"inventory",true),std::runtime_error);
+        QVector<QVariant> values;
+        QCOMPARE(bindDataColumn(values,"123456789012345.123",profile.driver,table.columns.back()),QString("CAST(? AS NUMERIC)"));
+        QCOMPARE(values.front().toString(),QString("123456789012345.123"));
+        QVERIFY(supportsDataEditing(profile.driver));
+        auto view=table.node;
+        view.kind="view";
+        QCOMPARE(sourceTemplate(profile,view),QString("CREATE VIEW `inventory`.`orders` SQL SECURITY INVOKER AS\nSELECT 1 AS value;"));
+        auto actions=nodeActions("table",true,profile.driver);
+        QVERIFY(actions.contains(NodeAction::AlterTable));
+        QVERIFY(actions.contains(NodeAction::TablePermissions));
+    }
+
+    void spannerCatalogPreservesManagedAndSpecialIndexes() {
+        class SpannerCatalog final : public Database {
+        public:
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "offline fixture"; }
+            QueryResult execute(const QString&,QueryLimits,const Cancellation&) override {
+                throw std::runtime_error("Spanner catalog should bind the selected scope");
+            }
+            QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits,
+                                     const Cancellation&) override {
+                if (args!=QVector<QVariant>{"inventory","orders"})
+                    throw std::runtime_error("Spanner catalog used the wrong schema or table");
+                if (sql.contains("SELECT TABLE_TYPE,SPANNER_STATE")) return mockRows({{"BASE TABLE","COMMITTED"}});
+                if (sql.contains("INDEX_NAME='PRIMARY_KEY'")) return mockRows({{"id",1}});
+                if (sql.contains("SELECT COLUMN_NAME,SPANNER_TYPE")) return mockRows({
+                    {"id","INT64","NO",QVariant{},QVariant{},QVariant{},"NO","FALSE",QVariant{},"COMMITTED"},
+                    {"modified","TIMESTAMP","YES",QVariant{},QVariant{},QVariant{},"NO","TRUE",QVariant{},"COMMITTED"}});
+                if (sql.contains("SELECT i.INDEX_NAME")) return mockRows({
+                    {"fk_managed","INDEX",false,false,true,"id",1,"ASC",QString{}},
+                    {"recent","INDEX",false,false,false,"modified",1,"DESC",QString{}}});
+                if (sql.contains("INFORMATION_SCHEMA.CHECK_CONSTRAINTS") ||
+                    sql.contains("INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS")) return {};
+                throw std::runtime_error("Unexpected Spanner catalog SQL");
+            }
+            QueryResult jdbcMetadata(JdbcMetadata kind,const QString&,const QString&,QueryLimits,
+                                     const Cancellation&) override {
+                if (kind!=JdbcMetadata::SpannerDatabaseDdl)
+                    throw std::runtime_error("Unexpected Spanner metadata request");
+                return mockRows({
+                    {"CREATE TABLE warehouse.orders (id INT64) PRIMARY KEY (id)"},
+                    {"CREATE TABLE inventory.orders (id INT64) PRIMARY KEY (id)"},
+                    {"CREATE INDEX inventory.recent ON inventory.orders (modified DESC)"}});
+            }
+        } database;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Spanner;
+        profile.database="projects/example/instances/instance/databases/database";
+        CatalogNode node;
+        node.kind="table";
+        node.schema="inventory";
+        node.object="orders";
+        const auto cancel=cancellation();
+        const auto table=readSpannerTable(database,profile,node,cancel,true);
+        QCOMPARE(table.columns.size(),2);
+        QVERIFY(table.columns[0].protectedReason.isEmpty());
+        QVERIFY(!table.columns[1].protectedReason.isEmpty());
+        QVERIFY(table.objects[0].constraint);
+        QVERIFY(!table.objects[1].constraint);
+        QVERIFY(!table.objects[1].protectedReason.isEmpty());
+        const QStringList expected{
+            "CREATE TABLE inventory.orders (id INT64) PRIMARY KEY (id)",
+            "CREATE INDEX inventory.recent ON inventory.orders (modified DESC)"};
+        QCOMPARE(spannerTableDdl(database,profile,node,cancel),expected);
     }
 
     void bigQueryNativeDefinitionsAndActions() {

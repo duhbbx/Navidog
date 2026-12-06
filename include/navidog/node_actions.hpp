@@ -95,10 +95,10 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         QVector<A> a={opened?A::Disconnect:A::Connect,A::Separator,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::Separator};
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
         if(usesOracleSql(driver) || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss ||
-           supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery)a<<A::NewSchema;
+           supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner)a<<A::NewSchema;
         a<<A::NewQuery;
         if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
-        if (driver==DatabaseKind::BigQuery) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
+        if (driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
         if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala || driver==DatabaseKind::Kylin || usesTranswarpWarehouse(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) && !isTrinoFamily(driver) && (!isHiveThrift(driver) || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql) && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
@@ -395,6 +395,22 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             return {A::ObjectProperties,A::EditTableChild,A::DeleteTableChild,A::Refresh,A::CopyName};
         return {A::Refresh,A::CopyName};
     }
+    if (driver==DatabaseKind::Spanner) {
+        if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
+            A::DropNamespace,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::NewTable,A::NewSourceList,
+            A::SearchDatabase,A::DumpDatabaseSql,A::Refresh,A::CopyName};
+        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,
+            A::RenameTable,A::DropTable,A::DeleteRows,A::ImportTable,A::ExportTable,A::DumpTable,A::Dictionary,A::TablePermissions,A::TableModel,A::GenerateTableData,A::MaintainTable,A::Refresh,A::CopyName};
+        if (kind=="view") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::EditSource,A::DropSource,A::Refresh};
+        if (kind=="tables") return {A::NewTable,A::Refresh};
+        if (kind=="views") return {A::NewSource,A::Refresh};
+        if (kind=="columns" || kind=="indexes" || kind=="foreignKeys" || kind=="checks")
+            return {A::NewTableChild,A::Refresh};
+        if (kind=="column" || kind=="index" || kind=="foreignKey" || kind=="check")
+            return {A::ObjectProperties,A::EditTableChild,A::DeleteTableChild,A::Refresh,A::CopyName};
+        if (kind=="primaryKey") return {A::ObjectProperties,A::CopyName};
+        return {A::Refresh,A::CopyName};
+    }
     if (isInterSystems(driver) || isSpanner(driver)) {
         if (kind == "schema") return {A::NewQuery,A::Separator,A::Refresh,A::CopyName};
         if (kind == "table" || kind == "view") return {A::Preview,A::NewQuery,A::Separator,A::Refresh,A::CopyName};
@@ -681,6 +697,8 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
                 actions.removeAll(action);
         }
     }
+    if (driver==DatabaseKind::Spanner && n.kind=="schema" && n.schema.isEmpty())
+        actions.removeAll(NodeAction::DropNamespace);
     if (driver==DatabaseKind::BigQuery && n.kind=="table" && !n.detail.isEmpty() && n.detail!="TABLE")
         return {NodeAction::Preview,NodeAction::Definition,NodeAction::ObjectProperties,NodeAction::NewQuery,
                 NodeAction::ExportTable,NodeAction::Refresh,NodeAction::CopyName};

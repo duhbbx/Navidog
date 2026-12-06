@@ -1,3 +1,4 @@
+#include "navidog/spanner.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/data_edit.hpp"
@@ -31,7 +32,7 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
-    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || usesSchemaOnlyJdbc(kind) ||
+    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || usesSchemaOnlyJdbc(kind) ||
         usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) ||
         usesPostgresCoordinator(kind) || kind==K::Snowflake || kind==K::DatabricksSql;
 }
@@ -50,6 +51,12 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
 }
 QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const TableColumn& column){
     auto marker=bind(args,value,k);
+    if (k==K::Spanner) {
+        if (!spannerScalarColumn(column)) fail("请选择支持绑定值的 Spanner 标量字段。");
+        const auto type=column.type.section('(',0,0).toUpper();
+        if (type=="BYTES" || type=="STRING") return marker;
+        return "CAST("+marker+" AS "+type+")";
+    }
     if (k==K::Snowflake && !isNull(value)) {
         const auto type=column.type.section('(',0,0).trimmed().toUpper();
         if (type=="VARIANT") return "PARSE_JSON("+marker+")";
@@ -705,7 +712,9 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
             return condition == DataFilter::Contains ? "position(toString(" + column + "), " + text + ") > 0"
                                                      : "startsWith(toString(" + column + "), " + text + ")";
         }
-        if (kind==K::BigQuery) {
+        if (kind==K::BigQuery || kind==K::Spanner) {
+            if (kind==K::Spanner && (!spannerScalarColumn(info) || info.type.startsWith("BYTES",Qt::CaseInsensitive)))
+                fail("请选择可转换为文本的 Spanner 标量字段。");
             const auto text=bind(args,value.toString(),kind);
             const auto expression="CAST("+column+" AS STRING)";
             return condition==DataFilter::Contains ? "STRPOS("+expression+", "+text+") > 0" :
@@ -824,6 +833,16 @@ QString h2EditRestriction(Database& db, const CatalogNode& table, const Cancella
 }
 
 QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, const Cancellation& cancel) {
+    if (kind==K::Spanner) {
+        if (table.kind!="table" || isSystemCatalogNode(kind,table)) return "Spanner 系统目录和视图仅供读取。";
+        const auto result=check(db,
+            "SELECT TABLE_TYPE, SPANNER_STATE FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",
+            {table.schema,table.object},cancel,{2,8192,1024});
+        if (result.rows.size()!=1 || result.rows.front().value(0)!="BASE TABLE" ||
+            result.rows.front().value(1)!="COMMITTED")
+            return "Spanner 需要状态已提交的原生表。";
+        return {};
+    }
     if (kind==K::DatabricksSql) {
         if (!databricksManagedTable(table)) return "仅 Unity Catalog 托管 Delta / Iceberg 表支持事务编辑。";
         if (!table.tableProperties.value("databricksCatalogCommits").toBool())
@@ -1694,6 +1713,9 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     else definition.node.tableProperties["queryEditIdentity"] = identity;
                 }
             }
+            if (k==K::Spanner && std::any_of(definition.columns.cbegin(),definition.columns.cend(),
+                                            [](const auto& column){return !spannerScalarColumn(column);}))
+                restriction="Spanner 编辑需要完整的标量字段快照。";
             cached.schema = std::move(definition);
             cached.requestedNode = node;
             cached.editRestriction = std::move(restriction);
@@ -1934,7 +1956,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             else sql="SELECT * FROM ("+sql+") WHERE ROWNUM <= "+upper;
         } else if (k==K::Hive) {
             sql+=QString(" LIMIT %1,%2").arg(request.offset).arg(request.pageSize+1);
-        } else if (k==K::Kylin || k==K::Snowflake || k==K::DatabricksSql || k==K::Impala || usesTranswarpWarehouse(k)) {
+        } else if (k==K::Kylin || k==K::Spanner || k==K::Snowflake || k==K::DatabricksSql || k==K::Impala || usesTranswarpWarehouse(k)) {
             if (k==K::Impala && request.offset && order.isEmpty()) fail("请选择可排序字段以继续翻页。");
             sql+=QString(" LIMIT %1").arg(request.pageSize+1);
             if (!out.keyset && request.offset) sql+=QString(" OFFSET %1").arg(request.offset);
@@ -2191,7 +2213,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 })) fail("通过表数据页修改 Holodesk Rowkey 可能覆盖其他行。请先迁移键值。");
             const bool transwarp=usesTranswarpWarehouse(p.driver);
             for (const auto index:change.defaulted)
-                if ((!databricks && !transwarp) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
+                if ((!databricks && !transwarp && p.driver!=K::Spanner) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
                     schema.columns.value(index).defaultExpression.isEmpty())
                     fail("待提交行的默认值选项无效。");
             if (databricks)
@@ -2217,6 +2239,9 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     if(!equalValue(current.rows[0][i],change.original[i]))
                         fail("记录已被其他会话修改；请重新加载后核对");
             }
+            if (p.driver==K::Spanner && change.state==DataRowState::Modified &&
+                std::any_of(touched.cbegin(),touched.cend(),[&](int field){return schema.columns[field].primaryKey>0;}))
+                fail("Spanner 不能在 UPDATE 中修改主键。");
             QVector<QVariant> args;QString sql;
             const auto output = sqlServer
                 ? QString(" OUTPUT %1 INTO #navidog_edit_rows").arg(writes + 1) : QString{};
@@ -2246,7 +2271,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     values << "DEFAULT";
                 }
                 if (fields.isEmpty() && (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::Db2 ||
-                    (p.driver==K::Snowflake || databricks))) {
+                    (p.driver==K::Snowflake || p.driver==K::Spanner || databricks))) {
                     for (int i = 0; i < schema.columns.size(); ++i) {
                         const auto& column = schema.columns[i];
                         if (column.protectedReason.isEmpty() && column.generatedExpression.isEmpty()) {

@@ -1605,14 +1605,14 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
     if (kind == navidog::NamespaceKind::Schema && node.kind != "database" &&
         node.kind != "schema" &&
         !(node.kind == "connection" && (navidog::usesSchemaAtConnection(it->driver) ||
-          it->driver == navidog::DatabaseKind::DuckDb)))
+          it->driver == navidog::DatabaseKind::DuckDb || it->driver==navidog::DatabaseKind::Spanner)))
         return;
     if (!promptPassword(*it))
         return;
     auto target = *it;
     if (kind == navidog::NamespaceKind::Schema &&
         target.driver != navidog::DatabaseKind::Oracle && target.driver != navidog::DatabaseKind::DuckDb &&
-        !node.database.isEmpty())
+        !navidog::isSpanner(target.driver) && !node.database.isEmpty())
         target.database = node.database;
     NamespaceDialog dialog(target, kind, service_, this);
     const bool accepted = dialog.exec() == QDialog::Accepted;

@@ -1,3 +1,4 @@
+#include "navidog/spanner.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/access.hpp"
 #include "navidog/hive_catalog.hpp"
@@ -298,7 +299,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
     return driver == DatabaseKind::SQLite || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
-        driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery ||
+        driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
@@ -754,20 +755,26 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         const auto relation = simpleSelect(text, kind);
         if (!relation)
             return {};
-        if (kind==K::BigQuery) {
+        if (kind==K::BigQuery || kind==K::Spanner) {
+            const bool bigquery=kind==K::BigQuery;
             CatalogNode node;
             node.kind="table";
-            node.database=profile.database.section('.',0,0);
+            node.database=bigquery ? profile.database.section('.',0,0) : profile.database;
             if (relation->names.size()==3 && relation->names.front()!=node.database) return {};
-            node.schema=relation->names.size()>=2 ? relation->names[relation->names.size()-2] : profile.database.section('.',1,1);
+            node.schema=relation->names.size()>=2 ? relation->names[relation->names.size()-2] :
+                bigquery ? profile.database.section('.',1,1) : QString{};
             node.name=node.object=relation->names.last();
-            if (node.schema.isEmpty()) return {};
-            auto table=readBigQueryTable(database,profile,node,cancel,false);
+            if (bigquery && node.schema.isEmpty()) return {};
+            auto table=bigquery ? readBigQueryTable(database,profile,node,cancel,false) :
+                readSpannerTable(database,profile,node,cancel,false);
             QueryDataSource source{node.database,node.schema,node.object,relation->filter};
             const auto keys=primaryKeyColumns(table);
-            if (!snapshot || table.node.kind!="table" || table.node.detail!="TABLE" || table.node.key.isEmpty() ||
+            if (!snapshot || table.node.kind!="table" ||
+                (bigquery && (table.node.detail!="TABLE" || table.node.key.isEmpty())) ||
+                (!bigquery && table.node.detail!="BASE TABLE") ||
                 keys.isEmpty() || snapshot->truncated || snapshot->cellTruncated || snapshot->cancelled ||
-                !snapshot->error.isEmpty() || !std::all_of(table.columns.cbegin(),table.columns.cend(),bigQueryScalarColumn))
+                !snapshot->error.isEmpty() || !std::all_of(table.columns.cbegin(),table.columns.cend(),
+                    bigquery ? bigQueryScalarColumn : spannerScalarColumn))
                 return source;
             QStringList fields;
             for (const auto& column : table.columns) fields<<column.name;

@@ -258,10 +258,11 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
         const bool impala=p.driver==navidog::DatabaseKind::Impala;
         const bool manticore=p.driver==navidog::DatabaseKind::ManticoreSearch;
         const bool bigquery=p.driver==navidog::DatabaseKind::BigQuery;
+        const bool spanner=p.driver==navidog::DatabaseKind::Spanner;
         const bool cql=navidog::isCqlFamily(p.driver);
         const bool hive=p.driver==navidog::DatabaseKind::Hive || usesTranswarpWarehouse(p.driver);
         if (bigquery) grantee_->setPlaceholderText("user:name@example.com");
-        form->addRow(bigquery ? "IAM 主体：" : hive || impala || manticore ? "用户：" : "用户 / 角色：",grantee_);
+        form->addRow(bigquery ? "IAM 主体：" : spanner ? "数据库角色：" : hive || impala || manticore ? "用户：" : "用户 / 角色：",grantee_);
         if (navidog::isMySqlFamily(p.driver)) form->addRow("账号主机：",granteeHost_);
         else granteeHost_->hide();
         auto* choices=new QWidget;
@@ -274,7 +275,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
             cql ? QStringList{"SELECT","MODIFY","ALTER","DROP","AUTHORIZE"} :
             QStringList{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
         for (const auto& privilege:available) {
-            if ((p.driver==navidog::DatabaseKind::PolarDbX || hive) && privilege=="REFERENCES") continue;
+            if ((p.driver==navidog::DatabaseKind::PolarDbX || hive || spanner) && privilege=="REFERENCES") continue;
             auto* check=new navidog::ui::CheckBox(privilege);
             privileges_<<check;
             if (group) group->addButton(check);

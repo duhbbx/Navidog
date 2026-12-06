@@ -1,3 +1,4 @@
+#include "navidog/spanner.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/view_design.hpp"
@@ -56,10 +57,11 @@ bool supportsViewDesign(DatabaseKind driver) {
     const auto k=viewSqlKind(driver);
     return k==K::SQLite || isMySqlFamily(k) || usesPostgresCompatibleSql(k) || usesOracleSql(k) ||
         k==K::SQLServer || k==K::H2 || k==K::DuckDb || k==K::Db2 || usesSchemaOnlyJdbc(k) || k==K::Firebird ||
-        k==K::BigQuery || k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend || k==K::Snowflake || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k) || usesSparkObjectDialect(k) || k==K::Impala;
+        k==K::BigQuery || k==K::Spanner || k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend || k==K::Snowflake || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k) || usesSparkObjectDialect(k) || k==K::Impala;
 }
 QString viewQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     if (p.driver==K::BigQuery) return bigQueryRelationName(p,n);
+    if (p.driver==K::Spanner) return spannerObjectName(p,n);
     if (usesTranswarpWarehouse(p.driver)) return transwarpQualifiedName(p,n);
     if (usesSparkObjectDialect(p.driver)) return sparkQualifiedName(p,n);
     if (p.driver==K::Impala) return impalaQualifiedName(p,n);

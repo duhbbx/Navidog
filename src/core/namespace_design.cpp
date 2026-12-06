@@ -1,3 +1,4 @@
+#include "navidog/spanner.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/spark_catalog.hpp"
@@ -197,7 +198,7 @@ static QString firebirdDatabaseCharset(QString input) {
 }
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
-    if (driver==DatabaseKind::BigQuery) return kind==NamespaceKind::Schema;
+    if (driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner) return kind==NamespaceKind::Schema;
     if (driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) return true;
     if(kind==NamespaceKind::Schema)return usesTranswarpWarehouse(driver) || driver==DatabaseKind::Hive || usesSparkObjectDialect(driver) || usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
         usesPostgresDatabaseCatalogJdbc(driver) ||
@@ -217,6 +218,15 @@ bool supportsNamespaceDrop(DatabaseKind driver,NamespaceKind kind) {
 QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,bool cascade) {
     require(!profile.readOnly,"只读连接不能删除数据库或 Schema。");
     require(supportsNamespaceDrop(profile.driver,kind),"此驱动不支持删除该类型对象。");
+    if (profile.driver==DatabaseKind::Spanner) {
+        require(!cascade,"Spanner 删除 Schema 前需要移除其中的对象。");
+        CatalogNode node;
+        node.schema=name;
+        node.object=name;
+        require(!isSystemCatalogNode(profile.driver,node),"请选择 Spanner 用户 Schema。");
+        node.schema.clear();
+        return "DROP SCHEMA "+spannerObjectName(profile,node)+";";
+    }
     if (profile.driver==DatabaseKind::BigQuery)
         return "DROP SCHEMA "+bigQueryDatasetName(profile.database.section('.',0,0),name)+(cascade?" CASCADE;":" RESTRICT;");
     if (profile.driver == DatabaseKind::Firebird) {
@@ -531,6 +541,12 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     require(!p.readOnly,"只读连接不能创建数据库或 Schema。");
     require(supportsNamespace(p.driver,d.kind),"此驱动不支持直接创建该类型对象。");
+    if (p.driver==DatabaseKind::Spanner) {
+        require(d.owner.isEmpty(),"Spanner 使用数据库角色管理 Schema 权限。");
+        CatalogNode node;
+        node.object=d.name;
+        return "CREATE SCHEMA "+spannerObjectName(p,node)+";";
+    }
     if (p.driver==DatabaseKind::BigQuery) {
         require(d.owner.isEmpty(),"BigQuery 数据集访问权限由 IAM 管理。");
         return "CREATE SCHEMA "+bigQueryDatasetName(p.database.section('.',0,0),d.name)+
@@ -622,7 +638,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
 }
 NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind kind,const Cancellation& cancel, const QString& keyspace) {
     NamespaceOptions options;
-    if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::BigQuery || p.driver==DatabaseKind::Hive || usesTranswarpWarehouse(p.driver) || usesSparkObjectDialect(p.driver) || p.driver==DatabaseKind::Impala || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql || isMongoFamily(p.driver))return options;
+    if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::BigQuery || p.driver==DatabaseKind::Spanner || p.driver==DatabaseKind::Hive || usesTranswarpWarehouse(p.driver) || usesSparkObjectDialect(p.driver) || p.driver==DatabaseKind::Impala || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql || isMongoFamily(p.driver))return options;
     try {
         require(supportsNamespace(p.driver,kind),"此驱动不支持该操作。");
         auto administration = p;

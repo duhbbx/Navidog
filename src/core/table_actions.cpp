@@ -1,3 +1,4 @@
+#include "navidog/spanner.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/result_export.hpp"
 #include "navidog/kylin_catalog.hpp"
@@ -66,7 +67,7 @@ bool verifiesCopyIdentity(K kind) {
         kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::Dolt || kind==K::TdSql ||
         kind==K::GoldenDb || kind==K::CustomMySql || kind==K::YugabyteDb || kind==K::Snowflake || kind==K::DatabricksSql;
 }
-bool usesTableTransaction(K kind) { return kind==K::Access || kind == K::Firebird || kind==K::Snowflake || kind==K::DatabricksSql ||
+bool usesTableTransaction(K kind) { return kind==K::Access || kind==K::Spanner || kind == K::Firebird || kind==K::Snowflake || kind==K::DatabricksSql ||
     usesPostgresJdbcBindings(kind) || copiesCatalogTable(kind); }
 bool typedTableData(K kind) { return usesOracleSql(kind) || kind == K::Db2 || usesSchemaOnlyJdbc(kind); }
 bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
@@ -77,6 +78,7 @@ bool typedMySqlTableFiles(K kind) {
 bool csvBinaryField(const QString& type, K kind) {
     if (typedMySqlTableFiles(kind) && type.section('(',0,0).compare("BIT",Qt::CaseInsensitive) == 0) return true;
     if (kind == K::SQLServer && (type.compare("geography", Qt::CaseInsensitive) == 0 || type.compare("hierarchyid", Qt::CaseInsensitive) == 0)) return true;
+    if (kind==K::Spanner) return type.section('(',0,0).toUpper()=="BYTES";
     if (kind==K::Access) return QStringList{"OLE","BLOB","BINARY","VARBINARY","LONGVARBINARY"}.contains(type.section('(',0,0).toUpper());
     if (kind == K::DuckDb) return type.compare("BLOB", Qt::CaseInsensitive) == 0;
     if (kind == K::Firebird && type.startsWith("BLOB SUB_TYPE ", Qt::CaseInsensitive)) {
@@ -265,6 +267,10 @@ QStringList pgwireCopyDefinition(Database& db,const ConnectionProfile& profile,c
 
 QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,const QString& destination={}) {
     auto target=node;if(!destination.isEmpty())target.object=target.name=destination;
+    if (p.driver==K::Spanner) {
+        if (!destination.isEmpty()) fail("此入口导出原始 Spanner 表定义。");
+        return spannerTableDdl(db,p,node,cancel);
+    }
     if (p.driver==K::Access) {
         const auto table=readAccessTable(db,node,cancel,true);
         if (!accessLocalTable(table.node)) fail("可重建的 Access SQL 导出需要本地表。");
@@ -546,6 +552,9 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if (k==K::Spanner)
+        return a==A::Rename || a==A::Drop || a==A::DeleteRows || a==A::CountRows ||
+            a==A::Check || a==A::ImportCsv || a==A::ExportCsv || a==A::ExportSql || a==A::Dictionary || a==A::TablePrivileges || a==A::GrantPrivileges || a==A::GenerateData;
     if (k==K::BigQuery)
         return a!=A::Analyze && a!=A::Optimize && a!=A::Repair;
     if (k==K::Access)
@@ -645,6 +654,33 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
                 (task.revoke ? " FROM " : " TO ")+manticoreText(task.grantee);
         }
         case A::TablePrivileges: return "SHOW PERMISSIONS";
+        default: break;
+        }
+    }
+    if (k==K::Spanner) {
+        switch (task.action) {
+        case A::Rename: {
+            auto target=task.node;
+            target.object=task.targetName;
+            if (target.object.compare(task.node.object,Qt::CaseInsensitive)==0) fail("请输入不同的 Spanner 表名。");
+            return "RENAME TABLE "+table+" TO "+spannerObjectName(p,target);
+        }
+        case A::DeleteRows: return "DELETE FROM "+table+" WHERE TRUE";
+        case A::Check: return "SELECT COUNT(*) AS row_count FROM "+table;
+        case A::GrantPrivileges: {
+            const QStringList allowed{"SELECT","INSERT","UPDATE","DELETE"};
+            auto role=task.node;
+            role.schema.clear();
+            role.object=task.grantee;
+            if (task.privileges.isEmpty()) fail("请至少选择一项 Spanner 表权限。");
+            for (const auto& privilege : task.privileges)
+                if (!allowed.contains(privilege)) fail("此 Spanner 表不支持所选权限。");
+            return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+" ON TABLE "+table+
+                (task.revoke ? " FROM ROLE " : " TO ROLE ")+spannerObjectName(p,role);
+        }
+        case A::TablePrivileges:
+            return "SELECT GRANTEE,PRIVILEGE_TYPE FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES WHERE TABLE_SCHEMA="+
+                bigQueryString(task.node.schema)+" AND TABLE_NAME="+bigQueryString(task.node.object);
         default: break;
         }
     }
@@ -829,6 +865,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         }
         if (a == A::ExportSql && navidog::usesNativePostgres(p.driver)) return postgresDump(p,task,cancel,backgroundProgress);
         auto connection = p.driver==K::Db2 ? scopeDatabase(p,task.node) : p;
+        if (p.driver==K::Spanner) connection.advanced.initialSql.clear();
         if (p.driver==K::BigQuery) {
             connection=scopeDatabase(p,task.node);
             connection.advanced.initialSql.clear();
@@ -1757,7 +1794,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     : "START TRANSACTION WITH CONSISTENT SNAPSHOT");
                 transaction=true;
             }
-            else if(p.driver==K::SQLite || p.driver==K::Access || nativeCsv(p.driver))begin();
+            else if(p.driver==K::SQLite || p.driver==K::Access || p.driver==K::Spanner || nativeCsv(p.driver))begin();
             else if (p.driver==K::Db2 && (a == A::ExportCsv || (a == A::ExportSql && task.withData))) {
                 run("SET CURRENT ISOLATION RR");
                 begin();
@@ -1804,6 +1841,14 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     }
                 }
                 QStringList projected, expectedColumns, ordering;
+                if (p.driver==K::Spanner && (a==A::ExportCsv || task.withData)) {
+                    for (const auto& field : schema.columns) {
+                        projected<<quoteIdentifier(field.name,p.driver);
+                        expectedColumns<<field.name;
+                    }
+                    for (const auto field : primaryKeyColumns(schema)) ordering<<projected[field];
+                    if (ordering.isEmpty()) fail("Spanner 整表导出需要读取主键，请检查目录权限。");
+                }
                 if (p.driver==K::Access && (a==A::ExportCsv || task.withData)) {
                     for (const auto& field : schema.columns) {
                         projected<<accessIdentifier(field.name);
@@ -1881,7 +1926,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     } else page = checked(*db,pageSql(p,task.node,offset,ordering,projected),cancel,limits);
                     if (p.driver==K::Db2 && page.columns != expectedColumns)
                         fail("Db2 导出期间表字段已变化，请重新读取。");
-                    if (p.driver==K::ManticoreSearch || p.driver==K::Access) {
+                    if (p.driver==K::ManticoreSearch || p.driver==K::Access || p.driver==K::Spanner) {
                         if (page.columns!=expectedColumns || page.truncated || page.cellTruncated)
                             fail("导出期间字段发生变化或数据超出完整读取范围。");
                         if (a==A::ExportSql) {
@@ -1891,7 +1936,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                                 if (field==schema.columns.cend()) fail("导出字段目录已变化。");
                                 page.columnTypes<<field->type;
                             }
-                            write(exportInsertRows(page,p.driver,{},task.node.object,cancel));
+                            const auto inserts=p.driver==K::Spanner ? projectTableInsert(page,schema,p.driver).result : page;
+                            write(exportInsertRows(inserts,p.driver,p.driver==K::Spanner?task.node.schema:QString{},task.node.object,cancel));
                             out.rows+=page.rows.size();
                             offset+=page.rows.size();
                             if (backgroundProgress) backgroundProgress({out.rows,0,TaskUnit::Rows,"正在导出数据"});
@@ -2009,7 +2055,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             const bool typedPgwireImport=(p.driver==K::PolarDbPostgres || p.driver==K::IvorySql);
             const bool snowflakeImport=p.driver==K::Snowflake;
             const bool databricksImport=p.driver==K::DatabricksSql;
-            const bool typed = typedTableData(p.driver) || p.driver==K::Access || sqlServerImport || typedPgwireImport ||
+            const bool typed = typedTableData(p.driver) || p.driver==K::Access || p.driver==K::Spanner || sqlServerImport || typedPgwireImport ||
                 usesPostgresJdbcBindings(p.driver) || snowflakeImport || databricksImport;
             const bool bound = nativeCsv(p.driver) || typed || exactMySqlFiles;
             if (p.driver == K::Oracle) {
@@ -2044,7 +2090,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 if (bound && (!found->generatedExpression.isEmpty() ||
                     (found->autoIncrement && found->generation=="ALWAYS") || (!snowflakeImport && found->type=="ARRAY") ||
                     (databricksImport && found->type.contains('<')) ||
-                    (typed && !found->protectedReason.isEmpty()) || (p.driver==K::Access && !accessWritableColumn(*found))))
+                    (typed && !found->protectedReason.isEmpty()) || (p.driver==K::Access && !accessWritableColumn(*found)) ||
+                    (p.driver==K::Spanner && !spannerScalarColumn(*found))))
                     fail("CSV 包含不可直接导入的字段：" + name);
                 columns<<*found;names<<quoteIdentifier(name,p.driver);
             }
@@ -2062,6 +2109,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 for (qsizetype i=0; i<names.size(); ++i) markers << "?";
             const auto statement = header + markers.join(", ") + ")";
             while(csvRow(file,row,cancel)) {
+                if (p.driver==K::Spanner && (out.rows>=10000 || (out.rows+1)*columns.size()>20000))
+                    fail("Spanner 每批最多导入 10000 行、20000 个字段值。");
                 if(out.rows>=task.maxRows)fail("文件超过指定导入行数上限，整批已停止");if(row.size()!=columns.size())fail(QString("第 %1 行字段数量不匹配").arg(out.rows+2));QStringList values;
                 QVector<QVariant> bindings;
                 QStringList typedMarkers,manticoreColumns;
@@ -2121,7 +2170,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.result=run("SHOW GRANT USER "+quoteIdentifier(current,p.driver)+" ON TABLE "+tableQualifiedName(connection,task.node));
             out.applied=true;
         }else {
-            if(a==A::DeleteRows){bool transactional=p.driver!=K::DatabricksSql && p.driver!=K::ManticoreSearch && p.driver!=K::BigQuery && !warehouse;if(mysql(p.driver)){auto engine=run("SELECT engine FROM information_schema.tables WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver));transactional=!engine.rows.isEmpty() && engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive)==0;}if(transactional)begin();}
+            if(a==A::DeleteRows){bool transactional=p.driver!=K::DatabricksSql && p.driver!=K::ManticoreSearch && p.driver!=K::BigQuery && p.driver!=K::Spanner && !warehouse;if(mysql(p.driver)){auto engine=run("SELECT engine FROM information_schema.tables WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver));transactional=!engine.rows.isEmpty() && engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive)==0;}if(transactional)begin();}
             if(a==A::Truncate && (p.driver==K::SQLite || usesPostgresCatalogDdl(p.driver)))begin();
             if(a==A::BuildBI){auto schema=readTableDefinition(*db,p,task.node,cancel,false);if(std::none_of(schema.columns.begin(),schema.columns.end(),[&](auto c){return c.name==task.dimension;}))fail("分组字段不存在");}
             if(tableActionWrites(a) && !transaction)irreversibleStarted=true;

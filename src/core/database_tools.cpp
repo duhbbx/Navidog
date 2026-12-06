@@ -1,3 +1,4 @@
+#include "navidog/spanner.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/kylin_catalog.hpp"
 #include "navidog/transwarp_catalog.hpp"
@@ -114,6 +115,11 @@ QString qualified(const CatalogNode& node, K driver) {
 
 bool searchable(const QString& declaredType, K driver) {
     const auto type = declaredType.toUpper();
+    if (driver==K::Spanner) {
+        TableColumn column;
+        column.type=declaredType;
+        return spannerScalarColumn(column) && !type.startsWith("BYTES");
+    }
     if (driver==K::BigQuery) return !type.startsWith("ARRAY<") && !type.startsWith("STRUCT<") && type!="BYTES";
     if (driver==K::Access) return !QStringList{"OLE","BLOB","COMPLEX_TYPE","ATTACHMENT","OTHER"}.contains(type.section('(',0,0));
     if (driver==K::ManticoreSearch) return !QStringList{"MULTI","MULTI64","FLOAT_VECTOR"}.contains(type);
@@ -197,6 +203,7 @@ bool isSystemSchema(K driver, const QString& schema) {
     }
     const auto name = schema.toCaseFolded();
     if (driver==K::BigQuery) return name=="information_schema" || name.startsWith("_script") || name.startsWith("_session");
+    if (isSpanner(driver)) return name=="information_schema" || name=="spanner_sys";
     if (usesTranswarpWarehouse(driver)) return name=="system" || name=="information_schema";
     if (driver == K::SQLServer) return name == "sys" || name == "information_schema";
     if (driver==K::Snowflake || driver==K::DatabricksSql || driver==K::Hive) return name=="information_schema";
@@ -347,7 +354,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
-    if (kind==K::BigQuery) return schema && !withData;
+    if (kind==K::BigQuery || kind==K::Spanner) return schema && !withData;
     if (kind==K::Snowflake || kind==K::DatabricksSql) return !withData;
     if (kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind)) return schema && !withData;
     if (kind==K::Impala) return !schema && !withData;
@@ -362,6 +369,7 @@ bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
 }
 
 ConnectionProfile scopeDatabase(ConnectionProfile profile, const CatalogNode& node) {
+    if (isSpanner(profile.driver)) return profile;
     if (profile.driver==K::BigQuery) {
         if (!node.schema.isEmpty()) {
             const auto project=profile.database.section('.',0,0);
@@ -516,6 +524,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool manticore=profile.driver==K::ManticoreSearch;
     const bool access=profile.driver==K::Access;
     const bool bigquery=profile.driver==K::BigQuery;
+    const bool spanner=profile.driver==K::Spanner;
     const auto project=bigquery ? profile.database.section('.',0,0) : QString{};
     const auto kindHasCode=[&](const QString& kind) {
         if (access) return kind=="view" || kind=="accessSavedQuery";
@@ -554,6 +563,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const QString accessSuffix=QString("-access-search")+(accessIndexes ? "-indexes" : "")+(codeSearch ? "-code" : "");
     const bool bigQueryFields=bigquery && (fieldsSearch || dataSearch || (!request.separateFields && namesSearch));
     const bool bigQueryIndexes=bigquery && (request.objectKinds.isEmpty() || request.objectKinds.contains("index"));
+    const auto spannerSuffix=QString("-spanner-search")+(codeSearch?"-code":"");
     const auto bigQuerySuffix=QString("-bigquery-search")+(bigQueryFields?"-fields":"")+
         (bigQueryIndexes?"-indexes":"")+(codeSearch?"-code":"");
     if (bigquery) {
@@ -572,7 +582,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         warn("对象搜索适用于 Kyuubi 的 Spark SQL 引擎。");
         return out;
     }
-    const bool scopedCatalog=ownerCatalog || hiveSchema || spark || cql || bigquery;
+    const bool scopedCatalog=ownerCatalog || hiveSchema || spark || cql || bigquery || spanner;
     const bool sqlite = isFileDatabase(profile.driver);
     const bool service = usesSchemaAtConnection(profile.driver) && !spark;
     const auto schemaFilter = manticore || isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) || profile.driver == K::SQLite ? QString{} : request.schema;
@@ -627,7 +637,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 require(namespaces.error.isEmpty(), namespaces.error);
                 if (namespaces.truncated) warn("连接目录已达到读取上限");
                 for (const auto& node : namespaces.nodes) {
-                    if ((hiveSchema || cql || bigquery) && node.kind=="schema") {
+                    if ((hiveSchema || cql || bigquery || spanner) && node.kind=="schema") {
                         addScope(bigquery ? project : usesTranswarpWarehouse(profile.driver) ? node.schema : profile.database,node.schema);
                         continue;
                     }
@@ -703,6 +713,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     if (!accessIndexes && !codeSearch) keys<<key;
                 }
                 if (bigquery) keys={key+bigQuerySuffix};
+                if (spanner) keys={key+spannerSuffix};
                 if (manticore) {
                     keys={key+manticoreSearchSuffix};
                     if (!manticoreIndexes && !codeSearch && !dataSearch) keys<<key;
@@ -712,7 +723,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     const auto now = QDateTime::currentMSecsSinceEpoch();
                     if (!read || ((!access || codeSearch) && !read->definitionsRead) || read->invalidated || read->refreshedMs > now ||
                         now - read->refreshedMs >= MetadataSnapshot::ttlMs) continue;
-                    if (!manticore && !access && !bigquery && needsSeparateComments && !candidate.endsWith("-fields")) {
+                    if (!manticore && !access && !bigquery && !spanner && needsSeparateComments && !candidate.endsWith("-fields")) {
                         if (namesSearch && (!namesOnlySnapshot || read->refreshedMs > namesOnlySnapshot->refreshedMs))
                             namesOnlySnapshot = std::move(read);
                         continue;
@@ -731,10 +742,12 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     manticore ? search_detail::collectManticore(*db,target,cancel,manticoreFields,manticoreIndexes,codeSearch,dataSearch) :
                     access ? collectAccessMetadata(*db,target,cancel,true,codeSearch,accessIndexes) :
                     bigquery ? collectBigQueryMetadata(*db,target,scope.second,cancel,bigQueryFields,codeSearch,bigQueryIndexes) :
+                    spanner ? collectSpannerMetadata(*db,target,scope.second,cancel,codeSearch) :
                     search_detail::collect(*db, target, scope.second, cancel, includeSystemCatalog);
                 if (manticore) fresh.key += manticoreSearchSuffix;
                 else if (access) fresh.key += accessSuffix;
                 else if (bigquery) fresh.key += bigQuerySuffix;
+                else if (spanner) fresh.key += spannerSuffix;
                 else {
                     fresh.key += includeSystemCatalog ? "-search-system" : "-search";
                     if (request.separateFields) fresh.key += "-fields";
@@ -784,7 +797,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             node.database = (sqlite || service) && !bigquery ? QString{} : object.database;
             if (bigquery && relation) node.detail=object.type;
             if (bigquery && routine) node.tableProperties["routineType"]=object.type;
-            if (bigquery && object.kind=="index") node.object=object.packageName;
+            if ((bigquery || spanner) && object.kind=="index") node.object=object.packageName;
+            if (spanner && relation) node.detail=object.type;
             node.schema = isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) ? QString{} : owner;
             if (spark && profile.driver==K::Kyuubi) node.tableProperties["kyuubiSparkCatalog"]=true;
             if ((profile.driver==K::Snowflake || profile.driver==K::DatabricksSql) && routine) node.key=object.type;
@@ -887,7 +901,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                         if (bigquery) dataDb->setQuerySchema(scope.second,cancel);
                     }
                     QStringList predicates, fields;
-                    const bool matchLocally = manticore || access || cql || bigquery || request.mode == DatabaseSearchMode::WholeWord ||
+                    const bool matchLocally = manticore || access || cql || bigquery || spanner || request.mode == DatabaseSearchMode::WholeWord ||
                                               request.mode == DatabaseSearchMode::Regex;
                     const auto viewTarget=manticore && object.kind=="materializedView";
                     auto source=node;
@@ -910,7 +924,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     if (!fields.isEmpty()) {
                         const auto rows = dataDb->execute(QString(access ? "SELECT TOP 10001 " : "SELECT ") + fields.join(", ") + " FROM " +
                             qualified(source, target.driver) + (manticore ? " LIMIT 10001 OPTION max_matches=10001" :
-                            bigquery ? " LIMIT 10001" : target.driver==K::ScyllaDb ? " BYPASS CACHE" : ""),
+                            (bigquery || spanner) ? " LIMIT 10001" : target.driver==K::ScyllaDb ? " BYPASS CACHE" : ""),
                             {10000, 8 * 1024 * 1024, 65536}, cancel);
                         if (!rows.error.isEmpty()) warn(name + " / " + object.name + " · " + rows.error);
                         if (rows.truncated || rows.cellTruncated)

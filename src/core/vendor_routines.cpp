@@ -3,6 +3,7 @@
 #include "navidog/package_members.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/snowflake_catalog.hpp"
+#include "navidog/spanner.hpp"
 #include <QJsonArray>
 #include <QHash>
 #include <QMap>
@@ -28,7 +29,7 @@ QString qualified(const ConnectionProfile& p,const CatalogNode& n) {
     const auto scope=transwarp(p.driver) && n.schema.isEmpty()?database(p,n):n.schema;
     if(scope.isEmpty())fail("请选择带有 Schema 或数据集的例程");
     if(p.driver==K::BigQuery) return bigQueryRelationName(p,n);
-    if(p.driver==K::Spanner)return q(n.schema+"."+n.object,p.driver);
+    if(p.driver==K::Spanner)return spannerObjectName(p,n);
     return ((p.driver==K::Snowflake || p.driver==K::Trino)?q(database(p,n),p.driver)+".":QString{})+
         q(scope,p.driver)+"."+q(n.object,p.driver);
 }
@@ -72,11 +73,6 @@ QueryResult run(Database& db,const QString& sql,const Cancellation& c,int rows=1
     if(!r.error.isEmpty())fail(r.error);
     if(r.truncated || r.cellTruncated)fail("例程定义或目录超过完整读取上限");
     return r;
-}
-QueryResult spannerDdl(Database& db,const Cancellation& c) {
-    const auto rows=db.jdbcMetadata(JdbcMetadata::SpannerDatabaseDdl,{},{},{10000,4*1024*1024,1024*1024},c);
-    if(rows.cancelled || c->load())fail("操作已停止");if(!rows.error.isEmpty())fail(rows.error);
-    if(rows.truncated || rows.cellTruncated)fail("Spanner 数据库 DDL 超过完整读取上限");return rows;
 }
 bool spannerFunctionDdl(const QString& text) {
     return QRegularExpression("^\\s*CREATE\\s+(?:OR\\s+REPLACE\\s+)?FUNCTION\\b",QRegularExpression::CaseInsensitiveOption).match(text).hasMatch();
@@ -447,9 +443,8 @@ CatalogResult loadVendorRoutines(Database& db,const ConnectionProfile& p,const C
     if(p.driver==K::Spanner) {
         if(procedure)return out;
         // Older services/emulators expose UDF DDL before adding ROUTINES views.
-        const auto rows=spannerDdl(db,c);
-        for(const auto& row:rows.rows) {
-            const auto text=row.value(0).toString();if(!spannerFunctionDdl(text))continue;
+        for(const auto& text : readSpannerDatabaseDdl(db,c)) {
+            if(!spannerFunctionDdl(text))continue;
             const Tokens t(text,p.driver);const auto h=header(t,p.driver);
             if(h.parts.size()!=2 || h.parts[0]!=folder.schema)continue;
             auto n=folder;n.kind="function";n.name=n.object=h.parts[1];n.key.clear();n.detail=h.types.join(", ");n.expandable=true;
@@ -551,9 +546,8 @@ SourceDefinition readVendorRoutine(Database& db,const ConnectionProfile& p,const
     }else if(p.driver==K::Spanner) {
         // The database DDL includes complete SQL and remote function options;
         // ROUTINE_DEFINITION alone only supplies the body.
-        const auto rows=spannerDdl(db,c);
-        for(const auto& row:rows.rows) {
-            const auto text=row.value(0).toString();if(!spannerFunctionDdl(text))continue;const Tokens t(text,p.driver);
+        for(const auto& text : readSpannerDatabaseDdl(db,c)) {
+            if(!spannerFunctionDdl(text))continue;const Tokens t(text,p.driver);
             int i=1;if(t.word(i,"OR") && t.word(i+1,"REPLACE"))i+=2;
             if(!t.word(0,"CREATE") || !t.word(i,"FUNCTION"))continue;
             const auto h=header(t,p.driver);

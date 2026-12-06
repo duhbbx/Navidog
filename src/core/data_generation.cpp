@@ -1,3 +1,4 @@
+#include "navidog/spanner.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/warehouse_data_edit.hpp"
 #include "data_generation_internal.hpp"
@@ -167,7 +168,7 @@ QueryResult execute(Database& db, const QString& sql, const Cancellation& cancel
 
 QString dbCharset(Database& db, K driver, const TableDefinition& table, const Cancellation& cancel) {
     if (!table.charset.isEmpty()) return table.charset.toLower();
-    if (driver==K::ManticoreSearch || driver==K::BigQuery) return "utf8";
+    if (driver==K::ManticoreSearch || driver==K::BigQuery || driver==K::Spanner) return "utf8";
     QString sql;
     if (driver == K::SQLite) sql = "PRAGMA encoding";
     else if (usesNativePostgres(driver)) sql = "SHOW server_encoding";
@@ -817,6 +818,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             fail("枚举候选值数量不足，无法满足字段唯一约束：" + field.definition->name);
     }
 
+    if (driver==K::Spanner && (count>10000 || insertIndices.isEmpty() || count*insertIndices.size()>20000))
+        fail("Spanner 单次生成最多 10000 行和 20000 个显式值。");
     const bool warehouse=driver==K::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==K::Impala;
     if (warehouse && (count>1000 || insertColumns.isEmpty()))
         fail("单次生成最多 1000 行，至少需要一个显式写入字段。");
@@ -938,7 +941,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 markers << warehouseValueSql(value,*fields[index].definition);
             } else if (driver==K::ManticoreSearch) {
                 markers << manticoreValue(value,*fields[index].definition);
-            } else if (driver==K::Access) {
+            } else if (driver==K::Access || driver==K::Spanner) {
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
             } else if (driver == K::SQLServer) {
                 markers << literal(value, driver);
