@@ -1,3 +1,4 @@
+#include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/neo4j.hpp"
@@ -201,7 +202,7 @@ static QString firebirdDatabaseCharset(QString input) {
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
     if (driver==DatabaseKind::Neo4j || driver==DatabaseKind::Databend) return kind==NamespaceKind::Database;
-    if (driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) return kind==NamespaceKind::Schema;
+    if (driver==DatabaseKind::Vertica || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) return kind==NamespaceKind::Schema;
     if (driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) return true;
     if(kind==NamespaceKind::Schema)return usesTranswarpWarehouse(driver) || driver==DatabaseKind::Hive || usesSparkObjectDialect(driver) || usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
         usesPostgresDatabaseCatalogJdbc(driver) ||
@@ -222,12 +223,12 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
     require(!profile.readOnly,"只读连接不能删除数据库或 Schema。");
     require(supportsNamespaceDrop(profile.driver,kind),"此驱动不支持删除该类型对象。");
     if (profile.driver==DatabaseKind::Neo4j) return neo4jDatabaseDdl(name,true,cascade);
-    if (profile.driver==DatabaseKind::SapHana) {
+    if (profile.driver==DatabaseKind::Vertica || profile.driver==DatabaseKind::SapHana) {
         CatalogNode schema;
         schema.kind="schema";
         schema.schema=name;
         require(!name.trimmed().isEmpty() && !name.contains(QChar(0)) &&
-            !isSystemCatalogNode(profile.driver,schema),"请选择 SAP HANA 用户 Schema。");
+            !isSystemCatalogNode(profile.driver,schema),"请选择用户 Schema。");
         return "DROP SCHEMA "+quoteIdentifier(name,profile.driver)+(cascade?" CASCADE":" RESTRICT");
     }
     if (profile.driver==DatabaseKind::Spanner) {
@@ -657,7 +658,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
         return "CREATE "+QString(database ? "DATABASE " : "SCHEMA ")+snowflakeQualifiedName(p,node)+";";
     }
     if(d.kind==NamespaceKind::Schema) {
-        require(!p.database.isEmpty() || supportsRestrictedSchemaDdl(p.driver), "请先选择数据库。");
+        require(!p.database.isEmpty() || p.driver==DatabaseKind::Vertica || supportsRestrictedSchemaDdl(p.driver), "请先选择数据库。");
         require(!protectedSchema(p.driver, d.name), "此名称由数据库保留。");
         if (navidog::usesNativePostgres(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))
             require(!d.name.startsWith(PostgresCatalogNames(p.driver).prefix,Qt::CaseInsensitive),"此 Schema 前缀由系统保留。");

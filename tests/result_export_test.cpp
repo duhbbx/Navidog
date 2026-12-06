@@ -1,3 +1,4 @@
+#include "navidog/analytical_jdbc.hpp"
 #include "navidog/statement_templates.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/hana.hpp"
@@ -905,6 +906,27 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void verticaUsesNativeDefinitionAndTableAlter() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Vertica;
+        TableDefinition before;
+        before.node.kind="table";
+        before.node.schema="warehouse";
+        before.node.object="event_log";
+        QCOMPARE(analyticalJdbcDefinitionSql(profile,before.node),
+            QString("SELECT EXPORT_TABLES('', '\"warehouse\".\"event_log\"')"));
+        TableColumn id;
+        id.name=id.originalName="id";
+        id.type="INT";
+        before.columns<<id;
+        before.exists=true;
+        auto after=before;
+        after.columns.front().type="BIGINT";
+        const auto changes=tableChangeSql(profile,before,after);
+        QCOMPARE(changes,QStringList{"ALTER TABLE \"warehouse\".\"event_log\" ALTER COLUMN \"id\" SET DATA TYPE BIGINT"});
+        QVERIFY(supportsDataBrowsing(profile.driver));
+    }
+
     void selectDbUsesOlapSqlAndNativeVault() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::SelectDb;

@@ -1,3 +1,4 @@
+#include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/bigquery.hpp"
@@ -69,7 +70,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    return hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
+    return hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
 
@@ -395,7 +396,7 @@ ObjectRename objectRename(K driver, const QString& kind) {
             (kind == "materializedView" && driver == K::OceanBaseOracle))
             return {driver, M::OracleView};
         if (usesNativePostgres(driver) || usesGaussJdbc(driver) ||
-            (kind == "view" && (driver == K::H2 || driver == K::DuckDb || usesPostgresCompatibleSql(driver))))
+            (kind == "view" && (driver == K::Vertica || driver == K::H2 || driver == K::DuckDb || usesPostgresCompatibleSql(driver))))
             return {driver, M::AlterObject};
     }
     if (kind == "column") {
@@ -804,7 +805,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
     if (driver==K::ClickHouse || driver==K::Databend || hasOlapWorkbench(driver)) return kind=="database";
-    if (driver==K::SapHana) return kind=="schema" || kind=="table";
+    if (driver==K::SapHana || driver==K::Vertica) return kind=="schema" || kind=="table";
     if (driver==K::Neo4j) return kind=="database";
     if (driver==K::BigQuery) return kind=="schema";
     if (driver==K::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver)) return kind=="schema";

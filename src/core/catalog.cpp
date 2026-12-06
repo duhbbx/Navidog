@@ -1,3 +1,4 @@
+#include "navidog/analytical_jdbc.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/neo4j.hpp"
 #include "navidog/transwarp_catalog.hpp"
@@ -869,7 +870,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
              "FROM timescaledb_information.chunks WHERE hypertable_schema = " +
              sqlLiteral(node.schema, p) + " AND hypertable_name = " + sqlLiteral(node.object, p) + " ORDER BY chunk_name";
   }
-  if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver)) {
+  if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && !isAnalyticalMySql(p.driver)) {
     return p.driver==DatabaseKind::QuestDb ? "SELECT build()" : "SELECT version()";
   }
   if (isHttpMessageBrowser(p.driver) && !node.key.isEmpty()) {
@@ -999,6 +1000,10 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (hasAnalyticalJdbcWorkbench(p.driver)) {
+    const auto definition=analyticalJdbcDefinitionSql(p,n);
+    if (!definition.isEmpty()) return definition;
+  }
   if (p.driver==DatabaseKind::SapHana) {
     if (n.kind=="schema") return "SELECT SCHEMA_NAME,SCHEMA_OWNER FROM SYS.SCHEMAS WHERE SCHEMA_NAME="+sqlLiteral(n.schema,p);
     if (n.kind=="table") return "SELECT COLUMN_NAME,DATA_TYPE_NAME,LENGTH,SCALE,IS_NULLABLE,DEFAULT_VALUE "
@@ -1378,7 +1383,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     }
     return out;
   }
-  if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver)) {
+  if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && !isAnalyticalMySql(p.driver)) {
     CatalogResult result;
     result.cancelled = cancel->load();
     if (!result.cancelled && n.kind == "connection")
@@ -2134,7 +2139,7 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
   if(n.kind=="table" && supportsSourceDesign(p.driver,"trigger"))appendFolder("triggers","触发器");
   // Protocol presets formerly exposed only service information. Add namespaces
   // for sequence browsing without pretending every preset supports PG tables.
-  if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && n.kind == "connection" &&
+  if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && !isAnalyticalMySql(p.driver) && n.kind == "connection" &&
       (supportsPackages(p.driver) || supportsSequences(p.driver) || supportsSourceDesign(p.driver,"function") || supportsSourceDesign(p.driver,"procedure") || supportsSourceDesign(p.driver,"view"))) {
     const auto protocol=nativeWireProfile(p.driver)->protocol;
     const bool mysql=protocol==DatabaseKind::MySQL;

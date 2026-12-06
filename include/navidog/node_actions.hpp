@@ -201,6 +201,18 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind == "indexes") return {A::NewCqlIndex, A::Refresh, A::CopyName};
         if (kind == "index") return {A::ObjectProperties, A::DropCqlIndex, A::Refresh, A::CopyName};
     }
+    if (driver==DatabaseKind::Vertica) {
+        if (kind=="connection") return {A::NewSchema,A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::Refresh};
+        if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,
+            A::NewTable,A::NewSourceList,A::DropNamespace,A::DropCascade,A::DumpDatabaseSql,A::SearchDatabase,A::Refresh,A::CopyName};
+        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,A::RenameTable,
+            A::DropTable,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::Dictionary,A::MaintainTable,
+            A::TablePermissions,A::TableModel,A::Refresh,A::CopyName};
+        if (kind=="columns" || kind=="foreignKeys" || kind=="checks") return {A::NewTableChild,A::Refresh,A::CopyName};
+        if (kind=="column" || kind=="foreignKey" || kind=="check")
+            return details({A::EditTableChild,A::DeleteTableChild,A::Definition,A::Refresh,A::CopyName});
+    }
     if (hasOlapWorkbench(driver)) {
         if (kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,
             A::DatabaseConsole,A::NewDatabase,A::DropNamespace,A::DropCascade,A::NewTable,A::NewSourceList,A::DumpDatabaseSql,

@@ -678,6 +678,10 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         if (p.driver==K::Impala || (p.driver==K::BigQuery && (type==O::Check || type==O::Trigger)) ||
             ((p.driver==K::Spanner || p.driver==K::SapHana) && type==O::Trigger))
             sections->setTabVisible(tab,false);
+        if (p.driver==K::Vertica) {
+            if (type==O::Index || type==O::Trigger) sections->setTabVisible(tab,false);
+            if (type==O::ForeignKey) for (const auto column:{5,6,7,8}) view->setColumnHidden(column,true);
+        }
         if (navidog::hasOlapWorkbench(p.driver)) {
             if (type==O::Index) for (const auto column:{2,4,6}) view->setColumnHidden(column,true);
             else if (type==O::ForeignKey && navidog::isAnalyticalMySql(p.driver)) {

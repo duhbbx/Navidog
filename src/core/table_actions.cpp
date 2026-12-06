@@ -1,3 +1,4 @@
+#include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
@@ -72,7 +73,7 @@ bool verifiesCopyIdentity(K kind) {
         kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::Dolt || kind==K::TdSql ||
         kind==K::GoldenDb || kind==K::CustomMySql || kind==K::YugabyteDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Spanner || kind==K::SapHana;
 }
-bool usesTableTransaction(K kind) { return kind==K::Access || kind==K::Spanner || kind==K::SapHana || kind == K::Firebird || kind==K::Snowflake || kind==K::DatabricksSql ||
+bool usesTableTransaction(K kind) { return hasAnalyticalJdbcWorkbench(kind) || kind==K::Access || kind==K::Spanner || kind==K::SapHana || kind == K::Firebird || kind==K::Snowflake || kind==K::DatabricksSql ||
     usesPostgresJdbcBindings(kind) || copiesCatalogTable(kind); }
 bool typedTableData(K kind) { return usesOracleSql(kind) || kind == K::Db2 || usesSchemaOnlyJdbc(kind); }
 bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
@@ -620,6 +621,8 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if (hasAnalyticalJdbcWorkbench(k))
+        return a!=A::Optimize && a!=A::Check && a!=A::Repair && a!=A::BuildBI && a!=A::GenerateData;
     if (hasOlapWorkbench(k)) return a!=A::Check && a!=A::Optimize && a!=A::Repair && a!=A::BuildBI && a!=A::ReverseModel;
     if (k==K::Databend)
         return a!=A::Analyze && a!=A::Check && a!=A::Repair && a!=A::BuildBI && a!=A::ReverseModel;
@@ -695,6 +698,29 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         fail("HTTP 隧道不支持整批写入事务，请使用直连或 SSH");
     if((p.driver==K::SQLite && task.node.object.startsWith("sqlite_",Qt::CaseInsensitive)) || task.node.schema=="information_schema" || task.node.schema=="pg_catalog" || (navidog::usesNativePostgres(p.driver) && task.node.schema.startsWith("pg_")) || (p.driver==K::Oracle && (task.node.schema=="SYS" || task.node.schema=="SYSTEM")) || task.node.schema=="sys" || (mysql(p.driver) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(task.node.database,Qt::CaseInsensitive))) {if(tableActionWrites(task.action) && !preview)fail("不能通过此菜单修改系统表");}
     const auto table=tableQualifiedName(p,task.node);const auto k=p.driver;
+    if (hasAnalyticalJdbcWorkbench(k)) {
+        if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)) fail("系统目录仅供查看。");
+        if (task.action==A::Analyze && k==K::Vertica) return "SELECT ANALYZE_STATISTICS("+literal(table,k)+")";
+        if (task.action==A::TablePrivileges && k==K::Vertica)
+            return "SELECT grantee,privileges_description,grantor FROM v_catalog.grants WHERE object_schema="+
+                literal(task.node.schema,k)+" AND object_name="+literal(task.node.object,k)+" AND object_type='TABLE'";
+        if (task.action==A::GrantPrivileges && k==K::Vertica) {
+            const QStringList allowed{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
+            if (task.privileges.isEmpty()) fail("请选择表权限。");
+            for (const auto& privilege:task.privileges)
+                if (!allowed.contains(privilege)) fail("此连接不支持所选权限。");
+            validName(task.grantee,k);
+            return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+" ON "+table+
+                (task.revoke?" FROM ":" TO ")+quoteIdentifier(task.grantee,k);
+        }
+        if (task.action==A::CopyData || task.action==A::CopyStructure) {
+            validName(task.targetName,k);
+            if (task.targetName.compare(task.node.object,Qt::CaseInsensitive)==0) fail("请输入与原表不同的名称。");
+            auto target=task.node;
+            target.object=task.targetName;
+            return "CREATE TABLE "+tableQualifiedName(p,target)+" LIKE "+table+" INCLUDING PROJECTIONS";
+        }
+    }
     if (k==K::DuckDb) {
         if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)) fail("系统表仅供查看。");
         if (task.action==A::Analyze) return "ANALYZE";
@@ -1151,6 +1177,60 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (current.schema.isEmpty()) current.schema=context.value(1).toString();
             if ((!task.node.database.isEmpty() && task.node.database!=current.database && task.node.database!=p.database) ||
                 queryEditTableIdentity(*db,current,cancel,p.driver).isEmpty()) fail("请选择当前 DuckDB 文件中的普通表。");
+        }
+        if (hasAnalyticalJdbcWorkbench(p.driver) && (a==A::CopyStructure || a==A::CopyData || a==A::ExportCsv || a==A::ExportSql)) {
+            const auto schema=readTableDefinition(*db,connection,task.node,cancel,false);
+            const auto relation=tableQualifiedName(p,schema.node);
+            if (a==A::CopyStructure || a==A::CopyData) {
+                QStringList fields;
+                for (const auto& column:schema.columns) {
+                    if (!column.protectedReason.isEmpty()) fail("含生成字段的表请按原生流程复制。");
+                    fields<<quoteIdentifier(column.name,p.driver);
+                }
+                checked(*db,sql,cancel);
+                irreversibleStarted=true;
+                if (a==A::CopyData) {
+                    destination.object=task.targetName;
+                    const auto columns=fields.join(", ");
+                    out.rows=checked(*db,"INSERT INTO "+tableQualifiedName(p,destination)+" ("+columns+
+                        ") SELECT "+columns+" FROM "+relation,cancel).affectedRows;
+                }
+                out.applied=true;
+                out.report="已复制为 "+task.targetName+"。";
+                return out;
+            }
+            if (task.path.isEmpty()) fail("请选择输出文件。");
+            QSaveFile output(task.path);
+            if (!output.open(QIODevice::WriteOnly)) fail(output.errorString());
+            const auto write=[&](const QByteArray& bytes) {
+                if (cancel->load()) fail("导出已停止。");
+                if (output.write(bytes)!=bytes.size()) fail(output.errorString());
+            };
+            if (a==A::ExportSql) {
+                const auto ddl=checked(*db,analyticalJdbcDefinitionSql(p,schema.node),cancel,{512,16*1024*1024,2*1024*1024});
+                if (ddl.rows.isEmpty() || ddl.truncated || ddl.cellTruncated) fail("未取得完整建表定义。");
+                for (const auto& row:ddl.rows) write(row.value(0).toString().toUtf8()+"\n");
+            }
+            if (a==A::ExportCsv || task.withData) {
+                const auto limit=std::clamp(task.maxRows,1,100000);
+                auto snapshot=checked(*db,"SELECT * FROM "+relation,cancel,{limit,64*1024*1024,1024*1024});
+                if (snapshot.truncated || snapshot.cellTruncated) fail("表超出单次导出上限。请缩小查询范围后导出。");
+                if (a==A::ExportSql) {
+                    const auto inserts=projectTableInsert(snapshot,schema,p.driver).result;
+                    write(exportInsertRows(inserts,p.driver,analyticalJdbcDatabaseScope(p.driver)?schema.node.database:schema.node.schema,
+                        schema.node.object,cancel));
+                } else {
+                    output.cancelWriting();
+                    const auto result=exportResultFile(task.path,snapshot,ResultExportFormat::Csv,p.driver,{}, {cancel,backgroundProgress});
+                    if (result.cancelled || cancel->load()) fail("导出已停止。");
+                    if (!result.error.isEmpty()) fail(result.error);
+                }
+                out.rows=snapshot.rows.size();
+            }
+            if (a==A::ExportSql && !output.commit()) fail(output.errorString());
+            out.applied=true;
+            out.report="已保存 "+task.path;
+            return out;
         }
         const bool databend=p.driver==K::Databend;
         const bool olap=hasOlapWorkbench(p.driver);
@@ -2445,7 +2525,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             const bool typedPgwireImport=(p.driver==K::PolarDbPostgres || p.driver==K::IvorySql);
             const bool snowflakeImport=p.driver==K::Snowflake;
             const bool databricksImport=p.driver==K::DatabricksSql;
-            const bool typed = typedTableData(p.driver) || p.driver==K::Access || p.driver==K::Spanner || p.driver==K::SapHana || sqlServerImport || typedPgwireImport ||
+            const bool typed = hasAnalyticalJdbcWorkbench(p.driver) || typedTableData(p.driver) || p.driver==K::Access || p.driver==K::Spanner || p.driver==K::SapHana || sqlServerImport || typedPgwireImport ||
                 usesPostgresJdbcBindings(p.driver) || snowflakeImport || databricksImport;
             const bool bound = nativeCsv(p.driver) || typed || exactMySqlFiles;
             if (p.driver == K::Oracle) {

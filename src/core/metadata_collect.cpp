@@ -1,3 +1,4 @@
+#include "navidog/analytical_jdbc.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/kylin_catalog.hpp"
@@ -164,7 +165,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     result.key=metadataKey(p,{},schema);
     return result;
   }
-  if (p.driver==DatabaseKind::SapHana || usesTranswarpWarehouse(p.driver) || usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver != DatabaseKind::YashanDb && supportsPackages(p.driver)))
+  if (hasAnalyticalJdbcWorkbench(p.driver) || p.driver==DatabaseKind::SapHana || usesTranswarpWarehouse(p.driver) || usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver != DatabaseKind::YashanDb && supportsPackages(p.driver)))
     return collectJdbcMetadata(db, p, schema, cancel, searchOnly);
   MetadataSnapshot out;
   out.profileId = p.id;

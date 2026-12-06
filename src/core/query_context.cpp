@@ -45,6 +45,8 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
         sql="USE "+sparkNamespaceSql(profile,context);
     }else if(isHiveThrift(profile.driver) || usesTranswarpWarehouse(profile.driver) || profile.driver==DatabaseKind::Impala) {
         sql="USE "+quoteIdentifier(schema,profile.driver);
+    }else if(profile.driver==DatabaseKind::Vertica) {
+        sql="SET SEARCH_PATH TO "+quoteIdentifier(schema,profile.driver);
     }else if(usesPostgresCompatibleSql(profile.driver))sql="SET search_path TO "+quoteIdentifier(schema,profile.driver);
     else if(usesJdbcCatalog(profile.driver) || profile.driver==DatabaseKind::Dameng)sql="SET SCHEMA "+quoteIdentifier(schema,profile.driver);
     else if(usesOracleSql(profile.driver) || profile.driver==DatabaseKind::YashanDb)sql="ALTER SESSION SET CURRENT_SCHEMA = "+quoteIdentifier(schema,profile.driver);

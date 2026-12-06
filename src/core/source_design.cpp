@@ -850,6 +850,21 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         if(!parameters.error.isEmpty() || parameters.truncated || parameters.cancelled)fail("未能完整读取例程参数："+parameters.error);
         d.parameters=parameters.nodes;return d;
     }
+    if (p.driver==K::Vertica && node.kind=="view") {
+        const auto result=checked(db,definitionSql(p,node),cancel,{2,4*1024*1024,2*1024*1024});
+        if (result.truncated || result.cellTruncated || result.rows.size()!=1 || result.rows.front().value(0).toString().trimmed().isEmpty())
+            fail("未读取到完整视图定义。");
+        SourceDefinition out;
+        out.node=node;
+        out.exists=true;
+        const auto relation=readTableDefinition(db,p,node,cancel,false);
+        QStringList names;
+        for (const auto& field:relation.columns) names<<quoteIdentifier(field.name,p.driver);
+        out.sql="CREATE VIEW "+qualified(p,node)+" ("+names.join(", ")+")"+
+            (result.rows.front().value(1).toBool()?" INCLUDE SCHEMA PRIVILEGES":" EXCLUDE SCHEMA PRIVILEGES")+
+            " AS\n"+result.rows.front().value(0).toString();
+        return out;
+    }
     if(!supportsSourceDesign(p.driver,node.kind) && !(node.kind=="materializedView" && supportsMaterializedViewRefresh(p.driver)))fail("此对象不支持定义编辑");SourceDefinition out;out.node=node;QueryLimits limits;limits.maxRows=2;limits.maxCellBytes=1048576;limits.maxBytes=4*1024*1024;auto query=definitionSql(original,node);
     if(navidog::usesNativePostgres(p.driver) && isRoutineObject(node.kind)){if(!QRegularExpression("^[0-9]+$").match(node.key).hasMatch())fail("请从对象树重新选择对应的例程签名");}
     if (p.driver == K::ClickHouse && node.kind == "materializedView") {

@@ -1,3 +1,4 @@
+#include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/bigquery.hpp"
@@ -205,6 +206,7 @@ bool isSystemSchema(K driver, const QString& schema) {
     const auto name = schema.toCaseFolded();
     if (driver==K::BigQuery) return name=="information_schema" || name.startsWith("_script") || name.startsWith("_session");
     if (isSpanner(driver)) return name=="information_schema" || name=="spanner_sys";
+    if (driver==K::Vertica) return name=="v_catalog" || name=="v_monitor" || name=="v_internal" || name=="information_schema";
     if (driver==K::SapHana) return name=="sys" || name=="information_schema" || name.startsWith("_sys_");
     if (usesTranswarpWarehouse(driver)) return name=="system" || name=="information_schema";
     if (driver == K::SQLServer) return name == "sys" || name == "information_schema";
@@ -357,7 +359,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
     if (kind==K::Neo4j || hasOlapWorkbench(kind)) return !schema && !withData;
-    if (kind==K::BigQuery || kind==K::Spanner || kind==K::SapHana) return schema && !withData;
+    if (kind==K::Vertica || kind==K::BigQuery || kind==K::Spanner || kind==K::SapHana) return schema && !withData;
     if (kind==K::Snowflake || kind==K::DatabricksSql) return !withData;
     if (kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind)) return schema && !withData;
     if (kind==K::Impala) return !schema && !withData;

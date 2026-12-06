@@ -317,11 +317,22 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
                 add("checks","检查");
             }
         }
+        if (profile.driver==DatabaseKind::Vertica && parent.kind=="table") {
+            add("foreignKeys","外键");
+            add("checks","检查");
+        }
         if ((hasJdbcTableObjects(profile.driver) || profile.driver==DatabaseKind::SapHana || profile.driver==DatabaseKind::Spanner || profile.driver==DatabaseKind::Snowflake) && parent.kind == "table") {
             add("indexes", "索引");
             add("foreignKeys", "外键");
             add("checks", "检查");
         }
+    } else if (profile.driver==DatabaseKind::Vertica && (parent.kind=="foreignKeys" || parent.kind=="checks")) {
+        auto relation=parent;
+        relation.kind="table";
+        const auto definition=readTableDefinition(db,profile,relation,cancel);
+        const auto kind=parent.kind=="foreignKeys"?TableObjectKind::ForeignKey:TableObjectKind::Check;
+        for (const auto& object:definition.objects)
+            if (object.kind==kind) add(tableObjectKindKey(kind),object.name,object.expression,false);
     } else if ((hasJdbcTableObjects(profile.driver) || profile.driver==DatabaseKind::SapHana || profile.driver==DatabaseKind::Spanner || profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql) &&
                (parent.kind == "indexes" || parent.kind == "foreignKeys" || parent.kind == "checks")) {
         auto relation=parent;

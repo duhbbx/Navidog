@@ -1,3 +1,4 @@
+#include "navidog/analytical_jdbc.hpp"
 #include "navidog/kylin_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "components.hpp"
@@ -66,7 +67,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                    [&](const auto &p) { return p.id == pane->profileId; });
   pane->setConnectionCapabilities(
       it == profiles_.end() ? navidog::DatabaseKind::Unknown : it->driver,
-      it == profiles_.end() || (!it->http.enabled && (!navidog::nativeWireProfile(it->driver) || navidog::isMySqlFamily(it->driver) || navidog::usesPostgresCatalogDdl(it->driver)) && (!navidog::isManualJdbc(it->driver) || navidog::usesSchemaOnlyJdbc(it->driver)) && !navidog::isCommandDatabase(it->driver) && !navidog::usesRemoteSqliteDialect(it->driver) && it->driver!=navidog::DatabaseKind::ClickHouse && it->driver!=navidog::DatabaseKind::Databend && it->driver!=navidog::DatabaseKind::CnosDb && it->driver!=navidog::DatabaseKind::Access && it->driver!=navidog::DatabaseKind::Tdengine && it->driver!=navidog::DatabaseKind::Ignite2 && it->driver!=navidog::DatabaseKind::Ignite3 && !navidog::isHiveThrift(it->driver) && it->driver!=navidog::DatabaseKind::BigQuery && !navidog::isCqlFamily(it->driver) && it->driver!=navidog::DatabaseKind::IoTDb));
+      it == profiles_.end() || (!it->http.enabled && (!navidog::nativeWireProfile(it->driver) || navidog::isAnalyticalMySql(it->driver) || navidog::isMySqlFamily(it->driver) || navidog::usesPostgresCatalogDdl(it->driver)) && (!navidog::isManualJdbc(it->driver) || navidog::usesSchemaOnlyJdbc(it->driver) || navidog::hasAnalyticalJdbcWorkbench(it->driver)) && !navidog::isCommandDatabase(it->driver) && !navidog::usesRemoteSqliteDialect(it->driver) && it->driver!=navidog::DatabaseKind::ClickHouse && it->driver!=navidog::DatabaseKind::Databend && it->driver!=navidog::DatabaseKind::CnosDb && it->driver!=navidog::DatabaseKind::Access && it->driver!=navidog::DatabaseKind::Tdengine && it->driver!=navidog::DatabaseKind::Ignite2 && it->driver!=navidog::DatabaseKind::Ignite3 && !navidog::isHiveThrift(it->driver) && it->driver!=navidog::DatabaseKind::BigQuery && !navidog::isCqlFamily(it->driver) && it->driver!=navidog::DatabaseKind::IoTDb));
   if (it == profiles_.end())
     return;
   pane->setProperty("configuringQueryContext", true);
@@ -119,17 +120,17 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
     if (n.kind == "database" || n.kind == "nebulaSpace")
       databases << n.database;
     else if (n.kind == "schema" && ((navidog::usesSchemaAtConnection(p.driver) && !spark) ||
-                                    n.database == database))
+                                    navidog::hasAnalyticalJdbcWorkbench(p.driver) || n.database == database))
       schemas << n.schema;
   }
   const bool query = pane->kind == navidog::WorkspaceTabKind::Query;
-  const bool dbSelectable = query && !navidog::usesRemoteSqliteDialect(p.driver) && (spark || p.driver==navidog::DatabaseKind::Impala || p.driver==navidog::DatabaseKind::Kylin || !navidog::isManualJdbc(p.driver)) && !navidog::isFileDatabase(p.driver) && !navidog::isRedisFamily(p.driver) &&
+  const bool dbSelectable = query && !navidog::usesRemoteSqliteDialect(p.driver) && (spark || p.driver==navidog::DatabaseKind::Impala || p.driver==navidog::DatabaseKind::Kylin || navidog::analyticalJdbcDatabaseScope(p.driver) || !navidog::isManualJdbc(p.driver)) && !navidog::isFileDatabase(p.driver) && !navidog::isRedisFamily(p.driver) &&
                             p.driver != navidog::DatabaseKind::RabbitMq && p.driver != navidog::DatabaseKind::Kafka && p.driver != navidog::DatabaseKind::RocketMq &&
                             p.driver != navidog::DatabaseKind::ZooKeeper && !navidog::isEtcd(p.driver) &&
                             (spark || !navidog::usesSchemaAtConnection(p.driver));
   const bool schemaSelectable = query && !p.http.enabled && !navidog::isInterSystems(p.driver) && !navidog::isSpanner(p.driver) &&
                                 (schemaOnDatabase ||
-                                 navidog::usesSchemaAtConnection(p.driver) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb);
+                                 navidog::usesSchemaAtConnection(p.driver) || (navidog::hasAnalyticalJdbcWorkbench(p.driver) && !navidog::analyticalJdbcDatabaseScope(p.driver)) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb);
   pane->setContextEditable(dbSelectable, schemaSelectable);
   pane->databaseContext->setVisible(!schemaOnly && !navidog::usesRemoteSqliteDialect(p.driver));
   if (navidog::isFileDatabase(p.driver)) {
@@ -140,7 +141,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   } else
     fill(pane->databaseContext, database, databases, spark ? "默认 Catalog" : "默认数据库");
   if (schemaOnDatabase ||
-      navidog::usesSchemaAtConnection(p.driver) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb)
+      navidog::usesSchemaAtConnection(p.driver) || (navidog::hasAnalyticalJdbcWorkbench(p.driver) && !navidog::analyticalJdbcDatabaseScope(p.driver)) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb)
     fill(pane->schemaContext, pane->schema, schemas, p.driver==navidog::DatabaseKind::BigQuery ? "默认数据集" : "默认 Schema");
   else {
     QSignalBlocker block(pane->schemaContext);
