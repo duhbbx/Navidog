@@ -332,6 +332,29 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
             definition.rawSql = source.rows.value(0).value(0).toString();
             if (source.rows.size()!=1 || source.truncated || source.cellTruncated || definition.rawSql.isEmpty())
                 fail("未完整读取原生对象定义。");
+            if (p.driver==K::PrestoSql && target.kind=="table") {
+                const auto tokens=design::tokens(definition.rawSql,p.driver);
+                int depth=0, fieldIndex=-1;
+                bool expectingName=false;
+                for (int i=0;i<tokens.size();++i) {
+                    const auto& token=tokens[i];
+                    if (token.text=="(") { if (++depth==1) expectingName=true; continue; }
+                    if (token.text==")") { if (--depth==0) break; continue; }
+                    if (depth!=1) continue;
+                    if (token.text==",") { expectingName=true; continue; }
+                    if (expectingName) {
+                        ++fieldIndex;
+                        if (fieldIndex>=definition.columns.size() ||
+                            design::unquote(token.text)!=definition.columns[fieldIndex].name)
+                            fail("PrestoSQL 字段定义与目录不一致。");
+                        expectingName=false;
+                    } else if (token.kind==sql::TokenKind::Word && token.text.compare("NOT",Qt::CaseInsensitive)==0 &&
+                        tokens.value(i+1).kind==sql::TokenKind::Word &&
+                        tokens.value(i+1).text.compare("NULL",Qt::CaseInsensitive)==0)
+                        definition.columns[fieldIndex].nullable=false;
+                }
+                if (fieldIndex+1!=definition.columns.size()) fail("PrestoSQL 原生字段定义不完整。");
+            }
         }
         return definition;
     }
@@ -656,7 +679,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     }
     if (p.driver==K::KwDb && (kwdbTimeSeries(before.node) || kwdbTimeSeries(input.node)))
         return kwdbTimeSeriesTableSql(before,input);
-    if (p.driver==K::Trino) {
+    if (isTrinoFamily(p.driver)) {
         const auto& node = input.node;
         if (node.kind!="table" || node.database.isEmpty() || node.schema.isEmpty() ||
             node.object.trimmed().isEmpty() || node.schema.compare("system",Qt::CaseInsensitive)==0 ||
@@ -697,13 +720,17 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             originalOrder << old->name;
             const auto oldName=quoteIdentifier(old->name,p.driver);
             if (field.name!=old->name) statements << alter+"RENAME COLUMN "+oldName+" TO "+quoteIdentifier(field.name,p.driver);
-            if (field.type!=old->type) statements << alter+"ALTER COLUMN "+oldName+" SET DATA TYPE "+field.type;
+            if (field.type!=old->type) {
+                if (p.driver==K::PrestoSql) fail("PrestoSQL 350 无法直接修改已有字段类型。");
+                statements << alter+"ALTER COLUMN "+oldName+" SET DATA TYPE "+field.type;
+            }
             if (field.defaultExpression!=old->defaultExpression) {
+                if (p.driver==K::PrestoSql) fail("PrestoSQL 350 无法修改已有字段默认值。");
                 statements << alter+"ALTER COLUMN "+oldName+(field.defaultExpression.isEmpty()?
                     QString(" DROP DEFAULT") : " SET DEFAULT "+field.defaultExpression);
             }
             if (field.nullable!=old->nullable) {
-                if (!field.nullable) fail("为已有字段添加 NOT NULL 请使用连接器原生 SQL。");
+                if (p.driver==K::PrestoSql || !field.nullable) fail("为已有字段添加 NOT NULL 请使用连接器原生 SQL。");
                 statements << alter+"ALTER COLUMN "+oldName+" DROP NOT NULL";
             }
             if (field.comment!=old->comment)
@@ -1451,7 +1478,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if(cancel->load()) {result.cancelled=true;return result;}
         if (!db) {
             auto connection = usesInformixObjectCatalog(p.driver) ? informixObjectProfile(p,after.node) : p;
-            if (p.driver==K::Trino || p.driver==K::GBase8a) {
+            if (isTrinoFamily(p.driver) || p.driver==K::GBase8a) {
                 connection.database=after.node.database;
                 connection.advanced.initialSql.clear();
             }
@@ -1580,7 +1607,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if (before.exists) {
             if (!before.detailsLoaded) fail("请重新读取完整表结构后再保存。");
             const auto current=readTableDefinition(*db,p,before.node,cancel);
-            if (p.driver==K::Trino && current.rawSql!=before.rawSql)
+            if (isTrinoFamily(p.driver) && current.rawSql!=before.rawSql)
                 fail("Trino 原生表定义已变化，请重新读取。");
             if (usesVerifiedJdbcBaseTables(p.driver) && current.node.key!=before.node.key)
                 fail("表身份已变化，请重新读取。");

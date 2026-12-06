@@ -874,6 +874,12 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
                 " AND grantee_type="+literal(principal.kind==P::Role?"ROLE":"USER")+
                 " ORDER BY table_schema,table_name,privilege_type",cancel),"表授权");
         });
+        if (p.driver==DatabaseKind::PrestoSql && principal.kind==P::Role)
+            readSection(details.notice,cancel,"直接角色成员",[&] {
+                appendRows(details,read(db,"SELECT grantee,grantee_type,is_grantable FROM "+name+
+                    ".information_schema.role_authorization_descriptors WHERE role_name="+key+
+                    " ORDER BY grantee,grantee_type",cancel),"成员");
+            });
         if (principal.kind==P::User)
             readSection(details.notice,cancel,"当前用户角色",[&] {
                 appendRows(details,read(db,"SHOW ROLE GRANTS FROM "+name,cancel),"角色");

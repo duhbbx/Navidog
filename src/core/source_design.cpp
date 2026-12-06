@@ -491,7 +491,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return kind==K::Teradata || (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql && kind!=K::GBase8a) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
-    if (object=="materializedView") return kind==K::Trino || kind==K::Redshift || kind==K::Oscar || kind==K::BigQuery || kind==K::Databend || hasOlapWorkbench(kind) || (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind);
+    if (object=="materializedView") return isTrinoFamily(kind) || kind==K::Redshift || kind==K::Oscar || kind==K::BigQuery || kind==K::Databend || hasOlapWorkbench(kind) || (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind);
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -1074,6 +1074,10 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         if (out.sql.startsWith("REPLACE ",Qt::CaseInsensitive)) out.sql.replace(0,7,"CREATE");
     }
     if(out.sql.trimmed().isEmpty())fail("无权读取完整对象定义，或对象定义已加密");out.exists=true;
+    if (p.driver==K::PrestoSql && node.kind=="materializedView") {
+        out.creationContext["readOnlyDefinition"]=true;
+        out.creationContext["readOnlyReason"]="PrestoSQL 350 未返回物化视图存储配置。替换可能重置存储属性和授权。";
+    }
     if (p.driver==K::Exasol && node.kind=="view") out.sql=rewriteSourceTarget(out.sql,p,node);
     if ((usesStandardMySqlDialect(p.driver) || p.driver == K::OceanBase || p.driver == K::PolarDbMySql) &&
         isSourceRelation(node.kind) &&

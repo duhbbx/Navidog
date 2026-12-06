@@ -1020,7 +1020,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 node.tableProperties["timescaleContinuous"]=true;
             }
             if(navidog::isPackageObject(node.kind)){openSource(item,true);return;}
-            if((p.driver==navidog::DatabaseKind::SQLite && node.kind=="builtin") || (navidog::isRoutineObject(node.kind) && !navidog::supportsSourceDesign(p.driver,node.kind) && navidog::supportsObjectProperties(p.driver,node.kind))) {
+            if(((p.driver==navidog::DatabaseKind::SQLite || p.driver==navidog::DatabaseKind::PrestoSql) && node.kind=="builtin") || (navidog::isRoutineObject(node.kind) && !navidog::supportsSourceDesign(p.driver,node.kind) && navidog::supportsObjectProperties(p.driver,node.kind))) {
                 showObjectProperties(id,node);return;
             }
             if (node.kind == "tablespace") {

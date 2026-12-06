@@ -283,7 +283,7 @@ QStringList pgwireCopyDefinition(Database& db,const ConnectionProfile& profile,c
 
 QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,const QString& destination={}) {
     auto target=node;if(!destination.isEmpty())target.object=target.name=destination;
-    if (p.driver==K::Trino) {
+    if (isTrinoFamily(p.driver)) {
         if (!destination.isEmpty()) fail("Trino 表导出需要使用原始表名。");
         return {readTableDefinition(db,p,node,cancel,true).rawSql};
     }
@@ -662,8 +662,10 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
-    if (k==K::Trino) return a==A::ExportCsv || a==A::ImportCsv || a==A::Dictionary ||
-        a==A::CountRows || a==A::ExportSql;
+    if (isTrinoFamily(k)) return a==A::ExportCsv || a==A::ImportCsv || a==A::Dictionary ||
+        a==A::CountRows || a==A::ExportSql || a==A::Rename || a==A::Drop || a==A::DeleteRows ||
+        a==A::CopyStructure || a==A::CopyData || a==A::Analyze || a==A::TablePrivileges || a==A::GrantPrivileges ||
+        a==A::GenerateData || a==A::ReverseModel;
     if (usesVerifiedJdbcBaseTables(k)) return a==A::DeleteRows || a==A::ExportCsv || a==A::ImportCsv ||
         a==A::CountRows || a==A::Dictionary;
     if (usesInformixObjectCatalog(k)) return a==A::DeleteRows || a==A::ExportCsv || a==A::ImportCsv ||
@@ -770,6 +772,34 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         fail("HTTP 隧道不支持整批写入事务，请使用直连或 SSH");
     if((p.driver==K::SQLite && task.node.object.startsWith("sqlite_",Qt::CaseInsensitive)) || task.node.schema=="information_schema" || task.node.schema=="pg_catalog" || (navidog::usesNativePostgres(p.driver) && task.node.schema.startsWith("pg_")) || (p.driver==K::Oracle && (task.node.schema=="SYS" || task.node.schema=="SYSTEM")) || task.node.schema=="sys" || (mysql(p.driver) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(task.node.database,Qt::CaseInsensitive))) {if(tableActionWrites(task.action) && !preview)fail("不能通过此菜单修改系统表");}
     const auto table=tableQualifiedName(p,task.node);const auto k=p.driver;
+    if (isTrinoFamily(k)) {
+        if (task.node.database.isEmpty() || task.node.schema.isEmpty() || task.cascade ||
+            (tableActionWrites(task.action) && (p.http.enabled || isSystemCatalogNode(k,task.node))))
+            fail("请选择可操作的 Catalog 用户表。");
+        if (task.action==A::Rename || task.action==A::CopyStructure || task.action==A::CopyData) {
+            validName(task.targetName,k);
+            auto target=task.node;
+            target.object=task.targetName;
+            if (target.object.compare(task.node.object,Qt::CaseInsensitive)==0 || isSystemCatalogNode(k,target))
+                fail("请选择不同的用户表名。");
+            const auto name=tableQualifiedName(p,target);
+            if (task.action==A::Rename) return "ALTER TABLE "+table+" RENAME TO "+name;
+            if (task.action==A::CopyStructure) return "CREATE TABLE "+name+" (LIKE "+table+" EXCLUDING PROPERTIES)";
+            return "CREATE TABLE "+name+" AS SELECT * FROM "+table;
+        }
+        if (task.action==A::Analyze) return "ANALYZE "+table;
+        if (task.action==A::TablePrivileges) return "SHOW GRANTS ON TABLE "+table;
+        if (task.action==A::GrantPrivileges) {
+            validName(task.grantee,k);
+            const QStringList allowed=k==K::PrestoSql ? QStringList{"SELECT","INSERT","DELETE"} :
+                QStringList{"SELECT","INSERT","UPDATE","DELETE"};
+            if (task.privileges.isEmpty() || std::any_of(task.privileges.cbegin(),task.privileges.cend(),
+                [&](const auto& privilege){return !allowed.contains(privilege);}))
+                fail("请选择此引擎支持的表权限。");
+            return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+" ON TABLE "+table+
+                (task.revoke?" FROM USER ":" TO USER ")+quoteIdentifier(task.grantee,k);
+        }
+    }
     if (hasAnalyticalJdbcWorkbench(k)) {
         if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)) fail("系统目录仅供查看。");
         if (k==K::GBase8a && task.action==A::TablePrivileges)
@@ -1350,7 +1380,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         if (a == A::ExportSql && navidog::usesNativePostgres(p.driver)) return postgresDump(p,task,cancel,backgroundProgress);
-        auto connection = (p.driver==K::Trino || p.driver==K::Db2 || p.driver==K::CnosDb || p.driver==K::KwDb) ? scopeDatabase(p,task.node) : p;
+        auto connection = (isTrinoFamily(p.driver) || p.driver==K::Db2 || p.driver==K::CnosDb || p.driver==K::KwDb) ? scopeDatabase(p,task.node) : p;
         if (usesInformixObjectCatalog(p.driver)) connection=informixObjectProfile(p,task.node);
         if (p.driver==K::CnosDb || p.driver==K::KwDb) connection.advanced.initialSql.clear();
         if (hasAnalyticalJdbcWorkbench(p.driver) || p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::ClickHouse || p.driver==K::Databend || hasOlapWorkbench(p.driver)) connection.advanced.initialSql.clear();
@@ -1366,7 +1396,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             connection.database.clear();
             connection.advanced.initialSql.clear();
         }
-        if (p.driver==K::Trino || p.driver==K::Db2) connection.advanced.initialSql.clear();
+        if (isTrinoFamily(p.driver) || p.driver==K::Db2) connection.advanced.initialSql.clear();
         if (p.driver==K::Snowflake || p.driver==K::DatabricksSql) {
             connection.database=task.node.database;
             connection.advanced.initialSql.clear();
@@ -2118,37 +2148,73 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 fail("CSV 批量导入适用于 Firebird 的普通持久表。");
             return definition;
         };
-        if (p.driver==K::Trino && (a==A::ExportCsv || a==A::ExportSql)) {
+        if (isTrinoFamily(p.driver) && (a==A::ExportCsv || a==A::ExportSql)) {
             if (task.node.database.isEmpty() || task.node.schema.isEmpty() || task.path.isEmpty())
-                fail("请选择完整的 Trino 表和导出文件。");
-            if (a==A::ExportSql && !task.withData) {
-                const auto ddl=readTableDefinition(*db,connection,task.node,cancel,true).rawSql.trimmed();
+                fail("请选择完整的表和导出文件。");
+            const auto snapshot=[&]() {
+                const auto data=db->execute("SELECT * FROM "+tableQualifiedName(connection,task.node),
+                    {std::clamp(task.maxRows,1,100000),32*1024*1024,1024*1024},cancel);
+                if (data.cancelled || cancel->load()) fail("导出已停止。");
+                if (!data.error.isEmpty()) fail(data.error);
+                if (data.truncated || data.cellTruncated)
+                    fail("表数据超过一次完整查询的导出上限，请缩小查询后导出。");
+                return data;
+            };
+            if (a==A::ExportSql) {
+                const auto table=readTableDefinition(*db,connection,task.node,cancel,true);
+                auto ddl=table.rawSql.trimmed();
+                if (!ddl.endsWith(';')) ddl+=';';
                 QSaveFile file(task.path);
                 if (!file.open(QIODevice::WriteOnly)) fail(file.errorString());
-                const auto bytes=(ddl+(ddl.endsWith(';')?"\n":";\n")).toUtf8();
-                if (file.write(bytes)!=bytes.size()) fail(file.errorString());
+                const auto write=[&](const QByteArray& bytes) {
+                    if (cancel->load()) fail("导出已停止。");
+                    if (file.write(bytes)!=bytes.size()) fail(file.errorString());
+                };
+                write((ddl+"\n\n").toUtf8());
+                if (task.withData) {
+                    auto data=snapshot();
+                    const auto current=readTableDefinition(*db,connection,task.node,cancel,true);
+                    if (!sameTableStructure(current,table) || data.columns.size()!=table.columns.size())
+                        fail("导出期间表结构发生变化。");
+                    data.columnTypes.clear();
+                    for (int i=0;i<table.columns.size();++i) {
+                        if (data.columns[i]!=table.columns[i].name) fail("导出字段顺序与表定义不一致。");
+                        data.columnTypes << table.columns[i].type;
+                    }
+                    write(exportInsertRows(data,p.driver,task.node.schema,task.node.object,cancel,false,task.node.database));
+                    out.rows=data.rows.size();
+                }
                 if (cancel->load() || !file.commit()) fail(cancel->load()?QString("导出已停止。"):file.errorString());
                 out.applied=true;
-                out.report="已保存表定义。";
+                out.report=QString("已保存表定义及 %1 行数据。").arg(out.rows);
                 return out;
             }
-            if (a==A::ExportSql) fail("请选择结构转储，或在查询结果中生成 SQL INSERT。");
-            const auto snapshot=db->execute("SELECT * FROM "+tableQualifiedName(connection,task.node),
-                {std::clamp(task.maxRows,1,100000),32*1024*1024,1024*1024},cancel);
-            if (snapshot.cancelled || cancel->load()) { out.cancelled=true; return out; }
-            if (!snapshot.error.isEmpty()) fail(snapshot.error);
-            if (snapshot.truncated || snapshot.cellTruncated)
-                fail("表数据超过一次完整查询的导出上限，请缩小查询后导出。");
-            const auto exported=exportResultFile(task.path,snapshot,ResultExportFormat::Csv,p.driver,{},
+            const auto data=snapshot();
+            const auto exported=exportResultFile(task.path,data,ResultExportFormat::Csv,p.driver,{},
                 {cancel,backgroundProgress});
             out.applied=exported.error.isEmpty() && !exported.cancelled;
             out.cancelled=exported.cancelled;
             out.error=exported.error;
-            out.rows=out.applied?snapshot.rows.size():0;
+            out.rows=out.applied?data.rows.size():0;
             out.report=QString("已导出 %1 行。").arg(out.rows);
             return out;
         }
-        if (p.driver==K::Trino && a==A::ImportCsv) {
+        if (isTrinoFamily(p.driver) &&
+            (a==A::Rename || a==A::Drop || a==A::DeleteRows || a==A::CopyStructure || a==A::CopyData ||
+             a==A::Analyze || a==A::GrantPrivileges || a==A::TablePrivileges)) {
+            if (task.node.kind!="table") fail("请选择普通表。");
+            readTableDefinition(*db,connection,task.node,cancel,true);
+            if (cancel->load()) { out.cancelled=true; return out; }
+            out.result=db->execute(sql,{},cancel);
+            out.cancelled=out.result.cancelled;
+            out.commitUnknown=tableActionWrites(a) && (out.result.executionUnknown || out.cancelled);
+            out.error=out.result.error;
+            out.rows=out.result.affectedRows;
+            out.applied=out.error.isEmpty() && !out.cancelled && !out.commitUnknown;
+            if (out.applied) out.report=tableActionName(a)+"完成。";
+            return out;
+        }
+        if (isTrinoFamily(p.driver) && a==A::ImportCsv) {
             if (p.http.enabled || task.node.kind!="table" || task.node.database.isEmpty() ||
                 task.node.schema.isEmpty() || task.node.schema.compare("system",Qt::CaseInsensitive)==0 ||
                 isSystemCatalogNode(p.driver,task.node) || task.maxRows<1)
@@ -2508,7 +2574,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             else if(p.driver==K::SQLServer)refSql="SELECT OBJECT_SCHEMA_NAME(referenced_object_id)+'.'+OBJECT_NAME(referenced_object_id),name FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID("+literal(tableQualifiedName(p,task.node),p.driver)+")";
             else if(p.driver==K::Db2)refSql="SELECT REFTABSCHEMA||'.'||REFTABNAME,CONSTNAME FROM SYSCAT.REFERENCES WHERE TABSCHEMA="+
                 literal(task.node.schema,p.driver)+" AND TABNAME="+literal(task.node.object,p.driver)+" ORDER BY CONSTNAME";
-            else if (!cql && p.driver!=K::QuestDb && p.driver!=K::Tdengine) refSql="SELECT r.owner||'.'||r.table_name,f.constraint_name FROM all_constraints f JOIN all_constraints r ON r.owner=f.r_owner AND r.constraint_name=f.r_constraint_name WHERE f.constraint_type='R' AND f.owner="+literal(task.node.schema,p.driver)+" AND f.table_name="+literal(task.node.object,p.driver);
+            else if (!cql && !isTrinoFamily(p.driver) && p.driver!=K::QuestDb && p.driver!=K::Tdengine) refSql="SELECT r.owner||'.'||r.table_name,f.constraint_name FROM all_constraints f JOIN all_constraints r ON r.owner=f.r_owner AND r.constraint_name=f.r_constraint_name WHERE f.constraint_type='R' AND f.owner="+literal(task.node.schema,p.driver)+" AND f.table_name="+literal(task.node.object,p.driver);
             if (p.driver==K::Tdengine && schema.engine=="CHILD_TABLE")
                 refs<<QJsonObject{{"table",schema.node.database+'.'+schema.node.tableProperties.value("tdengineStable").toString()},
                                   {"detail","继承超级表字段和标签"}};
@@ -2529,7 +2595,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 if (gbaseIdentity.isEmpty() || !gbaseStandardTransactions(*db,cancel))
                     fail("生成测试数据需要开启标准事务的 GBase 8a EXPRESS 表。");
             }
-            if (!task.generation.preview && p.driver!=K::DatabricksSql && p.driver!=K::CnosDb && p.driver!=K::IoTDb && p.driver!=K::Tdengine &&
+            if (!task.generation.preview && !isTrinoFamily(p.driver) && p.driver!=K::DatabricksSql && p.driver!=K::CnosDb && p.driver!=K::IoTDb && p.driver!=K::Tdengine &&
                 !singleRequestTransport && !warehouse && !cql && !kwdbSeries) {
                 if (p.driver == K::SQLite) {
                     run("BEGIN IMMEDIATE");
@@ -2570,7 +2636,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     backgroundProgress({done, total, TaskUnit::Rows,
                                         done == total && p.driver!=K::IoTDb && p.driver!=K::Tdengine ? "正在提交事务" : "正在生成并写入"});
             }, literal, p.driver==K::DatabricksSql ? std::function<void()>(begin) :
-                warehouse || singleRequestTransport ? std::function<void()>([&] { irreversibleStarted=true; }) : std::function<void()>{});
+                warehouse || singleRequestTransport || isTrinoFamily(p.driver) ? std::function<void()>([&] { irreversibleStarted=true; }) : std::function<void()>{});
             if (cql || p.driver==K::Tdengine || p.driver==K::IoTDb || p.driver==K::CnosDb ||
                 kwdbSeries) return out;
             if (!task.generation.preview) {

@@ -157,7 +157,36 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   CatalogResult out;
   if (cancel->load()) { out.cancelled = true; return out; }
   const bool databend = p.driver == DatabaseKind::Databend;
-  const bool trino = p.driver == DatabaseKind::Trino;
+  const bool trino = isTrinoFamily(p.driver);
+  if (p.driver==DatabaseKind::PrestoSql && parent.kind=="prestoBuiltins") {
+    const auto list=db.execute("SHOW FUNCTIONS",{4096,8*1024*1024,8192},cancel);
+    out.error=list.error;
+    out.cancelled=list.cancelled;
+    out.truncated=list.truncated || list.cellTruncated;
+    if (!out.error.isEmpty() || out.cancelled) return out;
+    static const QRegularExpression separator(R"(,(?![^(]*\)))");
+    for (const auto& row : list.rows) {
+      const auto name=row.value(0).toString();
+      const auto signature=row.value(2).toString();
+      if (name.isEmpty()) continue;
+      auto node=child(parent,"builtin",name,false,"("+signature+")");
+      node.key=signature;
+      node.tableProperties={{"returnType",row.value(1)},{"functionType",row.value(3)},
+                            {"deterministic",row.value(4)},{"description",row.value(5)}};
+      QStringList arguments;
+      bool canCall=row.value(3).toString().compare("scalar",Qt::CaseInsensitive)==0;
+      if (!signature.isEmpty())
+        for (auto type : signature.split(separator)) {
+          type=type.trimmed();
+          if (!trinoScalarType(type)) { canCall=false; break; }
+          arguments << "CAST(NULL AS "+type+")";
+        }
+      if (canCall) node.tableProperties["invocationSql"]="SELECT "+quoteIdentifier(name,p.driver)+
+        "("+arguments.join(", ")+");";
+      out.nodes << node;
+    }
+    return out;
+  }
   if (parent.kind == "schema" || (databend && parent.kind == "database")) {
     out.nodes << child(parent,"tables","表");
     out.nodes << child(parent,"views","视图");
@@ -178,7 +207,17 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
     return out;
   }
   QSet<QString> materialized;
-  if (trino && (parent.kind == "tables" || parent.kind == "materializedViews")) {
+  if (p.driver==DatabaseKind::PrestoSql && parent.kind=="materializedViews") {
+    const auto views=readPrestoSqlMaterializedViews(db,parent,{2000,8*1024*1024,8192},cancel);
+    out.error=views.error;
+    out.cancelled=views.cancelled;
+    out.truncated=views.truncated || views.cellTruncated;
+    if (out.error.isEmpty() && !out.cancelled)
+      for (const auto& row : views.rows)
+        out.nodes << child(parent,"materializedView",row.value(0).toString(),true);
+    return out;
+  }
+  if (p.driver==DatabaseKind::Trino && (parent.kind == "tables" || parent.kind == "materializedViews")) {
     const auto views = readTrinoMaterializedViews(db, parent.database, parent.schema, {2000, 8 * 1024 * 1024, 8192}, cancel);
     if (parent.kind == "materializedViews") {
       out.cancelled = views.cancelled;
@@ -195,6 +234,8 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   }
   QString sql, kind;
   if (parent.kind == "connection") {
+    if (p.driver==DatabaseKind::PrestoSql)
+      out.nodes << child(parent,"prestoBuiltins","内置函数");
     sql = databend ? "SHOW DATABASES" : "SHOW CATALOGS";
     kind = "database";
   } else if (parent.kind == "database") {
@@ -212,8 +253,21 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
       sql = "SELECT table_name, table_type FROM " + quoteIdentifier(parent.database,p.driver) +
             ".information_schema.tables WHERE table_schema=" + sqlLiteral(parent.schema,p) +
             (kind == "table" ? " AND table_type IN ('BASE TABLE','TABLE')" : " AND table_type='VIEW'") +
+            (p.driver==DatabaseKind::PrestoSql && kind=="table" ? " AND table_name IN (SELECT table_name FROM "+
+                quoteIdentifier(parent.database,p.driver)+".information_schema.columns WHERE table_schema="+sqlLiteral(parent.schema,p)+")" : QString{}) +
             " ORDER BY table_name";
   } else if (parent.kind == "columns") {
+    if (p.driver==DatabaseKind::PrestoSql) {
+      const auto fields=db.execute("SELECT * FROM "+analyticalObjectName(parent,p.driver)+" LIMIT 0",
+          {1,1024*1024,16384},cancel);
+      out.error=fields.error;
+      out.cancelled=fields.cancelled;
+      out.truncated=fields.truncated || fields.cellTruncated;
+      if (out.error.isEmpty() && !out.cancelled)
+        for (int i=0;i<fields.columns.size();++i)
+          out.nodes << child(parent,"column",fields.columns[i],false,fields.columnTypes.value(i));
+      return out;
+    }
     kind = "column";
     sql = "DESCRIBE " + analyticalObjectName(parent,p.driver);
   } else {
@@ -225,7 +279,8 @@ CatalogResult loadAnalyticalCatalog(Database &db, const ConnectionProfile &p, co
   out.truncated = result.truncated || result.cellTruncated;
   if (!out.error.isEmpty() || out.cancelled) return out;
   for (const auto &row : result.rows)
-    if (!row.value(0).toString().isEmpty() && !materialized.contains(row.value(0).toString()))
+    if (!row.value(0).toString().isEmpty() && !materialized.contains(row.value(0).toString()) &&
+        !(p.driver==DatabaseKind::PrestoSql && kind=="table" && isPrestoSqlMaterializedStorage(row.value(0).toString())))
       out.nodes << child(parent,kind,row.value(0).toString(),kind != "column",row.value(1).toString());
   return out;
 }
@@ -1025,7 +1080,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     return "SHOW CREATE TABLE "+sparkQualifiedName(p,n);
   }
   if (isHiveThrift(p.driver)) return "SHOW CREATE TABLE " + analyticalObjectName(n,p.driver);
-  if (p.driver==DatabaseKind::Trino && n.kind=="schema")
+  if (isTrinoFamily(p.driver) && n.kind=="schema")
     return "SHOW CREATE SCHEMA " + quoteIdentifier(n.database,p.driver) + "." + quoteIdentifier(n.schema,p.driver);
   if (isTrinoFamily(p.driver) && n.kind == "materializedView")
     return "SHOW CREATE MATERIALIZED VIEW " + analyticalObjectName(n, p.driver);

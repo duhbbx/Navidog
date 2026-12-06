@@ -369,7 +369,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return driver==DatabaseKind::Trino || usesInformixObjectCatalog(driver) || usesVerifiedJdbcBaseTables(driver) || driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
+    return isTrinoFamily(driver) || usesInformixObjectCatalog(driver) || usesVerifiedJdbcBaseTables(driver) || driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Phoenix ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
@@ -896,7 +896,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         const auto relation = simpleSelect(text, kind,profile.iotdbTable);
         if (!relation)
             return {};
-        if (kind==K::Trino) {
+        if (isTrinoFamily(kind)) {
             const auto namespaces=database.execute("SELECT current_catalog,current_schema",{1,8192,1024},cancel);
             if (namespaces.cancelled || !namespaces.error.isEmpty() || namespaces.rows.size()!=1) return {};
             CatalogNode node;

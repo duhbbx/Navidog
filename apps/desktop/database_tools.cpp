@@ -1452,7 +1452,7 @@ void MainWindow::openDatabaseConsole(const QString& id, const navidog::CatalogNo
         options.trackSessionDatabase = !target->http.enabled &&
             (isMySqlFamily(target->driver) || target->driver == K::SQLServer || (target->driver==K::Snowflake || target->driver==K::DatabricksSql));
         if (node.kind == "schema" && !target->http.enabled &&
-            (target->driver == K::PostgreSQL || target->driver==K::Snowflake || target->driver==K::DatabricksSql ||
+            (target->driver == K::PostgreSQL || isTrinoFamily(target->driver) || target->driver==K::Snowflake || target->driver==K::DatabricksSql ||
              target->driver==K::SparkSql || (target->driver==K::Kyuubi && !target->sparkJdbcSchema.isNull()) ||
              usesSchemaAtConnection(target->driver)))
             options.schema = node.schema;

@@ -77,7 +77,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    if (kind==K::Trino || usesInformixObjectCatalog(kind) || kind==K::SunDb || kind==K::Oscar || kind==K::KwDb || kind==K::Firebird) return true;
+    if (isTrinoFamily(kind) || usesInformixObjectCatalog(kind) || kind==K::SunDb || kind==K::Oscar || kind==K::KwDb || kind==K::Firebird) return true;
     return kind==K::QuestDb || kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
@@ -822,7 +822,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
     if (kind == "tablespace")
         return tablespaceFamily(driver) != TablespaceFamily::Unsupported;
     if(kind=="materializedView" && supportsMaterializedViewRefresh(driver))return true;
-    return (driver==K::SQLite && kind=="builtin") || supportsSourceDesign(driver, kind) || (routine(kind) && usesJdbcDriver(driver)) ||
+    return ((driver==K::SQLite || driver==K::PrestoSql) && kind=="builtin") || supportsSourceDesign(driver, kind) || (routine(kind) && usesJdbcDriver(driver)) ||
            (isTrinoFamily(driver) && kind == "materializedView") ||
            ((tableMetadataSupported(driver) || driver == K::Firebird || driver == K::ClickHouse) && kind == "table") ||
            (tableMetadataSupported(driver) && tableChild(kind)) ||
@@ -1811,6 +1811,16 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             for(const auto& arg:d.parameters)add(props,arg.name,arg.detail);
             details.warning="当前定义和编译操作作用于完整包体；成员增删通过完整包规范和包体完成。";return details;
         }
+        if (profile.driver==K::PrestoSql && node.kind=="builtin") {
+            if (!node.tableProperties.contains("returnType")) fail("请刷新内置函数目录后选择重载。");
+            add(props,"参数类型",node.key);
+            add(props,"返回类型",node.tableProperties.value("returnType").toString());
+            add(props,"函数类型",node.tableProperties.value("functionType").toString());
+            add(props,"确定性",node.tableProperties.value("deterministic").toBool()?"是":"否");
+            add(props,"说明",node.tableProperties.value("description").toString());
+            details.sql=node.tableProperties.value("invocationSql").toString();
+            return details;
+        }
         if(profile.driver==K::SQLite && node.kind=="builtin") {
             const auto values=node.tableProperties;
             if(!values.contains("argumentCount") || !values.contains("functionType") || !values.contains("encoding") || !values.contains("builtin"))fail("请刷新函数目录后查看具体签名");
@@ -2287,7 +2297,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             result.applied=true;
             return result;
         }
-        if (profile.driver==K::Trino && node.kind=="materializedView" && change==Change::RefreshMaterializedView) {
+        if (isTrinoFamily(profile.driver) && node.kind=="materializedView" && change==Change::RefreshMaterializedView) {
             const auto sql=materializedViewRefreshSql(profile,node);
             auto target=scopeDatabase(profile,node);
             target.advanced.initialSql.clear();

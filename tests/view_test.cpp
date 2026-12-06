@@ -725,6 +725,26 @@ private slots:
             QVERIFY_EXCEPTION_THROWN(viewAlterStatement(p,next,baseline),std::runtime_error);
         }
     }
+    void prestoSql350UsesRestrictedNamespaceDropAndReadOnlyMaterializationDefinition() {
+        ConnectionProfile p;p.driver=DatabaseKind::PrestoSql;p.database="lake.data";
+        NamespaceDraft draft;draft.kind=NamespaceKind::Schema;draft.name="owned.schema";
+        QCOMPARE(namespaceSql(p,draft),QString(R"(CREATE SCHEMA "lake.data"."owned.schema";)"));
+        QCOMPARE(dropNamespaceSql(p,draft.kind,draft.name),QString(R"(DROP SCHEMA "lake.data"."owned.schema" RESTRICT;)"));
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(p,draft.kind,draft.name,true),std::runtime_error);
+        auto n=viewNode("owned.schema","by_day");n.kind="materializedView";n.database=p.database;
+        const auto actions=nodeActions(n,true,p.driver);
+        QVERIFY(actions.contains(NodeAction::DropSource));
+        QVERIFY(actions.contains(NodeAction::RefreshMaterializedView));
+        QVERIFY(!actions.contains(NodeAction::EditSource));
+        ViewCatalog catalog;
+        catalog.answer=[](const QString& statement) {
+            if (statement.startsWith("SHOW CREATE MATERIALIZED VIEW"))
+                return rows({{"CREATE MATERIALIZED VIEW by_day AS SELECT 1"}});
+            QueryResult error;error.error="unexpected query";return error;
+        };
+        const auto definition=readSourceDefinition(catalog,p,n,cancellation());
+        QVERIFY(definition.creationContext.value("readOnlyDefinition").toBool());
+    }
     void materializedRefreshIsIndependentFromDirectoryRefresh() {
         auto n=viewNode("quoted.schema","view's.name");n.kind="materializedView";n.database="owned.catalog";
         for(auto k:{DatabaseKind::PostgreSQL,DatabaseKind::PolarDbPostgres,DatabaseKind::TimescaleDb,DatabaseKind::Oracle,DatabaseKind::Trino}) {

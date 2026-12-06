@@ -723,6 +723,49 @@ TableDefinition readJdbcTable(Database& db, const CatalogNode& node, const Cance
     return out;
 }
 
+bool isPrestoSqlMaterializedStorage(const QString& name) {
+    static const QRegularExpression storage(R"(\Ast_[0-9a-f]{32}\z)",QRegularExpression::CaseInsensitiveOption);
+    return storage.match(name).hasMatch();
+}
+
+QueryResult readPrestoSqlMaterializedViews(Database& db,const CatalogNode& node,
+                                          QueryLimits limits,const Cancellation& cancel) {
+    using K=DatabaseKind;
+    QueryResult result;
+    result.columns=QStringList{"name"};
+    if (node.database.isEmpty() || node.schema.isEmpty()) {
+        result.error="请选择完整的 Catalog 与 Schema。";
+        return result;
+    }
+    const auto catalog=quoteIdentifier(node.database,K::PrestoSql);
+    const auto schema=quoteIdentifier(node.schema,K::PrestoSql);
+    // Release 350 lists Iceberg materializations among base tables without a
+    // typed materialized-view catalog. Inspect only entries with no table columns.
+    const auto directory=db.executeBound("SELECT table_name FROM "+catalog+
+        ".information_schema.tables WHERE table_schema=? AND table_type='BASE TABLE' AND table_name NOT IN "
+        "(SELECT table_name FROM "+catalog+".information_schema.columns WHERE table_schema=?) ORDER BY table_name",
+        {node.schema,node.schema},limits,cancel);
+    if (!directory.error.isEmpty() || directory.cancelled || directory.truncated || directory.cellTruncated) return directory;
+    for (const auto& row : directory.rows) {
+        if (cancel->load()) { result.cancelled=true; return result; }
+        const auto name=row.value(0).toString();
+        if (name.isEmpty() || isPrestoSqlMaterializedStorage(name)) continue;
+        const auto ddl=db.execute("SHOW CREATE MATERIALIZED VIEW "+catalog+"."+schema+"."+
+            quoteIdentifier(name,K::PrestoSql),{2,4*1024*1024,1048576},cancel);
+        if (ddl.cancelled) { result.cancelled=true; return result; }
+        if (!ddl.error.isEmpty()) {
+            if (ddl.error.contains("not a materialized view",Qt::CaseInsensitive) ||
+                ddl.error.contains("does not exist",Qt::CaseInsensitive)) continue;
+            result.error=ddl.error;
+            return result;
+        }
+        if (ddl.rows.size()!=1 || ddl.truncated || ddl.cellTruncated) { result.truncated=true; return result; }
+        if (ddl.rows.front().value(0).toString().startsWith("CREATE MATERIALIZED VIEW ",Qt::CaseInsensitive))
+            result.rows << QVector<QVariant>{name};
+    }
+    return result;
+}
+
 bool trinoScalarType(const QString& type) {
     static const QRegularExpression scalar(
         R"(\A(?:tinyint|smallint|integer|bigint|real|double|boolean|date|uuid|ipaddress|varbinary|decimal\([0-9]{1,2},\s*[0-9]{1,2}\)|(?:varchar|char)(?:\([0-9]{1,10}\))?|(?:time|timestamp)(?:\([0-9]{1,2}\))?(?: with time zone)?)\z)",

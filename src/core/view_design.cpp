@@ -265,7 +265,7 @@ bool supportsMaterializedViewRefresh(DatabaseKind k) {
     if (k==K::QuestDb) return true;
     if (hasOlapWorkbench(k) || k==K::BigQuery || k==K::Databend || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k)) return true;
     return (usesNativePostgres(k) && k!=K::Doltgres) || usesOracleSql(k) ||
-        k==K::Trino || k==K::OpenGauss || k==K::GaussDb || usesRenamedPostgresCatalog(k) || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
+        isTrinoFamily(k) || k==K::OpenGauss || k==K::GaussDb || usesRenamedPostgresCatalog(k) || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
         k==K::PolarDbMySql || k==K::PolarDbX || k==K::GoldenDb;
 }
 bool hasClickHouseMaterializedViewIdentity(const CatalogNode& n) {
@@ -337,7 +337,7 @@ QString clickHouseMaterializedViewAlterSql(const ConnectionProfile& p, const Cat
 QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode& n) {
     if(n.kind!="materializedView" || !supportsMaterializedViewRefresh(p.driver))fail("此对象不支持刷新物化视图数据");
     if (p.driver==K::Oscar) return oscarMaterializedViewRefreshSql(p,n);
-    if (p.driver==K::Trino) {
+    if (isTrinoFamily(p.driver)) {
         if (p.readOnly || p.http.enabled || n.database.isEmpty() || n.schema.isEmpty() ||
             n.object.isEmpty() || n.schema.compare("system", Qt::CaseInsensitive)==0 || isSystemCatalogNode(p.driver,n))
             fail("请选择用户 Catalog 中的物化视图。");

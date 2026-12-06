@@ -31,6 +31,13 @@ private slots:
         change.object="events";
         change.privilege="SELECT";
         QCOMPARE(previewServerAccountChange(p,change),QString(R"(GRANT SELECT ON TABLE "data-lake"."ops"."events" TO ROLE "reporting" WITH GRANT OPTION)"));
+        p.driver=K::PrestoSql;
+        change.action=A::Create;
+        QCOMPARE(previewServerAccountChange(p,change),QString(R"(CREATE ROLE "reporting")"));
+        change.action=A::Grant;
+        change.scope=S::Membership;
+        change.object="reader";
+        QCOMPARE(previewServerAccountChange(p,change),QString(R"(GRANT "reader" TO ROLE "reporting" WITH ADMIN OPTION)"));
         p.database="system";
         QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(p,change),std::runtime_error);
     }

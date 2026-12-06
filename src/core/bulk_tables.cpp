@@ -34,7 +34,7 @@ bool pg(K k) { return usesPostgresCompatibleSql(k) && k != K::CockroachDb; }
 bool oracle(K k) { return usesOracleSql(k) || k == K::Dameng; }
 bool jdbc(K k) { return usesJdbcCatalog(k) || isManualJdbc(k) || k == K::Access; }
 bool noForeignKeys(K k) {
-    return k==K::Trino || isCqlFamily(k) || k==K::Phoenix || k == K::ClickHouse || k == K::Ignite3 || k == K::Tdengine || k==K::IoTDb ||
+    return isTrinoFamily(k) || isCqlFamily(k) || k==K::Phoenix || k == K::ClickHouse || k == K::Ignite3 || k == K::Tdengine || k==K::IoTDb ||
            k == K::Databend || k == K::CnosDb || k == K::BigQuery || k==K::Impala || (isHiveThrift(k) && k!=K::Hive) || k == K::Redis || k == K::Valkey || isMongoFamily(k);
 }
 bool sqlTableEngine(K k) {
@@ -67,7 +67,6 @@ ConnectionProfile targetProfile(const ConnectionProfile& profile, const CatalogN
     auto target = usesSparkObjectDialect(profile.driver) ? scopeSparkCatalog(profile,scope.database)
         : scopeDatabase(profile,scope);
     if (profile.driver==K::Hive) target.database=scope.schema.isEmpty() ? profile.database : scope.schema;
-    if (isTrinoFamily(profile.driver)) target.database=profile.database;
     if (isFileDatabase(profile.driver) || (usesSchemaAtConnection(profile.driver) && profile.driver!=K::BigQuery) ||
         profile.driver==K::Rqlite || profile.driver==K::CloudflareD1 || profile.driver==K::Turso) target.database=profile.database;
     if (profile.driver==K::ManticoreSearch) target.database.clear();
@@ -83,7 +82,7 @@ QString quote(const CatalogNode& node, K k) {
     if (usesSparkObjectDialect(k)) return sparkQualifiedName({},node);
     if (k==K::Impala) return impalaQualifiedName({},node);
     QStringList parts;
-    if (k==K::Trino) parts << node.database << node.schema;
+    if (isTrinoFamily(k)) parts << node.database << node.schema;
     else if (mysql(k) || k==K::GBase8a || k == K::ClickHouse || isCqlFamily(k) || k == K::Tdengine) {
         if (!node.database.isEmpty()) parts << node.database;
         else if (!node.schema.isEmpty()) parts << node.schema;
@@ -95,7 +94,7 @@ QString quote(const CatalogNode& node, K k) {
 QString tableKey(const CatalogNode& node, K k) {
     if (k==K::Access) return node.object.toCaseFolded();
     if (k==K::Impala) return (node.database+QChar(0x1f)+node.object).toCaseFolded();
-    if (k==K::Snowflake || k==K::DatabricksSql || usesSparkObjectDialect(k)) return node.database+QChar(0x1f)+node.schema+QChar(0x1f)+node.object;
+    if (isTrinoFamily(k) || k==K::Snowflake || k==K::DatabricksSql || usesSparkObjectDialect(k)) return node.database+QChar(0x1f)+node.schema+QChar(0x1f)+node.object;
     if (mysql(k) || k==K::GBase8a || k==K::ClickHouse || isCqlFamily(k))
         return (node.database.isEmpty()?node.schema:node.database) + QChar(0x1f) + node.object;
     if (k==K::SQLite || k==K::Rqlite || k==K::CloudflareD1 || k==K::Turso)
@@ -421,7 +420,7 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
     BulkTableInventory out;
     out.tables=inventory(db,profile,scope,cancel);
     if (profile.driver==K::Tdengine || (profile.driver==K::KwDb && std::any_of(out.tables.cbegin(),out.tables.cend(),kwdbTimeSeries))) return out;
-    if (profile.driver==K::Trino) {
+    if (isTrinoFamily(profile.driver)) {
         for (auto& node : out.tables)
             node.key=readTableDefinition(db,profile,node,cancel,true).rawSql;
         return out;
@@ -477,7 +476,7 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
 }
 
 bool supportsBulkTables(DatabaseKind k,const QString& node) {
-    if (k==K::Trino) return node=="schema" || node=="tables" || node=="table";
+    if (isTrinoFamily(k)) return node=="schema" || node=="tables" || node=="table";
     if (k==K::KwDb) return node=="database" || node=="schema" || node=="tables" || node=="table";
     if (k==K::IoTDb || k==K::CnosDb) return node=="database" || node=="tables";
     if (k==K::Tdengine) return node=="database" || node=="tables" || node=="tdChildren";
@@ -642,7 +641,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         if (!accessLocalTable(node)) out.blockers<<"请选择可核对的 Access 本地表。";
         out.dependencyProof<<QStringList{node.object,node.key};
     }
-    if (k==K::Trino) {
+    if (isTrinoFamily(k)) {
         out.notes << "由连接器逐表执行，已经完成的表不会随失败自动回滚。";
         for (const auto& node : in.tables) {
             if (node.key.isEmpty() || node.database.isEmpty() || node.schema.isEmpty() ||

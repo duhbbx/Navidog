@@ -27,7 +27,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::H2: return E::H2;
     case K::Db2: return E::Db2;
     case K::Firebird: return E::Firebird;
-    case K::Trino: return realm==AccountRealm::Database ? E::Trino : E::None;
+    case K::PrestoSql: case K::Trino: return realm==AccountRealm::Database ? E::Trino : E::None;
     case K::Redshift: return realm==AccountRealm::Database ? E::Redshift : E::None;
     case K::XuguDb: return realm==AccountRealm::Database ? E::XuguDb : E::None;
     case K::Oscar: return realm==AccountRealm::Database ? E::Oscar : E::None;

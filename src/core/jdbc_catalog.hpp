@@ -19,6 +19,8 @@ CatalogResult loadJdbcCatalog(Database&, const ConnectionProfile&, const Catalog
 MetadataSnapshot collectJdbcMetadata(Database&, const ConnectionProfile&, const QString&, const Cancellation&, bool);
 MetadataSnapshot collectTrinoMetadata(Database&, const ConnectionProfile&, const QString&, const Cancellation&, bool);
 bool trinoScalarType(const QString& type);
+bool isPrestoSqlMaterializedStorage(const QString& name);
+QueryResult readPrestoSqlMaterializedViews(Database&,const CatalogNode&,QueryLimits,const Cancellation&);
 std::optional<EditableQuerySnapshot> trinoEditableQuerySnapshot(Database&,const ConnectionProfile&,
     const CatalogNode&,const QString& filter,const QueryResult&,const Cancellation&);
 QueryResult readTrinoMaterializedViews(Database&, const QString& catalog, const QString& schema,

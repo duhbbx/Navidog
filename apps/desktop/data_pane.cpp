@@ -391,7 +391,7 @@ class CachedQueryRowsDialog final : public navidog::ui::Dialog {
         const bool idle = requestId_.isEmpty();
         grid_->setEnabled(idle);
         const bool quest = target_.driver==navidog::DatabaseKind::QuestDb;
-        const bool trino = target_.driver==navidog::DatabaseKind::Trino;
+        const bool trino = navidog::isTrinoFamily(target_.driver);
         insert_->setEnabled(idle && (!(quest || trino) || (model_->canInsertSingleRow && !model_->pendingCount())));
         auto removable = !grid_->selectionModel()->selectedIndexes().isEmpty();
         if ((quest || trino) && removable) {
@@ -464,11 +464,13 @@ public:
         page.schema = table;
         page.result = original;
         page.versions=versions;
-        const bool trino = target.driver==navidog::DatabaseKind::Trino;
+        const bool trino = navidog::isTrinoFamily(target.driver);
         page.editable = !(quest || trino);
         if (trino) {
-            page.canInsertSingleRow=table.node.tableProperties.contains("trinoIcebergVersion");
-            page.canUpdateSingleRow=page.canInsertSingleRow && versions.size()==original.rows.size();
+            page.canInsertSingleRow=table.node.tableProperties.contains("trinoIcebergVersion") ||
+                table.node.tableProperties.contains("prestoDataDdl");
+            page.canUpdateSingleRow=target.driver==navidog::DatabaseKind::Trino &&
+                page.canInsertSingleRow && versions.size()==original.rows.size();
         }
         if (quest) {
             page.canInsertSingleRow = navidog::canInsertQuestDbRows(target,table);
@@ -484,7 +486,10 @@ public:
         layout->addWidget(grid_, 1);
         status_ = new QLabel(QString("当前结果有 %1 行。双击可编辑的单元格，提交时会核对原始值。")
                                  .arg(original.rows.size()));
-        if (trino) status_->setText("Iceberg 每次提交一行，提交时核对原记录与文件。");
+        if (target.driver==navidog::DatabaseKind::Trino) status_->setText("Iceberg 每次提交一行，提交时核对原记录与文件。");
+        if (target.driver==navidog::DatabaseKind::PrestoSql) status_->setText(
+            table.node.tableProperties.value("prestoAcidDelete").toBool() ?
+                "可新增一行，或删除最多 10 条 Hive ACID 记录。" : "可新增一行。");
         if (quest)
             status_->setText(page.canUpdateSingleRow ? "可新增或编辑一行，提交时会核对原记录。" :
                              "可新增一行，提交后重新运行查询读取结果。");
@@ -603,6 +608,22 @@ bool DataGridModel::setData(const QModelIndex& i,const QVariant& input,int role)
 void DataGridModel::setPage(const navidog::DataPageResult& page){beginResetModel();schema=page.schema;editable=page.editable;canInsertSingleRow=page.canInsertSingleRow;canModifyCqlRow=page.canModifyCqlRow;canUpdateSingleRow=page.canUpdateSingleRow;rows.clear();for(int i=0;i<page.result.rows.size();++i){navidog::DataRowChange row;row.original=row.values=page.result.rows[i];row.version=page.versions.value(i);rows<<row;}endResetModel();emit pendingChanged();}
 void DataGridModel::addRow(){if((!editable && (!canInsertSingleRow || pendingCount())) || rows.size()>=1000)return;int index=rows.size();beginInsertRows({},index,index);navidog::DataRowChange row;row.state=navidog::DataRowState::Inserted;row.values.resize(schema.columns.size());rows<<row;endInsertRows();emit pendingChanged();}
 bool DataGridModel::canDeleteStagedRows(const QVector<int>& selection) const {
+    if (canInsertSingleRow && schema.node.tableProperties.value("prestoAcidDelete").toBool()) {
+        if (selection.isEmpty() || selection.size()>10) return false;
+        const QSet<int> selected(selection.cbegin(),selection.cend());
+        if (selected.size()==1 && rows.value(selection.front()).state==navidog::DataRowState::Inserted)
+            return true;
+        int deletes=0;
+        using State=navidog::DataRowState;
+        for (const auto index : selected)
+            if (index<0 || index>=rows.size() || rows[index].version.isEmpty()) return false;
+        for (int index=0;index<rows.size();++index) {
+            const auto& row=rows[index];
+            if (row.state==State::Inserted || row.state==State::Modified) return false;
+            if (row.state==State::Deleted || selected.contains(index)) ++deletes;
+        }
+        return deletes<=10;
+    }
     if (canUpdateSingleRow && schema.node.tableProperties.contains("trinoIcebergVersion") &&
         selection.size()==1) {
         const auto index=selection.front();
@@ -789,7 +810,7 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     };
     QMenu* dataMenu = nullptr;
     QToolButton* resultTools = nullptr;
-    const bool toolsInResult = driver_==navidog::DatabaseKind::Trino || navidog::hasAnalyticalJdbcWorkbench(driver_) || navidog::hasOlapWorkbench(driver_) || driver_==navidog::DatabaseKind::SQLite || driver_==navidog::DatabaseKind::Kylin || driver_==navidog::DatabaseKind::SunDb || driver_==navidog::DatabaseKind::Oscar || driver_==navidog::DatabaseKind::XuguDb || driver_==navidog::DatabaseKind::Redshift ||
+    const bool toolsInResult = navidog::isTrinoFamily(driver_) || navidog::hasAnalyticalJdbcWorkbench(driver_) || navidog::hasOlapWorkbench(driver_) || driver_==navidog::DatabaseKind::SQLite || driver_==navidog::DatabaseKind::Kylin || driver_==navidog::DatabaseKind::SunDb || driver_==navidog::DatabaseKind::Oscar || driver_==navidog::DatabaseKind::XuguDb || driver_==navidog::DatabaseKind::Redshift ||
         driver_==navidog::DatabaseKind::Tdengine || driver_==navidog::DatabaseKind::IoTDb || driver_==navidog::DatabaseKind::CnosDb || driver_==navidog::DatabaseKind::Db2 || driver_==navidog::DatabaseKind::Access || driver_==navidog::DatabaseKind::ManticoreSearch ||
         driver_==navidog::DatabaseKind::ClickHouse || driver_==navidog::DatabaseKind::DuckDb || driver_==navidog::DatabaseKind::Databend ||
         navidog::isCqlFamily(driver_) || usesTranswarpWarehouse(driver_) ||
@@ -982,7 +1003,7 @@ void DataPane::updateActions() {
     grid->setEnabled(!busy_);
     if (loaded)
         transaction->setText(blocked ? "提交结果待核对，请重新加载确认后再编辑"
-                           : (driver_==navidog::DatabaseKind::QuestDb || driver_==navidog::DatabaseKind::Trino) && dirty
+                           : (driver_==navidog::DatabaseKind::QuestDb || navidog::isTrinoFamily(driver_)) && dirty
                                ? QString("%1 行待提交，记录尚未写入。").arg(model->pendingCount())
                            : (page.canInsertSingleRow || page.canModifyCqlRow) && dirty
                                ? QString("%1 行待提交。服务器会核对主键和原始记录。").arg(model->pendingCount())

@@ -291,7 +291,9 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
             p.driver==navidog::DatabaseKind::Exasol || p.driver==navidog::DatabaseKind::GBase8a ? QStringList{"SELECT","INSERT","UPDATE","DELETE","ALTER"} :
             QStringList{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
         for (const auto& privilege:available) {
-            if ((p.driver==navidog::DatabaseKind::PolarDbX || hive || spanner) && privilege=="REFERENCES") continue;
+            if ((p.driver==navidog::DatabaseKind::PolarDbX || hive || spanner || navidog::isTrinoFamily(p.driver)) &&
+                privilege=="REFERENCES") continue;
+            if (p.driver==navidog::DatabaseKind::PrestoSql && privilege=="UPDATE") continue;
             auto* check=new navidog::ui::CheckBox(privilege);
             privileges_<<check;
             if (group) group->addButton(check);

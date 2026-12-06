@@ -348,7 +348,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       add("SELECT", navidog::StatementTemplate::Select);
       if ((kind == "table" || kind=="iotdbDevice") && driver!=navidog::DatabaseKind::Kylin) {
         add("INSERT", navidog::StatementTemplate::Insert);
-        add("UPDATE", navidog::StatementTemplate::Update);
+        if (driver!=navidog::DatabaseKind::PrestoSql) add("UPDATE", navidog::StatementTemplate::Update);
         if (driver != navidog::DatabaseKind::QuestDb) add("DELETE", navidog::StatementTemplate::Delete);
       }
       break;
@@ -1070,6 +1070,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     case A::DebugSource:
     case A::CallSource: {
+      if (driver==navidog::DatabaseKind::PrestoSql && kind=="builtin") {
+        added=menu.addAction("生成调用 SQL",this,[this,id,node] {
+          newQuery(node.tableProperties.value("invocationSql").toString(),id,node.database);
+        });
+        added->setEnabled(idle);
+        break;
+      }
       const bool traceCall = action==A::DebugSource && driver==navidog::DatabaseKind::CockroachDb;
       const bool directCall = navidog::usesTypedPgwireValues(driver) || driver==navidog::DatabaseKind::SQLServer ||
           driver==navidog::DatabaseKind::Db2 ||

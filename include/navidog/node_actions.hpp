@@ -142,7 +142,9 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind == "tables" || kind == "views" || kind == "columns" || kind == "indexes" || kind == "triggers")
             return {A::Refresh,A::CopyName};
     }
-    if(driver==DatabaseKind::SQLite && kind=="builtin")return {A::ObjectProperties,A::Separator,A::Refresh,A::CopyName};
+    if ((driver==DatabaseKind::SQLite || driver==DatabaseKind::PrestoSql) && kind=="builtin")
+        return {A::ObjectProperties,A::Separator,A::Refresh,A::CopyName};
+    if (driver==DatabaseKind::PrestoSql && kind=="prestoBuiltins") return {A::Refresh,A::CopyName};
     if(supportsSourceDesign(driver,"trigger")) {
         if(kind=="triggers")return {A::NewSource,A::Separator,A::Refresh,A::CopyName};
         if(kind=="trigger"){
@@ -289,15 +291,20 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="columns" || kind=="indexes") return {A::NewTableChild,A::Refresh,A::CopyName};
         if (kind=="column" || kind=="index") return details({A::EditTableChild,A::DeleteTableChild,A::Definition,A::Refresh,A::CopyName});
     }
-    if (driver==DatabaseKind::Trino) {
-        if (kind=="database") return {opened ? A::CloseDatabase : A::OpenDatabase,A::NewQuery,A::NewSchema,A::ServerAccounts,A::Refresh,A::CopyName};
-        if (kind=="schema") return {opened ? A::CloseDatabase : A::OpenDatabase,A::NamespaceProperties,
-            A::NewQuery,A::NewTable,A::NewSchema,A::DropNamespace,A::DropCascade,A::DumpDatabaseSql,
-            A::ClearAllTables,A::DropAllTables,A::Refresh,A::CopyName};
+    if (isTrinoFamily(driver)) {
+        if (kind=="database") return {opened ? A::CloseDatabase : A::OpenDatabase,A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::NewSchema,A::ServerAccounts,A::Refresh,A::CopyName};
+        if (kind=="schema") {
+            QVector<A> actions{opened ? A::CloseDatabase : A::OpenDatabase,A::NamespaceProperties,
+                A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::NewTable,A::NewSchema,A::DropNamespace};
+            if (driver==DatabaseKind::Trino) actions << A::DropCascade;
+            return actions << A::DumpDatabaseSql << A::ClearAllTables << A::DropAllTables << A::Refresh << A::CopyName;
+        }
         if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh,A::CopyName};
         if (kind=="views") return {A::NewSource,A::Refresh,A::CopyName};
         if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,
-            A::AlterTable,A::ImportTable,A::ExportTable,A::Dictionary,A::Refresh,A::CopyName};
+            A::AlterTable,A::RenameTable,A::DropTable,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,
+            A::DumpTable,A::GenerateSql,A::Dictionary,A::MaintainTable,A::TablePermissions,A::GenerateTableData,
+            A::TableModel,A::Refresh,A::CopyName};
         if (kind=="view") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,
             A::EditSource,A::DropSource,A::Refresh,A::CopyName};
         if (kind=="columns") return {A::Refresh,A::CopyName};
@@ -722,6 +729,8 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
 inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown){
     if ((driver==DatabaseKind::SunDb || driver==DatabaseKind::Oscar || driver==DatabaseKind::XuguDb || driver==DatabaseKind::Redshift) && isSystemCatalogNode(driver,n)) {
         auto actions=nodeActions(n.kind,opened,driver);
+    if (driver==DatabaseKind::PrestoSql && n.kind=="builtin" && !n.tableProperties.value("invocationSql").toString().isEmpty())
+        actions.prepend(NodeAction::CallSource);
         for (const auto action:{NodeAction::AlterTable,NodeAction::DeleteRows,NodeAction::ImportTable,
                 NodeAction::NewSource,NodeAction::EditSource,NodeAction::DropSource,NodeAction::CompileObject,
                 NodeAction::EditMaterializedViewSettings,NodeAction::RefreshMaterializedView,NodeAction::DebugSource})

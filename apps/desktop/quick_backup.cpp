@@ -397,7 +397,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
         return;
     }
     const bool cql = navidog::isCqlFamily(target->driver);
-    if (target->driver == DatabaseKind::Trino || target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::TimescaleDb ||
+    if (navidog::isTrinoFamily(target->driver) || target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::TimescaleDb ||
         target->driver == DatabaseKind::CockroachDb || target->driver==DatabaseKind::YugabyteDb ||
         target->driver==DatabaseKind::PolarDbPostgres || target->driver==DatabaseKind::IvorySql || target->driver==DatabaseKind::HighGo || usesGaussWireCatalog(target->driver) ||
         usesPostgresCoordinator(target->driver) || target->driver==DatabaseKind::Doltgres || usesPostgresJdbcBindings(target->driver) ||
@@ -427,7 +427,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             : target->driver == DatabaseKind::ClickHouse ? "ClickHouse 数据库结构"
             : target->driver == DatabaseKind::Snowflake ? "Snowflake 结构"
             : target->driver==DatabaseKind::DatabricksSql ? "Databricks 结构"
-            : target->driver==DatabaseKind::Trino ? "Trino Schema 结构"
+            : navidog::isTrinoFamily(target->driver) ? navidog::databaseKindName(target->driver)+" Schema 结构"
             : target->driver==DatabaseKind::Hive ? "Hive Schema 结构"
             : target->driver==DatabaseKind::Inceptor ? "Inceptor 数据库结构"
             : navidog::usesSparkObjectDialect(target->driver) ? "Spark Schema 结构"
@@ -470,7 +470,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
                 if (profile.driver==DatabaseKind::Exasol) return navidog::exportExasolStructure(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::Teradata) return navidog::exportTeradataStructure(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::GBase8a) return navidog::exportGbaseStructure(profile,node,destination,task);
-                if (profile.driver==DatabaseKind::Trino) return navidog::exportTrinoSchema(profile,node,destination,task);
+                if (navidog::isTrinoFamily(profile.driver)) return navidog::exportTrinoSchema(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::Phoenix) return navidog::exportPhoenixSchema(profile,node,destination,task);
                 if (profile.driver==navidog::DatabaseKind::Vertica) return navidog::exportVerticaSchema(profile,node,destination,task);
                 if (navidog::hasOlapWorkbench(profile.driver)) return navidog::exportOlapDatabase(profile,node,destination,task);

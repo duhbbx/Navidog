@@ -475,7 +475,7 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
     if (engine==E::Trino) {
         const auto catalog=identifier(p.database,p.driver);
         const auto role=identifier(change.principal.name,p.driver);
-        const auto in=" IN "+catalog;
+        const auto in=p.driver==DatabaseKind::PrestoSql ? QString{} : " IN "+catalog;
         if (change.action==A::Create) return "CREATE ROLE "+role+in;
         if (change.action==A::Drop) return "DROP ROLE "+role+in;
         const bool grant=change.action==A::Grant;

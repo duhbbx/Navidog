@@ -873,10 +873,13 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
 
     if (driver==K::Spanner && (count>10000 || insertIndices.isEmpty() || count*insertIndices.size()>20000))
         fail("Spanner 单次生成最多 10000 行和 20000 个显式值。");
+    const bool trino=isTrinoFamily(driver);
     const bool warehouse=hasOlapWorkbench(driver) || driver==K::ClickHouse || driver==K::Databend || driver==K::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==K::Impala;
     if (warehouse && (count>1000 || insertColumns.isEmpty()))
         fail("单次生成最多 1000 行，至少需要一个显式写入字段。");
-    if (beginWrite && !warehouse && driver!=K::BigQuery) beginWrite();
+    if (trino && (count>1000 || insertIndices.isEmpty() || count*insertIndices.size()>10000))
+        fail("单次生成最多 1000 行、10000 个字段值。");
+    if (beginWrite && !warehouse && !trino && driver!=K::BigQuery) beginWrite();
     Random random(task.generation.seed);
     for (auto& pool : pools) {
         if (pool.unique && count > pool.rows.size()) fail("自动外键的可用唯一键数量不足：" + pool.name);
@@ -984,7 +987,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         fail("此引擎至少需要一列显式值才能使用本工具写入");
     const bool snowflake=driver==K::Snowflake;
     const auto header = prefix + " (" + insertColumns.join(", ") + (snowflake ? ") SELECT " : ") VALUES ");
-    const int batchSize = warehouse ? 1000 : driver==K::Access || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || snowflake || phoenix || insertIndices.isEmpty() ? 1 :
+    const int batchSize = warehouse || trino ? 1000 : driver==K::Access || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || snowflake || phoenix || insertIndices.isEmpty() ? 1 :
         std::max(1, std::min(250, 900 / int(insertIndices.size())));
     QVector<QVariant> arguments;
     QStringList tuples;
@@ -1004,8 +1007,10 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             execute(db,prefix + " (" + quoteIdentifier(column->name,driver) + ") VALUES (DEFAULT)",cancel);
         } else if (insertIndices.isEmpty())
             execute(db, prefix + (isMySqlFamily(driver) ? " () VALUES ()" : " DEFAULT VALUES"), cancel);
-        else
+        else {
+            if (trino && beginWrite) beginWrite();
             execute(db, header + tuples.join(", "), cancel, {}, arguments);
+        }
         outcome.rows += tuples.size();
         tuples.clear();
         arguments.clear();
@@ -1026,7 +1031,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         }
         if (bytes > batchBytesLimit) fail("生成的单行数据超过写入内存上限");
         if (tuples.size() >= (driver==K::Teradata ? 1 : batchSize) || batchBytes + bytes > batchBytesLimit) {
-            if (warehouse) fail("生成数据超出单条写入上限。");
+            if (warehouse || trino) fail("生成数据超出单条写入上限。");
             flush();
         }
         if (phoenix) requirePhoenixNewRow(db,profile,table,values,cancel);
@@ -1045,7 +1050,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 if (value.userType()==QMetaType::QByteArray || fields[index].definition->type=="BINARY")
                     fail("QuestDB 的 PGWire 不能生成二进制字段");
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
-            } else if (driver==K::KwDb || driver==K::Access || driver==K::Spanner || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a) {
+            } else if (trino || driver==K::KwDb || driver==K::Access || driver==K::Spanner || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a) {
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
             } else if (driver == K::SQLServer) {
                 markers << literal(value, driver);

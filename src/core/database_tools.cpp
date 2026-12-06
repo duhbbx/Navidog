@@ -26,6 +26,7 @@
 #include "navidog/access.hpp"
 #include "table_design_internal.hpp"
 #include "database_search_internal.hpp"
+#include "jdbc_catalog.hpp"
 
 #include <QRegularExpression>
 #include <QMap>
@@ -247,11 +248,14 @@ bool isSystemSchema(K driver, const QString& schema) {
             name == "syspublic" || name == "systools" || name == "db2qp";
     }
     if (driver == K::DuckDb) return name == "information_schema" || name == "pg_catalog";
-    return (driver == K::H2 || isTrinoFamily(driver)) && name == "information_schema";
+    if (isTrinoFamily(driver)) return name=="system" || name=="information_schema";
+    return driver==K::H2 && name=="information_schema";
 }
 }
 
 bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
+    if (driver==K::PrestoSql && !node.object.isEmpty() && isPrestoSqlMaterializedStorage(node.object))
+        return true;
     if (driver==K::Firebird) {
         const auto name=(node.object.isEmpty() ? node.name : node.object).toUpper();
         if (name.startsWith("RDB$") || name.startsWith("MON$") || name.startsWith("SEC$")) return true;
@@ -405,7 +409,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
     if (kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || kind==K::Firebird) return !schema;
     if (kind==K::Neo4j || kind==K::Teradata || kind==K::GBase8a || hasOlapWorkbench(kind)) return !schema && !withData;
-    if (kind==K::Trino || kind==K::Vertica || kind==K::Exasol || kind==K::Phoenix || kind==K::BigQuery || kind==K::Spanner || kind==K::SapHana) return schema && !withData;
+    if (isTrinoFamily(kind) || kind==K::Vertica || kind==K::Exasol || kind==K::Phoenix || kind==K::BigQuery || kind==K::Spanner || kind==K::SapHana) return schema && !withData;
     if (kind==K::Snowflake || kind==K::DatabricksSql) return !withData;
     if (kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind)) return schema && !withData;
     if (kind==K::Impala) return !schema && !withData;
@@ -424,7 +428,7 @@ QString exportTrinoSchema(const ConnectionProfile& profile,const CatalogNode& no
     try {
         const auto kind=profile.driver;
         const auto& cancel=task.cancel;
-        require(kind==K::Trino && !profile.http.enabled && node.kind=="schema" &&
+        require(isTrinoFamily(kind) && !profile.http.enabled && node.kind=="schema" &&
             !node.database.isEmpty() && !node.schema.isEmpty() && !path.isEmpty() &&
             !isSystemCatalogNode(kind,node),"请选择要导出的 Trino 用户 Schema。");
         auto target=scopeDatabase(profile,node);
@@ -450,12 +454,17 @@ QString exportTrinoSchema(const ConnectionProfile& profile,const CatalogNode& no
             return result.rows.front().value(0).toString();
         };
         write(readDefinition(node));
-        write("USE "+quoteIdentifier(node.database,kind)+"."+quoteIdentifier(node.schema,kind));
+        const auto use="USE "+quoteIdentifier(node.database,kind)+"."+quoteIdentifier(node.schema,kind);
+        if (kind==K::PrestoSql)
+            write("-- PrestoSQL 350 returns the logical materialized view without its storage properties.\n"+use);
+        else write(use);
         QMap<QString,QString> views;
         qint64 count=0;
-        for (const auto& group : {"tables","functions","views","materializedViews"}) {
+        const auto groups=kind==K::Trino ? QStringList{"tables","functions","views","materializedViews"} :
+            QStringList{"tables","views","materializedViews"};
+        for (const auto& group : groups) {
             auto folder=node;
-            folder.kind=QString::fromLatin1(group);
+            folder.kind=group;
             const auto catalog=loadCatalog(*db,target,folder,cancel);
             require(!catalog.cancelled && !catalog.truncated && catalog.error.isEmpty(),
                 "对象目录未完整返回："+folder.kind+" "+catalog.error);
