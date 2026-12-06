@@ -425,7 +425,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             if (kind == DatabaseKind::DuckDb || usesPostgresCompatibleSql(kind))
                 add("constraints", "约束");
             if (kind==DatabaseKind::ClickHouse) add("checks", "检查");
-            if (isDistributedPostgres(kind)) {
+            if (kind==DatabaseKind::DuckDb || isDistributedPostgres(kind)) {
                 add("foreignKeys", "外键");
                 add("checks", "检查");
             }
@@ -440,7 +440,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             add("primaryKey","PRIMARY KEY",key,false);
         for (const auto& item:definition.objects)
             if (item.kind==category) add(tableObjectKindKey(category),item.name,item.expression,false);
-    } else if (isDistributedPostgres(kind) &&
+    } else if ((isDistributedPostgres(kind) || kind==DatabaseKind::DuckDb) &&
                (node == "indexes" || node == "foreignKeys" || node == "checks")) {
         const auto definition = readTableDefinition(db, profile, parent, cancel);
         const auto category = node=="indexes" ? TableObjectKind::Index :

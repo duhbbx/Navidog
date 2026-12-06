@@ -361,7 +361,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="database" || kind=="schema") {
             QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,A::Separator};
             if(tableDesigner && (kind=="schema" || driver==DatabaseKind::Firebird || driver==DatabaseKind::ClickHouse)) actions << A::NewTable;
-            if(driver==DatabaseKind::ClickHouse) actions << A::DatabaseConsole << A::NewSourceList;
+            if(driver==DatabaseKind::ClickHouse || driver==DatabaseKind::DuckDb) actions << A::DatabaseConsole << A::NewSourceList;
             if(kind=="database" && supportsNamespace(driver,NamespaceKind::Database)) actions << A::NewDatabase;
             if(supportsNamespace(driver,NamespaceKind::Schema)) actions << A::NewSchema;
             if(supportsNamespaceDrop(driver,kind=="database"?NamespaceKind::Database:NamespaceKind::Schema)) actions << A::DropNamespace;
@@ -377,8 +377,13 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
                 actions << A::GenerateSql << A::RenameTable << A::DropTable << A::TruncateTable
                     << A::CopyTable << A::ImportTable << A::ExportTable << A::DumpTable << A::Dictionary
                     << A::MaintainTable << A::TablePermissions << A::GenerateTableData << A::TableModel;
-            if (driver==DatabaseKind::ClickHouse && kind=="view")
+            if ((driver==DatabaseKind::ClickHouse || driver==DatabaseKind::DuckDb) && kind=="view") {
                 actions << A::EditSource << A::RenameObject << A::DropSource;
+                if (supportsObjectCascade(driver,kind)) actions << A::DropCascade;
+            }
+            if (driver==DatabaseKind::DuckDb && kind=="table")
+                actions << A::GenerateSql << A::RenameTable << A::DeleteRows << A::CopyTable
+                    << A::DumpTable << A::GenerateTableData << A::MaintainTable << A::TableModel;
             if (kind == "table" && (driver == DatabaseKind::DuckDb || driver == DatabaseKind::Firebird))
                 actions << A::ImportTable << A::ExportTable << A::Dictionary;
             if(supportsObjectCascade(driver,kind) && kind=="table") actions << A::DropTable << A::DropCascade;
@@ -395,9 +400,9 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             return {A::NewTableChild,A::Separator,A::Refresh,A::CopyName};
         if (tableDesigner && kind=="index")
             return details({A::EditTableChild,A::DeleteTableChild,A::Definition,A::Separator,A::Refresh,A::CopyName});
-        if ((driver==DatabaseKind::OpenGauss || driver==DatabaseKind::Firebird || isDistributedPostgres(driver)) && QStringList{"columns","foreignKeys","checks"}.contains(kind))
+        if ((driver==DatabaseKind::OpenGauss || driver==DatabaseKind::Firebird || driver==DatabaseKind::DuckDb || isDistributedPostgres(driver)) && QStringList{"columns","foreignKeys","checks"}.contains(kind))
             return {A::NewTableChild,A::Separator,A::Refresh,A::CopyName};
-        if ((driver==DatabaseKind::OpenGauss || driver==DatabaseKind::Firebird || isDistributedPostgres(driver)) && QStringList{"column","foreignKey","check","primaryKey"}.contains(kind))
+        if ((driver==DatabaseKind::OpenGauss || driver==DatabaseKind::Firebird || driver==DatabaseKind::DuckDb || isDistributedPostgres(driver)) && QStringList{"column","foreignKey","check","primaryKey"}.contains(kind))
             return details({A::EditTableChild,A::DeleteTableChild,A::Separator,A::Refresh,A::CopyName});
         if(isRoutineObject(kind) && driver==DatabaseKind::OpenGauss)
             return {A::Definition,A::DebugSource,A::NewQuery,A::CopyName};

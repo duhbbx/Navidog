@@ -141,6 +141,23 @@ QString postgresInsertValue(const QVariant& value, const QString& spelling) {
     return literal(value, kind);
 }
 
+QString duckDbInsertValue(const QVariant& value,const QString& spelling) {
+    if (!value.isValid() || value.isNull()) return "NULL";
+    const auto type=spelling.simplified().toUpper();
+    if (type=="BLOB" && value.metaType().id()==QMetaType::QByteArray)
+        return "from_hex('"+QString::fromLatin1(value.toByteArray().toHex())+"')";
+    const auto content=value.toString();
+    if (type=="VARCHAR")
+        return "decode(from_hex('"+QString::fromLatin1(content.toUtf8().toHex())+"'))";
+    static const QSet<QString> scalars{"BOOLEAN","TINYINT","SMALLINT","INTEGER","BIGINT","UTINYINT","USMALLINT","UINTEGER","UBIGINT",
+        "HUGEINT","UHUGEINT","FLOAT","DOUBLE","DATE","TIME","TIME WITH TIME ZONE","TIMESTAMP","TIMESTAMP_S",
+        "TIMESTAMP_MS","TIMESTAMP_NS","TIMESTAMP WITH TIME ZONE","INTERVAL"};
+    static const QRegularExpression decimal(R"(^DECIMAL\([0-9]{1,2},[0-9]{1,2}\)$)");
+    if ((!scalars.contains(type) && !decimal.match(type).hasMatch()) || value.metaType().id()==QMetaType::QByteArray ||
+        content.contains(QChar::Null)) fail("此 DuckDB 缓存字段需要显式转换为可导出类型。");
+    return "CAST("+literal(content,DatabaseKind::DuckDb)+" AS "+type+")";
+}
+
 QString sqlServerInsertValue(const QVariant& value, const QString& spelling) {
     constexpr auto kind = DatabaseKind::SQLServer;
     const auto type = spelling.trimmed().section('(', 0, 0).trimmed().toUpper();
@@ -402,7 +419,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const bool spanner=kind==DatabaseKind::Spanner;
         const bool clickhouse=kind==DatabaseKind::ClickHouse;
         const bool typed=kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
-            kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
+            kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
             usesPostgresResultValues(kind) || manticore || access || bigquery || spanner || clickhouse || kind==DatabaseKind::SapHana;
         if (typed && result.cellTruncated)
@@ -525,6 +542,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields << postgresInsertValue(value, result.columnTypes.value(column));
                 else if (kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind))
                     fields << sqliteInsertValue(value);
+                else if (kind==DatabaseKind::DuckDb)
+                    fields << duckDbInsertValue(value,result.columnTypes.value(column));
                 else if (kind==DatabaseKind::ClickHouse)
                     fields << clickHouseCachedValue(value,result.columnTypes.value(column));
                 else if (kind==DatabaseKind::Db2)
@@ -583,7 +602,7 @@ TableInsertProjection projectTableInsert(const QueryResult& original, const Tabl
         if (kind==DatabaseKind::ClickHouse ? !clickHouseStoredField(*c) : !c->autoIncrement && !c->protectedReason.isEmpty()) continue;
         projected << i;
         output.result.columns << name;
-        output.result.columnTypes << (usesPostgresResultValues(kind) ? original.columnTypes.value(i) : c->type);
+        output.result.columnTypes << ((usesPostgresResultValues(kind) || kind==DatabaseKind::DuckDb) ? original.columnTypes.value(i) : c->type);
         output.identityInsert |= c->autoIncrement &&
             (kind == DatabaseKind::SQLServer || c->generation == "ALWAYS");
     }

@@ -418,26 +418,32 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     project.database = profile.database;
     const auto kind = project.driver;
     if (!supportsReverse(kind)) design::fail("当前数据库没有 ER 逆向读取器");
-    if (kind==K::ClickHouse) {
-        auto scope=profile;
-        if (scope.database.isEmpty())
-            scope.database=design::read(db,"SELECT currentDatabase()",cancel).rows.value(0).value(0).toString();
-        design::name(scope.database);
-        project.database=scope.database;
-        project.title=scope.database+" · ER 图";
+    if (kind==K::ClickHouse || kind==K::DuckDb) {
+        const bool duckdb=kind==K::DuckDb;
+        const auto context=duckdb ? design::read(db,"SELECT current_database(), current_schema()",cancel).rows.value(0)
+            : profile.database.isEmpty() ? design::read(db,"SELECT currentDatabase()",cancel).rows.value(0)
+                                         : QVector<QVariant>{profile.database};
+        const auto database=context.value(0).toString();
+        const auto schema=duckdb ? (options.schema.isEmpty()?context.value(1).toString():options.schema) : QString{};
+        design::name(database);
+        if (duckdb) design::name(schema);
+        project.database=database;
+        project.schema=schema;
+        project.title=(duckdb?schema:database)+" · ER 图";
         const QSet<QString> selected(options.exactNames.cbegin(),options.exactNames.cend());
         for (const auto& name:options.includeViews?QStringList{"tables","views"}:QStringList{"tables"}) {
             CatalogNode folder;
             folder.kind=name;
-            folder.database=scope.database;
-            const auto entries=loadCatalog(db,scope,folder,cancel);
+            folder.database=database;
+            folder.schema=schema;
+            const auto entries=loadCatalog(db,profile,folder,cancel);
             if (entries.cancelled || cancel->load()) design::fail("逆向读取已停止。");
             if (!entries.error.isEmpty()) design::fail(entries.error);
             if (entries.truncated) throw BatchLimit{};
             for (const auto& node:entries.nodes) {
                 if ((!selected.isEmpty() && !selected.contains(node.object)) ||
                     !node.object.contains(options.nameContains,Qt::CaseInsensitive)) continue;
-                project.add(readTableDefinition(db,scope,node,cancel,true));
+                project.add(readTableDefinition(db,profile,node,cancel,true));
                 if (progress) progress(project.entities.size());
             }
         }

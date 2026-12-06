@@ -238,6 +238,37 @@ public:
     }
 };
 
+class DuckDbQueryCatalog final : public Database {
+public:
+    bool shadowed=false;
+    bool changedIdentity=false;
+    int identityReads=0;
+
+    QueryResult execute(const QString& sql,QueryLimits limits,const Cancellation& cancel) override {
+        return executeBound(sql,{},limits,cancel);
+    }
+    QueryResult executeBound(const QString& sql,const QVector<QVariant>&,QueryLimits,const Cancellation&) override {
+        const QString ddl="CREATE TABLE items (id HUGEINT PRIMARY KEY, payload BLOB)";
+        if (sql.startsWith("SELECT current_database()")) return mockRows({{"audit","main"}});
+        if (sql.startsWith("SELECT database_name,schema_name,name,editable")) {
+            if (shadowed) return mockRows({{"temp","main","items",false},{"audit","main","items",true}});
+            return mockRows({{"audit","main","items",true}});
+        }
+        if (sql.startsWith("SELECT database_oid,schema_oid,table_oid,sql"))
+            return mockRows({{200,201,changedIdentity?++identityReads:202,ddl}});
+        if (sql.startsWith("SELECT sql,comment FROM duckdb_tables()")) return mockRows({{ddl,""}});
+        if (sql.startsWith("SELECT column_name,data_type,is_nullable,column_default,comment"))
+            return mockRows({{"id","HUGEINT",false,QVariant{},""},{"payload","BLOB",true,QVariant{},""}});
+        if (sql.startsWith("SELECT constraint_index,UNNEST(")) return mockRows({{0,"id",1}});
+        if (sql.startsWith("SELECT constraint_name,constraint_type")) return mockRows({{"items_pkey","PRIMARY KEY","PRIMARY KEY(id)","",0}});
+        QueryResult out;
+        out.error="Unexpected DuckDB catalog statement: "+sql;
+        return out;
+    }
+    QStringList tables() override { return {"items"}; }
+    QString serverVersion() override { return "v1.4.0"; }
+};
+
 class SqliteResultCatalog final : public Database {
 public:
     bool shadowed = false;
@@ -874,6 +905,45 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void duckDbCachedQueryUsesExactCatalogIdentity() {
+        DuckDbQueryCatalog database;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::DuckDb;
+        const auto cancel=cancellation();
+        QueryResult result;
+        result.columns={"id","payload"};
+        result.columnTypes={"HUGEINT","BLOB"};
+        result.rows={{"170141183460469231731687303715884105727",QByteArray::fromHex("00ff")}};
+        const auto mapped=queryDataSource(database,profile,"SELECT * FROM audit.main.items",cancel,&result);
+        QVERIFY(mapped && mapped->editableSnapshot);
+        QCOMPARE(mapped->database,QString("audit"));
+        QCOMPARE(mapped->schema,QString("main"));
+        QCOMPARE(mapped->editableSnapshot->table.columns[0].primaryKey,1);
+        QVERIFY(!mapped->editableSnapshot->table.node.tableProperties.value("queryEditIdentity").toString().isEmpty());
+        result.columnTypes[1].clear();
+        const auto custom=queryDataSource(database,profile,"SELECT * FROM audit.main.items",cancel,&result);
+        QVERIFY(custom && !custom->editableSnapshot);
+        result.columnTypes[1]="BLOB";
+        database.changedIdentity=true;
+        const auto changed=queryDataSource(database,profile,"SELECT * FROM audit.main.items",cancel,&result);
+        QVERIFY(changed && !changed->editableSnapshot);
+        database.shadowed=true;
+        QVERIFY(!queryDataSource(database,profile,"SELECT * FROM items",cancel,&result));
+        QVERIFY(!queryDataSource(database,profile,"SELECT * FROM another.main.items",cancel,&result));
+    }
+
+    void duckDbCachedInsertPreservesWideIntegerBlobAndText() {
+        QueryResult result;
+        result.columns={"id","payload","note"};
+        result.columnTypes={"HUGEINT","BLOB","VARCHAR"};
+        result.rows={{"170141183460469231731687303715884105727",QByteArray::fromHex("00ff"),QString::fromUtf8("a\0b",3)}};
+        QCOMPARE(exportInsertRows(result,DatabaseKind::DuckDb,"main","items",cancellation()),
+            QByteArray("INSERT INTO \"main\".\"items\" (\"id\", \"payload\", \"note\") VALUES "
+                "(CAST('170141183460469231731687303715884105727' AS HUGEINT), from_hex('00ff'), decode(from_hex('610062')));\n"));
+        result.columnTypes[0].clear();
+        QVERIFY_EXCEPTION_THROWN(exportInsertRows(result,DatabaseKind::DuckDb,"main","items",cancellation()),std::runtime_error);
+    }
+
     void clickHouseTableDesignProtectsKeysAndGeneratesNativeDdl() {
         const auto kind=DatabaseKind::ClickHouse;
         ConnectionProfile profile;

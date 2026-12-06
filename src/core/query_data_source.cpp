@@ -103,7 +103,7 @@ std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind) {
             name.replace(QString(2, close), QString(close));
         }
         if (name.isEmpty() || (!ivoryDelimited && part.contains('\\')) || name.startsWith('#') ||
-            relation.names.size() == ((kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::BigQuery) ? 3 : 2))
+            relation.names.size() == ((kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::BigQuery || kind==DatabaseKind::DuckDb) ? 3 : 2))
             return {};
         relation.names << name;
         relation.identifiers << identifier;
@@ -135,6 +135,39 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
                                             const Relation& relation, const Cancellation& cancel) {
     using K = DatabaseKind;
     const auto kind = profile.driver;
+    if (kind==K::DuckDb) {
+        const auto count=relation.names.size();
+        if (count<1 || count>3) return {};
+        const auto context=database.execute("SELECT current_database(), current_schema()",{1,4096,1024},cancel);
+        if (context.cancelled || !context.error.isEmpty() || context.rows.size()!=1) return {};
+        const auto actual= context.rows.front().value(0).toString();
+        if (actual.isEmpty() || (count==3 && actual.compare(relation.names.front(),Qt::CaseInsensitive)!=0)) return {};
+        const auto schema=count>=2 ? relation.names.value(count-2) : context.rows.front().value(1).toString();
+        if (schema.isEmpty()) return {};
+        QVector<QVariant> args{relation.names.back()};
+        auto filter=QString(" WHERE lower(name)=lower($1)");
+        if (count>=2) {
+            args<<schema;
+            filter+=" AND lower(schema_name)=lower($2)";
+        }
+        if (count==3) {
+            args<<actual;
+            filter+=" AND database_name=$3";
+        } else if (count==2) {
+            // DuckDB accepts catalog.table and schema.table, so reject ambiguous prefixes.
+            filter+=" AND NOT EXISTS (SELECT 1 FROM duckdb_databases() WHERE lower(database_name)=lower($2))";
+        }
+        const auto result=database.executeBound("SELECT database_name,schema_name,name,editable "
+            "FROM (SELECT database_name,schema_name,table_name AS name,NOT internal AND NOT temporary AS editable FROM duckdb_tables() "
+            "UNION ALL SELECT database_name,schema_name,view_name AS name,false FROM duckdb_views()) relations"+filter,
+            args,{2,8192,1024},cancel);
+        if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated || result.rows.size()!=1)
+            return {};
+        const auto& candidate=result.rows.front();
+        if (candidate.value(0).toString()!=actual || candidate.value(1).toString().compare(schema,Qt::CaseInsensitive)!=0 ||
+            !candidate.value(3).toBool()) return {};
+        return QueryDataSource{actual,candidate.value(1).toString(),candidate.value(2).toString(),relation.filter};
+    }
     if (kind==K::Impala) {
         if (relation.names.size()>2) return {};
         CatalogNode node;
@@ -299,13 +332,28 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return driver == DatabaseKind::SQLite || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
+    return driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
     if (driver==DatabaseKind::SapHana) return hanaTableIdentity(database,node,cancel);
+    if (driver==DatabaseKind::DuckDb) {
+        if (node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty()) return {};
+        const auto rows=database.executeBound(
+            "SELECT database_oid,schema_oid,table_oid,sql FROM duckdb_tables() WHERE database_name=current_database() "
+            "AND database_name=$1 AND schema_name=$2 AND table_name=$3 AND NOT temporary AND NOT internal",
+            {node.database,node.schema,node.object},{2,524288,262144},cancel);
+        if (!rows.error.isEmpty() || rows.cancelled || rows.truncated || rows.cellTruncated || rows.rows.size()!=1 ||
+            rows.rows.front().size()!=4 || rows.rows.front().value(3).toString().isEmpty()) return {};
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        QByteArray serialized;
+        QDataStream stream(&serialized,QIODevice::WriteOnly);
+        stream<<rows.rows.front();
+        hash.addData(serialized);
+        return QString::fromLatin1(hash.result().toHex());
+    }
     if (driver == DatabaseKind::SQLite) {
         if (node.schema != "main" || node.object.isEmpty() || node.object.startsWith("sqlite_", Qt::CaseInsensitive))
             return {};
@@ -694,6 +742,11 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     QStringList columns;
     for (const auto& column : schema.columns) columns << column.name;
     if (!schema.exists || columns!=snapshot.columns) return {};
+    if (profile.driver==DatabaseKind::DuckDb) {
+        if (snapshot.truncated || schema.node.database!=node.database ||
+            snapshot.columnTypes.size()!=columns.size() || snapshot.columnTypes.contains(QString{})) return {};
+        if (queryEditTableIdentity(db,node,cancel,profile.driver)!=identity) return {};
+    }
     if (profile.driver == DatabaseKind::SQLite &&
         queryEditTableIdentity(db, node, cancel, profile.driver) != identity) return {};
     if (profile.driver==DatabaseKind::Hive || usesSparkObjectDialect(profile.driver) || profile.driver==DatabaseKind::Impala) {

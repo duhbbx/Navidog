@@ -1,4 +1,5 @@
 #include "clickhouse_table.hpp"
+#include "table_design_internal.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/hana.hpp"
 #include "navidog/bigquery.hpp"
@@ -270,6 +271,55 @@ QStringList pgwireCopyDefinition(Database& db,const ConnectionProfile& profile,c
 
 QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,const QString& destination={}) {
     auto target=node;if(!destination.isEmpty())target.object=target.name=destination;
+    if (p.driver==K::DuckDb) {
+        const auto table=readTableDefinition(db,p,node,cancel,true);
+        if ((!node.database.isEmpty() && node.database!=table.node.database) || node.schema!=table.node.schema)
+            fail("DuckDB 当前 Catalog 与表范围不一致。");
+        if (table.rawSql.trimmed().isEmpty()) fail("未读取到 DuckDB 原生表定义。");
+        auto prefix=table.node;
+        prefix.object=destination.isEmpty()?node.object:destination;
+        const auto targetName=tableQualifiedName(p,prefix);
+        const auto replaceName=[&](const QString& ddl,bool index) {
+            const auto bytes=ddl.toUtf8();
+            auto parsed=sql::lex({bytes.constData(),size_t(bytes.size())},sql::Dialect::PostgreSQL);
+            const auto& tokens=parsed.tokens;
+            if (!parsed.diagnostics.empty() || tokens.size()<4) fail("无法识别 DuckDB 原生定义。");
+            const auto text=[&](size_t i){return bytes.mid(tokens.at(i).begin,tokens.at(i).end-tokens.at(i).begin);};
+            const auto targetEnd=[&](size_t i){
+                while (i+2<tokens.size() && text(i+1)==".") i+=2;
+                return i;
+            };
+            if (!index) {
+                if (text(0).toUpper()!="CREATE" || text(1).toUpper()!="TABLE") fail("复制需要普通 DuckDB 表。");
+                const auto end=targetEnd(2);
+                return "CREATE TABLE "+targetName+QString::fromUtf8(bytes.mid(tokens[end].end));
+            }
+            const bool unique=text(1).toUpper()=="UNIQUE";
+            const size_t first=unique?3:2;
+            const auto end=targetEnd(first);
+            if (end+2>=tokens.size() || text(end+1).toUpper()!="ON") fail("无法解析 DuckDB 索引所属表。");
+            const auto name=design::unquote(QString::fromUtf8(text(end)));
+            const auto safeName=destination.isEmpty()?name:destination+"_"+name;
+            const auto tableEnd=targetEnd(end+2);
+            return QString(unique?"CREATE UNIQUE INDEX ":"CREATE INDEX ")+quoteIdentifier(safeName,p.driver)+" ON "+
+                targetName+QString::fromUtf8(bytes.mid(tokens[tableEnd].end));
+        };
+        QStringList ddl{replaceName(table.rawSql,false)};
+        if (!table.comment.isEmpty()) ddl<<"COMMENT ON TABLE "+targetName+" IS "+literal(table.comment,p.driver);
+        for (const auto& column:table.columns)
+            if (!column.comment.isEmpty())
+                ddl<<"COMMENT ON COLUMN "+targetName+"."+quoteIdentifier(column.name,p.driver)+" IS "+literal(column.comment,p.driver);
+        for (const auto& object:table.objects)
+            if (object.kind==TableObjectKind::Index && !object.constraint) {
+                if (object.sql.isEmpty()) fail("DuckDB 索引原生定义不完整。");
+                ddl<<replaceName(object.sql,true);
+                if (!object.comment.isEmpty())
+                    ddl<<"COMMENT ON INDEX "+quoteIdentifier(table.node.schema,p.driver)+"."+
+                        quoteIdentifier(destination.isEmpty()?object.name:destination+"_"+object.name,p.driver)+
+                        " IS "+literal(object.comment,p.driver);
+            }
+        return ddl;
+    }
     if (p.driver==K::SapHana) {
         auto table=readHanaTable(db,p,node,cancel,true);
         if (!destination.isEmpty()) {
@@ -570,6 +620,8 @@ bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
     if (k==K::ClickHouse)
         return a!=A::Analyze && a!=A::Repair && a!=A::BuildBI && a!=A::ReverseModel;
+    if (k==K::DuckDb)
+        return a!=A::Check && a!=A::Optimize && a!=A::Repair && a!=A::GrantPrivileges && a!=A::TablePrivileges;
     if (k==K::SapHana) return a!=A::Analyze && a!=A::Optimize && a!=A::Repair && a!=A::BuildBI;
     if (k==K::Spanner)
         return a==A::Rename || a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::CopyStructure || a==A::CopyData ||
@@ -638,6 +690,10 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         fail("HTTP 隧道不支持整批写入事务，请使用直连或 SSH");
     if((p.driver==K::SQLite && task.node.object.startsWith("sqlite_",Qt::CaseInsensitive)) || task.node.schema=="information_schema" || task.node.schema=="pg_catalog" || (navidog::usesNativePostgres(p.driver) && task.node.schema.startsWith("pg_")) || (p.driver==K::Oracle && (task.node.schema=="SYS" || task.node.schema=="SYSTEM")) || task.node.schema=="sys" || (mysql(p.driver) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(task.node.database,Qt::CaseInsensitive))) {if(tableActionWrites(task.action) && !preview)fail("不能通过此菜单修改系统表");}
     const auto table=tableQualifiedName(p,task.node);const auto k=p.driver;
+    if (k==K::DuckDb) {
+        if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)) fail("系统表仅供查看。");
+        if (task.action==A::Analyze) return "ANALYZE";
+    }
     if (k==K::ClickHouse) {
         if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node))
             fail("系统表仅供查看。");
@@ -1027,6 +1083,14 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         db = connectDatabase(connection);
+        if (p.driver==K::DuckDb && (tableActionWrites(a) || a==A::ExportSql)) {
+            const auto context=checked(*db,"SELECT current_database(), current_schema()",cancel).rows.value(0);
+            auto current=task.node;
+            current.database=context.value(0).toString();
+            if (current.schema.isEmpty()) current.schema=context.value(1).toString();
+            if ((!task.node.database.isEmpty() && task.node.database!=current.database && task.node.database!=p.database) ||
+                queryEditTableIdentity(*db,current,cancel,p.driver).isEmpty()) fail("请选择当前 DuckDB 文件中的普通表。");
+        }
         if (p.driver==K::ClickHouse && tableActionWrites(a) && !(a==A::GenerateData && task.generation.preview)) {
             const auto current=readTableDefinition(*db,connection,task.node,cancel,false);
             if ((!task.node.key.isEmpty() && task.node.key!=current.node.key) ||
@@ -1740,7 +1804,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             }
             if ((copiesCatalogTable(p.driver) || p.driver==K::SapHana) && queryEditTableIdentity(*db, task.node, cancel, p.driver).isEmpty())
                 fail("仅可复制普通用户表。");
-            if(p.driver==K::SQLite || usesPostgresJdbcBindings(p.driver) ||
+            if(p.driver==K::SQLite || p.driver==K::DuckDb || usesPostgresJdbcBindings(p.driver) ||
                (navidog::usesNativePostgres(p.driver) && p.driver!=K::YugabyteDb))begin();
             if (usesPostgresJdbcBindings(p.driver) || usesGaussWireCatalog(p.driver)) {
                 run("LOCK TABLE "+tableQualifiedName(p,task.node)+" IN ACCESS SHARE MODE");
@@ -2178,7 +2242,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     } else page = checked(*db,pageSql(p,task.node,offset,ordering,projected),cancel,limits);
                     if (p.driver==K::Db2 && page.columns != expectedColumns)
                         fail("Db2 导出期间表字段已变化，请重新读取。");
-                    if (p.driver==K::ManticoreSearch || p.driver==K::Access || p.driver==K::Spanner || p.driver==K::SapHana) {
+                    if (p.driver==K::ManticoreSearch || p.driver==K::Access || p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::DuckDb) {
                         if (page.columns!=expectedColumns || page.truncated || page.cellTruncated)
                             fail("导出期间字段发生变化或数据超出完整读取范围。");
                         if (a==A::ExportSql) {
@@ -2188,8 +2252,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                                 if (field==schema.columns.cend()) fail("导出字段目录已变化。");
                                 page.columnTypes<<field->type;
                             }
-                            const auto inserts=(p.driver==K::Spanner || p.driver==K::SapHana) ? projectTableInsert(page,schema,p.driver).result : page;
-                            write(exportInsertRows(inserts,p.driver,(p.driver==K::Spanner || p.driver==K::SapHana)?task.node.schema:QString{},task.node.object,cancel));
+                            const auto inserts=(p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::DuckDb) ? projectTableInsert(page,schema,p.driver).result : page;
+                            write(exportInsertRows(inserts,p.driver,(p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::DuckDb)?schema.node.schema:QString{},task.node.object,cancel));
                             out.rows+=page.rows.size();
                             offset+=page.rows.size();
                             if (backgroundProgress) backgroundProgress({out.rows,0,TaskUnit::Rows,"正在导出数据"});

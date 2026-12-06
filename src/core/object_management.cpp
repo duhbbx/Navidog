@@ -819,7 +819,8 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if (driver == K::SQLServer) return kind == "database" || kind == "table" || kind == "schema";
     if (usesPostgresJdbcBindings(driver)) return QStringList{"schema","table","view","materializedView","function","procedure"}.contains(kind);
     if (usesTypedPgwireValues(driver) && kind == "database") return driver!=K::HighGo && !usesGaussWireCatalog(driver) && !usesPostgresCoordinator(driver);
-    if (driver == K::H2 || driver == K::DuckDb || driver == K::Db2) return kind == "schema";
+    if (driver == K::DuckDb) return kind=="schema" || kind=="view" || kind=="table";
+    if (driver == K::H2 || driver == K::Db2) return kind == "schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
