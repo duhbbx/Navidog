@@ -30,7 +30,7 @@ int jdbcType(const QString& text) {
     static const QHash<QString,int> codes{
         {"BIT",-7},{"BOOLEAN",16},{"TINYINT",-6},{"SMALLINT",5},{"INT",4},{"INTEGER",4},
         {"BIGINT",-5},{"PLS_INTEGER",4},{"BINARY_INTEGER",4},{"NUMBER",3},{"NUMERIC",3},{"DECIMAL",3},{"DEC",3},
-        {"REAL",7},{"FLOAT",6},{"DOUBLE",8},{"DOUBLE PRECISION",8},{"BINARY_FLOAT",7},{"BINARY_DOUBLE",8},
+        {"REAL",7},{"FLOAT",6},{"DOUBLE",8},{"DOUBLE PRECISION",8},{"BINARY_FLOAT",7},{"BINARY_DOUBLE",8},{"DECFLOAT",3},
         {"CHAR",1},{"CHARACTER",1},{"NCHAR",-15},{"VARCHAR",12},{"VARCHAR2",12},{"NVARCHAR",-9},{"NVARCHAR2",-9},
         {"DATE",91},{"TIME",92},{"TIMESTAMP",93},{"DATETIME",93},
         {"TIME WITH TIME ZONE",2013},{"TIMESTAMP WITH TIME ZONE",2014},{"DATETIME WITH TIME ZONE",2014},
@@ -219,21 +219,30 @@ QString jdbcDebugCallSql(DatabaseKind kind, const SourceDefinition& definition, 
 
 JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& definition,
                                 const QHash<int,JdbcRoutineArgument>& values) {
-    if (!usesSchemaOnlyJdbc(kind)) fail("此数据库不支持此 JDBC 调用方式。");
+    const auto db2 = kind == DatabaseKind::Db2;
+    if (!usesSchemaOnlyJdbc(kind) && !db2) fail("此数据库不支持此 JDBC 调用方式。");
     const auto& node = definition.node;
     if (!definition.exists || (node.kind != "function" && node.kind != "procedure"))
         fail("请选择已保存的函数或存储过程。");
     if (definition.parameters.size() > 256) fail("例程参数数量超过上限。");
+    if (db2 && (node.key.isEmpty() || definition.creationContext.value("db2MemberUnimplemented").toBool()))
+        fail("请选择保有精确 SPECIFIC NAME 且已实现的 Db2 例程。");
+    if (db2 && isSystemCatalogNode(kind,node)) fail("请选择 Db2 用户例程。");
     auto name = identifier(node.schema, kind) + ".";
     if (isPackageMember(node)) name += identifier(node.tableProperties.value("packageName").toString(), kind) + ".";
     name += identifier(node.object, kind);
     JdbcRoutineCall result;
     QStringList placeholders;
     bool hasReturn = false, skipped = false;
+    const bool db2Function = db2 && node.kind == "function";
+    const auto db2FunctionType = definition.creationContext.value("db2FunctionType").toString();
+    if (db2Function && !QStringList{"","S","T","R","C"}.contains(db2FunctionType))
+        fail("此 Db2 函数类型需要在查询编辑器中手动调用。");
     for (int i = 0; i < definition.parameters.size(); ++i) {
         const auto& parameter = definition.parameters[i];
         const auto mode = argumentType(parameter);
         const auto input = values.value(i);
+        if (db2Function && parameter.detail.startsWith("RETURN ")) continue;
         if (mode.returned) {
             if (node.kind != "function" || hasReturn) fail("函数返回参数有歧义。");
             result.parameters.prepend({"RETURN", mode.type, jdbcType(mode.type), false, true, {}});
@@ -241,15 +250,36 @@ JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& defin
             continue;
         }
         if (mode.input && input.mode == JdbcRoutineArgumentMode::Default) {
+            if (db2) fail("Db2 调用需要提供全部输入参数，以准确匹配重载。");
             if (mode.output || !parameter.tableProperties.value("defaulted").toBool())
                 fail("此参数没有可用默认值：" + parameter.name);
             skipped = true;
             continue;
         }
+        if (db2 && !parameter.tableProperties.value("db2ParameterBuiltin",true).toBool())
+            fail("Db2 用户定义类型参数请在查询编辑器中显式转换后调用。");
         const auto type = jdbcType(mode.type);
-        placeholders << (skipped ? identifier(parameter.name, kind) + " => ?" : QString("?"));
+        if (db2Function) {
+            static const QRegularExpression castType(R"(\A[A-Z][A-Z ]*(?:\([1-9][0-9]{0,9}(?:,[0-9]{1,10})?\))?\z)");
+            const auto declaration = mode.type.toUpper();
+            if (!mode.input || mode.output || !castType.match(declaration).hasMatch())
+                fail("无法为 Db2 函数安全生成参数类型转换。");
+            placeholders << "CAST(? AS " + declaration + ")";
+        } else placeholders << (skipped ? identifier(parameter.name, kind) + " => ?" : QString("?"));
         result.parameters << JdbcCallParameter{parameter.name,mode.type,type,mode.input,mode.output,
             mode.input && input.mode == JdbcRoutineArgumentMode::Value ? valueFor(input.text,type) : QVariant{}};
+    }
+    if (db2) {
+        const auto count = definition.creationContext.value("db2ParameterCount");
+        if (!count.isUndefined() && !count.isNull() && count.toInt(-1) != placeholders.size())
+            fail("Db2 例程参数目录尚不完整或使用变长签名，请重新读取。");
+    }
+    if (db2Function) {
+        const auto call = name + "(" + placeholders.join(", ") + ")";
+        result.sql = db2FunctionType == "T" || db2FunctionType == "R" ?
+            "SELECT * FROM TABLE(" + call + ") AS NDG_ROUTINE_RESULT" :
+            db2FunctionType == "C" ? "SELECT " + call + " AS RESULT FROM SYSIBM.SYSDUMMY1" : "VALUES " + call;
+        return result;
     }
     if ((node.kind == "function") != hasReturn) fail("函数缺少返回类型，请重新读取签名。");
     const auto call = name + "(" + placeholders.join(", ") + ")";
@@ -262,7 +292,8 @@ JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& defin
 
 QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDefinition& definition,
                                  const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel) {
-    if (!usesSchemaOnlyJdbc(profile.driver) || profile.readOnly || profile.http.enabled)
+    const bool db2 = profile.driver == DatabaseKind::Db2;
+    if ((!usesSchemaOnlyJdbc(profile.driver) && !db2) || profile.readOnly || profile.http.enabled)
         fail("执行例程需要可写的 JDBC 连接。");
     const auto call = jdbcRoutineCall(profile.driver, definition, args);
     auto connection = profile;
@@ -270,6 +301,9 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
     const auto db = connectDatabase(connection);
     applyQuerySchema(*db, profile, definition.node.schema, cancel);
     const auto current = readSourceDefinition(*db, profile, definition.node, cancel);
+    if (db2 && (current.creationContext.value("db2RoutineId") != definition.creationContext.value("db2RoutineId") ||
+        current.creationContext.value("db2ModuleId") != definition.creationContext.value("db2ModuleId")))
+        fail("Db2 例程或包已被替换，请重新读取。");
     if (jdbcRoutineCall(profile.driver, current, args).sql != call.sql || current.parameters.size() != definition.parameters.size())
         fail("例程签名已变化，请重新读取后调用。");
     for (int i = 0; i < current.parameters.size(); ++i) {
@@ -278,6 +312,11 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
         if (now.name != before.name || now.detail != before.detail ||
             now.tableProperties.value("defaulted") != before.tableProperties.value("defaulted"))
             fail("例程参数已变化，请重新读取后调用。");
+    }
+    if (db2 && definition.node.kind == "function") {
+        QVector<QVariant> bound;
+        for (const auto& parameter : call.parameters) bound << parameter.value;
+        return db->executeBound(call.sql,bound,{5000,16 * 1024 * 1024,1024 * 1024},cancel);
     }
     return db->executeJdbcCall(call.sql, call.parameters, {5000,16 * 1024 * 1024,1024 * 1024}, cancel);
 }

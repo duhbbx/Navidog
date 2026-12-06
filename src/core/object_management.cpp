@@ -805,6 +805,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
     if (usesTranswarpWarehouse(driver)) return routine(kind) || isPackageObject(kind);
+    if (driver == K::Db2) return routine(kind) || kind == "trigger" || kind == "view" || isPackageObject(kind);
     if (driver==K::Doltgres) return routine(kind) || kind=="trigger";
     if (driver==K::IvorySql && kind=="view") return true;
     if ((driver == K::SQLServer || driver==K::YugabyteDb || usesPostgresJdbcBindings(driver) || usesPostgresCatalogDdl(driver)) && (routine(kind) || kind=="trigger")) return true;
@@ -1068,6 +1069,25 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if(change==Change::EnableTrigger || change==Change::DisableTrigger){SourceDefinition d;d.node=node;d.creationContext={{"tableSchema",node.schema}};return triggerStateSql(profile,d,change==Change::EnableTrigger);}
     if (change == Change::Rename) return renameSql(original, node, newName);
     if (change == Change::Compile) {
+        if (original.driver == K::Db2) {
+            const auto target = isPackageMember(node) ? packageMemberBody(node) : node;
+            if (original.readOnly || original.http.enabled || isSystemCatalogNode(K::Db2,target) ||
+                target.schema.isEmpty() || target.object.isEmpty() || target.schema.contains(QChar(0)) ||
+                target.object.contains(QChar(0)) || target.schema.toUtf8().size()>128 ||
+                target.object.toUtf8().size()>128)
+                fail("请选择可写连接中的 Db2 用户对象。");
+            if (target.kind=="packageBody" && !isPackageMember(node))
+                return "-- 用目录中保存的源码和原始编译环境重新编译 Db2 包体";
+            if (isPackageObject(target.kind)) return packageCompileSql(original,target);
+            if (!supportsObjectCompile(K::Db2,target.kind)) fail("此对象不支持 Db2 重验证。");
+            const auto specific = routine(target.kind);
+            if (specific && (target.key.isEmpty() || target.key.contains(QChar(0)) ||
+                target.key.toUtf8().size()>128))
+                fail("Db2 例程重验证需要精确的 SPECIFIC NAME，请刷新目录。");
+            return "CALL SYSPROC.ADMIN_REVALIDATE_DB_OBJECTS(" +
+                literal(specific ? QString("SPECIFIC") : target.kind.toUpper(),K::Db2) + ", " +
+                literal(target.schema,K::Db2) + ", " + literal(specific ? target.key : target.object,K::Db2) + ")";
+        }
         if (usesTranswarpWarehouse(original.driver) && supportsObjectCompile(original.driver,node.kind))
             return "-- 使用目录中保存的源码重新编译 "+node.name;
         if(isPackageMember(node))return packageCompileSql(original,packageMemberBody(node));
@@ -1766,6 +1786,71 @@ void prepareDamengCascade(Database& db, const Cancellation& cancel) {
     if (!enabled(scope)) fail("无法启用当前达梦会话的级联视图删除。");
 }
 
+CatalogObjectChangeResult revalidateDb2Object(Database& db, const ConnectionProfile& profile,
+                                             const CatalogNode& input, const Cancellation& cancel) {
+    CatalogObjectChangeResult result;
+    try {
+        if (profile.driver != K::Db2) fail("Db2 重验证需要 Db2 会话。");
+        const auto node = isPackageMember(input) ? packageMemberBody(input) : input;
+        const auto command = catalogObjectChangeSql(profile,node,Change::Compile);
+        const auto schema = literal(node.schema,K::Db2);
+        const auto name = literal(node.object,K::Db2);
+        const bool module = isPackageObject(node.kind);
+        const bool specific = routine(node.kind);
+        const bool trigger = node.kind == "trigger";
+        QString identitySql;
+        if (module)
+            identitySql = "SELECT 'Y',MODULEID,CREATE_TIME FROM SYSCAT.MODULES WHERE MODULETYPE='P' "
+                "AND MODULESCHEMA=" + schema + " AND MODULENAME=" + name;
+        else if (specific)
+            identitySql = "SELECT VALID,CREATE_TIME FROM SYSCAT.ROUTINES WHERE ROUTINEMODULEID IS NULL "
+                "AND ROUTINESCHEMA=" + schema + " AND ROUTINENAME=" + name + " AND SPECIFICNAME=" + literal(node.key,K::Db2) +
+                (node.kind == "function" ? " AND ROUTINETYPE='F'" : " AND ROUTINETYPE='P'");
+        else if (trigger)
+            identitySql = "SELECT VALID,CREATE_TIME,TABSCHEMA,TABNAME FROM SYSCAT.TRIGGERS WHERE TRIGSCHEMA=" +
+                schema + " AND TRIGNAME=" + name + (node.key.isEmpty() ? QString{} : " AND TABNAME=" + literal(node.key,K::Db2));
+        else
+            identitySql = "SELECT v.VALID,t.CREATE_TIME FROM SYSCAT.VIEWS v JOIN SYSCAT.TABLES t "
+                "ON v.VIEWSCHEMA=t.TABSCHEMA AND v.VIEWNAME=t.TABNAME WHERE t.TYPE='V' AND v.VIEWSCHEMA=" +
+                schema + " AND v.VIEWNAME=" + name;
+        const auto identity = [&](const Cancellation& token) {
+            const auto rows = read(db,identitySql,token,2).rows;
+            if (rows.size()!=1) fail("Db2 对象已变化或目录中不可见，请刷新目录。");
+            return rows.front();
+        };
+        const auto before = identity(cancel);
+        const auto valid = before.value(0).toString().trimmed();
+        if (valid == "X") fail("Db2 将此对象标记为不可运行。请在定义编辑器核对并重新保存源码。");
+        if (valid.isEmpty()) fail("此 Db2 对象的实现由外部程序管理。");
+        const auto called = db.execute(command,{16,131072,8192},cancel);
+        if (called.cancelled || cancel->load()) { result.cancelled = true; return result; }
+        result.error = called.error;
+        const auto after = identity(cancel);
+        if (before.mid(1) != after.mid(1)) fail("Db2 对象在重验证期间已变化，请刷新目录核对。");
+        const QString invalid = module ? "OBJECTMODULENAME=" + name :
+            "OBJECTMODULENAME IS NULL AND OBJECTNAME=" + (specific ? literal(node.key,K::Db2) : name) +
+            " AND OBJECTTYPE=" + literal(specific ? QString("F") : trigger ? QString("B") : QString("V"),K::Db2);
+        const auto failures = read(db,"SELECT OBJECTNAME,SQLSTATE,LINENUMBER,ERRORMESSAGE FROM SYSCAT.INVALIDOBJECTS "
+            "WHERE OBJECTSCHEMA=" + schema + " AND " + invalid +
+            " ORDER BY OBJECTNAME,LINENUMBER FETCH FIRST 25 ROWS ONLY",cancel,25).rows;
+        QStringList diagnostics;
+        for (const auto& row : failures)
+            diagnostics << QString("%1 · %2 · 行 %3 · %4").arg(row.value(0).toString(),row.value(1).toString(),
+                row.value(2).toString(),row.value(3).toString());
+        result.diagnostics = diagnostics.join('\n');
+        if (result.error.isEmpty() && (!failures.isEmpty() || after.value(0).toString().trimmed()!="Y"))
+            result.error = "Db2 目录中仍有未通过重验证的定义。";
+        result.applied = result.error.isEmpty();
+    } catch (const std::exception& error) {
+        result.cancelled = cancel->load();
+        if (!result.cancelled) {
+            if (!result.error.isEmpty()) result.error += '\n';
+            result.error += QString::fromUtf8(error.what());
+        }
+    }
+    return result;
+}
+
 CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, const CatalogNode& node,
                                               Change change, const Cancellation& cancel, const QString& newName) {
     const auto rename = change == Change::Rename ? objectRename(profile.driver, node.kind).method : RenameMethod::Unsupported;
@@ -1773,6 +1858,22 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
     if (rename == RenameMethod::Db2) return renameDb2Object(profile, node, newName, cancel);
     CatalogObjectChangeResult result;
     try {
+        if (profile.driver == K::Db2 && change == Change::Compile) {
+            catalogObjectChangeSql(profile,node,change);
+            auto target = scopeDatabase(profile,node);
+            target.advanced.initialSql.clear();
+            auto db = connectDatabase(target);
+            if (node.kind=="packageBody") {
+                const auto before = readPackageDefinition(*db,target,node,cancel);
+                const auto refreshed = applyPackageChanges(*db,target,before,before.node,before.sql,false,cancel);
+                result.applied = refreshed.applied;
+                result.cancelled = refreshed.cancelled;
+                result.error = refreshed.error;
+                result.diagnostics = refreshed.refreshError;
+                return result;
+            }
+            return revalidateDb2Object(*db,target,node,cancel);
+        }
         if ((profile.driver==K::SQLServer || usesTypedPgwireValues(profile.driver)) && node.kind=="database" && change==Change::DropCascade) {
             const auto dropped=dropNamespace(profile,NamespaceKind::Database,node.database,cancel,true);
             result.error=dropped.error;

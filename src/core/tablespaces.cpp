@@ -473,7 +473,7 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
         }
     } else if (family == Family::Db2) {
         result = read(db, QString("SELECT TBSPACE, TBSPACEID, CHAR(CREATE_TIME), OWNER, OWNERTYPE, "
-            "TBSPACETYPE, DATATYPE, PAGESIZE, EXTENTSIZE, BUFFERPOOLID FROM SYSCAT.TABLESPACES") +
+            "TBSPACETYPE, DATATYPE, PAGESIZE, EXTENTSIZE, BUFFERPOOLID, PREFETCHSIZE FROM SYSCAT.TABLESPACES") +
             (one ? " WHERE TBSPACE=?" : "") + " ORDER BY TBSPACE", cancel, args, limit);
         for (const auto& row : result.rows) {
             const auto type = row[6].toString();
@@ -482,7 +482,55 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
             spaces.nodes << item(row[0].toString(), row[1].toString() + "/" + row[2].toString(),
                 label, {{"owner", row[3]}, {"system", row[4].toString() == "S" || type == "T"},
                         {"storage", row[5].toString() == "D" ? "数据库管理" : "系统管理"},
-                        {"pageSize", row[7]}, {"extentSize", row[8]}, {"bufferPoolId", row[9]}});
+                        {"pageSize", row[7]}, {"extentSize", row[8]}, {"bufferPoolId", row[9]},
+                        {"db2Prefetch",row.value(10)}});
+        }
+        try {
+            const auto metrics = read(db, QString("SELECT TBSP_NAME,MEMBER,TBSP_TYPE,TBSP_USING_AUTO_STORAGE,"
+                "TBSP_AUTO_RESIZE_ENABLED,TBSP_INCREASE_SIZE,TBSP_INCREASE_SIZE_PERCENT,TBSP_MAX_SIZE "
+                "FROM TABLE(SYSPROC.MON_GET_TABLESPACE(CAST(? AS VARCHAR(128)),-2)) "
+                "ORDER BY TBSP_NAME,MEMBER"), cancel, {one ? QVariant(name) : QVariant(QString(""))}, 8192);
+            QHash<QString, QVariantList> bySpace;
+            QSet<QString> automaticStorage;
+            if (!metrics.truncated && !metrics.cellTruncated) {
+                for (const auto& row : metrics.rows) {
+                    const auto space = row.value(0).toString();
+                    bySpace[space] << QVariant(QVariantList{row.value(1),row.value(2),row.value(3),row.value(4),
+                        row.value(5),row.value(6),row.value(7)});
+                    if (row.value(3).toInt() == 1) automaticStorage.insert(space);
+                }
+                QHash<QString, bool> allFiles;
+                if (std::any_of(spaces.nodes.cbegin(), spaces.nodes.cend(), [&](const auto& space) {
+                    return !reserved(space,family) && !automaticStorage.contains(space.object);
+                })) {
+                    try {
+                        const auto files = read(db, QString("SELECT TBSP_NAME,MIN(CASE WHEN CONTAINER_TYPE='FILE' "
+                            "THEN 1 ELSE 0 END) FROM TABLE(SYSPROC.MON_GET_CONTAINER(CAST(? AS VARCHAR(128)),-2)) "
+                            "GROUP BY TBSP_NAME"), cancel, {one ? QVariant(name) : QVariant(QString(""))}, 4096);
+                        if (!files.truncated && !files.cellTruncated)
+                            for (const auto& row : files.rows)
+                                allFiles.insert(row.value(0).toString(), row.value(1).toBool());
+                    } catch (const std::exception&) {
+                        if (cancel->load()) throw;
+                    }
+                }
+                for (auto& space : spaces.nodes) {
+                    if (space.detail != "常规" && space.detail != "大型") continue;
+                    const auto members = bySpace.value(space.object);
+                    if (members.isEmpty()) continue;
+                    const auto eligible = [&](const QVariant& item) {
+                        const auto member = item.toList();
+                        return member.value(1).toString() == "DMS" &&
+                            (member.value(2).toInt() == 1 || allFiles.value(space.object)) &&
+                            !member.value(3).isNull();
+                    };
+                    if (std::all_of(members.cbegin(), members.cend(), eligible))
+                        space.tableProperties["db2Growth"] = members;
+                }
+            }
+        } catch (const std::exception&) {
+            if (cancel->load()) throw;
+            // The catalog is available even if this authorization lacks monitor access.
         }
     } else {
         fail("该数据库尚未接入独立表空间管理");
@@ -802,8 +850,14 @@ QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, co
         if (node.detail == "PERMANENT") actions << Action::Shrink << Action::Offline;
         return actions << Action::Drop;
     }
-    if (family == Family::Db2)
-        return {Action::Rename, Action::DropWithContents};
+    if (family == Family::Db2) {
+        QVector<Action> actions{Action::Rename};
+        if (node.tableProperties.value("db2Prefetch").isValid())
+            actions << Action::SetDb2Prefetch;
+        if (!node.tableProperties.value("db2Growth").toList().isEmpty())
+            actions << Action::ConfigureDb2Growth;
+        return actions << Action::DropWithContents;
+    }
     if (family == Family::Dameng) {
         QVector<Action> result{Action::Rename, Action::Drop};
         const auto status = node.tableProperties.value("status").toString();
@@ -840,6 +894,8 @@ QStringList tablespacePlannerOptions(DatabaseKind driver) {
 
 QString tablespaceActionName(TablespaceAction action) {
     switch (action) {
+    case Action::ConfigureDb2Growth: return "设置表空间自动增长";
+    case Action::SetDb2Prefetch: return "设置表空间预取";
     case Action::SetPlannerCost: return "修改表空间规划参数";
     case Action::ResizeMaxSize: return "调整表空间容量上限";
     case Action::SetReplicaPlacement: return "设置主副本放置";
@@ -998,6 +1054,36 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
         return (create ? "CREATE TABLESPACE " + name : alter) + " ENCRYPTION USING " + literal(encryption, family);
     }
     switch (request.action) {
+    case Action::SetDb2Prefetch: {
+        const auto value = request.plannerValue.trimmed().toUpper();
+        if (value=="AUTOMATIC") return alter+" PREFETCHSIZE AUTOMATIC";
+        static const QRegularExpression digits(R"(\A[0-9]{1,5}\z)");
+        if (!digits.match(value).hasMatch() || value.toInt()>32767)
+            fail("请输入 0 至 32767 页，或 AUTOMATIC。");
+        return alter+" PREFETCHSIZE "+QString::number(value.toInt());
+    }
+    case Action::ConfigureDb2Growth: {
+        const auto size = [](QString input, bool perCent) -> QString {
+            input = input.trimmed().toUpper();
+            if (input.isEmpty()) return {};
+            if (!perCent && (input == "NONE" || input == "UNLIMITED")) return "NONE";
+            static const QRegularExpression quantity(R"(\A([1-9][0-9]{0,9})\s*([KMG])B?\z)");
+            static const QRegularExpression proportion(R"(\A([1-9][0-9]{0,2})\s*(?:%|PERCENT)\z)");
+            const auto percent = proportion.match(input);
+            if (perCent && percent.hasMatch() && percent.captured(1).toInt() <= 100)
+                return percent.captured(1) + " PERCENT";
+            const auto match = quantity.match(input);
+            if (!match.hasMatch() || match.captured(1).toLongLong() > 2147483647)
+                fail(perCent ? "请输入带 K、M、G 单位的增长量，或 1% 至 100%。"
+                             : "请输入带 K、M、G 单位的容量上限，或 NONE。");
+            return match.captured(1) + " " + match.captured(2);
+        };
+        if (!request.autoExtend) return alter + " AUTORESIZE NO";
+        const auto step = size(request.db2IncreaseSize, true);
+        const auto maximum = size(request.maxSize, false);
+        return alter + " AUTORESIZE YES" + (step.isEmpty() ? QString{} : " INCREASESIZE " + step) +
+            (maximum.isEmpty() ? QString{} : " MAXSIZE " + maximum);
+    }
     case Action::SetPlannerCost: break;
     case Action::ResizeMaxSize:
         if (profile.driver==DatabaseKind::UxDb) {
@@ -1404,6 +1490,21 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
             add("页大小（字节）", fields["pageSize"]);
             add("区大小（页数）", fields["extentSize"]);
             add("缓冲池 ID", fields["bufferPoolId"]);
+            if (fields.value("db2Prefetch").isValid())
+                add("预取页数", fields.value("db2Prefetch").toInt()<0 ? QVariant("自动") : fields.value("db2Prefetch"));
+            for (const auto& value : fields.value("db2Growth").toList()) {
+                const auto row = value.toList();
+                const auto prefix = QString("成员 %1 · ").arg(row.value(0).toString());
+                const bool autoResize = row.value(3).toBool();
+                add(prefix + "自动增长", autoResize ? "是" : "否");
+                if (!autoResize) continue;
+                const auto step = row.value(4).toLongLong();
+                const auto percent = row.value(5).toInt();
+                const auto limit = row.value(6).toLongLong();
+                add(prefix + "增长量", percent > 0 ? QString::number(percent) + "%" :
+                    step > 0 ? QString::number(step) + " 字节" : QString("自动"));
+                add(prefix + "增长上限", limit < 0 ? QString("不限") : QString::number(limit) + " 字节");
+            }
         } else if (family == Family::Dameng) {
             add("状态", fields["status"]);
             add("总页数", fields["pages"]);
@@ -1645,6 +1746,12 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         const bool byName = target.driver == DatabaseKind::OceanBase && node.kind == "tablespaces";
         const auto actionTarget = moveDatabase || moveIndex || byName || request.action == Action::Create
             ? node : currentSpace(*db, target, node, cancel);
+        if (request.action == Action::ConfigureDb2Growth &&
+            actionTarget.tableProperties.value("db2Growth") != node.tableProperties.value("db2Growth"))
+            fail("表空间增长设置或成员已变化，请刷新目录后重试。");
+        if (request.action == Action::SetDb2Prefetch &&
+            actionTarget.tableProperties.value("db2Prefetch") != node.tableProperties.value("db2Prefetch"))
+            fail("表空间预取设置已变化，请刷新目录后重试。");
         const auto sql = tablespaceSql(target, actionTarget, request);
         if (moveIndex) {
             const auto details = readIndexTablespaceSettings(*db, target, node, cancel);

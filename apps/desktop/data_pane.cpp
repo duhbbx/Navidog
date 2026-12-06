@@ -723,7 +723,7 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     };
     QMenu* dataMenu = nullptr;
     QToolButton* resultTools = nullptr;
-    const bool toolsInResult = driver_==navidog::DatabaseKind::Kylin || usesTranswarpWarehouse(driver_) ||
+    const bool toolsInResult = driver_==navidog::DatabaseKind::Kylin || driver_==navidog::DatabaseKind::Db2 || usesTranswarpWarehouse(driver_) ||
         navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
         navidog::usesTypedPgwireValues(driver_);
     for (const auto& [available, task, icon] : dataTools) {

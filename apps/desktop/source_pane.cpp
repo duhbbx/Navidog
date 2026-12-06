@@ -33,6 +33,9 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     setObjectName("sourceDesigner");profileId=p.id;database=n.database;requestId=QUuid::createUuid().toString(QUuid::Id128);baseline.node=n;baseline.exists=existing;loaded=!existing;kind=navidog::WorkspaceTabKind::Definition;
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);auto* tools=new QWidget;auto* toolbar=toolbar_=new QHBoxLayout(tools);navidog::ui::compactToolbarRow(toolbar,6,6);save=new navidog::ui::Button("保存","saveSource",navidog::ui::QuickActionIcon::Save);reload=new navidog::ui::Button("重新读取","reloadSource",navidog::ui::QuickActionIcon::Refresh);run=new navidog::ui::Button(navidog::isSourceRelation(n.kind)?"查看数据":(navidog::usesSchemaOnlyJdbc(p.driver) || navidog::supportsNativeMySqlRoutineCall(p.driver))?"调用例程":"生成调用 SQL","callSource");stop=new navidog::ui::Button("停止","stopSource",navidog::ui::QuickActionIcon::Stop);copy=new navidog::ui::Button("复制定义","copySource",navidog::ui::QuickActionIcon::Copy);toolbar->addWidget(save);toolbar->addWidget(reload);
     compile=new navidog::ui::Button("编译","compileSource");
+    if (p.driver==navidog::DatabaseKind::Db2) compile->setText(
+        n.kind=="packageBody" ? "重新编译包体" :
+        navidog::isPackageObject(n.kind) || navidog::isPackageMember(n) ? "重新验证整个包" : "重新验证");
     compile->setVisible(navidog::supportsObjectCompile(p.driver,n.kind) &&
         !(p.driver == navidog::DatabaseKind::MogDb && navidog::isPackageMember(n)));
     compile->setToolTip(p.driver==navidog::DatabaseKind::SQLServer ? "标记服务器上的例程，在下次运行时重新编译" : "编译服务器上的已保存定义；请先保存本地修改");

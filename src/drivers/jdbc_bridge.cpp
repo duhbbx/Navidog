@@ -21,7 +21,7 @@ namespace navidog {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl };
 
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());
@@ -380,7 +380,7 @@ public:
     }
     QueryResult executeJdbcCall(const QString& sql, const QVector<JdbcCallParameter>& args,
                                 QueryLimits limits, const Cancellation& token) override {
-        if ((!dameng_ && !yashan_) || !autoCommit_) fail("例程调用需要独立的 JDBC 会话。");
+        if ((!dameng_ && !yashan_ && !db2_) || !autoCommit_) fail("例程调用需要独立的 JDBC 会话。");
         if (sql.isEmpty() || sql.size() > 65536 || sql.contains(QChar::Null) || args.size() > 256 ||
             limits.maxRows < 1 || limits.maxRows > 100000 || limits.maxBytes < 128 ||
             limits.maxCellBytes < 1 || limits.maxCellBytes > 1048576)
@@ -586,14 +586,23 @@ public:
         return result;
     }
     QString readDb2SchemaDdl(const QString& schema, const Cancellation& token) override {
+        return db2Ddl(schema,{},token);
+    }
+    QString readDb2TableDdl(const QString& schema, const QString& table, const Cancellation& token) override {
+        if (table.isEmpty() || table.toUtf8().size() > 128) fail("请选择有效的 Db2 表名称。");
+        return db2Ddl(schema,table,token);
+    }
+    QString db2Ddl(const QString& schema, const QString& table, const Cancellation& token) {
         if (!db2_ || !autoCommit_ || schema.isEmpty() || schema.toUtf8().size() > 128)
             fail("Db2 Schema 结构导出需要独立的 JDBC 会话及有效名称。");
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
         out << schema;
+        if (!table.isEmpty()) out << table;
         QString ddl;
-        if (!exchange(Operation::Db2SchemaDdl, data, 300000, token, [&](QDataStream& in) { in >> ddl; }))
+        if (!exchange(table.isEmpty() ? Operation::Db2SchemaDdl : Operation::Db2TableDdl,
+                      data, 300000, token, [&](QDataStream& in) { in >> ddl; }))
             fail("操作已停止。");
         return ddl;
     }

@@ -731,6 +731,9 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setEnabled(idle && sourceWritable);added=nullptr;break;
     case A::CompileObject: {
       const auto label=driver==navidog::DatabaseKind::SQLServer ? QString("下次运行时重新编译") :
+        driver==navidog::DatabaseKind::Db2 ? (kind=="packageBody" ? QString("重新编译包体") :
+            navidog::isPackageObject(kind) || navidog::isPackageMember(node) ?
+            QString("重新验证整个包") : "重新验证" + navidog::catalogObjectTypeName(kind)) :
         navidog::isPackageMember(node) ? QString("编译所属包体") :
         (driver==navidog::DatabaseKind::IvorySql || driver==navidog::DatabaseKind::OpenGauss) ?
             (navidog::isPackageObject(kind) ? "验证"+navidog::catalogObjectTypeName(kind) : QString("验证定义")) :
@@ -762,6 +765,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::CallSource: {
       const bool traceCall = action==A::DebugSource && driver==navidog::DatabaseKind::CockroachDb;
       const bool directCall = navidog::usesTypedPgwireValues(driver) || driver==navidog::DatabaseKind::SQLServer ||
+          driver==navidog::DatabaseKind::Db2 ||
           navidog::supportsNativeMySqlRoutineCall(driver) || navidog::usesSchemaOnlyJdbc(driver);
       added = menu.addAction(action==A::DebugSource ? (traceCall ? "跟踪例程调用" : "调试例程") :
           directCall ? "调用例程" : "生成调用 SQL",

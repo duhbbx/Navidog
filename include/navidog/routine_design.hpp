@@ -9,6 +9,7 @@ bool hasSpecializedRoutineDesign(DatabaseKind);
 QString routineDesignHint(DatabaseKind);
 QString routineInputTypeSignature(const QVector<CatalogNode>&);
 QString preserveDb2SpecificName(const QString&,const CatalogNode&);
+QVector<CatalogNode> readDb2RoutineParameters(Database&, const CatalogNode&, const Cancellation&);
 CatalogResult loadRoutineCatalog(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 SourceDefinition readRoutineDefinition(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 QString routineTemplate(const ConnectionProfile&, const CatalogNode&);

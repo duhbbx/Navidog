@@ -203,6 +203,35 @@ QString preserveDb2SpecificName(const QString& input,const CatalogNode& before) 
     if(insert<0)fail("未找到 SQL 例程主体");
     auto out=bytes;out.insert(insert,("SPECIFIC "+q(before.schema)+"."+q(before.key)+"\n").toUtf8());return QString::fromUtf8(out);
 }
+
+QVector<CatalogNode> readDb2RoutineParameters(Database& db, const CatalogNode& node, const Cancellation& cancel) {
+    if (node.key.isEmpty()) fail("请刷新目录并选择带有 SPECIFIC NAME 的 Db2 例程。");
+    const auto module = node.tableProperties.value("packageName").toString();
+    const auto placement = module.isEmpty() ? QString(" AND ROUTINEMODULEID IS NULL") :
+        " AND ROUTINEMODULENAME=" + lit(module);
+    const auto args = run(db,"SELECT PARMNAME,ROWTYPE,TYPENAME,LENGTH,SCALE,TYPESCHEMA,TYPEMODULENAME "
+        "FROM SYSCAT.ROUTINEPARMS WHERE ROUTINESCHEMA=" + lit(node.schema) +
+        " AND SPECIFICNAME=" + lit(node.key) + placement + " ORDER BY ORDINAL,ROWTYPE",cancel,512);
+    SourceDefinition definition;
+    definition.node = node;
+    for (const auto& arg : args.rows) {
+        const auto mode = arg.value(1).toString();
+        if (mode == "C" || mode == "S") continue;
+        if (!QStringList{"P","B","O","R"}.contains(mode)) fail("Db2 返回了无法识别的例程参数类型。");
+        const auto typeSchema = arg.value(5).toString();
+        const auto typeModule = arg.value(6).toString();
+        const auto type = arg.value(2).toString();
+        const auto builtIn = typeSchema.isEmpty() || typeSchema == "SYSIBM";
+        const auto name = arg.value(0).toString();
+        const auto label = name.isEmpty() ? (mode == "R" ? QString("RETURN") :
+            QString("ARG%1").arg(definition.parameters.size()+1)) : name;
+        parameter(definition,label,mode == "B" ? "INOUT" : mode == "O" ? "OUT" : mode == "R" ? "RETURN" : "IN",
+            builtIn ? sizedType(type,arg.value(3).toInt(),arg.value(4).toInt()) :
+                q(typeSchema) + "." + (typeModule.isEmpty() ? QString{} : q(typeModule) + ".") + q(type));
+        definition.parameters.last().tableProperties["db2ParameterBuiltin"] = builtIn;
+    }
+    return definition.parameters;
+}
 CatalogResult loadRoutineCatalog(Database& db,const ConnectionProfile& p,const CatalogNode& folder,const Cancellation& c) {
     if(p.driver==K::Databend)return loadDatabendRoutines(db,p,folder,c);
     if(usesStandardRoutines(p.driver))return loadStandardRoutines(db,p,folder,c);
@@ -316,23 +345,17 @@ SourceDefinition readRoutineDefinition(Database& db,const ConnectionProfile& p,c
             d.parameters.last().tableProperties["routineSpecificName"]=row[0].toString();
         }
     } else if(p.driver==K::Db2) {
-        const auto rows=run(db,"SELECT TEXT,LANGUAGE,QUALIFIER,FUNC_PATH,VALID,CREATE_TIME,ALTER_TIME "
+        const auto rows=run(db,"SELECT TEXT,LANGUAGE,QUALIFIER,FUNC_PATH,VALID,CREATE_TIME,ALTER_TIME,FUNCTIONTYPE,ROUTINEID,PARM_COUNT "
             "FROM SYSCAT.ROUTINES WHERE"+db2Predicate(n,true),c,2);
         if(rows.rows.size()!=1)fail("例程不存在或 SPECIFIC NAME 已变化");
         const auto& row=rows.rows.front();d.sql=row.value(0).toString();
         d.creationContext={{"language",row.value(1).toString().trimmed()},{"qualifier",row.value(2).toString()},
             {"path",row.value(3).toString()},{"status",row.value(4).toString()},{"created",row.value(5).toString()},
-            {"altered",row.value(6).toString()}};
+            {"altered",row.value(6).toString()},{"db2FunctionType",row.value(7).toString().trimmed()},
+            {"db2RoutineId",QJsonValue::fromVariant(row.value(8))},
+            {"db2ParameterCount",row.value(9).isNull() ? QJsonValue(QJsonValue::Null) : QJsonValue(row.value(9).toInt())}};
         if(row.value(1).toString().trimmed()!="SQL")d.creationContext["readOnlyDefinition"]=true;
-        const auto args=run(db,"SELECT PARMNAME,ROWTYPE,TYPENAME,LENGTH,SCALE FROM SYSCAT.ROUTINEPARMS "
-            "WHERE ROUTINESCHEMA="+lit(n.schema)+" AND SPECIFICNAME="+lit(n.key)+" ORDER BY ORDINAL",c);
-        for(const auto& arg:args.rows) {
-            const auto mode=arg.value(1).toString();
-            if(mode=="C" || mode=="S")continue;
-            parameter(d,arg.value(0).toString().isEmpty()?"RETURN":arg.value(0).toString(),
-                mode=="B"?"INOUT":mode=="O"?"OUT":mode=="R"?"RETURN":"IN",
-                sizedType(arg.value(2).toString(),arg.value(3).toInt(),arg.value(4).toInt()));
-        }
+        d.parameters=readDb2RoutineParameters(db,n,c);
     } else {
         const bool procedure=n.kind=="procedure";const QString object=procedure?"PROCEDURE":"FUNCTION";
         const auto rows=run(db,"SELECT RDB$"+object+"_SOURCE,"+(procedure?QString("RDB$PROCEDURE_TYPE"):QString("RDB$DETERMINISTIC_FLAG"))+

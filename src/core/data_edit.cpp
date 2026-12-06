@@ -1094,7 +1094,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 restriction = driverEditRestriction(*db, k, definition.node, cancel);
                 if ((k==K::Snowflake || k==K::DatabricksSql) && restriction.isEmpty())
                     definition.node.tableProperties["queryEditIdentity"]=definition.node.key;
-                if ((hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k) || k==K::HighGo || usesGaussWireCatalog(k) || usesPostgresCoordinator(k)) && restriction.isEmpty()) {
+                if ((k==K::Db2 || hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k) || k==K::HighGo || usesGaussWireCatalog(k) || usesPostgresCoordinator(k)) && restriction.isEmpty()) {
                     const auto identity = queryEditTableIdentity(*db,definition.node,cancel,k);
                     if (identity.isEmpty()) restriction = "无法确认当前表的目录身份";
                     else definition.node.tableProperties["queryEditIdentity"] = identity;
@@ -1401,6 +1401,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (hasGaussDatabaseNode(p.driver)) gaussTransaction(*db,TransactionAction::Begin,cancel);
             else driverEditTransaction(*db, TransactionAction::Begin, cancel);
             transaction = true;
+            if (p.driver==K::Db2 && !queryEditIdentity.isEmpty())
+                check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE",{},cancel);
             if (hasGaussDatabaseNode(p.driver)) {
                 const auto connected = check(*db,"SELECT pg_catalog.current_database()",{},cancel);
                 if (queryEditIdentity.isEmpty())

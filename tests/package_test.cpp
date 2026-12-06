@@ -2030,8 +2030,10 @@ class PackageTest : public QObject {
         QVERIFY_EXCEPTION_THROWN(
             readPackageDefinition(db, p, n, cancellation()),
             std::runtime_error);
-        QVERIFY(!supportsPackageCompile(p.driver));
-        QVERIFY_EXCEPTION_THROWN(packageCompileSql(p, n), std::runtime_error);
+        QVERIFY(supportsPackageCompile(p.driver));
+        QCOMPARE(packageCompileSql(p,n),
+                 QString("CALL SYSPROC.ADMIN_REVALIDATE_DB_OBJECTS('MODULE', 'APP', 'API')"));
+        QVERIFY(catalogObjectChangeSql(p,n,CatalogObjectChange::Compile).contains("重新编译 Db2 包体"));
     }
     void oscarCatalogPreservesLineBreaksAndPublicRoutineSecurity() {
         const auto p = profile(DatabaseKind::Oscar);

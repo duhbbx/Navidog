@@ -290,10 +290,25 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
     return isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
+        driver == DatabaseKind::Db2 ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (driver==DatabaseKind::Db2) {
+        if (node.schema.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(driver,node)) return {};
+        const auto result = database.executeBound(
+            "SELECT CURRENT SERVER,TABLEID,TBSPACEID,CHAR(CREATE_TIME) FROM SYSCAT.TABLES "
+            "WHERE TABSCHEMA=? AND TABNAME=? AND TYPE='T' AND OWNERTYPE<>'S'",
+            {node.schema,node.object},{2,8192,1024},cancel);
+        if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated ||
+            result.rows.size()!=1 || result.rows.front().size()!=4) return {};
+        const auto& row=result.rows.front();
+        if (row.value(0).toString().trimmed().isEmpty() || row.value(1).isNull() ||
+            row.value(2).isNull() || row.value(3).toString().isEmpty()) return {};
+        return row.value(0).toString().trimmed()+'/'+row.value(1).toString()+'/'+
+            row.value(2).toString()+'/'+row.value(3).toString();
+    }
     if (driver==DatabaseKind::Impala) {
         ConnectionProfile profile;
         profile.driver=driver;

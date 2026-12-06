@@ -340,9 +340,15 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
                 actions << A::Separator;
             }
             actions << A::NewQuery << A::NewTable;
+            if (driver == DatabaseKind::Db2) actions << A::DatabaseConsole;
             if (supportsDatabaseSqlDump(driver, true)) actions << A::DumpDatabaseSql;
             return actions << A::SearchDatabase << A::Separator << A::Refresh << A::CopyName;
         }
+        if (driver==DatabaseKind::Db2 && kind=="table")
+            return details({A::Preview,A::FastOpen,A::Definition,A::GenerateSql,A::Separator,A::AlterTable,A::NewTable,
+                A::DropTable,A::DeleteRows,A::TruncateTable,A::CopyTable,A::Separator,A::ImportTable,A::ExportTable,
+                A::DumpTable,A::GenerateTableData,A::TablePermissions,A::MaintainTable,A::Dictionary,A::TableModel,
+                A::Separator,A::Refresh,A::CopyName});
         if(kind=="table")return details({A::Preview,A::AlterTable,A::Separator,A::Refresh,A::CopyName});
         if(kind=="view")return {A::Preview,A::Separator,A::Refresh,A::CopyName};
         if(kind=="tables")return {A::NewTable,A::Separator,A::Refresh,A::CopyName};

@@ -256,7 +256,11 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
     if(mysql(k) && !method.isEmpty())out+=" USING "+method;
     if (!o.tablespace.isEmpty()) {
         if (!supportsIndexTablespace(k)) fail("该数据库的索引设计器不支持指定独立表空间");
-        out += " TABLESPACE " + storageIdentifier(o.tablespace, k);
+        if (k==K::Db2) {
+            if (!d.node.tableProperties.value("db2PartitionedTable").toBool() || !o.originalName.isEmpty())
+                fail("Db2 仅允许在分区表上创建非分区索引时指定单独的表空间。");
+            out += " NOT PARTITIONED IN " + storageIdentifier(o.tablespace,k);
+        } else out += " TABLESPACE " + storageIdentifier(o.tablespace, k);
     }
     if(!o.predicate.trimmed().isEmpty()){if(k!=K::SQLite && !usesNativePostgres(k) && !usesGaussJdbc(k) && k!=K::Firebird && !usesPostgresTableDesignJdbc(k) && k!=K::SQLServer && k!=K::TiDB)fail("该引擎不支持筛选索引");out+=" WHERE "+o.predicate;}
     if ((k == K::TiDB || k == K::OceanBase || k == K::PolarDbMySql || k == K::PolarDbXStandard || k == K::GreatSql) && !o.enabled) out += " INVISIBLE";
@@ -543,7 +547,7 @@ QStringList tableObjectCreates(const ConnectionProfile& p,const TableDefinition&
     }return out;}
 bool supportsIndexTablespace(DatabaseKind kind) {
     return usesPostgresCatalogDdl(kind) || kind == K::YugabyteDb ||
-        usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || kind == K::YashanDb;
+        usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || kind == K::YashanDb || kind == K::Db2;
 }
 bool supportsTableTablespace(DatabaseKind kind, bool existing) {
     if (kind == K::Db2 || kind == K::YashanDb) return !existing;

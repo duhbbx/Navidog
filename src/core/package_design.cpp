@@ -1079,7 +1079,7 @@ void db2PackageContext(Database &db, const ConnectionProfile &p,
 
 bool usesOraclePackages(K k) { return oracle(k); }
 bool supportsPackageCompile(K k) {
-    return (oracle(k) && k != K::Db2) ||
+    return oracle(k) ||
            usesTranswarpWarehouse(k) || k == K::XuguDb || usesGaussWireCatalog(k) || k == K::OpenTenBase || k == K::IvorySql || k == K::OpenGauss || k == K::GaussDb || usesRenamedPostgresCatalog(k);
 }
 bool supportsPackageBodyDrop(K k) {
@@ -1284,6 +1284,9 @@ QString packageDropSql(const ConnectionProfile &p, const CatalogNode &n) {
 }
 QString packageCompileSql(const ConnectionProfile &p, const CatalogNode &n) {
     identity(p, n);
+    if (p.driver == K::Db2)
+        return "CALL SYSPROC.ADMIN_REVALIDATE_DB_OBJECTS('MODULE', " +
+            lit(n.schema, p.driver) + ", " + lit(n.object, p.driver) + ")";
     if (usesTranswarpWarehouse(p.driver))
         return "-- 读取并重新应用当前定义以编译 " + packageKeyword(n.kind) + " " + qualified(p,n);
     if (p.driver == K::IvorySql || p.driver == K::UxDb || p.driver == K::GBase8c)

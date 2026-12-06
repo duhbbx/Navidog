@@ -750,6 +750,83 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(requirePolarPackageVersion(fixture,cancel,"2.0.14.22.48.0","编译"),std::runtime_error);
     }
 
+    void db2ObjectMenusAndMaintenanceUseNativeSql() {
+        ConnectionProfile profile;
+        const auto driver=profile.driver=DatabaseKind::Db2;
+        profile.database="SAMPLE";
+        QVERIFY(supportsCachedQueryEditing(driver));
+        CatalogNode schema;
+        schema.kind="schema";
+        schema.schema="App";
+        schema.database=profile.database;
+        const auto schemaActions=nodeActions(schema,true,driver);
+        QVERIFY(schemaActions.contains(NodeAction::DatabaseConsole));
+        QVERIFY(schemaActions.contains(NodeAction::DropCascade));
+        QVERIFY(schemaActions.contains(NodeAction::DumpDatabaseSql));
+        auto table=schema;
+        table.kind="table";
+        table.object=table.name="sales";
+        const auto actions=nodeActions(table,true,driver);
+        for (const auto action : {NodeAction::ImportTable,NodeAction::ExportTable,NodeAction::DumpTable,
+                NodeAction::CopyTable,NodeAction::TablePermissions,NodeAction::MaintainTable,NodeAction::TableModel})
+            QVERIFY(actions.contains(action));
+        TableTask command;
+        command.node=table;
+        command.action=TableAction::Truncate;
+        QCOMPARE(tableTaskSql(profile,command),QString(R"(TRUNCATE TABLE "App"."sales" RESTRICT WHEN DELETE TRIGGERS IMMEDIATE)"));
+        command.action=TableAction::Analyze;
+        QCOMPARE(tableTaskSql(profile,command),QString(R"(CALL SYSPROC.ADMIN_CMD('RUNSTATS ON TABLE "App"."sales" AND INDEXES ALL'))"));
+        command.action=TableAction::TablePrivileges;
+        QVERIFY(tableTaskSql(profile,command).contains("SYSCAT.TABAUTH"));
+        auto sequence=table;
+        sequence.kind="sequence";
+        QCOMPARE(sequenceDropSql(profile,sequence,false),QString(R"(DROP SEQUENCE "App"."sales" RESTRICT)"));
+    }
+
+    void db2TablespaceActionsRequireConfirmedStorageAndSafeSettings() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Db2;
+        CatalogNode space;
+        space.kind="tablespace";
+        space.name=space.object="UserData";
+        space.detail="大型";
+        space.key="7/original";
+        space.tableProperties["db2Prefetch"]=256;
+        const auto resize=TablespaceAction::ConfigureDb2Growth;
+        QVERIFY(!tablespaceActions(profile,space).contains(resize));
+        const QVariantList member{0,"DMS",1,1,5242880,0,-1};
+        space.tableProperties["db2Growth"]=QVariantList{QVariant(member)};
+        QVERIFY(tablespaceActions(profile,space).contains(resize));
+        TablespaceRequest change;
+        change.action=resize;
+        change.autoExtend=true;
+        change.db2IncreaseSize="20%";
+        change.maxSize="10GB";
+        QCOMPARE(tablespaceSql(profile,space,change),QString(R"(ALTER TABLESPACE "UserData" AUTORESIZE YES INCREASESIZE 20 PERCENT MAXSIZE 10 G)"));
+        change.db2IncreaseSize="101%";
+        QVERIFY_EXCEPTION_THROWN(tablespaceSql(profile,space,change),std::runtime_error);
+        change.action=TablespaceAction::SetDb2Prefetch;
+        change.plannerValue="AUTOMATIC";
+        QCOMPARE(tablespaceSql(profile,space,change),QString(R"(ALTER TABLESPACE "UserData" PREFETCHSIZE AUTOMATIC)"));
+        change.plannerValue="32768";
+        QVERIFY_EXCEPTION_THROWN(tablespaceSql(profile,space,change),std::runtime_error);
+    }
+
+    void db2CachedResultsFilterLocallyAndPreserveNativeInsertValues() {
+        const auto driver=DatabaseKind::Db2;
+        QueryResult result;
+        result.columns={"AMOUNT","ENABLED","DATA","DOCUMENT"};
+        result.columnTypes={"DECFLOAT","BOOLEAN","VARBINARY","XML"};
+        result.rows={{"2.0031E+23",true,QByteArray::fromHex("00f4"),"<doc/>"},
+                     {"8",false,QByteArray::fromHex("ffaa"),"<doc/>"}};
+        QCOMPARE(filterCachedResult(result,driver,"WHERE enabled = TRUE AND amount > 8",cancellation()),QVector<int>{0});
+        const auto sql=exportInsertRows(result,driver,"App","sales",cancellation());
+        QVERIFY(sql.contains(R"(INSERT INTO "App"."sales")"));
+        QVERIFY(sql.contains("DECFLOAT('2.0031E+23', 34), TRUE, BX'00f4', XMLPARSE(DOCUMENT '<doc/>' PRESERVE WHITESPACE)"));
+        result.cellTruncated=true;
+        QVERIFY_EXCEPTION_THROWN(exportInsertRows(result,driver,"App","sales",cancellation()),std::runtime_error);
+    }
+
     void openGaussObjectActionsUseNativeSyntaxWithoutChangingJdbcBindings() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::OpenGauss;

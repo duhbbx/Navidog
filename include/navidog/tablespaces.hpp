@@ -10,13 +10,15 @@ enum class TablespaceAction {
     Create, Rename, SetOwner, SetComment, Drop, Online, Offline, ReadOnly, ReadWrite,
     AddFile, Encrypt, Decrypt, DropWithContents, ConfigureFileGrowth, SetDatabaseDefault,
     SetLogging, SetForceLogging, ResizeFile, DropFile, SetDatabaseTemporaryDefault, MoveIndex, RenameFile, SetFileLimit, Shrink,
-    SetAutoExtendSize, SetReplicaPlacement, SetReadReplicaPlacement, SetPlannerCost, ResizeMaxSize
+    SetAutoExtendSize, SetReplicaPlacement, SetReadReplicaPlacement, SetPlannerCost, ResizeMaxSize,
+    ConfigureDb2Growth, SetDb2Prefetch
 };
 struct TablespaceRequest {
     TablespaceAction action = TablespaceAction::Create;
     QString name, location, owner, comment, encryption;
     QString replicaPlacement, readReplicaPlacement;
     QString plannerOption, plannerValue, maxSize;
+    QString db2IncreaseSize;
     QString segmentLocations;
     int sizeMiB = 64;
     bool temporary = false, bigfile = false, relative = false;

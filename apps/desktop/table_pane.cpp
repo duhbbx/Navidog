@@ -1103,6 +1103,9 @@ void TablePane::setBusy(bool busy) {
         if (!supported) tablespacePicker_->setToolTip("已有 Db2 表的表空间通过专用迁移 SQL 调整");
         else if (partitioned) tablespacePicker_->setToolTip("分区表需要针对各分区管理表空间");
     }
+    if (profile.driver==K::Db2 && objectViews.contains(int(O::Index)))
+        objectViews.value(int(O::Index))->setColumnHidden(8,
+            !baseline.node.tableProperties.value("db2PartitionedTable").toBool());
     if (placementMode_) {
         const auto choosePlacement = interactive && loaded && !baseline.exists && !profile.readOnly;
         placementMode_->setEnabled(choosePlacement);

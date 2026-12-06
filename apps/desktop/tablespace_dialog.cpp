@@ -89,6 +89,10 @@ QString operationHint(Family family, navidog::DatabaseKind kind, Action action, 
         return "缩小文件时，Oracle 会检查新大小是否覆盖已分配的区。";
     if (action == Action::SetAutoExtendSize)
         return "步长按 4 MiB 调整。填 0 使用服务器默认步长。";
+    if (action == Action::ConfigureDb2Growth)
+        return "增长量和上限按成员生效，留空使用当前设置或数据库默认值。关闭自动增长会清除原有增长量和上限。";
+    if (action == Action::SetDb2Prefetch)
+        return "Db2 会在读取前预取所选页数。输入 AUTOMATIC 由数据库计算预取大小。";
     if (action == Action::MoveIndex && family == Family::PostgreSql)
         return "迁移期间 PostgreSQL 会锁定索引。提交前将复核索引身份和目标表空间。";
     if (action == Action::MoveIndex && family == Family::Dameng)
@@ -131,6 +135,7 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
     const auto context = targetName.isEmpty() ? target->name : target->name + " / " + targetName;
     const bool create = action == Action::Create;
     const bool configureGrowth = action == Action::ConfigureFileGrowth;
+    const bool db2Growth = action == Action::ConfigureDb2Growth;
     const bool resizeFile = action == Action::ResizeFile;
     const bool dropFile = action == Action::DropFile;
     const bool renameFile = action == Action::RenameFile;
@@ -293,8 +298,23 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         maxSize->setToolTip("使用 sys_spacequota。由数据库配置决定超限时警告或终止操作。");
     if (target->driver==navidog::DatabaseKind::UxDb && maxSize)
         maxSize->setToolTip("由服务器的 enable_resource_limit 决定是否启用限额检查。");
+    auto* db2GrowthEnabled = db2Growth ? new ui::Select(form) : nullptr;
+    ui::TextInput* db2Increase = nullptr;
+    if (db2GrowthEnabled) {
+        db2GrowthEnabled->setObjectName("db2TablespaceAutoResize");
+        db2GrowthEnabled->addItems({"请选择", "开启", "关闭"});
+        fields->addRow("自动增长", db2GrowthEnabled);
+        db2Increase = input("每次增长", "db2TablespaceIncrease");
+        db2Increase->setPlaceholderText("例如 64 M 或 20%，留空沿用设置");
+        maxSize = input("容量上限", "db2TablespaceMaxSize");
+        maxSize->setPlaceholderText("例如 10 G 或 NONE，留空沿用设置");
+    }
     auto* planner=action==Action::SetPlannerCost ? new ui::Select(form) : nullptr;
     auto* plannerValue=planner ? input("参数值","tablespacePlannerCost") : nullptr;
+    if (action==Action::SetDb2Prefetch) {
+        const auto pages = node.tableProperties.value("db2Prefetch").toInt();
+        plannerValue = input("预取页数","db2TablespacePrefetch",pages<0 ? QString("AUTOMATIC") : QString::number(pages));
+    }
     if (planner) {
         planner->setObjectName("tablespacePlannerOption");
         planner->addItems(navidog::tablespacePlannerOptions(target->driver));
@@ -363,6 +383,19 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         request.plannerOption = planner ? planner->currentText() : QString{};
         request.plannerValue = plannerValue ? plannerValue->text() : QString{};
         request.maxSize = maxSize ? maxSize->text() : QString{};
+        if (db2GrowthEnabled) {
+            request.autoExtend = db2GrowthEnabled->currentIndex() == 1;
+            request.db2IncreaseSize = request.autoExtend ? db2Increase->text() : QString{};
+            if (!request.autoExtend) request.maxSize.clear();
+            db2Increase->setEnabled(request.autoExtend);
+            maxSize->setEnabled(request.autoExtend);
+            if (db2GrowthEnabled->currentIndex() == 0) {
+                preview->clear();
+                preview->setPlaceholderText("请选择开启或关闭。");
+                apply->setEnabled(false);
+                return;
+            }
+        }
         request.replicaPlacement = placement ? placement->toPlainText() : QString{};
         request.readReplicaPlacement = readPlacement ? readPlacement->toPlainText() : QString{};
         request.encryption = encryption ? encryption->currentData().toString() : QString{};
@@ -427,11 +460,12 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
             apply->setEnabled(false);
         }
     };
-    for (auto* control : {name, owner, location, newFilePath, confirmation, plannerValue, maxSize}) {
+    for (auto* control : {name, owner, location, newFilePath, confirmation, plannerValue, maxSize, db2Increase}) {
         if (control) connect(control, &QLineEdit::textChanged, &dialog, rebuild);
     }
     if (destination) connect(destination, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     if (planner) connect(planner,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,rebuild);
+    if (db2GrowthEnabled) connect(db2GrowthEnabled,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,rebuild);
     if (encryption) connect(encryption, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, rebuild);
     if (comment) connect(comment, &QPlainTextEdit::textChanged, &dialog, rebuild);
     if (segmentLocations) connect(segmentLocations,&QPlainTextEdit::textChanged,&dialog,rebuild);

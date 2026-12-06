@@ -1168,7 +1168,7 @@ QString sequenceDropSql(const ConnectionProfile &p, const CatalogNode &n,
         fail("此连接不支持序列级联删除");
     return command(p, "DROP") + sequenceQualifiedName(p, n) +
            (cascade                                         ? " CASCADE"
-            : p.driver == K::Derby || p.driver == K::HsqlDb ? " RESTRICT"
+            : p.driver == K::Derby || p.driver == K::HsqlDb || p.driver == K::Db2 ? " RESTRICT"
                                                             : "");
 }
 QString sequenceRenameSql(const ConnectionProfile &p, const CatalogNode &n,

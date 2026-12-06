@@ -18,7 +18,8 @@ public final class Bridge {
     private static final int MAX_COLUMNS = 4096;
     private static final int CANCEL = 0, OPEN = 1, CLOSE = 2, QUERY = 3, AUTO_COMMIT = 4;
     private static final int COMMIT = 5, ROLLBACK = 6, TABLES = 7, METADATA = 8, DAMENG_PLAN_TEXT = 9, IRIS_SOURCE = 10;
-    private static final int DB2_SCHEMA_DDL = 11, DB2_DROP_SCHEMA = 12, ROUTINE_CALL = 13, YASHAN_DEBUG = 14;
+    private static final int DB2_SCHEMA_DDL = 11, DB2_DROP_SCHEMA = 12, ROUTINE_CALL = 13, YASHAN_DEBUG = 14,
+        DB2_TABLE_DDL = 15;
     private static final int OK = 0, ERROR = 1, DISCONNECTED = 2, CANCELLED = 3;
     private static final DataOutputStream output = new DataOutputStream(
         new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
@@ -175,7 +176,8 @@ public final class Bridge {
                             case TABLES -> tables(connection, response);
                             case METADATA -> metadata(request, connection, data, response);
                             case IRIS_SOURCE -> irisSource(request, connection, data, response);
-                            case DB2_SCHEMA_DDL -> db2SchemaDdl(request, connection, data, response);
+                            case DB2_SCHEMA_DDL, DB2_TABLE_DDL ->
+                                db2Ddl(request, connection, data, response, operation == DB2_TABLE_DDL);
                             case DB2_DROP_SCHEMA -> db2DropSchema(request, connection, data, response);
                             case ROUTINE_CALL -> routineCall(request, connection, data, response);
                             case YASHAN_DEBUG -> yashanDebug(request, session, data, response);
@@ -343,12 +345,21 @@ public final class Bridge {
         return name.replace(escape, escape + escape).replace("%", escape + "%").replace("_", escape + "_");
     }
 
-    private static void db2SchemaDdl(Request request, Connection connection, DataInputStream input,
-                                     Bytes response) throws Exception {
+    private static void db2Ddl(Request request, Connection connection, DataInputStream input,
+                               Bytes response, boolean singleTable) throws Exception {
         String schema = readText(input);
+        String table = singleTable ? readText(input) : "";
         if (schema.isBlank() || schema.getBytes(StandardCharsets.UTF_8).length > 128 ||
             schema.indexOf('"') >= 0 || schema.indexOf('\\') >= 0 || schema.chars().anyMatch(Character::isISOControl))
             throw new IOException("Db2 结构导出不支持此 Schema 名称。");
+        if (singleTable && (table.isBlank() || table.getBytes(StandardCharsets.UTF_8).length > 128 ||
+            table.indexOf('"') >= 0 || table.indexOf('\\') >= 0 || table.chars().anyMatch(Character::isISOControl)))
+            throw new IOException("Db2 结构导出不支持此表名称。");
+        final String tableIdentitySql = "SELECT CHAR(TABLEID)||':'||CHAR(TBSPACEID)||':'||CHAR(CREATE_TIME) " +
+            "FROM SYSCAT.TABLES WHERE TABSCHEMA=? AND TABNAME=? AND TYPE='T'";
+        final String tableIdentity = singleTable ?
+            db2CatalogValue(request,connection,tableIdentitySql,schema,table) : null;
+        if (singleTable && tableIdentity == null) throw new SQLException("找不到选定的 Db2 用户表。");
         final int maximumUnits = 12 * 1024 * 1024;
         try (PreparedStatement exists = connection.prepareStatement(
                 "SELECT 1 FROM SYSCAT.SCHEMATA WHERE SCHEMANAME=?")) {
@@ -362,11 +373,15 @@ public final class Bridge {
         }
         request.checkCancelled();
         final String quoted = "\"" + schema + "\"";
-        final StringBuilder script = new StringBuilder("CREATE SCHEMA " + quoted + "@\n\n");
+        final StringBuilder script = new StringBuilder();
+        if (!singleTable) script.append("CREATE SCHEMA ").append(quoted).append("@\n\n");
+        final String tableOption = singleTable ? " -t " +
+            (table.matches("[A-Z_][A-Z0-9_@$#]*") ? table : "\"\\\"" + table + "\\\"\"") : "";
+        boolean targetSeen = false;
         int token = 0;
         try {
             try (CallableStatement generate = connection.prepareCall("CALL SYSPROC.DB2LK_GENERATE_DDL(?, ?)")) {
-                generate.setString(1, "-e -td @ -z " + quoted);
+                generate.setString(1, "-e -td @ -z " + quoted + tableOption);
                 generate.registerOutParameter(2, Types.INTEGER);
                 // Interrupting generation before reading OP_TOKEN would leave staging rows without an owner.
                 generate.execute();
@@ -388,6 +403,11 @@ public final class Bridge {
                             throw new SQLException("Db2 返回了 Schema 范围外的定义（" +
                                 rows.getString(1) + " " + rows.getString(2) + "）。");
                         if (schemaDefinition) continue;
+                        if (singleTable && "CREATE".equals(rows.getString(1)) && "TABLE".equals(rows.getString(2))) {
+                            if (targetSeen || !table.equals(rows.getString(4)))
+                                throw new SQLException("Db2 返回了目标范围外的建表语句。");
+                            targetSeen = true;
+                        }
                         try (Reader reader = rows.getCharacterStream(5)) {
                             if (reader == null) throw new SQLException("Db2 返回了空的对象定义。");
                             int count;
@@ -414,6 +434,9 @@ public final class Bridge {
             }
         }
         request.checkCancelled();
+        if (singleTable && (!targetSeen ||
+            !tableIdentity.equals(db2CatalogValue(request,connection,tableIdentitySql,schema,table))))
+            throw new SQLException("未能确认 Db2 导出的表结构与选定对象一致。");
         writeText(response.data, script.toString());
     }
 

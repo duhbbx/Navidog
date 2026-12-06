@@ -233,10 +233,18 @@ void readDb2TableDetails(Database& db, TableDefinition& table, const Cancellatio
     const auto schema = lit(table.node.schema, K::Db2);
     const auto name = lit(table.node.object, K::Db2);
     const auto where = " WHERE TABSCHEMA=" + schema + " AND TABNAME=" + name;
-    const auto properties = read(db, "SELECT REMARKS, TBSPACE FROM SYSCAT.TABLES" + where, cancel);
+    const auto properties = read(db, "SELECT REMARKS,TBSPACE,TABLEORG,TYPE,TEMPORALTYPE,COMPRESSION,"
+        "INDEX_TBSPACE,LONG_TBSPACE,ACCESS_MODE FROM SYSCAT.TABLES" + where, cancel);
     if (properties.rows.size() != 1) fail("未读取到 Db2 表属性");
     table.comment = properties.rows[0][0].toString();
     table.tablespace = properties.rows[0][1].toString();
+    const auto& storage = properties.rows.front();
+    table.node.tableProperties["db2PartitionedTable"] = storage.value(3).toString()=="T" && table.tablespace.isEmpty();
+    const auto compression = storage.value(5).toString().trimmed();
+    table.node.tableProperties["db2SpecialTable"] = storage.value(2).toString() != "R" ||
+        storage.value(3).toString() != "T" || storage.value(4).toString() != "N" || table.tablespace.isEmpty() ||
+        (!compression.isEmpty() && compression!="N") || !storage.value(6).toString().isEmpty() ||
+        !storage.value(7).toString().isEmpty() || !storage.value(8).toString().trimmed().isEmpty();
     QHash<QString, int> positions;
     auto rows = read(db, "SELECT c.CONSTNAME,c.TYPE,c.ENFORCED,k.COLNAME "
         "FROM SYSCAT.TABCONST c JOIN SYSCAT.KEYCOLUSE k ON k.TABSCHEMA=c.TABSCHEMA AND "
@@ -297,6 +305,7 @@ void readDb2TableDetails(Database& db, TableDefinition& table, const Cancellatio
                                      owner==table.node.schema ? name : owner+"."+name, O::Index);
         object.unique = row[2].toString() == "U";
         object.comment = row[8].toString();
+        object.tablespaceMovable = false;
         const auto order = row[6].toString();
         if (owner != table.node.schema || row[4].toInt() != 0 ||
             row[3].toString().trimmed() != "REG" || (order != "A" && order != "D") ||

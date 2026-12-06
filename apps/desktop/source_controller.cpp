@@ -626,6 +626,7 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
                 } else if (change == Change::Compile) {
                     status_->setText(driver==navidog::DatabaseKind::SQLServer
                         ? "已标记，下次运行时重新编译" :
+                        driver==navidog::DatabaseKind::Db2 ? (node.kind=="packageBody" ? "Db2 包体已重新编译" : "Db2 对象已通过重验证") :
                         (navidog::usesUpstreamPostgres(driver) || driver==navidog::DatabaseKind::YugabyteDb) ?
                             "服务器已验证例程定义" :
                         (driver==navidog::DatabaseKind::IvorySql || driver==navidog::DatabaseKind::OpenGauss) ? "服务器已验证定义" :
@@ -683,14 +684,16 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     const bool mysql = navidog::supportsNativeMySqlRoutineCall(connection.driver);
     const bool sqlServer = connection.driver==navidog::DatabaseKind::SQLServer;
     const bool postgres = navidog::usesTypedPgwireValues(connection.driver) || navidog::usesPostgresJdbcBindings(connection.driver);
+    const bool db2 = connection.driver==navidog::DatabaseKind::Db2;
     dialog.setObjectName(mysql ? "mysqlRoutineCall" : sqlServer ? "sqlServerRoutineCall" :
-        postgres ? "postgresRoutineCall" : "jdbcRoutineCall");
+        postgres ? "postgresRoutineCall" : db2 ? "db2RoutineCall" : "jdbcRoutineCall");
     dialog.setWindowTitle(QString(trace ? "跟踪调用 " : "调用 ") + (mysql ? definition.node.database : definition.node.schema) + "." + definition.node.object);
     dialog.resize(800, 620);
     auto* layout = new QVBoxLayout(&dialog);
     auto* note = new QLabel("调用使用独立会话并自动提交。文本无需加引号，二进制值使用十六进制。");
     if (sqlServer) note->setText(note->text()+" 有声明默认值的输入参数可选择默认值。");
     if (postgres) note->setText(note->text()+" 可省略末尾带默认值的参数。重载例程需要全部输入参数。");
+    if (db2) note->setText(note->text()+" Db2 调用使用已选择的签名，需要填写全部输入参数。");
     if (trace) note->setText(note->text()+" 此次调用会返回服务器会话跟踪。");
     note->setWordWrap(true);
     layout->addWidget(note);
@@ -712,7 +715,7 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
         auto* mode = new ui::Select;
         mode->addItem("值",int(Mode::Value));
         mode->addItem("NULL",int(Mode::Null));
-        if (connection.driver != navidog::DatabaseKind::MySQL && parameter.tableProperties.value("defaulted").toBool()) {
+        if (connection.driver != navidog::DatabaseKind::MySQL && !db2 && parameter.tableProperties.value("defaulted").toBool()) {
             mode->addItem("默认值",int(Mode::Default));
             mode->setCurrentIndex(sqlServer || postgres ? 1 : 2);
         } else mode->setCurrentIndex(1);
@@ -736,11 +739,12 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     preview->setSqlToolsEnabled(false,false);
     preview->setHighlightDialect(mysql ? navidog::sql::compiler::Dialect::MySQL :
         sqlServer ? navidog::sql::compiler::Dialect::SQLServer : postgres ? navidog::sql::compiler::Dialect::PostgreSQL :
-        navidog::sql::compiler::Dialect::Oracle);
+        db2 ? navidog::sql::compiler::Dialect::Db2 : navidog::sql::compiler::Dialect::Oracle);
     preview->setMaximumHeight(100);
     layout->addWidget(preview);
     auto* results = new QTabWidget;
-    results->setObjectName(mysql ? "mysqlRoutineResults" : sqlServer ? "sqlServerRoutineResults" : postgres ? "postgresRoutineResults" : "damengRoutineResults");
+    results->setObjectName(mysql ? "mysqlRoutineResults" : sqlServer ? "sqlServerRoutineResults" :
+        postgres ? "postgresRoutineResults" : db2 ? "db2RoutineResults" : "damengRoutineResults");
     results->hide();
     layout->addWidget(results,1);
     auto* status = new QLabel;
@@ -940,7 +944,8 @@ void MainWindow::callSource(SourcePane* pane, bool trace) {
         openObject(&item, false);
         return;
     }
-    if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::SQLServer ||
+    if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::Db2 ||
+        pane->profile.driver==navidog::DatabaseKind::SQLServer ||
         navidog::usesTypedPgwireValues(pane->profile.driver) || navidog::usesPostgresJdbcBindings(pane->profile.driver) || navidog::supportsNativeMySqlRoutineCall(pane->profile.driver)) {
         if (auto target = databaseToolProfile(pane->profileId,node)) {
             if (target->readOnly || target->http.enabled) {

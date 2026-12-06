@@ -26,6 +26,37 @@ QString oracleString(QString value) {
     return "'" + value + "'";
 }
 
+QString db2InsertValue(const QVariant& value, const QString& spelling) {
+    constexpr auto driver = DatabaseKind::Db2;
+    if (!value.isValid() || value.isNull()) return "NULL";
+    const auto type = spelling.trimmed().toUpper();
+    const auto base = type.section('(',0,0).trimmed();
+    if (value.userType() == QMetaType::QByteArray) {
+        const auto bytes = value.toByteArray();
+        if (bytes.size() > 16336) fail("Db2 二进制字面量超过 16,336 字节，请使用 CSV 或 JSON。");
+        const auto expression = QString(type.endsWith("FOR BIT DATA") ? "X'" : "BX'") +
+            QString::fromLatin1(bytes.toHex()) + "'";
+        return base == "BLOB" ? "BLOB("+expression+")" : expression;
+    }
+    const auto text = value.toString();
+    if (text.toUtf8().size() > 32672) fail("Db2 文本字面量超过 32,672 字节，请使用 CSV 或 JSON。");
+    if (base == "BOOLEAN" || value.userType()==QMetaType::Bool) {
+        const auto boolean = text.toUpper();
+        if (boolean=="TRUE" || boolean=="1") return "TRUE";
+        if (boolean=="FALSE" || boolean=="0") return "FALSE";
+        fail("Db2 BOOLEAN 缓存格式无效。");
+    }
+    if (base == "DECFLOAT") return "DECFLOAT("+literal(text,driver)+", 34)";
+    if (base == "XML") return "XMLPARSE(DOCUMENT "+literal(text,driver)+" PRESERVE WHITESPACE)";
+    static const QSet<QString> numeric{"SMALLINT","INTEGER","INT","BIGINT","DECIMAL","DEC","NUMERIC","DOUBLE","REAL","FLOAT"};
+    if (numeric.contains(base)) {
+        static const QRegularExpression number(R"(\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z)");
+        if (!number.match(text).hasMatch()) fail("Db2 数字缓存无法生成精确 SQL。");
+        return text;
+    }
+    return literal(value,driver);
+}
+
 QString mysqlInsertValue(const QVariant& value, const QString& spelling, DatabaseKind kind) {
     if (!value.isValid() || value.isNull()) return "NULL";
     auto type = spelling.trimmed().toUpper().section('(', 0, 0).trimmed();
@@ -340,15 +371,15 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         write((headers.join(',') + "\r\n").toUtf8());
     } else {
         if (tableName.trimmed().isEmpty()) fail("SQL 导出需要目标表名");
-        if ((isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
+        if ((isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
              usesPostgresResultValues(kind)) && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
         QSet<QString> columnNames;
         for (const auto& name : result.columns) {
-            if (isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
+            if (isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
                 usesPostgresResultValues(kind)) {
-                const auto folded = usesPostgresResultValues(kind) || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
+                const auto folded = usesPostgresResultValues(kind) || kind==DatabaseKind::Db2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
@@ -421,6 +452,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                 }
                 else if (usesPostgresResultValues(kind))
                     fields << postgresInsertValue(value, result.columnTypes.value(column));
+                else if (kind==DatabaseKind::Db2)
+                    fields << db2InsertValue(value,result.columnTypes.value(column));
                 else
                     fields << literal(value, kind);
             }

@@ -871,6 +871,9 @@ public:
     QString readDb2SchemaDdl(const QString& schema, const Cancellation& cancel) override {
         return database_->readDb2SchemaDdl(schema, cancel);
     }
+    QString readDb2TableDdl(const QString& schema, const QString& table, const Cancellation& cancel) override {
+        return database_->readDb2TableDdl(schema, table, cancel);
+    }
     QueryResult irisSource(const IrisSourceRequest& request,const Cancellation& cancel)override{return database_->irisSource(request,cancel);}
     QueryResult redisKeys(QueryLimits limits,const Cancellation& cancel)override{
         return database_->redisKeys(limits,cancel);
@@ -932,6 +935,9 @@ public:
     }
     QString readDb2SchemaDdl(const QString& schema, const Cancellation& cancel) override {
         return database_->readDb2SchemaDdl(schema, cancel);
+    }
+    QString readDb2TableDdl(const QString& schema, const QString& table, const Cancellation& cancel) override {
+        return database_->readDb2TableDdl(schema, table, cancel);
     }
     QueryResult irisSource(const IrisSourceRequest& request,const Cancellation& cancel)override{return database_->irisSource(request,cancel);}
     QueryResult redisKeys(QueryLimits limits,const Cancellation& cancel)override{

@@ -29,12 +29,12 @@ CachedType cachedType(const QString& spelling, bool mysql, bool sqlServer, bool 
     if (mysql && base.endsWith(" UNSIGNED")) base.chop(9);
     static const QSet<QString> numericTypes{"NUMBER", "NUMERIC", "DECIMAL", "DEC", "TINYINT",
         "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "REAL", "DOUBLE", "DOUBLE PRECISION", "FLOAT",
-        "BINARY_FLOAT", "BINARY_DOUBLE"};
+        "BINARY_FLOAT", "BINARY_DOUBLE", "DECFLOAT"};
     if (numericTypes.contains(base) || (mysql && base == "YEAR") ||
         (sqlServer && (base == "MONEY" || base == "SMALLMONEY")))
         return CachedType::Number;
     if (type == "BOOLEAN" || (!mysql && !postgres && base == "BIT")) return CachedType::Boolean;
-    if (type == "CLOB" || type == "NCLOB" || type == "TEXT") return CachedType::LobText;
+    if (type == "CLOB" || type == "NCLOB" || type == "TEXT" || type == "DBCLOB") return CachedType::LobText;
     if (type == "BLOB" || type == "IMAGE" || base == "BINARY" || base == "VARBINARY" ||
         type.startsWith("RAW") || type == "LONG RAW" || type == "BFILE" ||
         type.startsWith("ORACLE TYPE") || type == "VECTOR" || type == "REF CURSOR" ||
@@ -247,7 +247,7 @@ QVector<int> filterCachedDocuments(const QueryResult& result, const QString& fil
 }
 
 bool supportsCachedSqlWhere(DatabaseKind driver) {
-    return driver==DatabaseKind::Kylin || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
