@@ -3,6 +3,7 @@
 #include "navidog/cql_schema_export.hpp"
 #include "navidog/cql_values.hpp"
 #include "navidog/cql_views.hpp"
+#include "navidog/sqlite_view_rename.hpp"
 #include "navidog/oracle_schema_export.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
 #include "../src/core/jdbc_catalog.hpp"
@@ -67,6 +68,31 @@ QueryResult mockRows(const QVector<QVector<QVariant>>& rows) {
     result.rows = rows;
     return result;
 }
+
+class SqliteResultCatalog final : public Database {
+public:
+    bool shadowed = false;
+    bool versionChanges = false;
+    int reads = 0;
+
+    QueryResult execute(const QString& sql, QueryLimits bounds, const Cancellation& cancel) override {
+        return executeBound(sql, {}, bounds, cancel);
+    }
+    QueryResult executeBound(const QString& sql, const QVector<QVariant>&, QueryLimits, const Cancellation&) override {
+        if (sql.startsWith("SELECT schema, name, type FROM pragma_table_list"))
+            return mockRows({{shadowed ? "temp" : "main", "items", "table"}});
+        if (sql == "PRAGMA main.schema_version") return mockRows({{versionChanges ? ++reads : 41}});
+        if (sql.startsWith("SELECT d.file,s.rootpage,s.sql"))
+            return mockRows({{"/sqlite/mock.sqlite", 2, "CREATE TABLE items (id integer primary key, note text)"}});
+        if (sql.startsWith("SELECT name,type,[notnull],dflt_value,pk,hidden"))
+            return mockRows({{"id", "INTEGER", 1, QVariant{}, 1, 0}, {"note", "TEXT", 0, QVariant{}, 0, 0}});
+        QueryResult result;
+        result.error = "Unexpected SQLite catalog request: " + sql;
+        return result;
+    }
+    QStringList tables() override { return {"items"}; }
+    QString serverVersion() override { return "3.51.0"; }
+};
 
 class CqlImportCatalog final : public Database {
 public:
@@ -679,6 +705,64 @@ public:
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void sqliteCacheGuardsAndExactInsert() {
+        constexpr auto kind = DatabaseKind::SQLite;
+        QVERIFY(supportsCachedSqlWhere(kind));
+        QueryResult result;
+        result.columns = {"id", "value", "raw"};
+        result.columnTypes = {"INTEGER", "TEXT", "BLOB"};
+        const QString text = QString("a") + QChar(0) + "b";
+        result.rows = {{1.0, text, QByteArray("")}, {2, QStringLiteral(""), QVariant{}}};
+        const auto sql = exportInsertRows(result, kind, "main", "items", cancellation());
+        QVERIFY(sql.contains("VALUES (1.0, CAST(X'610062' AS TEXT), X'');"));
+        QVERIFY(sql.contains("VALUES (2, '', NULL);"));
+        result.cellTruncated = true;
+        QVERIFY_EXCEPTION_THROWN(exportInsertRows(result, kind, "main", "items", cancellation()), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(filterCachedResult(result, kind, "id = 2", cancellation()), std::runtime_error);
+        result.cellTruncated = false;
+        result.columns[1] = "ID";
+        QVERIFY_EXCEPTION_THROWN(exportInsertRows(result, kind, "main", "items", cancellation()), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(filterCachedResult(result, kind, "id = 2", cancellation()), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(filterCachedResult(result, kind, "id in (SELECT 1)", cancellation()), std::runtime_error);
+    }
+
+    void sqliteCachedEditRequiresStableMainTable() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLite;
+        SqliteResultCatalog fixture;
+        QueryResult snapshot;
+        snapshot.columns = {"id", "note"};
+        snapshot.rows = {{21, "cached"}};
+        const auto cancel = cancellation();
+        auto result = queryDataSource(fixture, profile, "SELECT * FROM items", cancel, &snapshot);
+        QVERIFY(result && result->editableSnapshot);
+        QCOMPARE(result->editableSnapshot->table.node.schema, QString("main"));
+        QVERIFY(!result->editableSnapshot->table.node.tableProperties.value("queryEditIdentity").toString().isEmpty());
+        fixture.versionChanges = true;
+        result = queryDataSource(fixture, profile, "SELECT * FROM items", cancel, &snapshot);
+        QVERIFY(result && !result->editableSnapshot);
+        fixture.shadowed = true;
+        QVERIFY(!queryDataSource(fixture, profile, "SELECT * FROM items", cancel, &snapshot));
+    }
+
+    void sqliteViewRenameUsesExactSavedDefinition() {
+        CatalogNode node;
+        node.kind = "view";
+        node.schema = "main";
+        node.name = node.object = "item totals";
+        node.key = "18";
+        node.tableProperties = {{"sqliteViewSchemaVersion", 41},
+                                {"sqliteViewDefinition", "CREATE VIEW [item totals] (quantity) AS SELECT 1"}};
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLite;
+        QVERIFY(nodeActions(node, true, profile.driver).contains(NodeAction::RenameObject));
+        const auto sql = catalogObjectChangeSql(profile, node, CatalogObjectChange::Rename, "archive total");
+        QVERIFY(sql.contains("CREATE VIEW main.\"archive total\" (quantity) AS SELECT 1"));
+        QVERIFY(sql.endsWith("DROP VIEW main.\"item totals\";"));
+        node.tableProperties["sqliteViewDefinition"] = "CREATE VIEW other AS SELECT 1";
+        QVERIFY_EXCEPTION_THROWN(sqliteViewRenamePreview(node, "archive total"), std::runtime_error);
+    }
+
     void cqlDialectExportAndDdl() {
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Cassandra;

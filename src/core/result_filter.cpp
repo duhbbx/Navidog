@@ -5,10 +5,12 @@
 #include "navidog/data_edit.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/sql/optimizer/interpreter.hpp"
+#include <QElapsedTimer>
 #include <QHash>
 #include <QSet>
 #include <algorithm>
 #include <stdexcept>
+#include <sqlite3.h>
 
 namespace navidog {
 namespace {
@@ -20,6 +22,121 @@ constexpr auto cacheDatabase = "cache";
 constexpr auto cacheSchema = "result";
 
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
+
+QString sqliteAffinity(const QString& declaration) {
+    const auto type = declaration.toUpper();
+    if (type.contains("INT")) return "INTEGER";
+    if (type.contains("CHAR") || type.contains("CLOB") || type.contains("TEXT")) return "TEXT";
+    if (type.isEmpty() || type.contains("BLOB") || type == "ANY") return "BLOB";
+    if (type.contains("REAL") || type.contains("FLOA") || type.contains("DOUB")) return "REAL";
+    return "NUMERIC";
+}
+
+QVector<int> filterSQLiteRows(const QueryResult& result, const QString& condition, const Cancellation& cancel) {
+    if (result.columns.size() > 512) fail("离线 WHERE 最多支持 512 个结果列。");
+    if (cancel->load()) fail("筛选已停止。");
+    auto rowId = QString("__navidog_cached_row");
+    while (result.columns.contains(rowId, Qt::CaseInsensitive)) rowId += '_';
+    const auto quote = [](const QString& name) { return quoteIdentifier(name, DatabaseKind::SQLite); };
+    QStringList fields{quote(rowId) + " INTEGER PRIMARY KEY"};
+    QStringList bindings{"?"};
+    QSet<QByteArray> used;
+    for (qsizetype column = 0; column < result.columns.size(); ++column) {
+        auto name = result.columns[column];
+        if (name.isEmpty() || name.contains(QChar(0)) || name.toUtf8().size() > 4096)
+            fail("请为结果中的空列名或无效列名设置别名。");
+        const auto folded = name.toUtf8().toLower();
+        if (used.contains(folded)) fail("结果中有重复列名，请先设置不同的别名。");
+        used.insert(folded);
+        fields << quote(name) + ' ' + sqliteAffinity(result.columnTypes.value(column));
+        bindings << "?";
+    }
+
+    // Filter the already bounded result in a private, temporary memory database.
+    sqlite3* raw = nullptr;
+    const auto opened = sqlite3_open_v2(":memory:", &raw,
+        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_PRIVATECACHE | SQLITE_OPEN_NOMUTEX, nullptr);
+    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+    if (opened != SQLITE_OK) fail("无法初始化 SQLite 离线筛选。");
+    const auto check = [&](int rc, int expected = SQLITE_OK) {
+        if (cancel->load()) fail("筛选已停止。");
+        if (rc == SQLITE_INTERRUPT) fail("筛选超过离线时间上限，请缩小结果范围。");
+        if (rc != expected) fail(QString::fromUtf8(sqlite3_errmsg(db.get())));
+    };
+    struct Budget {
+        const Cancellation& cancel;
+        QElapsedTimer elapsed;
+    } budget{cancel, {}};
+    budget.elapsed.start();
+    sqlite3_progress_handler(db.get(), 700, [](void* opaque) {
+        const auto& current = *static_cast<Budget*>(opaque);
+        return int(current.cancel->load() || current.elapsed.elapsed() > 1500);
+    }, &budget);
+    sqlite3_limit(db.get(), SQLITE_LIMIT_LENGTH, 8 * 1024 * 1024);
+    check(sqlite3_exec(db.get(), "PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF;", nullptr, nullptr, nullptr));
+    const auto create = ("CREATE TABLE " + QString(relation) + " (" + fields.join(", ") + ") WITHOUT ROWID").toUtf8();
+    check(sqlite3_exec(db.get(), create.constData(), nullptr, nullptr, nullptr));
+    const auto prepare = [&](const QByteArray& sql) {
+        sqlite3_stmt* parsed = nullptr;
+        const char* tail = nullptr;
+        const auto rc = sqlite3_prepare_v2(db.get(), sql.constData(), int(sql.size()), &parsed, &tail);
+        std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> statement(parsed, sqlite3_finalize);
+        check(rc);
+        if (!statement || !tail || tail != sql.constData() + sql.size()) fail("离线筛选需要一条完整的语句。");
+        return statement;
+    };
+    {
+        const auto load = prepare(("INSERT INTO " + QString(relation) + " VALUES (" + bindings.join(", ") + ")").toUtf8());
+        for (qsizetype index = 0; index < result.rows.size(); ++index) {
+            if (budget.elapsed.elapsed() > 1500) fail("筛选超过离线时间上限，请缩小结果范围。");
+            const auto& values = result.rows[index];
+            if (values.size() != result.columns.size()) fail("缓存行的字段不完整。");
+            check(sqlite3_bind_int64(load.get(), 1, index));
+            for (int column = 0; column < values.size(); ++column) {
+                const auto& value = values[column];
+                const int slot = column + 2;
+                const int type = value.userType();
+                int rc;
+                if (!value.isValid() || (type != QMetaType::QByteArray && value.isNull()))
+                    rc = sqlite3_bind_null(load.get(), slot);
+                else if (type == QMetaType::QByteArray) {
+                    const auto bytes = value.toByteArray();
+                    rc = bytes.isEmpty() ? sqlite3_bind_zeroblob(load.get(), slot, 0) :
+                        sqlite3_bind_blob64(load.get(), slot, bytes.constData(), bytes.size(), SQLITE_TRANSIENT);
+                } else if (type == QMetaType::Double || type == QMetaType::Float)
+                    rc = sqlite3_bind_double(load.get(), slot, value.toDouble());
+                else if (type == QMetaType::LongLong || type == QMetaType::Int || type == QMetaType::Bool)
+                    rc = sqlite3_bind_int64(load.get(), slot, value.toLongLong());
+                else {
+                    const auto bytes = value.toString().toUtf8();
+                    rc = sqlite3_bind_text64(load.get(), slot, bytes.constData(), bytes.size(), SQLITE_TRANSIENT, SQLITE_UTF8);
+                }
+                check(rc);
+            }
+            check(sqlite3_step(load.get()), SQLITE_DONE);
+            check(sqlite3_reset(load.get()));
+        }
+    }
+    check(sqlite3_set_authorizer(db.get(), [](void*, int action, const char* first,
+                                              const char* second, const char*, const char*) {
+        if (action == SQLITE_SELECT) return SQLITE_OK;
+        if (action == SQLITE_READ && first && QByteArray(first) == relation) return SQLITE_OK;
+        if (action == SQLITE_FUNCTION) {
+            static const QSet<QByteArray> functions{"abs","coalesce","glob","hex","ifnull","instr","length","like",
+                "lower","ltrim","nullif","replace","round","rtrim","substr","substring","trim","typeof","unicode","upper"};
+            if (second && functions.contains(QByteArray(second).toLower())) return SQLITE_OK;
+        }
+        return SQLITE_DENY;
+    }, nullptr));
+    const auto id = quote(rowId);
+    const auto statement = prepare(("SELECT " + id + " FROM " + relation + " WHERE (" + condition + ") ORDER BY " + id).toUtf8());
+    QVector<int> matched;
+    int rc;
+    while ((rc = sqlite3_step(statement.get())) == SQLITE_ROW)
+        matched << sqlite3_column_int(statement.get(), 0);
+    check(rc, SQLITE_DONE);
+    return matched;
+}
 
 enum class CachedType { RowId, Number, Text, LobText, Boolean, Opaque };
 
@@ -248,7 +365,7 @@ QVector<int> filterCachedDocuments(const QueryResult& result, const QString& fil
 }
 
 bool supportsCachedSqlWhere(DatabaseKind driver) {
-    return driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return driver==DatabaseKind::SQLite || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
@@ -256,6 +373,8 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     if (!supportsCachedSqlWhere(driver) || result.columns.isEmpty()) fail("此结果无法使用离线 WHERE 筛选");
     if (result.cellTruncated) fail("结果中有截断的单元格，请重新读取完整字段后筛选");
     if (result.rows.size() > 50000) fail("离线 WHERE 最多筛选 50,000 个缓存行");
+    if (driver == DatabaseKind::SQLite)
+        return filterSQLiteRows(result, dataWhereExpression(driver, where), cancel);
     const bool mysql = isMySqlFamily(driver);
     const bool sqlServer = driver == DatabaseKind::SQLServer;
     const bool spark=driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;

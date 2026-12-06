@@ -1539,12 +1539,31 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     note.detail = "数据库目录通常不记录例程内部局部变量。右键查看定义。";
     out.nodes << note;
   } else if (p.driver == navidog::DatabaseKind::SQLite) {
-    if (n.kind == "tables" || n.kind == "views")
-      query("SELECT name FROM sqlite_schema WHERE type = " +
-                literal(n.kind == "tables" ? "table" : "view") +
-                " AND name NOT LIKE 'sqlite_%' AND name <> 'harbor_meta' ORDER "
-                "BY name",
-            n.kind == "tables" ? "table" : "view");
+    if (n.kind == "tables")
+      query("SELECT name FROM main.sqlite_schema WHERE type='table' "
+            "AND name NOT LIKE 'sqlite_%' AND name <> 'harbor_meta' ORDER BY name", "table");
+    else if (n.kind == "views") {
+      const auto definitions = db.execute(
+          "SELECT name,sql,rowid FROM main.sqlite_schema WHERE type='view' "
+          "AND name NOT LIKE 'sqlite_%' ORDER BY name", {1000,16*1024*1024,256*1024},cancel);
+      if (!definitions.error.isEmpty()) throw std::runtime_error(definitions.error.toStdString());
+      out.cancelled = definitions.cancelled || cancel->load();
+      out.truncated = definitions.truncated || definitions.cellTruncated;
+      if (out.cancelled) return out;
+      const auto version = db.execute("PRAGMA main.schema_version", {2,4096,256}, cancel);
+      const auto verified = version.error.isEmpty() && !version.cancelled &&
+          !version.truncated && version.rows.size() == 1 && !version.rows.front().value(0).isNull();
+      for (const auto& row : definitions.rows) {
+        auto view = child(n, "view", row.value(0).toString());
+        view.schema = "main";
+        if (verified && !definitions.cellTruncated && !row.value(1).toString().isEmpty()) {
+          view.key = row.value(2).toString();
+          view.tableProperties["sqliteViewDefinition"] = row.value(1);
+          view.tableProperties["sqliteViewSchemaVersion"] = version.rows.front().value(0);
+        }
+        out.nodes << std::move(view);
+      }
+    }
     else if (n.kind == "columns")
       query("SELECT name, type || CASE WHEN pk THEN ' · PRIMARY KEY' ELSE '' "
             "END FROM pragma_table_xinfo(" +
@@ -1556,7 +1575,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                 obj + ")",
             "index", false);
     else if (n.kind == "functions") {
-      const auto rows=db.execute("SELECT name,narg,builtin,type,enc,flags FROM pragma_function_list ORDER BY name,narg,type,enc",{1000,4*1024*1024,8192},cancel);
+      const auto rows=db.execute("SELECT name,narg,builtin,type,enc,flags FROM pragma_function_list ORDER BY name,narg,builtin DESC,type,enc",{4096,8*1024*1024,8192},cancel);
       if(!rows.error.isEmpty())throw std::runtime_error(rows.error.toStdString());
       out.cancelled=rows.cancelled;out.truncated=rows.truncated || rows.cellTruncated;
       for(const auto& row:rows.rows) {

@@ -13,6 +13,7 @@
 #include "navidog/cql_views.hpp"
 #include "navidog/sqlserver_indexed_views.hpp"
 #include "navidog/sqlserver_view_rename.hpp"
+#include "navidog/sqlite_view_rename.hpp"
 #include "navidog/sqlserver_dependency_drop.hpp"
 #include "navidog/db2_materialized_query.hpp"
 #include "navidog/document_commands.hpp"
@@ -351,7 +352,7 @@ void verifyRoutineIdentity(Database& db, const ConnectionProfile& original, cons
 bool constraint(const QString& kind) { return kind=="primaryKey" || kind=="foreignKey" || kind=="check"; }
 
 enum class RenameMethod {
-    Unsupported, Sequence, Db2, SqlServerView, SqlServerColumn, SqlServerIndex, Column,
+    Unsupported, Sequence, Db2, SqlServerView, SqliteView, SqlServerColumn, SqlServerIndex, Column,
     MySqlIndex, Index, Constraint, OracleTrigger, TableTrigger, OracleView,
     QualifiedTable, AlterObject, IvorySqlRoutine
 };
@@ -372,6 +373,7 @@ ObjectRename objectRename(K driver, const QString& kind) {
     } else if (kind == "view") {
         driver = viewSqlKind(driver);
     }
+    if (kind == "view" && driver == K::SQLite) return {driver, M::SqliteView};
     if (kind == "sequence") return {driver, supportsSequenceRename(driver) ? M::Sequence : M::Unsupported};
     if (driver == K::Db2 && (kind == "table" || kind == "index")) return {driver, M::Db2};
     if (driver == K::SQLServer) {
@@ -418,6 +420,7 @@ bool canRenameNode(const ObjectRename& strategy, const CatalogNode& node) {
             !isSystemCatalogNode(strategy.dialect, node) && !isSystemCatalogNode(strategy.dialect, scope) &&
             node.tableProperties.value(table ? "db2TableRenameIdentity" : "db2IndexRenameIdentity").toList().size() == 3;
     }
+    if (strategy.method == M::SqliteView) return canRenameSqliteView(node);
     if (strategy.method == M::SqlServerView)
         return QRegularExpression("^[1-9][0-9]{0,9}$").match(node.key).hasMatch();
     if (strategy.dialect == K::ClickHouse) {
@@ -521,6 +524,7 @@ QString renameSql(const ConnectionProfile& original, const CatalogNode& node, co
     const auto driver = profile.driver;
     if (strategy.method == M::Sequence) return sequenceRenameSql(profile, node, newName);
     if (strategy.method == M::Db2) return db2RenameSql(node, newName);
+    if (strategy.method == M::SqliteView) return sqliteViewRenamePreview(node, newName);
     if (strategy.method == M::SqlServerView) fail("SQL Server 视图重命名需要在事务中同步更新服务端定义。");
 
     const auto oldName = tableChild(node.kind) ? node.name : node.object;
@@ -1855,6 +1859,7 @@ CatalogObjectChangeResult revalidateDb2Object(Database& db, const ConnectionProf
 CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, const CatalogNode& node,
                                               Change change, const Cancellation& cancel, const QString& newName) {
     const auto rename = change == Change::Rename ? objectRename(profile.driver, node.kind).method : RenameMethod::Unsupported;
+    if (rename == RenameMethod::SqliteView) return renameSqliteView(profile, node, newName, cancel);
     if (rename == RenameMethod::SqlServerView) return renameSqlServerView(profile, node, newName, cancel);
     if (rename == RenameMethod::Db2) return renameDb2Object(profile, node, newName, cancel);
     CatalogObjectChangeResult result;

@@ -289,12 +289,33 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
+    return driver == DatabaseKind::SQLite || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Db2 ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (driver == DatabaseKind::SQLite) {
+        if (node.schema != "main" || node.object.isEmpty() || node.object.startsWith("sqlite_", Qt::CaseInsensitive))
+            return {};
+        const auto version = database.execute("PRAGMA main.schema_version", {2, 4096, 256}, cancel);
+        if (!version.error.isEmpty() || version.cancelled || version.rows.size() != 1 ||
+            version.rows.front().size() != 1 || version.rows.front().front().isNull()) return {};
+        const auto result = database.executeBound(
+            "SELECT d.file,s.rootpage,s.sql FROM pragma_database_list() AS d "
+            "JOIN main.sqlite_schema AS s ON s.type='table' AND s.name=? COLLATE NOCASE "
+            "WHERE d.name='main' AND s.rootpage>0",
+            {node.object}, {2, 512*1024, 256*1024}, cancel);
+        if (!result.error.isEmpty() || result.cancelled || result.truncated || result.cellTruncated ||
+            result.rows.size() != 1 || result.rows.front().size() != 3) return {};
+        const auto& row = result.rows.front();
+        if (row[0].toString().isEmpty() || row[2].toString().isEmpty()) return {};
+        QByteArray data;
+        QDataStream identity(&data, QIODevice::WriteOnly);
+        identity << row[0].toString() << row[1].toLongLong() << row[2].toString() <<
+            version.rows.front().front().toLongLong();
+        return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+    }
     if (driver==DatabaseKind::Db2) {
         if (node.schema.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(driver,node)) return {};
         const auto result = database.executeBound(
@@ -662,6 +683,8 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     QStringList columns;
     for (const auto& column : schema.columns) columns << column.name;
     if (!schema.exists || columns!=snapshot.columns) return {};
+    if (profile.driver == DatabaseKind::SQLite &&
+        queryEditTableIdentity(db, node, cancel, profile.driver) != identity) return {};
     if (profile.driver==DatabaseKind::Hive || usesSparkObjectDialect(profile.driver) || profile.driver==DatabaseKind::Impala) {
         const bool spark=usesSparkObjectDialect(profile.driver);
         const bool impala=profile.driver==DatabaseKind::Impala;
@@ -713,7 +736,8 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
     using K = DatabaseKind;
     const auto kind = profile.driver;
     const bool directCatalog = kind == K::Firebird || kind == K::Db2 || kind == K::H2 ||
-        (supportsCachedQueryEditing(kind) && !isMySqlFamily(kind) && kind != K::SQLServer && !usesPostgresResultValues(kind));
+        (supportsCachedQueryEditing(kind) && kind != K::SQLite && !isMySqlFamily(kind) &&
+         kind != K::SQLServer && !usesPostgresResultValues(kind));
     if (profile.readOnly || cancel->load() ||
         (kind != K::SQLite && kind != K::SQLServer && !isMySqlFamily(kind) &&
          !usesPostgresJdbcBindings(kind) && !directCatalog && !usesNativePostgres(kind)))
@@ -746,7 +770,9 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             const auto& row = match.rows.front();
             if (row.value(0).toString() != "main" || row.value(2).toString() != "table")
                 return {};
-            return QueryDataSource{"main", "main", row.value(1).toString(), relation->filter};
+            QueryDataSource source{"main", "main", row.value(1).toString(), relation->filter};
+            if (snapshot) source.editableSnapshot = editSnapshot(database, profile, source, *snapshot, cancel);
+            return source;
         }
         if (isMySqlFamily(kind)) {
             QString sessionDatabase;
