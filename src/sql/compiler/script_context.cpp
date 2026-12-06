@@ -2739,7 +2739,8 @@ std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routi
   const auto &ast = routine.ast;
   if (ast.oraclePackageBody || ast.mysqlEvent || ast.mySqlTrigger || ast.damengTrigger ||
       (ast.firebirdModule && ast.firebirdModule->trigger)) {
-    if (ast.oraclePackageBody || ast.damengTrigger) d->oracleTransaction = Impl::OracleTransaction::Current;
+    if ((ast.oraclePackageBody && !ast.edbSpl) || ast.damengTrigger)
+      d->oracleTransaction = Impl::OracleTransaction::Current;
     return {};
   }
   if (!ast.anonymousBlock) {

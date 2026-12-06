@@ -5788,6 +5788,7 @@ struct NameResolutionContext {
   bool firebirdDmlTrigger = false;
   bool oraclePlSql = false;
   bool edbSpl = false;
+  bool edbAutonomous = false;
   bool oracleBulkSelect = false;
   std::optional<bool> synapseMultiColumnDistribution = {};
   std::optional<bool> fabricWarehouseCaseSensitive = {};

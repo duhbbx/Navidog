@@ -2393,6 +2393,27 @@ void edbLexicalRoutineModel() {
   const auto signature = routineSignature(routine.ast);
   CHECK(signature.sqlType->family == TypeFamily::Timestamp && signature.sqlType->timeZone == TimeZoneKind::Without);
   CHECK(!compileRoutine(dialect, sql).ok());
+
+  const std::string autonomousSql =
+      "BEGIN DECLARE PRAGMA AUTONOMOUS_TRANSACTION; "
+      "BEGIN COMMIT; BEGIN ROLLBACK; END; END; COMMIT; END;";
+  const auto autonomous = compileRoutine(dialect, autonomousSql, options);
+  if (!autonomous.ok()) throw std::runtime_error(autonomous.diagnostics.front().message);
+  std::vector<bool> transactionScopes;
+  for (const auto &entry : autonomous.model.nodes)
+    for (const auto &query : entry.code.queries)
+      if (query.transaction) transactionScopes.push_back(query.context.edbAutonomous);
+  CHECK(transactionScopes == (std::vector<bool>{true, true, false}));
+  CHECK(dumpRoutineModel(autonomous).find("\"edbAutonomousPragma\"") != std::string::npos);
+  const auto outline = outlineSql(dialect, autonomousSql, options);
+  const auto includesPragma = [&](const auto &self, const auto &nodes) -> bool {
+    return std::any_of(nodes.begin(), nodes.end(), [&](const auto &node) {
+      return (node.label == "PRAGMA AUTONOMOUS_TRANSACTION" &&
+              autonomousSql.substr(node.range.begin, node.range.end - node.range.begin) ==
+                  "PRAGMA AUTONOMOUS_TRANSACTION;") || self(self, node.children);
+    });
+  };
+  CHECK(includesPragma(includesPragma, outline.roots));
 }
 void edbSynonymAndDatabaseLinkModel() {
   constexpr auto dialect = Dialect::PostgreSQL;

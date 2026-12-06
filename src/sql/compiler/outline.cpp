@@ -537,6 +537,9 @@ void routineNodes(OutlineBuilder &out, std::vector<Node> &nodes, const RoutineAs
   if (routineBody) label.insert(0, "BODY · ");
   auto *node = out.add(nodes, std::move(label), out.throughSemicolon(range), depth);
   if (!node) return;
+  if (entry.edbAutonomousPragma)
+    out.add(node->children, "PRAGMA AUTONOMOUS_TRANSACTION",
+            shifted(*entry.edbAutonomousPragma, offset), depth + 1);
   if (entry.queryFor)
     routineNodes(out, node->children, ast, entry.queryFor->source, offset, depth + 1);
   if (entry.arrayForSource)

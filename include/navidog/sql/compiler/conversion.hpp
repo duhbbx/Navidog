@@ -95,6 +95,7 @@ struct ProceduralScope {
   std::vector<OracleRecordTypeId> oracleRecordTypes;
   std::vector<OracleCollectionTypeId> oracleCollectionTypes;
   std::vector<std::uint32_t> oracleSubprograms;
+  bool edbAutonomous = false;
 };
 struct ProceduralCursorParameter {
   ProceduralSymbolId symbol = 0;
@@ -365,6 +366,7 @@ struct ProceduralAstNode {
   ProceduralScopeId scope = 0;
   ProceduralSymbolId target = 0;
   SourceRange origin, expression;
+  std::optional<SourceRange> edbAutonomousPragma;
   std::vector<std::uint32_t> children, otherwise;
   // A CASE node owns ordered WHEN branches. A simple branch owns scalar
   // operands; a searched branch has one condition in expression.

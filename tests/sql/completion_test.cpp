@@ -3048,6 +3048,8 @@ int main() {
              "work_rows", CompletionKind::Cursor);
       expect(completeSpl(block + "row_data work_rows%ROWTYPE; subtotal INT; "
              "BEGIN subtotal := row_data.am|; END;"), "amount", CompletionKind::Column);
+      expect(completeSpl("DECLARE PRAGMA AUTO|; BEGIN NULL; END;"),
+             "AUTONOMOUS_TRANSACTION", CompletionKind::Keyword);
     }
     {
       constexpr auto ora = Dialect::Oracle;

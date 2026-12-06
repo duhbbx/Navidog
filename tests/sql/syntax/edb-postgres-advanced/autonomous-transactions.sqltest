@@ -1,0 +1,91 @@
+case autonomous-standalone-procedure routine-valid <<SQL
+CREATE PROCEDURE audit_write(value integer) AS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  INSERT INTO audit_log(event_id) VALUES (value);
+  COMMIT;
+END;
+SQL
+case autonomous-standalone-function routine-valid <<SQL
+CREATE FUNCTION save_audit(value integer) RETURN integer IS
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  INSERT INTO audit_log(event_id) VALUES (value);
+  COMMIT WORK;
+  RETURN value;
+END;
+SQL
+case anonymous-block-with-autonomous-scope routine-valid <<SQL
+DECLARE
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  payload integer := 1;
+BEGIN
+  INSERT INTO audit_log(event_id) VALUES (payload);
+  BEGIN
+    COMMIT;
+  END;
+END;
+SQL
+case autonomous-package-member routine-valid <<SQL
+CREATE PACKAGE BODY counter AS
+  PROCEDURE write_audit(event_id integer) IS
+    PRAGMA AUTONOMOUS_TRANSACTION;
+  BEGIN
+    INSERT INTO audit_log VALUES (event_id);
+    COMMIT;
+  END;
+END;
+SQL
+case autonomous-rollback routine-valid <<SQL
+DECLARE
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  ROLLBACK WORK;
+END;
+SQL
+case spl-can-use-transaction-control-without-pragma routine-valid <<SQL
+CREATE PROCEDURE update_items AS
+BEGIN
+  UPDATE items SET quantity = quantity + 1;
+  COMMIT;
+END;
+SQL
+case follow-on-transaction-statements routine-valid <<SQL
+BEGIN
+  SAVEPOINT before_log;
+  INSERT INTO audit_log VALUES (1);
+  ROLLBACK TO SAVEPOINT before_log;
+  COMMIT;
+END;
+SQL
+case duplicate-pragma routine-error InvalidQueryShape <<SQL
+DECLARE
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  NULL;
+END;
+SQL
+case pragma-after-variable-declaration routine-error InvalidQueryShape <<SQL
+DECLARE
+  payload integer := 42;
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  NULL;
+END;
+SQL
+case pragma-outside-declaration-section routine-error <<SQL
+BEGIN
+  PRAGMA AUTONOMOUS_TRANSACTION;
+  NULL;
+END;
+SQL
+case transaction-block-followed-by-query script-valid <<SQL
+DECLARE
+  PRAGMA AUTONOMOUS_TRANSACTION;
+BEGIN
+  INSERT INTO audit_log VALUES (1);
+  COMMIT;
+END;
+SELECT 42;
+SQL

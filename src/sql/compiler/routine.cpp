@@ -286,6 +286,7 @@ class RoutineParser {
     auto id = ProceduralScopeId(out.ast.scopes.size());
     out.ast.scopes.push_back(
         {id, scope, {token().range.begin, token().range.begin}, {}, {}, {}, {}, {}, {}});
+    if (out.ast.edbSpl) out.ast.scopes.back().edbAutonomous = out.ast.scopes[scope].edbAutonomous;
     symbolsByScope.emplace_back();
     scope = id;
     return id;
@@ -1670,8 +1671,22 @@ class RoutineParser {
       }
       if (oracleHeader) completionKeywords({"DECLARE", "BEGIN"});
     } else if (eat("DECLARE") || oracleHeader) {
+      if (out.ast.edbSpl) {
+        completionKeywords({"PRAGMA", "BEGIN"});
+        if (eat("PRAGMA")) {
+          const auto pragma = tokens[at - 1].range;
+          completionKeywords({"AUTONOMOUS_TRANSACTION"});
+          need("AUTONOMOUS_TRANSACTION");
+          need(";");
+          n.edbAutonomousPragma = SourceRange{pragma.begin, tokens[at - 1].range.end};
+          out.ast.scopes[id].edbAutonomous = true;
+        }
+      }
       bool localSubprogramsStarted = false;
       while (!is("BEGIN") && token().kind != TokenKind::End) {
+        if (out.ast.edbSpl && is("PRAGMA"))
+          fail("EDB AUTONOMOUS_TRANSACTION must appear once at the start of the declaration section",
+               DiagnosticCode::InvalidQueryShape);
         if (localSubprogramsStarted && !is("FUNCTION") && !is("PROCEDURE"))
           fail("local subprograms must follow the other PL/SQL declarations");
         if ((lexed.dialect == Dialect::Oracle || mariaOracle() || out.ast.edbSpl) && is("CURSOR"))
@@ -3798,7 +3813,8 @@ class RoutineParser {
         hasFeatureGrammar({lexed.dialect, lexed.options.extension}, SqlFeature::MySqlDo);
     const bool tsqlTransaction = lexed.dialect == Dialect::SQLServer &&
         (tsqlBeginTransaction || is("COMMIT") || is("ROLLBACK") || is("SAVE"));
-    const bool transaction = tsqlTransaction ||
+    const bool splTransaction = out.ast.edbSpl && (is("COMMIT") || is("ROLLBACK") || is("SAVEPOINT"));
+    const bool transaction = tsqlTransaction || splTransaction ||
         (my && ((is("START") && is("TRANSACTION", 1)) || is("COMMIT") || is("ROLLBACK")));
     if (transaction && restrictedMySql)
       fail("transaction control is unavailable in stored functions and triggers", DiagnosticCode::InvalidQueryShape);
@@ -7539,6 +7555,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       context.firebirdDmlTrigger = firebirdTrigger && !firebirdTrigger->databaseEvent;
       context.oraclePlSql = out.ast.dialect == Dialect::Oracle && out.ast.extension == SqlExtension::None;
       context.edbSpl = out.ast.edbSpl;
+      context.edbAutonomous = out.ast.scopes.at(node.scope).edbAutonomous;
       if (oracleIteratorCursorSupport && scalar && containsOracleIteratorClause(text))
         context.oracleIteratorCursors = oracleIteratorCursorContext(node.scope, node.expression.begin);
       context.oracleBulkSelect = context.oraclePlSql && node.kind == ProceduralKind::Sql;
@@ -9651,6 +9668,8 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
         << n.syntax.origin.begin << ',' << n.syntax.origin.end << "]"
         << ",\"targetSymbol\":" << n.syntax.target << ",\"loop\":" << n.syntax.loop << ",\"loopLabel\":";
     quoted(n.syntax.loopLabel);
+    if (const auto pragma = n.syntax.edbAutonomousPragma)
+      out << ",\"edbAutonomousPragma\":[" << pragma->begin << ',' << pragma->end << ']';
     if (n.syntax.oracleProcedureInvocation)
       out << ",\"oracleProcedureInvocation\":\""
           << (*n.syntax.oracleProcedureInvocation == OracleProcedureInvocation::Bare
