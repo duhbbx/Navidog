@@ -1,5 +1,6 @@
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
+#include "navidog/iotdb.hpp"
 #include "navidog/statement_templates.hpp"
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
@@ -12,6 +13,28 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
     if(definition.columns.isEmpty())throw std::runtime_error("未读取到字段，无法生成 SQL");
     const auto table=tableQualifiedName(p,definition.node);QStringList all,writable,editable;
     if (p.driver==DatabaseKind::Access && kind==StatementTemplate::Select) return "SELECT TOP 100 * FROM "+table+";\n";
+    if (p.driver==DatabaseKind::IoTDb) {
+        if (kind==StatementTemplate::Select) return iotdbSelect(p,definition,{}, {},100,0)+";\n";
+        if (!iotdbCanWrite(p,definition)) throw std::runtime_error("请选择物理表或设备");
+        QStringList fields, points, values, keys;
+        for (const auto& field:definition.columns) {
+            if (!field.protectedReason.isEmpty()) continue;
+            const auto name=iotdbColumnName(p,field);
+            fields<<name;
+            values<<"NULL";
+            if (field.primaryKey) keys<<name+" = NULL";
+            else if (!p.iotdbTable) points<<table+'.'+name;
+        }
+        if (kind==StatementTemplate::Delete)
+            return "-- 填写时间戳及设备键后执行。\nDELETE FROM "+
+                (p.iotdbTable?table:points.join(", "))+" WHERE "+keys.join(" AND ")+";\n";
+        const auto prefix=kind==StatementTemplate::Update ?
+            QString("-- 使用相同时间戳及设备键重写要修改的非空字段。\n") :
+            QString("-- 填写新记录的时间戳、设备键和数据字段。\n");
+        return prefix+"INSERT INTO "+table+" ("+fields.join(", ")+')'+
+            (!p.iotdbTable && definition.node.tableProperties.value("iotdbAligned").toBool()?" ALIGNED":"")+
+            " VALUES ("+values.join(", ")+");\n";
+    }
     if (p.driver==DatabaseKind::Tdengine) {
         QStringList values, assignments, keys;
         for (const auto& field:definition.columns) {

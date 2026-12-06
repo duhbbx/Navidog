@@ -293,6 +293,8 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
              profile->driver==navidog::DatabaseKind::Dameng || profile->driver==navidog::DatabaseKind::Db2 ||
              profile->driver==navidog::DatabaseKind::H2))
             node.object = node.object.toUpper();
+        if (profile->driver==navidog::DatabaseKind::IoTDb && !profile->iotdbTable && node.kind=="view")
+            node.object=node.database+".views.new_view";
         node.name = node.object;
         if(node.kind!="trigger")node.key.clear();
         node.detail.clear();

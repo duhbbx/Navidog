@@ -233,7 +233,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
     setObjectName("tableTaskDialog");setWindowTitle(p.driver==navidog::DatabaseKind::ScyllaDb && task.action==A::Check ? "检查表目录" : navidog::tableActionName(task.action));resize(680,580);auto* layout=new QVBoxLayout(this);layout->setContentsMargins(20,20,20,16);layout->setSpacing(12);
     auto* context=new QLabel(p.name+" / "+task.node.database+(task.node.schema.isEmpty()?QString{}:" / "+task.node.schema));context->setWordWrap(true);context->setTextFormat(Qt::PlainText);context->setObjectName("muted");layout->addWidget(context);
     fields_=new QWidget;auto* form=new QFormLayout(fields_);form->setContentsMargins(0,0,0,0);form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);layout->addWidget(fields_);
-    table_=new navidog::ui::Select;table_->setObjectName("taskTable");table_->setEditable(true);table_->addItem(task.node.object);table_->setEnabled(task.node.kind!="table");form->addRow("表：",table_);
+    table_=new navidog::ui::Select;table_->setObjectName("taskTable");table_->setEditable(true);table_->addItem(task.node.object);table_->setEnabled(task.node.kind!="table" && task.node.kind!="iotdbDevice");form->addRow(task.node.kind=="iotdbDevice"?"设备：":"表：",table_);
     target_=new navidog::ui::TextInput(fields_);target_->setObjectName("taskTargetName");
     if(task.action==A::Rename || task.action==A::CopyData || task.action==A::CopyStructure){target_->setText(task.targetName.isEmpty()?(task.action==A::Rename?task.node.object:task.node.object+"_copy"):task.targetName);form->addRow("新表名：",target_);}else target_->hide();
     file_=new navidog::ui::TextInput(fields_);file_->setObjectName("taskFile");file_->setText(task.path);
@@ -466,7 +466,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
         if(id==metadataId_){loading_=false;message_->setText(outcome.error);if(outcome.error.isEmpty()){model_->setResult(outcome.result);result_->show();}updatePreview();return;}
         if (id == requestId_) finishRequest(outcome);
     });
-    if(task.node.kind!="table") {
+    if(task.node.kind!="table" && task.node.kind!="iotdbDevice") {
         loading_=true;catalogId_=QUuid::createUuid().toString();
         connect(&service_,&navidog::QueryService::catalogCompleted,this,[this](const QString& id,const navidog::CatalogResult& result){if(id!=catalogId_)return;loading_=false;for(auto n:result.nodes)if(n.kind=="table")table_->addItem(n.object);message_->setText(result.error);updatePreview();});
         QTimer::singleShot(0,this,[this]{auto folder=original_.node;folder.kind="tables";if(!service_.catalog(profile_,folder,catalogId_,true)){loading_=false;message_->setText("数据库正在处理其他请求，可手动输入表名。");updatePreview();}});
@@ -479,7 +479,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
     }else if(task.action==A::GrantPrivileges){loading_=true;metadataId_=QUuid::createUuid().toString();QTimer::singleShot(0,this,[this]{auto view=original_;view.action=A::TablePrivileges;if(!service_.tableTask(profile_,view,metadataId_)){loading_=false;updatePreview();}});}
     updatePreview();
 }
-navidog::TableTask TableTaskDialog::task() const {auto t=original_;t.node.kind="table";t.node.name=t.node.object=table_->currentText();t.targetName=target_->text();t.path=file_->text();t.withData=data_->isChecked();t.maxRows=rowLimit_->value();t.dimension=profile_.driver==navidog::DatabaseKind::Teradata && t.action==A::Analyze ? dimension_->currentData().toString() : dimension_->currentText();t.grantee=grantee_->text();t.granteeHost=granteeHost_->text();t.revoke=revoke_->isChecked();for(auto* check:privileges_)if(check->isChecked())t.privileges<<check->text();if (rules_) {
+navidog::TableTask TableTaskDialog::task() const {auto t=original_;if(t.node.kind!="iotdbDevice")t.node.kind="table";t.node.name=t.node.object=table_->currentText();t.targetName=target_->text();t.path=file_->text();t.withData=data_->isChecked();t.maxRows=rowLimit_->value();t.dimension=profile_.driver==navidog::DatabaseKind::Teradata && t.action==A::Analyze ? dimension_->currentData().toString() : dimension_->currentText();t.grantee=grantee_->text();t.granteeHost=granteeHost_->text();t.revoke=revoke_->isChecked();for(auto* check:privileges_)if(check->isChecked())t.privileges<<check->text();if (rules_) {
         t.generationRules = rules_->rules();
         t.generation.size = generationSize_->text();
         t.generation.sizeMode = generationMode_->currentIndex() == 1

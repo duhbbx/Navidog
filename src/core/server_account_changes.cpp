@@ -2,6 +2,7 @@
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
 #include "navidog/tdengine.hpp"
+#include "navidog/iotdb.hpp"
 #include "navidog/manticore.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/namespace_design.hpp"
@@ -416,6 +417,50 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::IoTDb) {
+        const auto& principal=change.principal;
+        const bool role=principal.kind==P::Role;
+        if (principal.name.compare("root",Qt::CaseInsensitive)==0 ||
+            (change.action!=A::Create && principal.name==p.user))
+            fail("请选择非内置 IoTDB 用户或角色");
+        const auto name=[&](const QString& value) {
+            static const QRegularExpression allowed(R"(\A[A-Za-z0-9!@#$%^&*()_+=-]{4,32}\z)");
+            if (!allowed.match(value).hasMatch()) fail("请输入有效的 IoTDB 用户或角色名称");
+            return p.iotdbTable?quoteIdentifier(value,p.driver):"`"+value+"`";
+        };
+        const auto target=name(principal.name);
+        const auto noun=role?QString("ROLE "):QString("USER ");
+        const auto password=[&] {
+            if (change.password.size()<4 || change.password.size()>32 || change.password.contains(QChar::Null))
+                fail("IoTDB 密码需要 4–32 个字符");
+            return preview?QString("'••••••'"):iotdbLiteral(change.password,"TEXT");
+        };
+        switch (change.action) {
+        case A::Create: return "CREATE "+noun+target+(role?QString{}:" "+password());
+        case A::Drop: return "DROP "+noun+target;
+        case A::Password: return "ALTER USER "+target+" SET PASSWORD "+password();
+        case A::Grant: case A::Revoke: {
+            const bool grant=change.action==A::Grant;
+            const auto verb=QString(grant?"GRANT ":"REVOKE ");
+            const auto direction=QString(grant?" TO ":" FROM ");
+            if (change.scope==S::Membership) return verb+"ROLE "+name(change.object)+direction+target;
+            const auto scope=iotdbNamespaceName(p,change.schema);
+            if (p.iotdbTable) {
+                const auto object=change.scope==S::Schema?"DATABASE "+scope:
+                    scope+"."+quoteIdentifier(change.object,p.driver);
+                if (change.scope==S::Relation) checkName(change.object,128,false);
+                const auto privilege=change.privilege=="READ_DATA"?"SELECT":"INSERT, DELETE";
+                return verb+privilege+" ON "+object+direction+noun+target;
+            }
+            const auto& privilege=change.privilege;
+            const auto object=change.scope==S::Schema?scope:iotdbPath(change.object);
+            if (change.scope==S::Relation && !object.startsWith(scope+'.'))
+                fail("IoTDB 设备不在授权数据库内");
+            return verb+privilege+" ON "+object+".**"+direction+noun+target;
+        }
+        default: fail("此 IoTDB 账号操作不受支持");
+        }
+    }
     if (engine==E::Tdengine) {
         const auto& principal=change.principal;
         const bool role=principal.kind==P::Role;

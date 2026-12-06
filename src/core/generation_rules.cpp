@@ -67,6 +67,11 @@ QStringList enumValues(const QString& definition) {
 }
 
 FieldType fieldType(const TableColumn& column, DatabaseKind driver) {
+    if (driver==DatabaseKind::IoTDb && column.type=="INT32") {
+        auto mapped=column;
+        mapped.type="integer";
+        return fieldType(mapped);
+    }
     if (driver==DatabaseKind::QuestDb) {
         auto mapped=column;
         if (column.type=="BYTE") mapped.type="tinyint";

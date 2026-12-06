@@ -1,5 +1,6 @@
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
+#include "navidog/iotdb.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/manticore.hpp"
 #include "navidog/access.hpp"
@@ -31,7 +32,7 @@ bool pg(K k) { return usesPostgresCompatibleSql(k) && k != K::CockroachDb; }
 bool oracle(K k) { return usesOracleSql(k) || k == K::Dameng; }
 bool jdbc(K k) { return usesJdbcCatalog(k) || isManualJdbc(k) || k == K::Access; }
 bool noForeignKeys(K k) {
-    return isCqlFamily(k) || k==K::Phoenix || k == K::ClickHouse || k == K::Ignite3 || k == K::Tdengine ||
+    return isCqlFamily(k) || k==K::Phoenix || k == K::ClickHouse || k == K::Ignite3 || k == K::Tdengine || k==K::IoTDb ||
            k == K::Databend || k == K::CnosDb || k == K::BigQuery || k==K::Impala || (isHiveThrift(k) && k!=K::Hive) || k == K::Redis || k == K::Valkey || isMongoFamily(k);
 }
 bool sqlTableEngine(K k) {
@@ -128,6 +129,23 @@ bool truth(const QVariant& value) {
 QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, CatalogNode scope, const Cancellation& cancel) {
     QVector<CatalogNode> out;
     const auto k=p.driver;
+    if (k==K::IoTDb) {
+        if (!p.iotdbTable || isSystemCatalogNode(k,scope)) design::fail("请选择 IoTDB 表模型的用户库");
+        scope.kind="tables";
+        const auto listed=loadIoTDbCatalog(db,p,scope,cancel);
+        if (listed.cancelled || cancel->load()) design::fail("操作已停止");
+        if (!listed.error.isEmpty()) design::fail(listed.error);
+        if (listed.truncated || listed.nodes.size()>2000) design::fail("IoTDB 表目录超过批量维护上限");
+        for (auto node:listed.nodes) {
+            const auto definition=run(db,iotdbDefinitionSql(p,node),cancel);
+            if (definition.rows.size()!=1 || definition.rows.front().isEmpty())
+                design::fail("无法核对 IoTDB 表定义");
+            node.key=definition.rows.front().constLast().toString();
+            if (node.key.isEmpty()) design::fail("无法核对 IoTDB 表定义");
+            out<<std::move(node);
+        }
+        return out;
+    }
     if (k==K::Tdengine) {
         const auto add=[&](const QString& kind) {
             auto folder=scope;
@@ -407,6 +425,7 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
 }
 
 bool supportsBulkTables(DatabaseKind k,const QString& node) {
+    if (k==K::IoTDb) return node=="database" || node=="tables";
     if (k==K::Tdengine) return node=="database" || node=="tables" || node=="tdChildren";
     if (k==K::ManticoreSearch || k==K::Access || k==K::QuestDb) return node=="tables" || node=="table";
     if (isRedisFamily(k)) return false;
@@ -467,6 +486,21 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
                 "{\"delete\":"+name+",\"deletes\":[{\"q\":{},\"limit\":0}]}",{out.tables[i]});
         }
         out.notes<<"集合命令逐个提交，遇到错误会报告已完成的集合。";
+        return out;
+    }
+
+    if (k==K::IoTDb) {
+        if (!p.iotdbTable) out.blockers<<"请选择 IoTDB 表模型";
+        for (int index=0;index<in.tables.size();++index) {
+            const auto& table=in.tables[index];
+            if (table.key.isEmpty() || isSystemCatalogNode(k,table)) {
+                out.blockers<<label(table)+" 缺少可核对的用户表定义";
+                continue;
+            }
+            out.dependencyProof<<QStringList{table.database,table.object,table.key};
+            add(QString(action==A::Drop?"DROP TABLE ":"DELETE FROM ")+iotdbObjectName(p,table),{out.tables[index]});
+        }
+        out.notes<<"按表提交，失败时显示已经完成的表。";
         return out;
     }
 

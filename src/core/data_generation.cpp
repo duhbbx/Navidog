@@ -1,5 +1,6 @@
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
+#include "navidog/iotdb.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "clickhouse_table.hpp"
@@ -14,6 +15,7 @@
 #include "navidog/access.hpp"
 #include <QUuid>
 #include <QDate>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -654,7 +656,10 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     const auto driver = profile.driver;
     const bool cql=isCqlFamily(driver);
     const bool tdengine=driver==K::Tdengine;
+    const bool iotdb=driver==K::IoTDb;
     const auto table = readTableDefinition(db, profile, task.node, cancel);
+    if (iotdb && !task.generation.preview && !iotdbCanWrite(profile,table))
+        fail("请选择可写的 IoTDB 表或设备");
     if (tdengine && !task.generation.preview && !tdengineCanWrite(profile,table))
         fail("请选择可写的 TDengine 普通表或子表");
     if (driver==K::QuestDb && !task.generation.preview &&
@@ -678,8 +683,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     if (!task.generation.preview && isMySqlFamily(driver) && driver != K::Dolt &&
         table.engine.compare("InnoDB", Qt::CaseInsensitive) != 0)
         fail("写入整批数据需要 InnoDB 事务表");
-    const auto charset = dbCharset(db, driver, table, cancel);
-    const auto foreign = (cql || tdengine || driver==K::QuestDb) ? QVector<TableObject>{} : readForeignKeys(db, profile, table, cancel, literal);
+    const auto charset = iotdb?QString("utf8"):dbCharset(db, driver, table, cancel);
+    const auto foreign = (cql || tdengine || iotdb || driver==K::QuestDb) ? QVector<TableObject>{} : readForeignKeys(db, profile, table, cancel, literal);
     const auto keys = driver==K::ClickHouse ? QVector<QVector<int>>{} : uniqueKeys(table, driver);
     QVector<Field> fields;
     QSet<QString> known;
@@ -745,6 +750,10 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 if (config.value("kind").toString("default")!="default" && config.value("kind")!="skip")
                     fail("TDengine 标签由目标表的标签值决定");
                 field.rule = {"skip",{},{}};
+            } else if (iotdb && !column.protectedReason.isEmpty()) {
+                if (!QStringList{"default","skip"}.contains(config.value("kind").toString("default")))
+                    fail("IoTDB 设备属性或逻辑测点由原对象管理");
+                field.rule={"skip",{},{}};
             } else field.rule = prepareRule(column, field.type, driver, field.bounds, config, start);
             if (cql && !column.protectedReason.isEmpty() && field.rule.generate)
                 fail("该 CQL 类型需要使用数据库原生 INSERT。");
@@ -890,7 +899,20 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         if (progress) progress(outcome.rows,count);
         return;
     }
-    if (cql || tdengine) {
+    if (cql || tdengine || iotdb) {
+        if (iotdb && count>1000) fail("IoTDB 单次生成最多 1000 行");
+        qint64 ticksPerMillisecond=0;
+        if (iotdb) {
+            const auto vars=execute(db,"SHOW VARIABLES",cancel);
+            for (const auto& entry:vars.rows) {
+                auto name=entry.value(0).toString().toLower().remove('_').remove(' ');
+                if (name=="timestampprecision") {
+                    const auto unit=entry.value(1).toString().toLower();
+                    ticksPerMillisecond=unit=="ms"?1:unit=="us"?1000:unit=="ns"?1000000:0;
+                }
+            }
+            if (!ticksPerMillisecond) fail("无法确认 IoTDB 时间戳精度");
+        }
         if (tdengine && count>1000) fail("TDengine 单次生成最多 1000 行");
         try {
             for (qint64 first=0; first<count; first+=64) {
@@ -900,12 +922,28 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                     DataRowChange change;
                     change.state=DataRowState::Inserted;
                     change.values=makeRow(fields,pools,driver,row,random,true,uniqueBytes);
-                    for (const auto index:insertIndices) change.touched.insert(index);
+                    for (const auto index:insertIndices) {
+                        if (iotdb && table.columns[index].type=="TIMESTAMP" && !change.values[index].isNull()) {
+                            const auto text=change.values[index].toString();
+                            bool integer=false;
+                            text.toLongLong(&integer);
+                            if (!integer) {
+                                const auto timestamp=QDateTime::fromString(QString(text).replace(' ','T')+'Z',Qt::ISODateWithMs);
+                                if (!timestamp.isValid()) fail("请选择可转换为 UTC 时间戳的 IoTDB 生成规则");
+                                const auto milliseconds=timestamp.toMSecsSinceEpoch();
+                                if (milliseconds>std::numeric_limits<qint64>::max()/ticksPerMillisecond ||
+                                    milliseconds<std::numeric_limits<qint64>::min()/ticksPerMillisecond)
+                                    fail("时间超出 IoTDB 服务端精度可表示的范围");
+                                change.values[index]=milliseconds*ticksPerMillisecond;
+                            }
+                        }
+                        change.touched.insert(index);
+                    }
                     pending << std::move(change);
                 }
                 if (outcome.cancelled) break;
                 const auto inserted=cql?appendCqlRows(db,profile,table,pending,cancel):
-                    writeTdengineRows(db,profile,table,pending,cancel);
+                    iotdb?writeIoTDbRows(db,profile,table,pending,cancel):writeTdengineRows(db,profile,table,pending,cancel);
                 outcome.rows+=inserted.inserted;
                 outcome.cancelled=inserted.cancelled;
                 outcome.commitUnknown=inserted.commitUnknown;

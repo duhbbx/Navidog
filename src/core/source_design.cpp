@@ -1,5 +1,6 @@
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
+#include "navidog/iotdb.hpp"
 #include "teradata_source.hpp"
 #include "exasol_routines.hpp"
 #include "navidog/analytical_jdbc.hpp"
@@ -476,6 +477,7 @@ QStringList mysqlGrants(Database& db,const ConnectionProfile& p,const CatalogNod
 bool supportsSourceDesign(K kind,const QString& object){
     if (kind==K::QuestDb) return isSourceRelation(object);
     if (kind==K::Tdengine) return object=="view" || object=="function" || object=="tdRsma";
+    if (kind==K::IoTDb) return object=="view" || object=="function" || object=="trigger";
     if(isPackageObject(object))return supportsPackages(kind);
     if (kind==K::Phoenix && object=="function") return true;
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
@@ -491,6 +493,7 @@ bool supportsSourceDesign(K kind,const QString& object){
 QString sourceTemplate(const ConnectionProfile& original,const CatalogNode& n){
     if (original.driver==K::QuestDb && isSourceRelation(n.kind)) return questDbViewTemplate(n);
     if (original.driver==K::Tdengine) return tdengineSourceTemplate(n);
+    if (original.driver==K::IoTDb) return iotdbSourceTemplate(original,n);
     if (original.driver==K::Teradata && n.kind=="trigger") return teradataSourceTemplate(n);
     if (original.driver==K::TimescaleDb && n.kind=="materializedView" &&
         n.tableProperties.value("timescaleContinuous").toBool())
@@ -560,6 +563,7 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
     return n.kind=="function"?"CREATE FUNCTION "+name+"(@p_value int)\nRETURNS int AS\nBEGIN\n    RETURN @p_value;\nEND":"CREATE PROCEDURE "+name+" @p_value int AS\nBEGIN\n    SELECT @p_value AS result;\nEND";
 }
 QString rewriteSourceTarget(const QString& sql,const ConnectionProfile& original,const CatalogNode& node){
+    if (original.driver==K::IoTDb) return iotdbSourceStatement(original,node,sql,false,true);
     if (original.driver==K::Tdengine) return tdengineSourceStatement(node,sql,false,true);
     if (original.driver==K::Teradata && node.kind=="trigger") return rewriteTeradataSource(sql,node);
     if(isPackageMember(node))return rewritePackageTarget(sql,original,packageMemberBody(node));
@@ -720,6 +724,7 @@ QString oracleRoutineCallSql(const ConnectionProfile& profile, const SourceDefin
 
 QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& definition){
     if (original.driver==K::Tdengine) return tdengineFunctionCall(definition);
+    if (original.driver==K::IoTDb) return iotdbSourceCall(original,definition.node);
     if(definition.node.kind=="trigger")fail("触发器由表的 INSERT / UPDATE / DELETE 自动触发，不能直接调用");
     if (original.driver==K::Phoenix && definition.node.kind=="function") {
         QStringList arguments;
@@ -769,6 +774,7 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
 }
 QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     if (original.driver==K::Tdengine) return tdengineSourceDrop(n);
+    if (original.driver==K::IoTDb) return iotdbSourceDrop(original,n);
     if (original.driver==K::Teradata && n.kind=="trigger") return teradataSourceDropSql(n);
     if (hasOlapWorkbench(original.driver) && n.kind=="materializedView") return "DROP MATERIALIZED VIEW "+olapName(original,n);
     if (original.driver==K::Impala && n.kind=="function") return impalaFunctionDropSql(original,n);
@@ -783,6 +789,7 @@ if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && suppor
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
     if (original.driver==K::QuestDb && isSourceRelation(node.kind)) return readQuestDbSource(db,node,cancel);
     if (original.driver==K::Tdengine) return readTdengineSource(db,node,cancel);
+    if (original.driver==K::IoTDb) return readIoTDbSource(db,original,node,cancel);
     if (original.driver==K::Teradata && node.kind=="trigger") return readTeradataSource(db,node,cancel);
     if (original.driver==K::SapHana && node.kind=="view") {
         SourceDefinition definition;
@@ -1208,6 +1215,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
 SourceDesignResult applySourceChanges(const ConnectionProfile& original,const SourceDefinition& before,const CatalogNode& node,const QString& sql,bool remove,const Cancellation& cancel){
     if (original.driver==K::QuestDb && isSourceRelation(node.kind)) return applyQuestDbSource(original,before,node,sql,remove,cancel);
     if (original.driver==K::Tdengine) return applyTdengineSource(original,before,node,sql,remove,cancel);
+    if (original.driver==K::IoTDb) return applyIoTDbSource(original,before,node,sql,remove,cancel);
     if (original.driver==K::Teradata && node.kind=="trigger") return applyTeradataSource(original,before,node,sql,remove,cancel);
     if(isPackageMember(node))return applyPackageMember(original,before,node,sql,remove,cancel);
     if(isPackageObject(node.kind))return applyPackageChanges(original,before,node,sql,remove,cancel);

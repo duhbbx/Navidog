@@ -664,7 +664,7 @@ SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
     if (kind==K::Kylin) return {true,true};
     if (kind==K::Spanner) return {false,true};
     if (usesTranswarpWarehouse(kind)) return {false,true};
-    if (kind==K::Impala) return {true,false};
+    if (kind==K::Impala || kind==K::IoTDb) return {true,false};
     if (kind==K::Kyuubi && !navidog::canUseSparkObjectDialect(profile)) return {};
     if (usesPostgresDatabaseCatalogJdbc(kind) || kind==K::Snowflake || kind==K::DatabricksSql || navidog::usesSparkObjectDialect(kind)) return {true, true};
     if (kind == K::DuckDb || kind == K::YashanDb || kind == K::MogDb) return {false, true};
@@ -755,6 +755,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (driver==K::ManticoreSearch) return {"table","column","index","function","materializedView"};
     if (driver==K::QuestDb) return {"table","view","materializedView","column","index"};
     if (driver==K::Tdengine) return {"table","view","column","database","function","tdStream","tdRsma"};
+    if (driver==K::IoTDb) return {"table","iotdbDevice","view","column","database","function","trigger"};
     if (driver==K::Access) return {"table","view","accessSavedQuery","column","index"};
     if (driver==K::Spanner) return {"table","view","column","schema","index","function"};
     if (driver==K::BigQuery) return {"table","view","materializedView","column","schema","index","function","procedure"};

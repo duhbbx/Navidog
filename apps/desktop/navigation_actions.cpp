@@ -346,7 +346,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         addIconAction(*generate, icon, title, this, [this, item, type] { generateStatement(item, type); });
       };
       add("SELECT", navidog::StatementTemplate::Select);
-      if (kind == "table" && driver!=navidog::DatabaseKind::Kylin) {
+      if ((kind == "table" || kind=="iotdbDevice") && driver!=navidog::DatabaseKind::Kylin) {
         add("INSERT", navidog::StatementTemplate::Insert);
         add("UPDATE", navidog::StatementTemplate::Update);
         if (driver != navidog::DatabaseKind::QuestDb) add("DELETE", navidog::StatementTemplate::Delete);

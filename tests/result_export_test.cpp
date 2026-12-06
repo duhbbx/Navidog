@@ -1,6 +1,7 @@
 #include "navidog/http_documents.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
+#include "navidog/iotdb.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/statement_templates.hpp"
@@ -1013,6 +1014,57 @@ public:
     }
 };
 
+class OfflineIoTDb final : public Database {
+public:
+    bool tree=false, rejectDelete=false;
+    QVector<QVector<QVariant>> current;
+    QStringList operations;
+    QStringList tables() override { return {"readings"}; }
+    QString serverVersion() override { return "2.0.11"; }
+    QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+        const auto make=[](QStringList columns,QVector<QVector<QVariant>> rows) {
+            QueryResult result;
+            result.columns=std::move(columns);
+            result.rows=std::move(rows);
+            return result;
+        };
+        if (sql=="SHOW DATABASES") return make({"Database"},{{tree?"root.lab":"lab"}});
+        if (sql.startsWith("SHOW TABLES DETAILS FROM"))
+            return make({"TableName","TTL","Status","Comment","TableType"},
+                        {{"readings","INF","USING","Telemetry","TABLE"},{"hourly","INF","USING",{},"VIEW"}});
+        if (sql.startsWith("DESCRIBE "))
+            return make({"ColumnName","DataType","Category","Status","Comment"},
+                {{"time","TIMESTAMP","TIME","USING",{}},{"site","STRING","TAG","USING",{}},
+                 {"reading","INT64","FIELD","USING","Sensor Reading"}});
+        if (sql.startsWith("SHOW CREATE TABLE"))
+            return make({"Table","Create Table"},{{"readings","CREATE TABLE \"lab\".\"readings\" (time TIMESTAMP TIME, site STRING TAG, reading INT64 FIELD)"}});
+        if (sql.startsWith("SHOW DEVICES "))
+            return make({"Device","IsAligned"},{{"root.lab.`site.with.dot`","true"}});
+        if (sql.startsWith("SHOW TIMESERIES "))
+            return make({"Timeseries","Alias","Database","DataType","Encoding","Compression","Tags","Attributes"},
+                {{"root.lab.`site.with.dot`.reading",{},"root.lab","INT64","RLE","LZ4",{},{}}});
+        if (sql.startsWith("SHOW VIEW "))
+            return make({"Timeseries","Database","DataType","Tags","Attributes","ViewType","Source"},
+                {{"root.lab.virtual.reading","root.lab","DOUBLE",{},{},"VIEW","root.lab.`site.with.dot`.reading"}});
+        if (sql=="LIST USER") return make({"UserID","User"},{{1,"root"},{2,"reader"}});
+        if (sql=="LIST ROLE") return make({"Role"},{{"readers"}});
+        if (sql.startsWith("SELECT ")) {
+            QVector<QVector<QVariant>> matching;
+            for (const auto& row:current)
+                if (!sql.contains("WHERE") || sql.contains(row[0].toString())) matching<<row;
+            return tree ? make({"Time","root.lab.`site.with.dot`.reading"},matching) :
+                make({"time","site","reading"},matching);
+        }
+        if (sql.startsWith("INSERT INTO") || sql.startsWith("DELETE FROM")) {
+            operations<<sql;
+            QueryResult result;
+            if (rejectDelete && sql.startsWith("DELETE")) result.error="fixture rejected DELETE";
+            return result;
+        }
+        throw std::runtime_error("Unexpected offline IoTDB SQL: "+sql.toStdString());
+    }
+};
+
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
@@ -1210,6 +1262,141 @@ private slots:
         const auto capped = decodeVictoriaMetrics(response, limits, cancel);
         QCOMPARE(capped.rows.size(), 2);
         QVERIFY(capped.truncated);
+    }
+
+    void ioTDbTableAndTreeCatalogUseModelSpecificSql() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::IoTDb;
+        profile.iotdbTable=true;
+        profile.database="lab";
+        OfflineIoTDb db;
+        const auto cancel=cancellation();
+        const auto root=loadCatalog(db,profile,{},cancel);
+        QVERIFY2(root.error.isEmpty(),qPrintable(root.error));
+        QCOMPARE(root.nodes.front().database,"lab");
+        const auto folders=loadCatalog(db,profile,root.nodes.front(),cancel);
+        const auto tables=loadCatalog(db,profile,folders.nodes.front(),cancel);
+        QVERIFY2(tables.error.isEmpty(),qPrintable(tables.error));
+        QCOMPARE(tables.nodes.size(),1);
+        const auto views=loadCatalog(db,profile,folders.nodes.value(1),cancel);
+        QCOMPARE(views.nodes.size(),1);
+        const auto table=readIoTDbTable(db,profile,tables.nodes.front(),cancel,true);
+        QCOMPARE(table.columns[1].attributes,"TAG");
+        QCOMPARE(table.columns[1].primaryKey,2);
+        QVERIFY(table.rawSql.startsWith("CREATE TABLE"));
+        QVERIFY(nodeActions(table.node,true,profile.driver).contains(NodeAction::AlterTable));
+        auto draft=table;
+        draft.node.object="copy";
+        QVERIFY(iotdbTableChanges({},draft).front().contains("STRING TAG"));
+        NamespaceDraft ns;
+        ns.name="site";
+        QCOMPARE(namespaceSql(profile,ns),"CREATE DATABASE \"site\";");
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,"site",true),"DROP DATABASE \"site\";");
+        profile.iotdbTable=false;
+        db.tree=true;
+        ns.name="root.lab.`tenant.x`";
+        QCOMPARE(namespaceSql(profile,ns),"CREATE DATABASE root.lab.`tenant.x`;");
+        QVERIFY_EXCEPTION_THROWN(iotdbPath("root.lab.**"),std::runtime_error);
+        CatalogNode devices{"iotdbDevices",{},"root.lab"};
+        const auto list=loadCatalog(db,profile,devices,cancel);
+        QCOMPARE(list.nodes.size(),1);
+        const auto device=readIoTDbTable(db,profile,list.nodes.front(),cancel,false);
+        QVERIFY(device.node.tableProperties.value("iotdbAligned").toBool());
+        QCOMPARE(iotdbSelect(profile,device,"time >= 1",{"time DESC"},12,24),
+            "SELECT `reading` FROM root.lab.`site.with.dot` WHERE time >= 1 ORDER BY time DESC LIMIT 12 OFFSET 24");
+        CatalogNode view{"view","reading","root.lab",{},"root.lab.`site.with.dot`.reading"};
+        QCOMPARE(iotdbPreviewSql(profile,view),"SELECT reading FROM root.lab.`site.with.dot` LIMIT 100");
+    }
+
+    void ioTDbSourceAndPermissionsRespectModel() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::IoTDb;
+        profile.iotdbTable=true;
+        profile.database="lab";
+        const auto cancel=cancellation();
+        OfflineIoTDb db;
+        CatalogNode view{"view","hourly","lab",{},"hourly"};
+        QCOMPARE(iotdbSourceStatement(profile,view,"CREATE VIEW hourly (v DOUBLE FIELD) AS root.lab.*",true),
+                 "CREATE OR REPLACE VIEW \"lab\".\"hourly\" (v DOUBLE FIELD) AS root.lab.*");
+        QVERIFY_EXCEPTION_THROWN(iotdbSourceStatement(profile,view,"CREATE VIEW other.hourly (v DOUBLE) AS root.lab.*",false),std::runtime_error);
+        const auto users=readServerAccounts(db,profile,cancel);
+        QCOMPARE(users.principals.size(),3);
+        QVERIFY(users.principals[0].fixed);
+        ServerAccountChange change;
+        change.principal.name="reader";
+        change.password="sample-password";
+        QVERIFY(!previewServerAccountChange(profile,change).contains(change.password));
+        change.action=AccountAction::Grant;
+        change.scope=AccountScope::Relation;
+        change.privilege="READ_DATA";
+        change.schema="lab";
+        change.object="readings";
+        QCOMPARE(previewServerAccountChange(profile,change),"GRANT SELECT ON \"lab\".\"readings\" TO USER \"reader\"");
+        profile.iotdbTable=false;
+        db.tree=true;
+        change.schema="root.lab";
+        change.object="root.lab.`site.with.dot`";
+        QCOMPARE(previewServerAccountChange(profile,change),"GRANT READ_DATA ON root.lab.`site.with.dot`.** TO USER `reader`");
+        CatalogNode trigger{"trigger","watch_reading",{},{},"watch_reading"};
+        QCOMPARE(iotdbSourceStatement(profile,trigger,"START TRIGGER watch_reading",true),
+            "START TRIGGER `watch_reading`");
+        QVERIFY_EXCEPTION_THROWN(iotdbSourceStatement(profile,trigger,"START TRIGGER wrong_name",true),std::runtime_error);
+    }
+
+    void ioTDbWritesAndCachePreserveTimeAndDevice() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::IoTDb;
+        profile.iotdbTable=true;
+        profile.database="lab";
+        const auto cancel=cancellation();
+        OfflineIoTDb db;
+        CatalogNode node{"table","readings","lab",{},"readings"};
+        const auto schema=readIoTDbTable(db,profile,node,cancel,false);
+        const qlonglong ticks=1700123456789012345LL;
+        db.current={{ticks,"lab'west",5}};
+        DataRowChange edit;
+        edit.state=DataRowState::Modified;
+        edit.original=db.current.front();
+        edit.values={ticks,"lab'west",9};
+        edit.touched={2};
+        const auto wrote=writeIoTDbRows(db,profile,schema,{edit},cancel);
+        QVERIFY2(wrote.error.isEmpty(),qPrintable(wrote.error));
+        QCOMPARE(wrote.updated,1);
+        QVERIFY(db.operations.back().contains("1700123456789012345, 'lab''west', 9"));
+        edit.values[2]={};
+        QVERIFY(!writeIoTDbRows(db,profile,schema,{edit},cancel).error.isEmpty());
+        edit.state=DataRowState::Deleted;
+        edit.values=edit.original;
+        const auto removed=writeIoTDbRows(db,profile,schema,{edit},cancel);
+        QCOMPARE(removed.deleted,1);
+        QVERIFY(db.operations.back().contains("\"site\" = 'lab''west'"));
+        QueryResult snapshot;
+        snapshot.columns={"time","site","reading"};
+        snapshot.columnTypes={"TIMESTAMP","STRING","INT64"};
+        snapshot.rows=db.current;
+        QVERIFY(queryDataSource(db,profile,"SELECT * FROM lab.readings",cancel,&snapshot)->editableSnapshot);
+        QTemporaryDir folder;
+        const auto path=folder.filePath("cached-iotdb.sql");
+        const auto output=exportIoTDbCachedSql(path,profile,node,snapshot,&schema,{cancel,{}});
+        QVERIFY(output.error.isEmpty());
+        QFile saved(path);
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        QVERIFY(saved.readAll().contains("1700123456789012345, 'lab''west', 5"));
+
+        profile.iotdbTable=false;
+        db.tree=true;
+        node.kind="iotdbDevice";
+        node.database="root.lab";
+        node.object="root.lab.`site.with.dot`";
+        const auto device=readIoTDbTable(db,profile,node,cancel,false);
+        DataRowChange append;
+        append.state=DataRowState::Inserted;
+        append.values={ticks+1,12};
+        append.touched={0,1};
+        db.current.clear();
+        const auto added=writeIoTDbRows(db,profile,device,{append},cancel);
+        QVERIFY2(added.error.isEmpty(),qPrintable(added.error));
+        QVERIFY(db.operations.back().contains("ALIGNED VALUES (1700123456789012346, 12)"));
     }
 
     void tdengineCatalogDefinitionsAndNamespace() {

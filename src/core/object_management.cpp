@@ -1,3 +1,4 @@
+#include "navidog/iotdb.hpp"
 #include "teradata_source.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
@@ -71,7 +72,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    return kind==K::QuestDb || kind==K::Tdengine || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
+    return kind==K::QuestDb || kind==K::Tdengine || kind==K::IoTDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
 
@@ -799,6 +800,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
     if (driver==K::SapHana) return QStringList{"schema","table","view","column","index","primaryKey","foreignKey","check",
         "function","procedure","sequence","trigger"}.contains(kind);
     if (driver==K::Neo4j) return kind=="database";
+    if (driver==K::IoTDb && kind=="iotdbDevice") return true;
     if (driver==K::Access)
         return QStringList{"table","view","accessSavedQuery","column","index","primaryKey","foreignKey","check"}.contains(kind);
     if (driver==K::ManticoreSearch)
@@ -819,7 +821,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
-    if (driver==K::Teradata || driver==K::GBase8a || driver==K::ClickHouse || driver==K::Databend || hasOlapWorkbench(driver)) return kind=="database";
+    if (driver==K::IoTDb || driver==K::Teradata || driver==K::GBase8a || driver==K::ClickHouse || driver==K::Databend || hasOlapWorkbench(driver)) return kind=="database";
     if (driver==K::Phoenix) return kind=="table" || kind=="view";
     if (driver==K::SapHana || driver==K::Vertica || driver==K::Exasol) return kind=="schema" || kind=="table";
     if (driver==K::Neo4j) return kind=="database";
@@ -863,10 +865,11 @@ bool supportsObjectCompile(K driver, const QString& kind) {
         (kind == "materializedView" && driver == K::Oracle) || kind == "trigger");
 }
 bool supportsObjectRename(K driver, const QString& kind) {
-    return objectRename(driver, kind).method != RenameMethod::Unsupported;
+    return (driver==K::IoTDb && kind=="view") || objectRename(driver, kind).method != RenameMethod::Unsupported;
 }
 bool supportsObjectRename(K driver, const CatalogNode& node) {
-    return canRenameNode(objectRename(driver, node.kind), node);
+    return (driver==K::IoTDb && node.kind=="view" && !isSystemCatalogNode(driver,node)) ||
+        canRenameNode(objectRename(driver, node.kind), node);
 }
 
 QVector<CatalogObjectChange> materializedViewSettings(K driver, const CatalogNode& node) {
@@ -963,6 +966,26 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 }
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
+    if (original.driver==K::IoTDb) {
+        if (original.readOnly || isSystemCatalogNode(original.driver,node)) fail("此 IoTDB 对象仅供查看");
+        if (node.kind=="database" && change==Change::DropCascade)
+            return dropNamespaceSql(original,NamespaceKind::Database,node.database,true);
+        if (node.kind=="view" && change==Change::Rename) {
+            const auto target=original.iotdbTable?quoteIdentifier(newName,original.driver):iotdbPath(newName);
+            if (newName.trimmed().isEmpty() || newName.contains(QChar::Null) ||
+                (!original.iotdbTable && !target.startsWith(iotdbPath(node.database)+'.')))
+                fail("请输入同一 IoTDB 数据库中的新视图名");
+            return "ALTER VIEW "+iotdbObjectName(original,node)+" RENAME TO "+target;
+        }
+        if (node.kind=="trigger" && (change==Change::EnableTrigger || change==Change::DisableTrigger)) {
+            const auto sql=iotdbSourceDrop(original,node);
+            const auto name=sql.mid(QString("DROP TRIGGER ").size());
+            return iotdbSourceStatement(original,node,
+                QString(change==Change::EnableTrigger?"START TRIGGER ":"STOP TRIGGER ")+name,true);
+        }
+        if (change==Change::Drop && supportsSourceDesign(original.driver,node.kind))
+            return iotdbSourceDrop(original,node);
+    }
     if (original.driver==K::Access) {
         if (!original.readOnly && accessLocalTable(node) && change==Change::Drop)
             return "DROP TABLE "+accessTableName(node);
@@ -1199,6 +1222,43 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
 
 CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProfile& original,
                                               const CatalogNode& node, const Cancellation& cancel) {
+    if (original.driver==K::IoTDb) {
+        CatalogObjectDetails details;
+        try {
+            add(details.properties,"名称",node.name.isEmpty()?node.object:node.name);
+            add(details.properties,"数据库",node.database);
+            add(details.properties,"模型",original.iotdbTable?"表模型":"树模型");
+            if (node.kind=="database") {
+                const auto data=read(db,iotdbDefinitionSql(original,node),cancel,2);
+                if (!data.rows.isEmpty()) addRow(details,data);
+                if (original.iotdbTable) details.sql=data.rows.value(0).value(1).toString();
+            } else if (node.kind=="table" || node.kind=="iotdbDevice" || node.kind=="column") {
+                auto relation=node;
+                if (node.kind=="column") relation.kind=node.tableProperties.value("iotdbRelation",
+                    original.iotdbTable?"table":"iotdbDevice").toString();
+                const auto schema=readIoTDbTable(db,original,relation,cancel,node.kind!="column");
+                if (node.kind=="column") {
+                    const auto field=std::find_if(schema.columns.cbegin(),schema.columns.cend(),[&](const auto& current) {
+                        return current.name==node.name;
+                    });
+                    if (field==schema.columns.cend()) fail("IoTDB 字段已变化，请刷新目录");
+                    add(details.properties,"字段类型",field->type);
+                    add(details.properties,"字段类别",field->attributes);
+                    add(details.properties,"注释",field->comment);
+                } else {
+                    add(details.properties,"字段数",QString::number(schema.columns.size()));
+                    add(details.properties,"注释",schema.comment);
+                    if (!original.iotdbTable)
+                        add(details.properties,"对齐测点",schema.node.tableProperties.value("iotdbAligned").toBool()?"是":"否");
+                    details.sql=schema.rawSql;
+                }
+            } else if (supportsSourceDesign(original.driver,node.kind))
+                details.sql=readIoTDbSource(db,original,node,cancel).sql;
+        } catch (const std::exception& error) {
+            if (!cancel->load()) details.warning=QString::fromUtf8(error.what());
+        }
+        return details;
+    }
     if (node.kind == "tablespace")
         return readTablespaceDetails(db, original, node, cancel);
     if (original.driver==K::BigQuery && !isRoutineObject(node.kind)) {

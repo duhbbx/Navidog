@@ -1,5 +1,6 @@
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
+#include "navidog/iotdb.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/hana.hpp"
 #include "navidog/analytical_jdbc.hpp"
@@ -75,11 +76,11 @@ bool portableFilter(const QByteArray& bytes, const std::vector<sql::Token>& toke
     return true;
 }
 
-std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind) {
+std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind, bool iotdbTable = true) {
     const auto bytes = text.toUtf8();
     if (bytes.isEmpty() || bytes.size() >= 4096 || bytes.contains('\0'))
         return {};
-    const auto lexed = sql::lex({bytes.constData(), std::size_t(bytes.size())}, scriptDialect(kind));
+    const auto lexed = sql::lex({bytes.constData(), std::size_t(bytes.size())}, scriptDialect(kind,iotdbTable));
     const auto& tokens = lexed.tokens;
     if (!lexed.diagnostics.empty() || tokens.size() < 4)
         return {};
@@ -106,7 +107,7 @@ std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind) {
             name.replace(QString(2, close), QString(close));
         }
         if (name.isEmpty() || (!ivoryDelimited && part.contains('\\')) || name.startsWith('#') ||
-            relation.names.size() == ((kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::BigQuery || kind==DatabaseKind::DuckDb) ? 3 : 2))
+            relation.names.size() == (kind==DatabaseKind::IoTDb && !iotdbTable ? 128 : (kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::BigQuery || kind==DatabaseKind::DuckDb) ? 3 : 2))
             return {};
         relation.names << name;
         relation.identifiers << identifier;
@@ -335,7 +336,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
+    return driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Phoenix ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
@@ -827,9 +828,27 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
          !usesPostgresJdbcBindings(kind) && !directCatalog && !usesNativePostgres(kind)))
         return {};
     try {
-        const auto relation = simpleSelect(text, kind);
+        const auto relation = simpleSelect(text, kind,profile.iotdbTable);
         if (!relation)
             return {};
+        if (kind==K::IoTDb) {
+            CatalogNode node;
+            node.kind=profile.iotdbTable?"table":"iotdbDevice";
+            if (profile.iotdbTable) {
+                node.database=relation->names.size()==2?relation->names.front():profile.database;
+                node.object=node.name=relation->names.back();
+                if (node.database.isEmpty()) return {};
+            } else node.object=node.name=iotdbPath(relation->identifiers.join('.'));
+            auto table=readIoTDbTable(database,profile,node,cancel,false);
+            QueryDataSource source{table.node.database,{},node.object,relation->filter};
+            if (!snapshot || !iotdbCanWrite(profile,table) || snapshot->truncated || snapshot->cellTruncated ||
+                snapshot->cancelled || !snapshot->error.isEmpty()) return source;
+            auto columns=*snapshot;
+            columns.rows.clear();
+            iotdbNormalizeResult(profile,table,columns);
+            source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(table),{}});
+            return source;
+        }
         if (kind==K::Tdengine) {
             if (relation->names.empty() || relation->names.size()>2) return {};
             CatalogNode node;

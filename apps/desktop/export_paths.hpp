@@ -13,6 +13,7 @@ enum class DatabaseKind;
 namespace ui {
 struct ExportContext {
   QString connection, database, schema;
+  bool iotdbTable = false;
 };
 
 ExportContext exportContext(const ConnectionProfile &, QString database = {}, QString schema = {});

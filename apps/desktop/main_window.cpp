@@ -867,7 +867,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                     [&](const auto& p) { return p.id == pane->profileId; });
                 if (profile == profiles_.cend() || profile->readOnly ||
                     (!navidog::supportsDataEditing(profile->driver) && profile->driver != navidog::DatabaseKind::QuestDb &&
-                     profile->driver != navidog::DatabaseKind::Tdengine) ||
+                     profile->driver != navidog::DatabaseKind::Tdengine && profile->driver!=navidog::DatabaseKind::IoTDb) ||
                     service_.operationBusy())
                     return;
                 if (source.editableSnapshot) {
@@ -1035,7 +1035,8 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
             const bool sparkObjects = p.driver != navidog::DatabaseKind::Kyuubi ||
                 node.tableProperties.value("kyuubiSparkCatalog").toBool();
             const bool opensData = !definition && sparkObjects &&
-                (node.kind == "table" || node.kind == "view" || node.kind == "materializedView") &&
+                (node.kind == "table" || node.kind == "view" || node.kind == "materializedView" ||
+                 (p.driver==navidog::DatabaseKind::IoTDb && node.kind=="iotdbDevice")) &&
                 navidog::supportsDataBrowsing(p.driver);
             if (opensData ? service_.operationBusy() : service_.busy()) {
                 status_->setText("请等待当前操作完成");
@@ -1210,7 +1211,7 @@ void MainWindow::openTableDesigner(const QString &id, navidog::CatalogNode n, bo
         return;
     auto it = std::find_if(profiles_.begin(), profiles_.end(),
                            [&](auto p) { return p.id == id; });
-    if (it == profiles_.end() || (navidog::usesExtendedCatalog(it->driver) && !navidog::hasExtendedTableDesigner(it->driver)) || navidog::isCommandDatabase(it->driver))
+    if (it == profiles_.end() || (it->driver==navidog::DatabaseKind::IoTDb && !it->iotdbTable) || (navidog::usesExtendedCatalog(it->driver) && !navidog::hasExtendedTableDesigner(it->driver)) || navidog::isCommandDatabase(it->driver))
         return;
     if (existing && it->driver==navidog::DatabaseKind::Tdengine &&
         n.tableProperties.value("tdengineTableKind")=="CHILD_TABLE") {

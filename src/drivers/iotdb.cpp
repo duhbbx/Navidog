@@ -100,9 +100,10 @@ public:
             first = bytes.mid(part.begin,part.end-part.begin).toUpper();
             break;
         }
+        const bool returnsRows=first == "SELECT" || first == "SHOW" || first == "DESCRIBE" || first == "DESC" ||
+                first == "EXPLAIN" || first == "WITH" || first == "COUNT" || first == "LIST";
         try {
-            if (first == "SELECT" || first == "SHOW" || first == "DESCRIBE" || first == "DESC" ||
-                first == "EXPLAIN" || first == "WITH" || first == "COUNT") {
+            if (returnsRows) {
                 auto data = session_->executeQueryStatement(bytes.toStdString(),timeoutMs_);
                 QScopeGuard close([&] {
                     try { data->closeOperationHandle(); }
@@ -143,6 +144,7 @@ public:
             }
         } catch (const IoTDBConnectionException &error) {
             connected_ = false;
+            out.result.executionUnknown = !returnsRows;
             out.result.error = QString::fromUtf8(error.what());
         } catch (const IoTDBException &error) {
             out.result.error = QString::fromUtf8(error.what());

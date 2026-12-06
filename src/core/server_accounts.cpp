@@ -37,6 +37,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::ManticoreSearch: return E::Manticore;
     case K::QuestDb: return E::QuestDb;
     case K::Tdengine: return E::Tdengine;
+    case K::IoTDb: return E::IoTDb;
     case K::Spanner: return E::Spanner;
     case K::SapHana: return E::Hana;
     case K::Vertica: return E::Vertica;
@@ -74,6 +75,7 @@ QString accountEngineDescription(E engine) {
     case E::Exasol: return "管理 Exasol 用户、角色、成员关系、系统权限和对象授权。新建账号可单独授予 CREATE SESSION。";
     case E::GBase8a: return "管理 GBase 8a 用户、用户组、所含成员及直接数据库和表权限。";
     case E::QuestDb: return "通过 QuestDB Enterprise 管理用户、用户组和表权限。";
+    case E::IoTDb: return "管理 IoTDB 用户、角色和数据权限。";
     case E::Tdengine: return "管理 TDengine 用户和对象授权。角色及成员关系需要 Enterprise。";
     case E::Teradata: return "管理 Teradata 用户、角色、成员关系及数据库和表授权。";
     case E::Vertica: return "管理当前 Vertica 数据库的用户、角色、成员关系及对象授权。";
@@ -112,7 +114,7 @@ QString accountScopeLabel(E engine, S scope) {
     case S::Membership: return engine==E::Impala ? "外部组成员资格" : "所属角色";
     case S::Server: return engine == E::Cassandra ? "全部键空间" : engine == E::Oracle ? "系统权限" : engine == E::SqlServerInstance ? "实例权限" : "全局";
     case S::Database: return engine==E::Databricks ? "Catalog" : "数据库";
-    case S::Schema: return engine==E::Teradata || engine==E::GBase8a || engine==E::Tdengine ? "数据库" : engine == E::Cassandra ? "键空间" : engine == E::Doris || engine == E::StarRocks ? "数据库" : "架构";
+    case S::Schema: return engine==E::Teradata || engine==E::GBase8a || engine==E::Tdengine || engine==E::IoTDb ? "数据库" : engine == E::Cassandra ? "键空间" : engine == E::Doris || engine == E::StarRocks ? "数据库" : "架构";
     case S::Relation: return engine == E::Mongo ? "集合" : engine==E::Spanner ? "表" : "表 / 视图";
     case S::Sequence: return "序列";
     case S::Routine: return engine == E::Firebird ? "存储过程" : "例程";
@@ -133,6 +135,9 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
         return false;
     if (engine == E::None || engine == E::File)
         return false;
+    if (engine==E::IoTDb)
+        return !principal.fixed && (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke ||
+            (principal.kind==P::User && action==A::Password));
     if (engine==E::Tdengine)
         return !principal.fixed && (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke ||
             (principal.kind==P::User && (action==A::Password || action==A::Enable || action==A::Disable)));
@@ -192,6 +197,7 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::SqlServerInstance: return {S::Membership,S::Server};
     case E::Oracle: return {S::Membership, S::Server, S::Relation, S::Sequence, S::Routine};
     case E::MySql: return {S::Membership, S::Server, S::Schema, S::Relation};
+    case E::IoTDb: return kind==P::User ? QVector<S>{S::Membership,S::Schema,S::Relation} : QVector<S>{S::Schema,S::Relation};
     case E::Tdengine: return {S::Membership,S::Schema,S::Relation};
     case E::QuestDb: return kind==P::User ? QVector<S>{S::Membership,S::Server,S::Relation} :
         QVector<S>{S::Server,S::Relation};
@@ -233,6 +239,7 @@ QVector<S> accountScopes(E engine, P kind) {
 QStringList accountPrivileges(E engine, S scope) {
     if (scope == S::Membership)
         return {};
+    if (engine==E::IoTDb && (scope==S::Schema || scope==S::Relation)) return {"READ_DATA","WRITE_DATA"};
     if (engine==E::Tdengine) {
         if (scope==S::Schema) return {"READ","WRITE","ALL"};
         if (scope==S::Relation) return {"READ","WRITE","ALTER","ALL"};
@@ -359,7 +366,7 @@ QStringList accountPrivileges(E engine, S scope) {
 bool accountDelegationAvailable(E engine, S scope) {
     if (engine==E::Manticore || engine==E::Spanner || engine==E::Databend) return false;
     if (engine==E::Databricks) return false;
-    if (engine==E::Tdengine) return false;
+    if (engine==E::Tdengine || engine==E::IoTDb) return false;
     if (engine==E::QuestDb) return scope==S::Server || scope==S::Relation;
     if (engine==E::Exasol) return scope==S::Membership || scope==S::Server;
     if (engine==E::Impala) return scope!=S::Membership;

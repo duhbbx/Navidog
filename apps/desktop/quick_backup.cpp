@@ -13,6 +13,7 @@
 #include "navidog/database.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/tdengine.hpp"
+#include "navidog/iotdb.hpp"
 #include "navidog/document_commands.hpp"
 #include "navidog/local_store.hpp"
 #include "navidog/sqlserver_schema_export.hpp"
@@ -356,6 +357,18 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             startBackupOperation([profile=*target,node,destination](const navidog::TaskContext& task) {
                 return navidog::exportNeo4jStructure(profile,node,destination,task);
             },"导出 Neo4j 图结构",destination,false,target->id+"/"+target->database);
+        return;
+    }
+    if (target->driver==DatabaseKind::IoTDb) {
+        if (navidog::isSystemCatalogNode(target->driver,node)) return;
+        const QString title=withData?"导出 IoTDB 结构和数据":"导出 IoTDB 结构";
+        const auto path=navidog::ui::chooseExportFile(this,title,
+            navidog::ui::exportContext(*target,node.database),"IoTDB SQL","SQL 文件 (*.sql)",
+            nullptr,QFileDialog::DontConfirmOverwrite);
+        if (!path.isEmpty())
+            startBackupOperation([profile=*target,node,path,withData](const navidog::TaskContext& task) {
+                return navidog::exportIoTDbSql(profile,node,path,task,withData);
+            },title,path,false,target->id+"/"+node.database);
         return;
     }
     if (target->driver==DatabaseKind::Tdengine) {

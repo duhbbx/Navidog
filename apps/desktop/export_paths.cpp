@@ -2,6 +2,7 @@
 #include "navidog/olap_workbench.hpp"
 #include "navidog/table_design.hpp"
 #include "export_paths.hpp"
+#include "navidog/iotdb.hpp"
 #include "task_center.hpp"
 #include "navidog/result_export.hpp"
 #include "navidog/types.hpp"
@@ -57,7 +58,7 @@ ExportContext exportContext(const ConnectionProfile &profile, QString database, 
   } else if (isMySqlFamily(profile.driver) && database == schema) {
     schema.clear();
   }
-  return {profile.name, database, schema};
+  return {profile.name, database, schema, profile.iotdbTable};
 }
 
 QString systemDownloadDirectory() {
@@ -159,6 +160,33 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
   const auto format = filter.startsWith("JSON") ? ResultExportFormat::Json
                     : filter.startsWith("SQL") ? ResultExportFormat::Sql
                                                 : ResultExportFormat::Csv;
+  if (format==ResultExportFormat::Sql && kind==DatabaseKind::IoTDb) {
+    ConnectionProfile profile;
+    profile.driver=kind;
+    profile.iotdbTable=context.iotdbTable;
+    CatalogNode target;
+    if (tableDefinition) target=tableDefinition->node;
+    target.database=context.database;
+    bool accepted=false;
+    if (profile.iotdbTable && target.database.isEmpty()) {
+      target.database=QInputDialog::getText(parent,"IoTDB 目标数据库","数据库名称：",QLineEdit::Normal,{},&accepted);
+      if (!accepted) return {};
+    }
+    target.object=QInputDialog::getText(parent,profile.iotdbTable?"IoTDB 目标表":"IoTDB 目标设备",
+        profile.iotdbTable?"表名称：":"设备完整路径（root.…）：",QLineEdit::Normal,
+        tableDefinition?tableDefinition->node.object:tableName,&accepted);
+    if (!accepted) return {};
+    const auto definition=tableDefinition?std::optional<TableDefinition>(*tableDefinition):std::nullopt;
+    auto work=[profile,target,result,definition,path](const TaskContext& task) {
+        return exportIoTDbCachedSql(path,profile,target,result,definition?&*definition:nullptr,task);
+    };
+    if (auto* tasks=backgroundTasksFor(parent)) {
+        QString rejection;
+        if (tasks->submit({purpose,path,{},path},std::move(work),&rejection).isEmpty())
+            throw std::runtime_error(rejection.toStdString());
+    } else work({cancellation(),{}});
+    return path;
+  }
   QString schema=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || navidog::usesSparkObjectDialect(kind) || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Phoenix) ? context.schema : QString{};
   const auto database=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || navidog::usesSparkObjectDialect(kind)) ? context.database : QString{};
   if (kind==DatabaseKind::Tdengine || kind==DatabaseKind::Impala || kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Databend || hasOlapWorkbench(kind) || analyticalJdbcDatabaseScope(kind)) schema=context.database;

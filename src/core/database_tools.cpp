@@ -7,6 +7,7 @@
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/tdengine.hpp"
+#include "navidog/iotdb.hpp"
 #include "navidog/er_model.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/operation_timing.hpp"
@@ -261,6 +262,7 @@ bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
 namespace search_detail {
 bool isSystemDatabase(K driver, const QString& database) {
     const auto name = (driver == K::Dolt ? database.section('/',0,0) : database).toCaseFolded();
+    if (driver==K::IoTDb) return name=="information_schema" || name=="root.__system" || name.startsWith("root.__system.");
     if (driver==K::Tdengine) return name=="information_schema" || name=="performance_schema" || name=="log";
     if (driver==K::GBase8a) return name=="gbase" || name=="gclusterdb" || name=="gctmpdb" || name=="performance_schema" || name=="information_schema" || name=="sys";
     if (driver==K::Teradata) return name=="dbc" || name=="sys_calendar" || name=="sysadmin" || name=="syslib" ||
@@ -377,7 +379,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
-    if (kind==K::Tdengine) return !schema;
+    if (kind==K::Tdengine || kind==K::IoTDb) return !schema;
     if (kind==K::Neo4j || kind==K::Teradata || kind==K::GBase8a || hasOlapWorkbench(kind)) return !schema && !withData;
     if (kind==K::Vertica || kind==K::Exasol || kind==K::Phoenix || kind==K::BigQuery || kind==K::Spanner || kind==K::SapHana) return schema && !withData;
     if (kind==K::Snowflake || kind==K::DatabricksSql) return !withData;
@@ -549,7 +551,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool manticore=profile.driver==K::ManticoreSearch;
     const bool quest=profile.driver==K::QuestDb;
     const bool tdengine=profile.driver==K::Tdengine;
-    QSet<QString> tdengineGlobalFunctions;
+    const bool iotdb=profile.driver==K::IoTDb;
+    QSet<QString> globalObjects;
     const bool flatServer=manticore || quest;
     const bool access=profile.driver==K::Access;
     const bool bigquery=profile.driver==K::BigQuery;
@@ -558,6 +561,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const auto kindHasCode=[&](const QString& kind) {
         if (access) return kind=="view" || kind=="accessSavedQuery";
         if (tdengine) return kind=="tdStream";
+        if (iotdb) return false;
         return manticore ? kind=="materializedView" : databaseSearchKindHasCode(kind);
     };
     if (codeOnly && !request.objectKinds.isEmpty() &&
@@ -587,6 +591,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool ownerCatalog = usesOracleSql(profile.driver) || profile.driver == K::YashanDb;
     const bool hiveSchema=profile.driver==K::Hive || usesTranswarpWarehouse(profile.driver);
     const bool cql=isCqlFamily(profile.driver);
+    const bool iotdbFields=iotdb && (fieldsSearch || dataSearch || (!request.separateFields && (namesSearch || commentsSearch)));
+    const auto iotdbSuffix=QString(profile.iotdbTable?"-iotdb-table":"-iotdb-tree")+(iotdbFields?"-fields":"");
     const bool tdengineFields=tdengine && (fieldsSearch || dataSearch || (!request.separateFields && namesSearch));
     const auto tdengineSuffix=QString("-tdengine")+(codeSearch?"-code":"")+(tdengineFields?"-fields":"");
     const bool questFields=quest && (fieldsSearch || dataSearch || (!request.separateFields && namesSearch));
@@ -751,6 +757,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 if (spanner) keys= QStringList{key+spannerSuffix};
                 if (quest) keys=QStringList{key+questSuffix,key};
                 if (tdengine) keys=QStringList{key+tdengineSuffix};
+                if (iotdb) keys=QStringList{key+iotdbSuffix};
                 if (manticore) {
                     keys= QStringList{key+manticoreSearchSuffix};
                     if (!manticoreIndexes && !codeSearch && !dataSearch) keys<<key;
@@ -760,7 +767,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     const auto now = QDateTime::currentMSecsSinceEpoch();
                     if (!read || ((!access || codeSearch) && !read->definitionsRead) || read->invalidated || read->refreshedMs > now ||
                         now - read->refreshedMs >= MetadataSnapshot::ttlMs) continue;
-                    if (!flatServer && !tdengine && !access && !bigquery && !spanner && needsSeparateComments && !candidate.endsWith("-fields")) {
+                    if (!flatServer && !tdengine && !iotdb && !access && !bigquery && !spanner && needsSeparateComments && !candidate.endsWith("-fields")) {
                         if (namesSearch && (!namesOnlySnapshot || read->refreshedMs > namesOnlySnapshot->refreshedMs))
                             namesOnlySnapshot = std::move(read);
                         continue;
@@ -777,6 +784,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 auto db = connectDatabase(target);
                 auto fresh = spark ? collectSparkMetadata(*db,target,scope.first,scope.second,cancel,true) :
                     manticore ? search_detail::collectManticore(*db,target,cancel,manticoreFields,manticoreIndexes,codeSearch,dataSearch) :
+                    iotdb ? search_detail::collectIoTDb(*db,target,cancel,iotdbFields) :
                     tdengine ? search_detail::collectTdengine(*db,target,cancel,tdengineFields,codeSearch) :
                     quest ? search_detail::collectQuestDb(*db,target,cancel,questFields,questIndexes) :
                     access ? collectAccessMetadata(*db,target,cancel,true,codeSearch,accessIndexes) :
@@ -786,6 +794,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 if (manticore) fresh.key += manticoreSearchSuffix;
                 else if (quest) fresh.key += questSuffix;
                 else if (tdengine) fresh.key += tdengineSuffix;
+                else if (iotdb) fresh.key += iotdbSuffix;
                 else if (access) fresh.key += accessSuffix;
                 else if (bigquery) fresh.key += bigQuerySuffix;
                 else if (spanner) fresh.key += spannerSuffix;
@@ -814,13 +823,15 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         bool dataUnavailable = !canRefresh;
         for (const auto& object : snapshot->objects) {
             if (cancel->load()) break;
-            if (tdengine && object.kind=="function") {
-                if (tdengineGlobalFunctions.contains(object.name)) continue;
-                tdengineGlobalFunctions.insert(object.name);
+            if ((tdengine || iotdb) && (object.kind=="function" || object.kind=="trigger")) {
+                const auto identity=object.kind+':'+object.name;
+                if (globalObjects.contains(identity)) continue;
+                globalObjects.insert(identity);
             }
             const bool hasCode = codeSearch && kindHasCode(object.kind);
             if (codeOnly && !hasCode) continue;
-            const bool relation = object.kind == "table" || object.kind == "view" || object.kind == "materializedView";
+            const bool relation = object.kind == "table" || object.kind == "view" || object.kind == "materializedView" ||
+                (iotdb && object.kind=="iotdbDevice");
             const bool routine = object.kind == "function" || object.kind == "procedure";
             if (request.scope == DatabaseSearchScopes{DatabaseSearchScope::Data} && !relation) continue;
             const bool matchObject = request.objectKinds.isEmpty() || request.objectKinds.contains(object.kind);
@@ -840,6 +851,11 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             node.kind = object.kind;
             node.name = node.object = object.name;
             node.database = (sqlite || service) && !bigquery ? QString{} : object.database;
+            if (iotdb) {
+                node.tableProperties["iotdbTable"]=profile.iotdbTable;
+                node.tableProperties["iotdbAligned"]=object.type=="ALIGNED";
+                node.tableProperties["iotdbRelation"]=object.kind;
+            }
             if (tdengine && node.kind=="table") node.tableProperties["tdengineTableKind"]=object.type;
             if (bigquery && relation) node.detail=object.type;
             if (bigquery && routine) node.tableProperties["routineType"]=object.type;
@@ -947,7 +963,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                         if (bigquery) dataDb->setQuerySchema(scope.second,cancel);
                     }
                     QStringList predicates, fields;
-                    const bool matchLocally = flatServer || tdengine || access || cql || bigquery || spanner || request.mode == DatabaseSearchMode::WholeWord ||
+                    const bool matchLocally = flatServer || tdengine || iotdb || access || cql || bigquery || spanner || request.mode == DatabaseSearchMode::WholeWord ||
                                               request.mode == DatabaseSearchMode::Regex;
                     const auto viewTarget=manticore && object.kind=="materializedView";
                     auto source=node;
@@ -968,7 +984,10 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                         }
                     }
                     if (!fields.isEmpty()) {
-                        const auto rows = dataDb->execute(QString(access ? "SELECT TOP 10001 " : "SELECT ") + fields.join(", ") + " FROM " +
+                        const auto nativeIoTDb=iotdb ?
+                            (profile.iotdbTable ? "SELECT "+fields.join(", ")+" FROM "+iotdbObjectName(profile,source)+" LIMIT 10001" :
+                             iotdbPreviewSql(profile,source).replace(" LIMIT 100"," LIMIT 10001")) : QString{};
+                        const auto rows = dataDb->execute(iotdb?nativeIoTDb:QString(access ? "SELECT TOP 10001 " : "SELECT ") + fields.join(", ") + " FROM " +
                             qualified(source, target.driver) + (manticore ? " LIMIT 10001 OPTION max_matches=10001" :
                             (bigquery || spanner || quest || tdengine) ? " LIMIT 10001" : target.driver==K::ScyllaDb ? " BYPASS CACHE" : ""),
                             {10000, 8 * 1024 * 1024, 65536}, cancel);

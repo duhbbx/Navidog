@@ -1,5 +1,6 @@
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
+#include "navidog/iotdb.hpp"
 #include "navidog/kylin_catalog.hpp"
 #include "postgres_catalog_names.hpp"
 #include "navidog/package_design.hpp"
@@ -83,6 +84,67 @@ MetadataSnapshot collectQuestDb(Database& db, const ConnectionProfile& profile, 
                 if (indexes) snapshot.objectWarning = QString::fromUtf8(error.what()).left(512);
             }
             snapshot.objects << std::move(record);
+        }
+    }
+    return snapshot;
+}
+
+MetadataSnapshot collectIoTDb(Database& db,const ConnectionProfile& profile,const Cancellation& cancel,bool fields) {
+    MetadataSnapshot snapshot;
+    snapshot.driver=profile.driver;
+    snapshot.profileId=profile.id;
+    snapshot.database=profile.database;
+    snapshot.identity=metadataIdentity(profile);
+    snapshot.key=metadataKey(profile,profile.database,{});
+    snapshot.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+    snapshot.serverVersion=db.serverVersion();
+    snapshot.verified=true;
+    snapshot.tablesComplete=snapshot.routinesComplete=snapshot.columnsComplete=true;
+    snapshot.definitionsRead=snapshot.definitionsComplete=snapshot.commentsRead=snapshot.commentsComplete=true;
+    if (!profile.database.isEmpty()) {
+        MetadataObject database;
+        database.kind="database";
+        database.database=database.name=profile.database;
+        snapshot.objects<<database;
+    }
+    QStringList folders{"functions"};
+    if (!profile.iotdbTable) folders<<"triggers";
+    if (!profile.database.isEmpty()) folders<<(profile.iotdbTable?"tables":"iotdbDevices")<<"views";
+    for (const auto& kind:folders) {
+        CatalogNode root;
+        root.kind=kind;
+        root.database=profile.database;
+        const auto catalog=loadIoTDbCatalog(db,profile,root,cancel);
+        if (catalog.cancelled || cancel->load()) throw std::runtime_error("IoTDB 搜索已停止");
+        if (!catalog.error.isEmpty() || catalog.truncated) {
+            if (kind=="functions" || kind=="triggers") snapshot.routinesComplete=false;
+            else snapshot.tablesComplete=false;
+            snapshot.objectWarning=catalog.error.left(512);
+        }
+        for (const auto& entry:catalog.nodes) {
+            MetadataObject object;
+            object.kind=entry.kind;
+            object.name=entry.name;
+            object.database=kind=="functions" || kind=="triggers"?QString{}:entry.database;
+            object.comments=entry.comment;
+            object.type=entry.tableProperties.value("iotdbAligned").toBool()?"ALIGNED":entry.detail;
+            if (fields && (entry.kind=="table" || entry.kind=="view" || entry.kind=="iotdbDevice")) {
+                try {
+                    const auto schema=readIoTDbTable(db,profile,entry,cancel,false);
+                    for (const auto& field:schema.columns) {
+                        MetadataColumn column;
+                        column.name=field.name;
+                        column.type=field.type;
+                        column.comments=field.comment;
+                        column.ordinal=object.columns.size();
+                        object.columns<<std::move(column);
+                    }
+                } catch (const std::exception& error) {
+                    snapshot.columnsComplete=false;
+                    snapshot.objectWarning=QString::fromUtf8(error.what()).left(512);
+                }
+            }
+            snapshot.objects<<std::move(object);
         }
     }
     return snapshot;

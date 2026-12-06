@@ -1,5 +1,6 @@
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
+#include "navidog/iotdb.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "clickhouse_table.hpp"
@@ -571,7 +572,7 @@ QVector<DataRowChange> readKeyedCsv(const TableTask& task, const TableDefinition
             const auto& field=fields[i];
             row.touched.insert(column);
             if (!field.quoted && field.value=="\\N") continue;
-            if (schema.columns[column].type=="blob" ||
+            if (schema.columns[column].type.compare("blob",Qt::CaseInsensitive)==0 ||
                 schema.columns[column].type.startsWith("VARBINARY", Qt::CaseInsensitive)) {
                 if (!field.value.startsWith("base64:")) fail("CSV 二进制值需要 base64: 前缀。");
                 const auto decoded=QByteArray::fromBase64Encoding(field.value.mid(7),QByteArray::AbortOnBase64DecodingErrors);
@@ -633,6 +634,9 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if (k==K::IoTDb) return a==A::Drop || a==A::Rename || a==A::DeleteRows || a==A::CountRows ||
+        a==A::ImportCsv || a==A::ExportCsv || a==A::ExportSql || a==A::Dictionary ||
+        a==A::CopyStructure || a==A::CopyData || a==A::GenerateData;
     if (k==K::Tdengine)
         return a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::Dictionary ||
             a==A::ImportCsv || a==A::ExportCsv || a==A::ExportSql || a==A::TablePrivileges || a==A::GrantPrivileges ||
@@ -700,7 +704,8 @@ bool supportsTableAction(K k,A a) {
     return true;
 }
 QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
-    if(task.node.kind!="table" || task.node.object.isEmpty())fail("请选择具体的表");
+    if((task.node.kind!="table" && !(p.driver==K::IoTDb && !p.iotdbTable && task.node.kind=="iotdbDevice")) ||
+        task.node.object.isEmpty())fail("请选择具体的表或设备");
     if(!supportsTableAction(p.driver,task.action))fail("此数据库尚未接通该操作");
     if (isCqlFamily(p.driver) && (task.node.schema.isEmpty() || p.http.enabled ||
         isSystemKeyspace(task.node.schema) || task.node.tableProperties.value("indexStorageView").toBool()))
@@ -817,6 +822,26 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             if (k==K::Teradata) return "CREATE TABLE "+name+" AS "+table+(task.action==A::CopyData?" WITH DATA":" WITH NO DATA");
             return "CREATE TABLE "+name+" LIKE "+table+" INCLUDING PROJECTIONS";
         }
+    }
+    if (k==K::IoTDb) {
+        if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)) fail("系统对象仅供查看");
+        if (task.action==A::CopyStructure || task.action==A::CopyData) {
+            if (!p.iotdbTable || task.cascade) fail("复制需要 IoTDB 表模型");
+            validName(task.targetName,k);
+            auto target=task.node;
+            target.object=task.targetName;
+            if (target.object.compare(task.node.object,Qt::CaseInsensitive)==0) fail("请输入 IoTDB 新表名");
+            return "-- 读取原生表定义并复制到 "+iotdbObjectName(p,target);
+        }
+        if (task.action==A::Rename && p.iotdbTable) {
+            validName(task.targetName,k);
+            return "ALTER TABLE "+table+" RENAME TO "+quoteIdentifier(task.targetName,k);
+        }
+        if (task.action==A::Drop && p.iotdbTable) return "DROP TABLE "+table;
+        if (task.action==A::DeleteRows) return "DELETE FROM "+table+(p.iotdbTable?"":".*");
+        if (task.action==A::CountRows) return "SELECT COUNT(*) FROM "+table;
+        if (task.action==A::Rename || task.action==A::Drop) fail("请选择 IoTDB 表模型中的表");
+        return {};
     }
     if (k==K::Tdengine) {
         if (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)) fail("系统对象仅供查看");
@@ -1222,6 +1247,13 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
     try {
         auto sql=tableTaskSql(p,task);
         if (cancel->load()) fail("操作已停止");
+        if (a==A::ExportSql && p.driver==K::IoTDb) {
+            const auto error=exportIoTDbSql(p,task.node,task.path,{cancel,backgroundProgress},task.withData);
+            if (!error.isEmpty()) fail(error);
+            out.applied=true;
+            out.report="已保存 IoTDB SQL 脚本。";
+            return out;
+        }
         if (a==A::ExportSql && p.driver==K::Tdengine) {
             const auto message=exportTdengineSql(p,task.node,task.path,{cancel,backgroundProgress},task.withData);
             if (!message.isEmpty()) fail(message);
@@ -2208,6 +2240,24 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             }
             out.applied=true;
             out.report="已复制为 "+task.targetName+"。";
+        } else if (p.driver==K::IoTDb && (a==A::CopyStructure || a==A::CopyData)) {
+            const auto source=readIoTDbTable(*db,connection,task.node,cancel,true);
+            const auto destinationName=iotdbObjectName(connection,destination);
+            irreversibleStarted=true;
+            run(iotdbCopyTable(source,destination));
+            if (a==A::CopyData) {
+                QStringList columns;
+                for (const auto& field:source.columns)
+                    columns<<iotdbColumnName(connection,field);
+                const auto projection=columns.join(", ");
+                try { out.rows=run("INSERT INTO "+destinationName+" ("+projection+") SELECT "+projection+
+                    " FROM "+iotdbObjectName(connection,source.node)).affectedRows; }
+                catch (const std::exception& error) {
+                    fail("目标表已创建，请核对复制结果。"+QString::fromUtf8(error.what()));
+                }
+            }
+            out.applied=true;
+            out.report="已复制为 "+task.targetName+"。";
         } else if (p.driver==K::Tdengine && (a==A::CopyStructure || a==A::CopyData)) {
             const auto source=readTdengineTable(*db,task.node,cancel,true);
             if (source.engine!="NORMAL_TABLE" && source.engine!="CHILD_TABLE" && source.engine!="SUPER_TABLE")
@@ -2262,7 +2312,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 if (gbaseIdentity.isEmpty() || !gbaseStandardTransactions(*db,cancel))
                     fail("生成测试数据需要开启标准事务的 GBase 8a EXPRESS 表。");
             }
-            if (!task.generation.preview && p.driver!=K::DatabricksSql && p.driver!=K::Tdengine &&
+            if (!task.generation.preview && p.driver!=K::DatabricksSql && p.driver!=K::IoTDb && p.driver!=K::Tdengine &&
                 !singleRequestTransport && !warehouse && !cql) {
                 if (p.driver == K::SQLite) {
                     run("BEGIN IMMEDIATE");
@@ -2301,10 +2351,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 if (progress) progress(done, total);
                 if (backgroundProgress)
                     backgroundProgress({done, total, TaskUnit::Rows,
-                                        done == total ? "正在提交事务" : "正在生成并写入"});
+                                        done == total && p.driver!=K::IoTDb && p.driver!=K::Tdengine ? "正在提交事务" : "正在生成并写入"});
             }, literal, p.driver==K::DatabricksSql ? std::function<void()>(begin) :
                 warehouse || singleRequestTransport ? std::function<void()>([&] { irreversibleStarted=true; }) : std::function<void()>{});
-            if (cql) return out;
+            if (cql || p.driver==K::Tdengine || p.driver==K::IoTDb) return out;
             if (!task.generation.preview) {
                 if (cancel->load()) fail("操作已停止");
                 commit();
@@ -2809,6 +2859,12 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                             fail("服务器返回了重复的 CQL 分页状态。");
                         pagingState = std::move(fetched.nextState);
                         page = std::move(fetched.result);
+                    } else if (p.driver==K::IoTDb) {
+                        QStringList ordered;
+                        for (const auto& field:schema.columns)
+                            if (field.primaryKey) ordered<<iotdbColumnName(p,field);
+                        page=checked(*db,iotdbSelect(p,schema,{},ordered,limits.maxRows,offset),cancel,limits);
+                        iotdbNormalizeResult(p,schema,page);
                     } else page = checked(*db,pageSql(p,task.node,offset,ordering,projected),cancel,limits);
                     if (p.driver==K::Tdengine && (page.truncated || page.cellTruncated))
                         fail("TDengine 整表导出包含截断值，未保存不完整文件");
@@ -2933,13 +2989,15 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.rows=selections.size();
             out.applied=true;
             out.report=QString("已导入 %1 行。").arg(out.rows);
-        }else if(a==A::ImportCsv && (cql || p.driver==K::Tdengine)) {
+        }else if(a==A::ImportCsv && (cql || p.driver==K::Tdengine || p.driver==K::IoTDb)) {
             const auto schema=cql ? readCqlDataSchema(*db,connection,task.node,cancel) :
+                                    p.driver==K::IoTDb ? readIoTDbTable(*db,connection,task.node,cancel,false) :
                                     readTdengineTable(*db,task.node,cancel,false);
             auto input=task;
             if (!cql) input.maxRows=qMin(input.maxRows,1000);
             const auto rows=readKeyedCsv(input,schema,cancel);
             const auto imported=cql ? appendCqlRows(*db,connection,schema,rows,cancel) :
+                                      p.driver==K::IoTDb ? writeIoTDbRows(*db,connection,schema,rows,cancel) :
                                       writeTdengineRows(*db,connection,schema,rows,cancel);
             out.rows=imported.inserted;
             out.error=imported.error;
@@ -3090,7 +3148,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.result=run("SHOW GRANT USER "+quoteIdentifier(current,p.driver)+" ON TABLE "+tableQualifiedName(connection,task.node));
             out.applied=true;
         }else {
-            if(a==A::DeleteRows){bool transactional=p.driver!=K::Tdengine && p.driver!=K::DatabricksSql && p.driver!=K::ManticoreSearch && p.driver!=K::QuestDb && p.driver!=K::BigQuery && p.driver!=K::Spanner && !warehouse;if(mysql(p.driver)){auto engine=run("SELECT engine FROM information_schema.tables WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver));transactional=!engine.rows.isEmpty() && engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive)==0;}if(transactional)begin();}
+            if(a==A::DeleteRows){bool transactional=p.driver!=K::IoTDb && p.driver!=K::Tdengine && p.driver!=K::DatabricksSql && p.driver!=K::ManticoreSearch && p.driver!=K::QuestDb && p.driver!=K::BigQuery && p.driver!=K::Spanner && !warehouse;if(mysql(p.driver)){auto engine=run("SELECT engine FROM information_schema.tables WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver));transactional=!engine.rows.isEmpty() && engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive)==0;}if(transactional)begin();}
             if(a==A::Truncate && (p.driver==K::SQLite || usesPostgresCatalogDdl(p.driver)))begin();
             if(a==A::BuildBI){auto schema=readTableDefinition(*db,p,task.node,cancel,false);if(std::none_of(schema.columns.begin(),schema.columns.end(),[&](auto c){return c.name==task.dimension;}))fail("分组字段不存在");}
             if(tableActionWrites(a) && !transaction)irreversibleStarted=true;

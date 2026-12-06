@@ -22,6 +22,7 @@
 #include "navidog/catalog.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
+#include "navidog/iotdb.hpp"
 #include "databend_table.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/server_accounts.hpp"
@@ -276,65 +277,6 @@ CatalogResult loadNeo4jCatalog(Database &db,const CatalogNode &parent,const Canc
     }
     if (kind=="neoIndex") node.tableProperties["neoOwner"]=row.value(2);
     out.nodes<<node;
-  }
-  return out;
-}
-
-QString iotdbTreePath(const QString &path) {
-  static const QRegularExpression valid(R"(\Aroot(?:\.(?:[A-Za-z0-9_]+|`(?:[^`\r\n\x00]|``)+`))*\z)");
-  if (path.size() > 2048 || !valid.match(path).hasMatch())
-    throw std::runtime_error("IoTDB 路径包含不支持的节点名称");
-  return path;
-}
-
-CatalogResult loadIoTDbCatalog(Database &db,const ConnectionProfile &p,const CatalogNode &parent,
-                               const Cancellation &cancel) {
-  CatalogResult out;
-  if (cancel->load()) { out.cancelled = true; return out; }
-  if (parent.kind == "database") {
-    if (p.iotdbTable) out.nodes << child(parent,"tables","表");
-    else out.nodes << child(parent,"iotdbDevices","设备");
-    return out;
-  }
-  if (parent.kind == "table") {
-    out.nodes << child(parent,"columns","字段与列类别");
-    return out;
-  }
-  if (parent.kind == "iotdbDevice") {
-    out.nodes << child(parent,"iotdbMeasurements","测点");
-    return out;
-  }
-  QString query,kind;
-  if (parent.kind == "connection") {
-    query = "SHOW DATABASES";
-    kind = "database";
-  } else if (parent.kind == "tables") {
-    query = "SHOW TABLES FROM " + quoteIdentifier(parent.database,p.driver);
-    kind = "table";
-  } else if (parent.kind == "iotdbDevices") {
-    query = "SHOW DEVICES " + iotdbTreePath(parent.database) + ".**";
-    kind = "iotdbDevice";
-  } else if (parent.kind == "columns") {
-    query = "DESCRIBE " + analyticalObjectName(parent,p.driver);
-    kind = "column";
-  } else if (parent.kind == "iotdbMeasurements") {
-    query = "SHOW TIMESERIES " + iotdbTreePath(parent.object) + ".*";
-    kind = "column";
-  } else {
-    return out;
-  }
-  const auto rows = db.execute(query,{2000,8*1024*1024,8192},cancel);
-  out.error = rows.error;
-  out.cancelled = rows.cancelled;
-  out.truncated = rows.truncated || rows.cellTruncated;
-  if (out.cancelled || !out.error.isEmpty()) return out;
-  for (const auto &row : rows.rows) {
-    const auto name = row.value(0).toString();
-    if (name.isEmpty()) continue;
-    auto detail = row.value(1).toString();
-    if (parent.kind == "iotdbMeasurements") detail = row.value(3).toString();
-    else if (parent.kind == "columns") detail += " · " + row.value(2).toString();
-    out.nodes << child(parent,kind,name,kind != "column",detail);
   }
   return out;
 }
@@ -926,7 +868,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
                                     "MATCH (n:" + label + ") RETURN n LIMIT 100";
   }
   if (p.driver == DatabaseKind::IoTDb)
-    return "SELECT * FROM " + (p.iotdbTable ? analyticalObjectName(node,p.driver) : iotdbTreePath(node.object)) + " LIMIT 100";
+    return iotdbPreviewSql(p,node);
   if (p.driver==DatabaseKind::CnosDb) return "SELECT * FROM " + quoteIdentifier(node.object,p.driver) + " LIMIT 100";
   if (p.driver==DatabaseKind::Tdengine) {
     if (node.kind=="table" || node.kind=="view")
@@ -1056,7 +998,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   }
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(n);
   if (p.driver == DatabaseKind::IoTDb)
-    return p.iotdbTable ? "SHOW CREATE TABLE " + analyticalObjectName(n,p.driver) : "SHOW TIMESERIES " + iotdbTreePath(n.object) + ".*";
+    return iotdbDefinitionSql(p,n);
   if (p.driver==DatabaseKind::CnosDb) return "DESCRIBE TABLE " + quoteIdentifier(n.object,p.driver);
   if (p.driver==DatabaseKind::Tdengine) return tdengineDefinitionSql(n);
   if (isCqlFamily(p.driver))

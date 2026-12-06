@@ -71,7 +71,7 @@ QString accessDataPageSql(const TableDefinition&, const DataPageRequest&, QVecto
 DataCommitResult writeAccessRows(Database&, const TableDefinition&, const QVector<DataRowChange>&, const Cancellation&);
 QString manticoreDataPageSql(const TableDefinition&, const DataPageRequest&);
 DataCommitResult writeManticoreRows(Database&, const TableDefinition&, const QVector<DataRowChange>&, const Cancellation&);
-QString dataWhereExpression(DatabaseKind, const QString&);
+QString dataWhereExpression(DatabaseKind, const QString&, bool iotdbTable = true);
 QVector<int> primaryKeyColumns(const TableDefinition&);
 class DataPageReader {
 public:

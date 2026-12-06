@@ -6,6 +6,7 @@
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
 #include "navidog/tdengine.hpp"
+#include "navidog/iotdb.hpp"
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
 #include <QRegularExpression>
@@ -411,7 +412,7 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
     switch (accountEngine(p.driver)) {
     case E::Mongo: return p.database.isEmpty() ? QString("admin") : p.database;
     case E::Redis: case E::Cassandra: case E::Manticore: case E::Exasol: case E::QuestDb: return {};
-    case E::Tdengine: return p.database;
+    case E::IoTDb: case E::Tdengine: return p.database;
     case E::Oracle: case E::Spanner: case E::Hana: return p.database;
     case E::Databricks: return firstColumn(read(db,"SELECT current_catalog()",cancel)).value(0);
     case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
@@ -436,6 +437,21 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
     case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
+    case E::IoTDb:
+        readSection(out.notice,cancel,"IoTDB 用户",[&] {
+            const auto result=read(db,"LIST USER",cancel);
+            const auto users=result.columns.indexOf("User");
+            for (const auto& row:result.rows) {
+                const auto name=row.value(users<0?row.size()-1:users).toString();
+                if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::User,{},
+                    name.compare("root",Qt::CaseInsensitive)==0 || name==p.user};
+            }
+        });
+        readSection(out.notice,cancel,"IoTDB 角色",[&] {
+            for (const auto& name:firstColumn(read(db,"LIST ROLE",cancel)))
+                if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::Role,{},false};
+        });
+        break;
     case E::Tdengine:
         readSection(out.notice,cancel,"TDengine 用户",[&] {
             for (const auto& row:read(db,"SHOW USERS",cancel).rows) {
@@ -747,6 +763,19 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     ServerAccountDetails details;
     switch (engine) {
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
+    case E::IoTDb: {
+        const bool role=principal.kind==P::Role;
+        auto name=quoteIdentifier(principal.name,p.driver);
+        if (!p.iotdbTable) name="`"+QString(principal.name).replace("`","``")+"`";
+        if (principal.name=="root" && !role) name="root";
+        readSection(details.notice,cancel,"权限",[&] {
+            appendRows(details,read(db,QString(role?"LIST PRIVILEGES OF ROLE ":"LIST PRIVILEGES OF USER ")+name,cancel),"权限");
+        });
+        readSection(details.notice,cancel,"角色关系",[&] {
+            appendRows(details,read(db,QString(role?"LIST USER OF ROLE ":"LIST ROLE OF USER ")+name,cancel),"角色关系");
+        });
+        break;
+    }
     case E::Tdengine:
         readSection(details.notice,cancel,"权限",[&] {
             const bool role=principal.kind==P::Role;
@@ -1038,7 +1067,7 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
         return names;
     }
     case E::Hive: case E::Impala: case E::Databend: return firstColumn(read(db,"SHOW DATABASES",cancel));
-    case E::GBase8a: {
+    case E::IoTDb: case E::GBase8a: {
         auto names=firstColumn(read(db,"SHOW DATABASES",cancel));
         names.removeIf([&](const QString& name) {
             CatalogNode node;
@@ -1082,6 +1111,16 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::IoTDb) {
+        CatalogNode node;
+        node.database=schema;
+        node.kind=p.iotdbTable?"tables":"iotdbDevices";
+        const auto result=loadIoTDbCatalog(db,p,node,cancel);
+        if (!result.error.isEmpty() || result.truncated) fail(result.error.isEmpty()?"目录超过上限":result.error);
+        QStringList objects;
+        for (const auto& entry:result.nodes) objects<<entry.name;
+        return objects;
+    }
     if (engine==E::Tdengine) {
         auto names=firstColumn(read(db,"SELECT table_name FROM information_schema.ins_tables WHERE db_name = "+
             tdengineLiteral(schema),cancel));
