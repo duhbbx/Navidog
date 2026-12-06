@@ -1,3 +1,4 @@
+#include "teradata_source.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "olap_routines.hpp"
 #include "vertica_routines.hpp"
@@ -473,7 +474,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if (kind==K::Phoenix && object=="function") return true;
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
-    if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql && kind!=K::GBase8a) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
+    if (object=="trigger") return kind==K::Teradata || (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql && kind!=K::GBase8a) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
     if (object=="materializedView") return kind==K::BigQuery || kind==K::Databend || hasOlapWorkbench(kind) || (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind);
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
@@ -482,6 +483,7 @@ bool supportsSourceDesign(K kind,const QString& object){
          usesOracleSql(kind) || kind==K::SQLServer);
 }
 QString sourceTemplate(const ConnectionProfile& original,const CatalogNode& n){
+    if (original.driver==K::Teradata && n.kind=="trigger") return teradataSourceTemplate(n);
     if (original.driver==K::TimescaleDb && n.kind=="materializedView" &&
         n.tableProperties.value("timescaleContinuous").toBool())
         return timescaleContinuousTemplate(n);
@@ -550,6 +552,7 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
     return n.kind=="function"?"CREATE FUNCTION "+name+"(@p_value int)\nRETURNS int AS\nBEGIN\n    RETURN @p_value;\nEND":"CREATE PROCEDURE "+name+" @p_value int AS\nBEGIN\n    SELECT @p_value AS result;\nEND";
 }
 QString rewriteSourceTarget(const QString& sql,const ConnectionProfile& original,const CatalogNode& node){
+    if (original.driver==K::Teradata && node.kind=="trigger") return rewriteTeradataSource(sql,node);
     if(isPackageMember(node))return rewritePackageTarget(sql,original,packageMemberBody(node));
     if(isPackageObject(node.kind))return rewritePackageTarget(sql,original,node);
     if(isRoutineObject(node.kind) && hasSpecializedRoutineDesign(original.driver))return rewriteRoutineTarget(sql,original,node);
@@ -708,6 +711,7 @@ QString oracleRoutineCallSql(const ConnectionProfile& profile, const SourceDefin
 
 QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& definition){
     if(definition.node.kind=="trigger")fail("触发器由表的 INSERT / UPDATE / DELETE 自动触发，不能直接调用");
+    if(original.driver==K::Teradata && isRoutineObject(definition.node.kind)) return teradataSourceCallSql(definition);
     if(isPackageObject(definition.node.kind))fail("请选择包中具体的函数或过程编写调用 SQL");
     if((original.driver==K::H2 || original.driver==K::H2Legacy) && definition.creationContext.value("overloads").toInt()>1)
         fail("此 H2 ALIAS 含多个 Java 重载，请按定义选择参数个数后手动编写调用");
@@ -745,6 +749,7 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
     auto sql=setup.join('\n');if(!sql.isEmpty())sql+='\n';sql+=(n.kind=="function"?((navidog::usesNativePostgres(p.driver) && hasOutput) || (p.driver==K::DuckDb && definition.creationContext["tableMacro"].toBool())?"SELECT * FROM ":"SELECT "):"CALL ")+name+"("+args.join(", ")+");";if(!outputs.isEmpty())sql+="\nSELECT "+outputs.join(", ")+";";return sql;
 }
 QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
+    if (original.driver==K::Teradata && n.kind=="trigger") return teradataSourceDropSql(n);
     if (hasOlapWorkbench(original.driver) && n.kind=="materializedView") return "DROP MATERIALIZED VIEW "+olapName(original,n);
     if (original.driver==K::Impala && n.kind=="function") return impalaFunctionDropSql(original,n);
     if(isPackageMember(n))fail("包成员请通过完整包规范和包体增删");
@@ -756,6 +761,7 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?qualified(original,n):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && p.driver==K::H2?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
+    if (original.driver==K::Teradata && node.kind=="trigger") return readTeradataSource(db,node,cancel);
     if (original.driver==K::SapHana && node.kind=="view") {
         SourceDefinition definition;
         definition.node=node;
@@ -1164,6 +1170,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     return out;
 }
 SourceDesignResult applySourceChanges(const ConnectionProfile& original,const SourceDefinition& before,const CatalogNode& node,const QString& sql,bool remove,const Cancellation& cancel){
+    if (original.driver==K::Teradata && node.kind=="trigger") return applyTeradataSource(original,before,node,sql,remove,cancel);
     if(isPackageMember(node))return applyPackageMember(original,before,node,sql,remove,cancel);
     if(isPackageObject(node.kind))return applyPackageChanges(original,before,node,sql,remove,cancel);
     if(isRoutineObject(node.kind) && hasSpecializedRoutineDesign(original.driver))return applyRoutineChanges(original,before,node,sql,remove,cancel);

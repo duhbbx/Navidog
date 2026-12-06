@@ -201,7 +201,7 @@ static QString firebirdDatabaseCharset(QString input) {
 }
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
-    if (driver==DatabaseKind::GBase8a || driver==DatabaseKind::Neo4j || driver==DatabaseKind::Databend) return kind==NamespaceKind::Database;
+    if (driver==DatabaseKind::Teradata || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Neo4j || driver==DatabaseKind::Databend) return kind==NamespaceKind::Database;
     if (driver==DatabaseKind::Phoenix) return kind==NamespaceKind::Schema;
     if (driver==DatabaseKind::Exasol || driver==DatabaseKind::Vertica || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) return kind==NamespaceKind::Schema;
     if (driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) return true;
@@ -223,6 +223,15 @@ bool supportsNamespaceDrop(DatabaseKind driver,NamespaceKind kind) {
 QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,bool cascade) {
     require(!profile.readOnly,"只读连接不能删除数据库或 Schema。");
     require(supportsNamespaceDrop(profile.driver,kind),"此驱动不支持删除该类型对象。");
+    if (profile.driver==DatabaseKind::Teradata) {
+        CatalogNode node;
+        node.kind="database";
+        node.database=name;
+        require(!name.trimmed().isEmpty() && name.toUtf8().size()<=128 && !name.contains(QChar::Null) &&
+            !isSystemCatalogNode(profile.driver,node),"请选择 Teradata 用户数据库。");
+        const auto target=quoteIdentifier(name,profile.driver);
+        return (cascade?"DELETE DATABASE "+target+" ALL;\n":QString{})+"DROP DATABASE "+target+";";
+    }
     if (profile.driver==DatabaseKind::Phoenix) {
         CatalogNode node;
         node.kind="schema";
@@ -450,6 +459,39 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 #endif
         }
         auto administration=profile;
+        if (profile.driver==DatabaseKind::Teradata) {
+            administration.advanced.initialSql.clear();
+            auto db=connectDatabase(administration);
+            const auto read=[&](const QString& statement,const QVector<QVariant>& values=QVector<QVariant>{}) {
+                const auto reply=values.isEmpty()?db->execute(statement,{2,16384,8192},cancel):
+                    db->executeBound(statement,values,{2,16384,8192},cancel);
+                if (reply.cancelled || cancel->load()) {
+                    result.cancelled=true;
+                    require(false,"操作已停止。");
+                }
+                require(reply.error.isEmpty(),reply.error);
+                return reply;
+            };
+            const auto target=read("SELECT OwnerName,CreateTimeStamp FROM DBC.DatabasesV WHERE DatabaseName=? AND DBKind='D'",{name});
+            require(!target.truncated && !target.cellTruncated && target.rows.size()==1 &&
+                (expectedIdentity.isEmpty() || target.rows.front().value(1).toString()==expectedIdentity),
+                "Teradata 数据库身份已变化，请刷新后重新确认。");
+            const auto children=read("SELECT TOP 1 DatabaseName FROM DBC.DatabasesV WHERE OwnerName=? AND DatabaseName<>?",{name,name});
+            require(children.rows.isEmpty(),"数据库仍拥有子库或用户，请先转移其所有权。");
+            const auto owner=target.rows.front().value(0).toString();
+            require(!owner.isEmpty() && !owner.contains(QChar::Null) && owner.compare(name,Qt::CaseInsensitive)!=0,
+                "无法确认目标数据库的所有者。");
+            read("DATABASE "+quoteIdentifier(owner,profile.driver));
+            const auto quoted=quoteIdentifier(name,profile.driver);
+            if (cascade) {
+                read("DELETE DATABASE "+quoted+" ALL");
+                result.partial=true;
+            }
+            read("DROP DATABASE "+quoted);
+            result.applied=true;
+            result.partial=false;
+            return result;
+        }
         if (profile.driver==DatabaseKind::Neo4j) {
             administration.database="system";
             administration.advanced.initialSql.clear();
@@ -605,6 +647,19 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     require(!p.readOnly,"只读连接不能创建数据库或 Schema。");
     require(supportsNamespace(p.driver,d.kind),"此驱动不支持直接创建该类型对象。");
+    if (p.driver==DatabaseKind::Teradata) {
+        CatalogNode node;
+        node.kind="database";
+        node.database=d.name.trimmed();
+        require(!node.database.isEmpty() && node.database.toUtf8().size()<=128 &&
+            !node.database.contains(QChar::Null) && !isSystemCatalogNode(p.driver,node),"请输入 Teradata 用户数据库名称。");
+        require(d.owner.toUtf8().size()<=128 && !d.owner.contains(QChar::Null) && d.quotaMiB>=0,
+            "请输入有效的所有者和永久空间。");
+        const auto owner=d.owner.trimmed();
+        return "CREATE DATABASE "+quoteIdentifier(node.database,p.driver)+
+            (owner.isEmpty()?QString{}:" FROM "+quoteIdentifier(owner,p.driver))+
+            " AS PERMANENT = "+QString::number(qint64(d.quotaMiB)*1024*1024)+" BYTES;";
+    }
     if (p.driver==DatabaseKind::Neo4j) return neo4jDatabaseDdl(d.name.trimmed(),false);
     if (p.driver==DatabaseKind::SapHana) {
         const auto name=d.name.trimmed();
@@ -745,6 +800,9 @@ NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind k
                 : p.driver == DatabaseKind::Dameng ? "SELECT USERNAME FROM SYS.ALL_USERS ORDER BY USERNAME"
                 : "SELECT USER_NAME FROM INFORMATION_SCHEMA.USERS ORDER BY USER_NAME";
             for (const auto& row : read(owners).rows) options.owners << row.value(0).toString();
+        } else if (p.driver==DatabaseKind::Teradata) {
+            for (const auto& row:read("SELECT DatabaseName FROM DBC.DatabasesVX WHERE DBKind IN ('D','U') ORDER BY DatabaseName").rows)
+                options.owners<<row.value(0).toString();
         }else if(p.driver==DatabaseKind::SQLServer) {
             if(kind==NamespaceKind::Schema)for(const auto& row:read("SELECT name FROM sys.database_principals WHERE type IN ('S','U','G','R') ORDER BY name").rows)options.owners<<row[0].toString();
             else for(const auto& row:read("SELECT name FROM sys.fn_helpcollations() ORDER BY name").rows)options.collations<<row[0].toString();

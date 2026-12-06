@@ -1126,6 +1126,238 @@ private slots:
         QCOMPARE(analyticalJdbcDefinitionSql(profile,task.node),QString("SHOW TABLE \"warehouse\".\"events\""));
     }
 
+    void teradataRoutesDatabaseAndTableActions() {
+        using A=NodeAction;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Teradata;
+        CatalogNode database;
+        database.kind="database";
+        database.database="warehouse";
+        QVERIFY(supportsDatabaseSqlDump(profile.driver,false));
+        QVERIFY(!supportsDatabaseSqlDump(profile.driver,true));
+        QVERIFY(nodeActions(database,true,profile.driver).contains(A::DumpDatabaseSql));
+        QVERIFY(nodeActions(database,true,profile.driver).contains(A::NewDatabase));
+        QVERIFY(nodeActions(database,true,profile.driver).contains(A::DropCascade));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,"warehouse",true),
+            QString("DELETE DATABASE \"warehouse\" ALL;\nDROP DATABASE \"warehouse\";"));
+        database.database="DBC";
+        QVERIFY(!nodeActions(database,true,profile.driver).contains(A::DropCascade));
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Database,"DBC",true),std::runtime_error);
+        QVERIFY(nodeActions("table",true,profile.driver).contains(A::GenerateTableData));
+        QVERIFY(nodeActions("table",true,DatabaseKind::Vertica).contains(A::GenerateTableData));
+        QVERIFY(nodeActions("indexes",true,profile.driver).contains(A::NewTableChild));
+        QVERIFY(nodeActions("trigger",true,profile.driver).contains(A::EditSource));
+        QVERIFY(nodeActions("procedure",true,profile.driver).contains(A::CallSource));
+        QVERIFY(nodeActions("procedure",true,profile.driver).contains(A::CompileObject));
+        QVERIFY(nodeActions("trigger",true,profile.driver).contains(A::DisableTrigger));
+        auto procedure=database;
+        procedure.kind="procedure";
+        procedure.database="warehouse";
+        procedure.name=procedure.object="recount";
+        QCOMPARE(catalogObjectChangeSql(profile,procedure,CatalogObjectChange::Compile),
+                 QString("ALTER PROCEDURE \"warehouse\".\"recount\" LANGUAGE SQL COMPILE WITH SPL, WARNING"));
+        procedure.kind="trigger";
+        QCOMPARE(catalogObjectChangeSql(profile,procedure,CatalogObjectChange::DisableTrigger),
+                 QString("ALTER TRIGGER \"warehouse\".\"recount\" DISABLED"));
+    }
+
+    void teradataDesignAndEditableResultsUseNativeCatalog() {
+        struct Catalog final : Database {
+            bool nativePrimaryKey=true;
+            QStringList tables() override { return {"events"}; }
+            QString serverVersion() override { return "Teradata fixture"; }
+            QueryResult execute(const QString& sql,QueryLimits limits,const Cancellation& cancel) override {
+                return executeBound(sql,{},limits,cancel);
+            }
+            QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits,const Cancellation&) override {
+                const QVector<QVariant> table{"warehouse","events"};
+                if (sql.startsWith("SELECT DatabaseName,TableName,CreateTimeStamp") && args==table)
+                    return mockRows({{"warehouse","events","2026-01-01 01:01:01","2026-01-01 01:01:02",
+                        nativePrimaryKey?QVariant(1):QVariant{}}});
+                if (sql.startsWith("SELECT DatabaseName,TableName FROM") && args==table)
+                    return mockRows({{"warehouse","events"}});
+                if (sql.startsWith("SELECT IndexNumber,IndexType") && args==table)
+                    return mockRows({{1,"P","primary_layout","id","Y"},{4,"S","event_score","score","N"}});
+                if (sql=="SHOW TABLE \"warehouse\".\"events\"")
+                    return mockRows({{"CREATE MULTISET TABLE warehouse.events (id INTEGER NOT NULL, score INTEGER,\n"
+                        "CONSTRAINT valid_score CHECK (score >= 0), CONSTRAINT event_parent FOREIGN KEY (id) "
+                        "REFERENCES WITH NO CHECK OPTION warehouse.source (id)) UNIQUE PRIMARY INDEX (id);"}});
+                return {};
+            }
+            QueryResult jdbcMetadata(JdbcMetadata request,const QString& schema,const QString& object,
+                                     QueryLimits,const Cancellation&) override {
+                QueryResult result;
+                if (schema!="warehouse" || object!="events") return result;
+                if (request==JdbcMetadata::Columns) {
+                    result.columns={"TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","TYPE_NAME","DATA_TYPE","COLUMN_SIZE",
+                                    "DECIMAL_DIGITS","NULLABLE","COLUMN_DEF"};
+                    result.rows={{schema,object,"id","INTEGER",4,10,0,0,{}},
+                                 {schema,object,"score","INTEGER",4,10,0,1,"0"}};
+                } else if (request==JdbcMetadata::PrimaryKeys) {
+                    result.columns={"TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","KEY_SEQ","PK_NAME"};
+                    result.rows={{schema,object,"id",1,"events_pk"}};
+                }
+                return result;
+            }
+        } fixture;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Teradata;
+        CatalogNode node;
+        node.kind="table";
+        node.database="warehouse";
+        node.object="events";
+        const auto before=readTableDefinition(fixture,profile,node,cancellation());
+        QVERIFY(before.node.tableProperties.value("teradataWritable").toBool());
+        QCOMPARE(before.objects.size(),4);
+        QCOMPARE(before.objects[0].expression,QString("score >= 0"));
+        QCOMPARE(before.objects[1].referenceColumns,QStringList{"id"});
+        QVERIFY(!before.objects[1].enabled);
+        auto desired=before;
+        desired.objects[0].expression="score >= 1";
+        desired.objects[3].expression="id, score";
+        const auto changes=tableChangeSql(profile,before,desired);
+        QVERIFY(changes.contains("ALTER TABLE \"warehouse\".\"events\" MODIFY CONSTRAINT \"valid_score\" CHECK (score >= 1)"));
+        QVERIFY(changes.contains("DROP INDEX \"event_score\" ON \"warehouse\".\"events\""));
+        QVERIFY(changes.contains("CREATE INDEX \"event_score\" (\"id\", \"score\") ON \"warehouse\".\"events\""));
+
+        QueryResult rows;
+        rows.columns={"id","score"};
+        rows.rows={{1,7}};
+        const auto sql=QString("SELECT * FROM warehouse.events WHERE id=1");
+        auto source=queryDataSource(fixture,profile,sql,cancellation(),&rows);
+        QVERIFY(source && source->editableSnapshot);
+        QCOMPARE(source->editableSnapshot->table.node.key,before.node.key);
+        rows.truncated=true;
+        source=queryDataSource(fixture,profile,sql,cancellation(),&rows);
+        QVERIFY(source && !source->editableSnapshot);
+        rows.truncated=false;
+        fixture.nativePrimaryKey=false;
+        source=queryDataSource(fixture,profile,sql,cancellation(),&rows);
+        QVERIFY(source && !source->editableSnapshot);
+    }
+
+    void teradataRoutineCatalogAndCompoundScript() {
+        struct Catalog final : Database {
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "Teradata fixture"; }
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                if (sql=="SHOW SPECIFIC FUNCTION \"warehouse\".\"net_amount2\"")
+                    return mockRows({{"REPLACE FUNCTION \"warehouse\".net_amount(x INTEGER, y DECIMAL(12,2)) "
+                        "RETURNS DECIMAL(12,2) SPECIFIC net_amount2 LANGUAGE SQL CONTAINS SQL RETURN x - y;"}});
+                if (sql=="SHOW PROCEDURE \"warehouse\".\"summarize\"")
+                    return mockRows({{"REPLACE PROCEDURE warehouse.summarize(IN x INTEGER, OUT y INTEGER)\n"
+                        "BEGIN\n  IF x > 0 THEN\n    SET y = CASE WHEN x > 1 THEN x ELSE 1 END;\n"
+                        "  ELSE\n    SET y = 0;\n  END IF;\nEND;"}});
+                if (sql=="SHOW TRIGGER \"warehouse\".\"record_change\"")
+                    return mockRows({{"CREATE TRIGGER warehouse.record_change AFTER INSERT ON warehouse.events "
+                        "REFERENCING NEW TABLE AS inserted FOR EACH STATEMENT "
+                        "BEGIN ATOMIC (INSERT INTO warehouse.audit SELECT * FROM inserted;); END;"}});
+                return {};
+            }
+            QueryResult executeBound(const QString& sql,const QVector<QVariant>& args,QueryLimits,const Cancellation&) override {
+                if (args==QVector<QVariant>{"warehouse"} && sql.contains("FROM DBC.FunctionsVX"))
+                    return mockRows({{"net_amount","net_amount2",2,"SQLUDF","F"}});
+                return {};
+            }
+        } fixture;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Teradata;
+        CatalogNode scope;
+        scope.kind="functions";
+        scope.database="warehouse";
+        const auto catalog=loadCatalog(fixture,profile,scope,cancellation());
+        QVERIFY2(catalog.error.isEmpty(),qPrintable(catalog.error));
+        QCOMPARE(catalog.nodes.size(),1);
+        const auto function=readSourceDefinition(fixture,profile,catalog.nodes.front(),cancellation());
+        QCOMPARE(function.parameters.value(1).detail,QString("IN DECIMAL(12,2)"));
+        QCOMPARE(sourceDropSql(profile,function.node),QString("DROP SPECIFIC FUNCTION \"warehouse\".\"net_amount2\""));
+        QCOMPARE(sourceCallSql(profile,function),
+            QString("SELECT \"warehouse\".\"net_amount\"(CAST(NULL AS INTEGER), CAST(NULL AS DECIMAL(12,2)));"));
+
+        scope.kind="procedure";
+        scope.object=scope.name="summarize";
+        const auto procedure=readSourceDefinition(fixture,profile,scope,cancellation());
+        QCOMPARE(procedure.parameters.value(1).detail,QString("OUT INTEGER"));
+        const QHash<int,JdbcRoutineArgument> values{{0,{JdbcRoutineArgumentMode::Value,"9"}}};
+        const auto call=jdbcRoutineCall(profile.driver,procedure,values);
+        QCOMPARE(call.sql,QString("CALL \"warehouse\".\"summarize\"(?, ?)"));
+        QVERIFY(call.parameters.value(0).input && !call.parameters.value(0).output);
+        QVERIFY(!call.parameters.value(1).input && call.parameters.value(1).output);
+
+        scope.kind="trigger";
+        scope.object=scope.name="record_change";
+        const auto trigger=readSourceDefinition(fixture,profile,scope,cancellation());
+        QCOMPARE(trigger.node.key,QString("events"));
+        const auto script=(function.sql+"\n"+procedure.sql+"\n"+trigger.sql+
+            "\nCREATE MACRO warehouse.checks AS (SELECT 1; SELECT 2;);\nSELECT 3;").toStdString();
+        const auto spans=sql::splitStatements(script,sql::Dialect::Teradata);
+        QCOMPARE(spans.size(),std::size_t(5));
+        QVERIFY(spans[0].compound && spans[1].compound && spans[2].compound && spans[3].compound);
+        QVERIFY(!spans[4].compound);
+    }
+
+    void teradataStructureOrdersTablesAndViews() {
+        struct Catalog final : Database {
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "Teradata fixture"; }
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                if (sql.startsWith("SHOW TABLE")) return mockRows({{"CREATE TABLE "+sql.mid(11)+" (id INTEGER);"}});
+                const auto base=QString("CREATE VIEW \"warehouse\".\"z_parent\" AS SELECT id FROM \"warehouse\".\"z_source\";");
+                const auto child=QString("CREATE VIEW \"warehouse\".\"a_child\" AS SELECT id FROM \"warehouse\".\"z_parent\";");
+                if (sql.startsWith("SHOW VIEW")) return mockRows({{sql.endsWith("a_child\"")?child:base}});
+                if (sql.startsWith("SHOW QUALIFIED SELECT * FROM ")) {
+                    auto result=mockRows({{base}});
+                    if (sql.endsWith("a_child\"")) result.moreResults<<mockRows({{child}});
+                    return result;
+                }
+                return {};
+            }
+            QueryResult executeBound(const QString& sql,const QVector<QVariant>&,QueryLimits,const Cancellation&) override {
+                if (sql.contains("FROM DBC.DatabasesVX")) return mockRows({{"D","owner",1024,2048,0}});
+                if (sql.startsWith("SELECT TableName,TableKind")) return mockRows({{"a_ref","T"},{"z_source","T"},{"a_child","V"},{"z_parent","V"}});
+                if (sql.contains("FROM DBC.All_RI_ParentsVX")) return mockRows({{"a_ref","z_source"}});
+                return {};
+            }
+        } fixture;
+        CatalogNode node;
+        node.kind="database";
+        node.database="warehouse";
+        QBuffer file;
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        writeTeradataStructure(fixture,node,file,{cancellation(),{}});
+        const auto sql=QString::fromUtf8(file.data());
+        QVERIFY(sql.startsWith("CREATE DATABASE \"warehouse\" FROM \"owner\" AS PERMANENT = 1024 BYTES"));
+        QVERIFY(sql.indexOf("\"warehouse\".\"z_source\"") < sql.indexOf("\"warehouse\".\"a_ref\""));
+        QVERIFY(sql.indexOf("\"warehouse\".\"z_parent\"") < sql.indexOf("\"warehouse\".\"a_child\""));
+    }
+
+    void teradataAccountsUseCapacityAndSeparateRoleGrants() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Teradata;
+        profile.user="admin";
+        QCOMPARE(accountEngine(profile.driver),AccountEngine::Teradata);
+        ServerAccountChange change;
+        change.principal.name="analyst";
+        change.password="secret-for-test";
+        change.permanentSpaceMiB=64;
+        auto preview=previewServerAccountChange(profile,change);
+        QVERIFY(preview.startsWith("CREATE USER \"analyst\" AS PERMANENT = 67108864 BYTES, PASSWORD = \""));
+        QVERIFY(!preview.contains(change.password));
+        change.action=AccountAction::Grant;
+        change.scope=AccountScope::Membership;
+        change.object="reporting";
+        change.option=true;
+        QCOMPARE(previewServerAccountChange(profile,change),QString("GRANT \"reporting\" TO \"analyst\" WITH ADMIN OPTION"));
+        change.scope=AccountScope::Relation;
+        change.schema="warehouse";
+        change.object="events";
+        change.privilege="SELECT";
+        QCOMPARE(previewServerAccountChange(profile,change),
+                 QString("GRANT SELECT ON \"warehouse\".\"events\" TO \"analyst\" WITH GRANT OPTION"));
+        change.principal.kind=PrincipalKind::Role;
+        QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(profile,change),std::runtime_error);
+    }
+
     void verticaUsesNativeDefinitionAndTableAlter() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Vertica;

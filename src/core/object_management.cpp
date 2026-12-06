@@ -1,3 +1,4 @@
+#include "teradata_source.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/data_edit.hpp"
@@ -804,7 +805,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
-    if (driver==K::GBase8a || driver==K::ClickHouse || driver==K::Databend || hasOlapWorkbench(driver)) return kind=="database";
+    if (driver==K::Teradata || driver==K::GBase8a || driver==K::ClickHouse || driver==K::Databend || hasOlapWorkbench(driver)) return kind=="database";
     if (driver==K::Phoenix) return kind=="table" || kind=="view";
     if (driver==K::SapHana || driver==K::Vertica || driver==K::Exasol) return kind=="schema" || kind=="table";
     if (driver==K::Neo4j) return kind=="database";
@@ -828,6 +829,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
+    if (driver==K::Teradata) return kind=="procedure";
     if (usesTranswarpWarehouse(driver)) return routine(kind) || isPackageObject(kind);
     if (driver == K::Db2) return routine(kind) || kind == "trigger" || kind == "view" || isPackageObject(kind);
     if (driver==K::Doltgres) return routine(kind) || kind=="trigger";
@@ -1114,6 +1116,11 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     if(change==Change::EnableTrigger || change==Change::DisableTrigger){SourceDefinition d;d.node=node;d.creationContext={{"tableSchema",node.schema}};return triggerStateSql(profile,d,change==Change::EnableTrigger);}
     if (change == Change::Rename) return renameSql(original, node, newName);
     if (change == Change::Compile) {
+        if (original.driver==K::Teradata) {
+            if (node.kind!="procedure" || isSystemCatalogNode(original.driver,node))
+                fail("请选择 Teradata 用户 SQL 存储过程。");
+            return "ALTER PROCEDURE "+analyticalJdbcName(original,node)+" LANGUAGE SQL COMPILE WITH SPL, WARNING";
+        }
         if (original.driver == K::Db2) {
             const auto target = isPackageMember(node) ? packageMemberBody(node) : node;
             if (original.readOnly || original.http.enabled || isSystemCatalogNode(K::Db2,target) ||
@@ -1636,9 +1643,11 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             if(rows.rows.size()!=1)fail("函数注册信息已变化，请刷新目录");addRow(details,rows);
             details.warning="此函数由 SQLite 或当前连接的扩展注册，仅提供属性。SQLite 不提供持久化 CREATE FUNCTION、存储过程或独立编译。";return details;
         }
-        if(routine(node.kind) && usesJdbcDriver(profile.driver) && !supportsSourceDesign(profile.driver,node.kind)) {
+        const bool teradataExternal=profile.driver==K::Teradata && node.tableProperties.value("teradataRoutineMetadataOnly").toBool();
+        if(routine(node.kind) && usesJdbcDriver(profile.driver) && (!supportsSourceDesign(profile.driver,node.kind) || teradataExternal)) {
+            const auto scope=teradataExternal && node.schema.isEmpty()?node.database:node.schema;
             const auto rows=db.jdbcMetadata(node.kind=="function"?JdbcMetadata::Functions:JdbcMetadata::Procedures,
-                node.schema,node.object,{1000,4*1024*1024,32768},cancel);
+                scope,node.object,{1000,4*1024*1024,32768},cancel);
             if(!rows.error.isEmpty())fail(rows.error);
             if(rows.cancelled || cancel->load()){details.cancelled=true;return details;}
             if(rows.truncated || rows.cellTruncated)fail("例程目录读取不完整");
@@ -1700,6 +1709,13 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 "last_ddl_time AS \"最近 DDL\" FROM all_objects WHERE" +
                 oraclePredicate(profile, node, "object_name", "object_type") + " AND subobject_name IS NULL", cancel, 2));
             details.warning = compileMessages(db, profile, node, cancel);
+        }
+        if(node.kind=="trigger" && profile.driver==K::Teradata) {
+            const auto d=readSourceDefinition(db,profile,node,cancel);
+            details.sql=d.sql;
+            add(props,"表所在数据库",d.node.tableProperties.value("teradataSubjectDatabase").toString());
+            add(props,"所属表",d.node.key);
+            return details;
         }
         if(node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")){
             addRow(details,read(db,"SELECT EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION,ACTION_ORDER,DEFINER,SQL_MODE,COLLATION_CONNECTION,CREATED FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA="+literal(database,profile.driver)+" AND TRIGGER_NAME="+literal(node.object,profile.driver),cancel,2));
@@ -2436,6 +2452,22 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             if (status.rows.size() != 1 || status.rows.front().value(0).toString() != "VALID")
                 compiled.error = "服务器重新编译后包体仍处于无效状态。";
             return compiled;
+        }
+        if (profile.driver==K::Teradata && change==Change::Compile) {
+            readSourceDefinition(*db,profile,node,cancel);
+            read(*db,sql,cancel);
+            result.applied=true;
+            return result;
+        }
+        if ((change==Change::EnableTrigger || change==Change::DisableTrigger) && profile.driver==K::Teradata) {
+            const bool desired=change==Change::EnableTrigger;
+            if (teradataTriggerEnabled(*db,node,cancel)!=desired) {
+                read(*db,sql,cancel);
+                result.applied=true;
+                if (teradataTriggerEnabled(*db,node,cancel)!=desired)
+                    result.error="已提交 ALTER TRIGGER，请刷新目录核对启用状态。";
+            } else result.applied=true;
+            return result;
         }
         if ((change==Change::EnableTrigger || change==Change::DisableTrigger) && profile.driver==K::GoldenDb) {
             const auto state = goldenDbTriggerState(*db,node,cancel);

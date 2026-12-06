@@ -23,7 +23,8 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
              firebird = p.driver == navidog::DatabaseKind::Firebird,
              oracle = navidog::usesOracleSql(p.driver),
              oceanBase = p.driver == navidog::DatabaseKind::OceanBaseOracle,
-             cql = navidog::isCqlFamily(p.driver);
+             cql = navidog::isCqlFamily(p.driver),
+             teradata = p.driver==navidog::DatabaseKind::Teradata;
   const auto title = cql ? (keyspace_.isEmpty() ? QString("新建键空间") : QString("编辑键空间"))
                      : oracle ? QString("新建用户 / Schema")
                      : schema ? QString("新建 Schema")
@@ -94,7 +95,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
   owner_ = select("namespaceOwner", "默认");
   charset_ = select("namespaceCharset", "默认 · 输入以筛选字符集");
   collation_ = select("namespaceCollation", "默认 · 输入以筛选排序规则");
-  const bool owner =
+  const bool owner = teradata ||
       (schema && !oracle && !cql && p.driver!=navidog::DatabaseKind::BigQuery && p.driver!=navidog::DatabaseKind::Spanner && p.driver != navidog::DatabaseKind::DuckDb && p.driver!=navidog::DatabaseKind::Snowflake && p.driver!=navidog::DatabaseKind::DatabricksSql && p.driver!=navidog::DatabaseKind::Hive && !usesTranswarpWarehouse(p.driver) && !navidog::usesSparkObjectDialect(p.driver)) ||
       (!schema && (navidog::usesNativePostgres(p.driver) || navidog::usesPostgresDatabaseCatalogJdbc(p.driver)));
   const bool mysql = navidog::isMySqlFamily(p.driver);
@@ -165,11 +166,16 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
     hint->setObjectName("muted");
     hint->setWordWrap(true);
     fields->addRow({}, hint);
-  } else
-    for (auto *control :
-         QList<QWidget *>{password_, confirmPassword_, tablespace_,
-                          temporaryTablespace_, quota_, grantSession_, locked_})
+  } else {
+    for (auto *control : QList<QWidget *>{password_, confirmPassword_, tablespace_,
+                                         temporaryTablespace_, quota_, grantSession_, locked_})
       control->hide();
+    if (teradata) {
+      quota_->show();
+      quota_->setSpecialValueText("0 MiB");
+      fields->addRow("永久空间", quota_);
+    }
+  }
   path_ = textInput("namespaceFile");
   if (local) {
     auto *pathRow = new QWidget;

@@ -6,6 +6,9 @@
 #include "jdbc_catalog.hpp"
 #include "table_design_internal.hpp"
 #include <QSaveFile>
+#include <QCryptographicHash>
+#include <QDataStream>
+#include <QIODevice>
 
 namespace navidog {
 namespace {
@@ -114,6 +117,37 @@ bool verticaScalarColumn(const TableColumn& column) {
         "CHAR","CHARACTER","VARCHAR","CHARACTER VARYING","LONG VARCHAR","BINARY","VARBINARY","LONG VARBINARY",
         "DATE","TIME","TIMESTAMP","TIMESTAMPTZ","TIMESTAMPLTZ","TIMESTAMP WITH TIME ZONE","UUID"};
     return scalar.contains(type);
+}
+
+QString teradataWritableTableId(Database& db,const CatalogNode& node,const Cancellation& cancel,bool requirePrimaryKey) {
+    if (node.kind!="table" || node.database.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(K::Teradata,node))
+        return {};
+    const auto match=db.executeBound(
+        "SELECT DatabaseName,TableName,CreateTimeStamp,LastAlterTimeStamp,PrimaryKeyIndexId "
+        "FROM DBC.TablesVX WHERE DatabaseName=? AND TableName=? AND TableKind IN ('T','O') "
+        "AND CommitOpt='N' AND QueueFlag='N' AND COALESCE(TemporalProperty,'N')='N'",
+        {node.database,node.object},{2,8192,1024},cancel);
+    if (match.cancelled || match.truncated || match.cellTruncated || !match.error.isEmpty() || match.rows.size()!=1)
+        return {};
+    const auto& identity=match.rows.front();
+    if (identity.size()!=5 || identity[2].isNull() || (requirePrimaryKey && identity[4].isNull()))
+        return {};
+    QByteArray bytes;
+    QDataStream stream(&bytes,QIODevice::WriteOnly);
+    stream<<identity;
+    return QString::fromLatin1(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex());
+}
+
+bool teradataScalarColumn(const TableColumn& column) {
+    const auto type=column.type.section('(',0,0).simplified().toUpper();
+    static const QSet<QString> scalar{"BYTEINT","SMALLINT","INTEGER","INT","BIGINT","DECIMAL","NUMERIC","NUMBER",
+        "FLOAT","REAL","DOUBLE PRECISION","CHAR","CHARACTER","VARCHAR","CHARACTER VARYING",
+        "BYTE","VARBYTE","DATE","TIME","TIMESTAMP"};
+    return scalar.contains(type);
+}
+
+QString teradataWriteLockSql(const QString& table) {
+    return "LOCKING TABLE "+table+" FOR WRITE NOWAIT SELECT TOP 1 1 FROM "+table;
 }
 
 QString analyticalJdbcSchemaSql(K kind,const QString& schema) {
@@ -477,6 +511,104 @@ QStringList gbaseTableChanges(const ConnectionProfile& p,const TableDefinition& 
 }
 }
 
+namespace {
+// SHOW TABLE preserves the reference qualifiers and the CHECK text that JDBC metadata omits.
+void readTeradataConstraints(TableDefinition& table) {
+    const auto tokens=design::tokens(table.rawSql,K::Teradata);
+    const auto is=[&](qsizetype i,const char* word) {
+        return tokens.value(i).kind==sql::TokenKind::Word &&
+            tokens.value(i).text.compare(QLatin1String(word),Qt::CaseInsensitive)==0;
+    };
+    const auto identifier=[&](qsizetype i) {
+        const auto token=tokens.value(i);
+        if (token.kind!=sql::TokenKind::Identifier && token.kind!=sql::TokenKind::Word)
+            fail("Teradata 约束目录中的名称不完整。");
+        return design::unquote(token.text);
+    };
+    const auto inner=[&](qsizetype& at) {
+        if (tokens.value(at).text!="(") return QString{};
+        const auto begin=tokens[at++].end;
+        for (int depth=1;at<tokens.size();++at) {
+            if (tokens[at].text=="(") ++depth;
+            if (tokens[at].text==")" && --depth==0)
+                return design::slice(table.rawSql,begin,tokens[at++].begin);
+        }
+        fail("Teradata 约束定义的括号未闭合。");
+    };
+    for (qsizetype i=0;i<tokens.size();++i) {
+        if (!is(i,"CONSTRAINT")) continue;
+        const bool check=is(i+2,"CHECK");
+        const bool foreign=is(i+2,"FOREIGN") && is(i+3,"KEY");
+        if (!check && !foreign) continue;
+        TableObject object;
+        object.name=object.originalName=identifier(i+1);
+        object.kind=check?TableObjectKind::Check:TableObjectKind::ForeignKey;
+        auto at=i+(check?3:4);
+        if (check) {
+            object.expression=inner(at);
+            if (object.expression.trimmed().isEmpty()) fail("Teradata 未返回 CHECK 表达式。");
+        } else {
+            object.columns=parseIdentifierList(inner(at),K::Teradata);
+            if (!is(at++,"REFERENCES")) fail("Teradata 未返回外键引用表。");
+            if (is(at,"WITH")) {
+                const bool unchecked=is(at+1,"NO");
+                at+=unchecked?2:1;
+                if (!is(at,"CHECK") || !is(at+1,"OPTION")) fail("无法识别 Teradata 外键检查模式。");
+                object.method=unchecked?"WITH NO CHECK OPTION":"WITH CHECK OPTION";
+                object.enabled=!unchecked;
+                at+=2;
+            }
+            object.referenceSchema=table.node.database;
+            object.referenceTable=identifier(at++);
+            if (tokens.value(at).text==".") {
+                object.referenceSchema=object.referenceTable;
+                object.referenceTable=identifier(++at);
+                ++at;
+            }
+            const auto columns=inner(at);
+            if (!columns.isEmpty()) object.referenceColumns=parseIdentifierList(columns,K::Teradata);
+            if (object.referenceColumns.size()!=object.columns.size())
+                object.protectedReason="此外键依赖隐式引用列，请通过原生 SQL 管理。";
+        }
+        table.objects<<object;
+        i=at-1;
+    }
+}
+
+void readTeradataIndexes(Database& db,TableDefinition& table,const Cancellation& cancel) {
+    const auto rows=db.executeBound(
+        "SELECT IndexNumber,IndexType,IndexName,ColumnName,UniqueFlag FROM DBC.IndicesVX "
+        "WHERE DatabaseName=? AND TableName=? ORDER BY IndexNumber,ColumnPosition",
+        {table.node.database,table.node.object},{4096,2*1024*1024,4096},cancel);
+    if (rows.cancelled || cancel->load()) fail("读取已停止。");
+    if (!rows.error.isEmpty()) fail(rows.error);
+    if (rows.truncated || rows.cellTruncated) fail("Teradata 未返回全部索引列。");
+    QMap<int,TableObject> indexes;
+    for (const auto& row:rows.rows) {
+        const auto position=row.value(0).toInt();
+        const auto type=row.value(1).toString();
+        const auto column=row.value(3).toString();
+        if (column.isEmpty() || type.isEmpty()) fail("Teradata 索引目录不完整。");
+        if (type=="K" || type=="I") continue;
+        auto& index=indexes[position];
+        if (index.name.isEmpty()) {
+            const auto name=row.value(2).toString();
+            index.name=index.originalName=name.isEmpty() ? QString("索引 %1").arg(position) : name;
+            index.unique=row.value(4).toString()=="Y";
+            index.method=(type=="S"?"SECONDARY":type);
+            index.tablespaceMovable=false;
+            if (type!="S" || name.isEmpty())
+                index.protectedReason="此索引由原生约束或存储布局管理。";
+        }
+        index.columns<<column;
+    }
+    for (auto index:indexes) {
+        index.expression=formatIdentifierList(index.columns,K::Teradata);
+        table.objects<<std::move(index);
+    }
+}
+}
+
 TableDefinition readAnalyticalJdbcTable(Database& db,const ConnectionProfile& p,const CatalogNode& node,
                                         const Cancellation& cancel,bool details) {
     if (node.kind!="table" && node.kind!="view") fail("请选择表或视图。");
@@ -487,6 +619,10 @@ TableDefinition readAnalyticalJdbcTable(Database& db,const ConnectionProfile& p,
     if (p.driver==K::Teradata) lookup.schema=node.database;
     auto table=readJdbcTable(db,lookup,cancel,node.kind=="table",p.driver==K::Vertica);
     table.node=node;
+    if (p.driver==K::Teradata && node.kind=="table") {
+        table.node.key=teradataWritableTableId(db,node,cancel);
+        table.node.tableProperties["teradataWritable"]=!table.node.key.isEmpty();
+    }
     if (p.driver==K::Vertica && node.kind=="table") {
         table.node.key=verticaWritableTableId(db,node,cancel);
         table.node.tableProperties["verticaWritable"]=!table.node.key.isEmpty();
@@ -535,6 +671,8 @@ TableDefinition readAnalyticalJdbcTable(Database& db,const ConnectionProfile& p,
         const auto raw=design::read(db,analyticalJdbcDefinitionSql(p,node),cancel);
         for (const auto& row:raw.rows) table.rawSql+=row.value(0).toString();
         if (table.rawSql.isEmpty()) fail("未读取到 Teradata 表定义。");
+        readTeradataConstraints(table);
+        readTeradataIndexes(db,table,cancel);
     }
     if (details && p.driver==K::Vertica && node.kind=="table") {
         table.rawSql=design::read(db,analyticalJdbcDefinitionSql(p,node),cancel).rows.value(0).value(0).toString();
@@ -630,7 +768,8 @@ QStringList analyticalJdbcTableChanges(const ConnectionProfile& p,const TableDef
         }
     }
     for (const auto& object:after.objects) {
-        if (kind==K::Teradata || (kind==K::Exasol && object.kind!=TableObjectKind::ForeignKey) || object.kind==TableObjectKind::Trigger || object.kind==TableObjectKind::Index)
+        if ((kind==K::Exasol && object.kind!=TableObjectKind::ForeignKey) || object.kind==TableObjectKind::Trigger ||
+            (object.kind==TableObjectKind::Index && kind!=K::Teradata))
             fail("请使用此引擎的原生投影或约束工具。");
         if (object.kind==TableObjectKind::ForeignKey && (object.onDelete!="NO ACTION" || object.onUpdate!="NO ACTION" ||
             object.deferrable || object.initiallyDeferred))
@@ -681,8 +820,12 @@ QStringList analyticalJdbcTableChanges(const ConnectionProfile& p,const TableDef
             }
             if (next->name!=column.name) out<<alter+(kind==K::Teradata?"RENAME ":"RENAME COLUMN ")+old+" TO "+quoteIdentifier(next->name,kind);
             if (kind==K::Teradata) {
-                if (next->type!=column.type || next->nullable!=column.nullable || next->defaultExpression!=column.defaultExpression)
-                    fail("Teradata 现有字段的类型和属性调整请使用符合转换规则的原生 SQL。");
+                if (next->type!=column.type || next->nullable!=column.nullable || next->defaultExpression!=column.defaultExpression) {
+                    if (next->defaultExpression.isEmpty() && !column.defaultExpression.isEmpty())
+                        fail("Teradata 删除现有默认表达式需要使用原生 SQL。");
+                    const auto definition=fieldDefinition(*next,kind);
+                    out<<alter+"ADD "+definition+(next->nullable && !column.nullable?" NULL":"");
+                }
                 continue;
             }
             const auto prefix=alter+"ALTER COLUMN "+quoteIdentifier(next->name,kind);

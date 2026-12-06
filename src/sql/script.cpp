@@ -137,13 +137,13 @@ bool isCompoundDefinition(std::string_view source,Dialect dialect) {
     }
     const bool alterMySqlEvent = dialect == Dialect::MySQL && operation == "ALTER";
     if (operation != "CREATE" && !(dialect == Dialect::SQLServer && operation == "ALTER") &&
-        !alterMySqlEvent)
+        !(dialect==Dialect::Teradata && operation=="REPLACE") && !alterMySqlEvent)
         return false;
     for (std::size_t i = 1; i < words.size(); ++i) {
         const auto& kind = words[i];
         if (dialect == Dialect::MySQL && kind == "EVENT") return true;
         if (kind == "PROCEDURE" || (dialect == Dialect::SQLServer && kind == "PROC") ||
-            kind == "FUNCTION" || kind == "TRIGGER" ||
+            kind == "FUNCTION" || kind == "TRIGGER" || (dialect==Dialect::Teradata && kind=="MACRO") ||
             ((dialect == Dialect::Oracle || dialect == Dialect::MySQL || dialect == Dialect::PostgreSQL) && kind == "PACKAGE") ||
             (dialect == Dialect::Oracle && kind == "TYPE")) return !alterMySqlEvent;
         if (kind == "TABLE" || kind == "VIEW" || kind == "INDEX" || kind == "DATABASE" || kind == "SCHEMA")
@@ -185,6 +185,9 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
     const auto controlBatch = [&] { return std::binary_search(controlBatches.begin(), controlBatches.end(), start); };
     std::size_t postgresAtomicDepth = 0;
     std::size_t sparkDepth=0;
+    const bool teradata=dialect==Dialect::Teradata;
+    bool teradataActionGroup=false;
+    std::size_t actionParentheses=0;
     bool sparkProcedure=false, sparkCommandStart=true, sparkEndSuffix=false;
     std::string sparkPrevious;
     const auto sparkWord=[&](std::size_t next) {
@@ -284,16 +287,27 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                 postgresAtomicDepth = 1;
             }
         }
-        if (dialect==Dialect::SparkSql && index<parsed.tokens.size() &&
+        if (teradataActionGroup && index<parsed.tokens.size() && parsed.tokens[index].begin==i &&
+            parsed.tokens[index].kind==TokenKind::Symbol) {
+            if (source[i]=='(') ++actionParentheses;
+            else if (source[i]==')' && actionParentheses) --actionParentheses;
+        }
+        if ((dialect==Dialect::SparkSql || teradata) && index<parsed.tokens.size() &&
             parsed.tokens[index].begin==i && parsed.tokens[index].kind==TokenKind::Word) {
             const auto word=sparkWord(index);
             if (!sparkDepth && word=="PROCEDURE") {
                 const auto beginning=prefix(source.substr(start,parsed.tokens[index].end-start),dialect);
-                sparkProcedure=beginning.size()>=2 && beginning.front()=="CREATE" &&
+                sparkProcedure=teradata ? beginning.size()==2 && (beginning.front()=="CREATE" || beginning.front()=="REPLACE") :
+                    beginning.size()>=2 && beginning.front()=="CREATE" &&
                     (beginning[1]=="PROCEDURE" || (beginning.size()==4 && beginning[1]=="OR" && beginning[2]=="REPLACE"));
             }
-            if (word=="BEGIN" && (sparkDepth || (sparkProcedure && sparkPrevious=="AS") ||
-                (sparkPrevious.empty() && sparkWord(index+1)!="TRANSACTION" && sparkWord(index+1)!="WORK"))) {
+            if (teradata && (word=="TRIGGER" || word=="MACRO") && !teradataActionGroup) {
+                const auto beginning=prefix(source.substr(start,parsed.tokens[index].end-start),dialect);
+                teradataActionGroup=beginning.size()==2 && (beginning.front()=="CREATE" || beginning.front()=="REPLACE");
+            }
+            if (word=="BEGIN" && (sparkDepth || (sparkProcedure && (teradata || sparkPrevious=="AS")) ||
+                (teradataActionGroup && sparkWord(index+1)=="ATOMIC") ||
+                (!teradata && sparkPrevious.empty() && sparkWord(index+1)!="TRANSACTION" && sparkWord(index+1)!="WORK"))) {
                 ++sparkDepth;
                 sparkCommandStart=true;
             } else if (sparkEndSuffix) {
@@ -335,6 +349,7 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                 continue;
             }
             if (postgresAtomicDepth) { i += delimiter.size(); continue; }
+            if (actionParentheses) { i+=delimiter.size(); continue; }
             if (sparkDepth) {
                 sparkCommandStart=true;
                 sparkEndSuffix=false;
@@ -355,7 +370,8 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
             firebirdModule=firebirdModuleBody=firebirdModuleEnded=firebirdLocalRoutine=false;
             firebirdBlocks=0;
             sparkPrevious.clear();
-            sparkProcedure=sparkEndSuffix=false;
+            sparkProcedure=sparkEndSuffix=teradataActionGroup=false;
+            actionParentheses=0;
             sparkCommandStart=true;
             continue;
         }
@@ -363,7 +379,8 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
             firebirdAtStatementStart = false;
         ++i;
     }
-    if (sparkDepth) throw std::runtime_error("Databricks / Spark SQL 脚本缺少对应的 END");
+    if (sparkDepth) throw std::runtime_error(teradata ? "Teradata 存储过程缺少对应的 END" : "Databricks / Spark SQL 脚本缺少对应的 END");
+    if (actionParentheses) throw std::runtime_error("Teradata 触发器动作的括号未闭合");
     append(source.size());if(result.empty())throw std::runtime_error("请先输入 SQL");return result;
 }
 }

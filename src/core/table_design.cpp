@@ -1313,7 +1313,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if (before.exists) {
             if (!before.detailsLoaded) fail("请重新读取完整表结构后再保存。");
             const auto current=readTableDefinition(*db,p,before.node,cancel);
-            if (((p.driver==K::ClickHouse || p.driver==K::Databend) && current.node.key!=before.node.key) ||
+            if (((p.driver==K::ClickHouse || p.driver==K::Databend || p.driver==K::Teradata) && current.node.key!=before.node.key) ||
                 (p.driver==K::Phoenix && current.node.tableProperties.value("phoenixSequence")!=before.node.tableProperties.value("phoenixSequence")) ||
                 !sameTableStructure(current,before))
                 fail("表结构已被其他操作修改，请重新读取后再保存。");

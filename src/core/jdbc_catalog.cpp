@@ -220,12 +220,16 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         }
     };
     if (parent.kind=="connection" && profile.driver==DatabaseKind::Teradata) {
-        const auto rows=db.execute("SELECT TRIM(DatabaseName) FROM DBC.DatabasesV WHERE DBKind='D' ORDER BY 1",
+        const auto rows=db.execute("SELECT TRIM(DatabaseName),CreateTimeStamp FROM DBC.DatabasesV WHERE DBKind='D' ORDER BY 1",
             {10000,4*1024*1024,1024},cancel);
         out.error=rows.error;
         out.cancelled=rows.cancelled;
         out.truncated=rows.truncated || rows.cellTruncated;
-        for (const auto& row:rows.rows) add("database",row.value(0).toString());
+        for (const auto& row:rows.rows) {
+            if (row.value(0).toString().isEmpty()) continue;
+            add("database",row.value(0).toString());
+            out.nodes.last().key=row.value(1).toString();
+        }
     } else if (parent.kind == "connection" && usesPostgresDatabaseCatalogJdbc(profile.driver)) {
         const PostgresCatalogNames names(profile.driver);
         const auto databases = db.execute("SELECT datname,oid::text FROM "+names.object("database")+
@@ -382,6 +386,11 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
                 add("checks","检查");
             }
         }
+        if (profile.driver==DatabaseKind::Teradata && parent.kind=="table") {
+            add("indexes","索引");
+            add("foreignKeys","外键");
+            add("checks","检查");
+        }
         if (profile.driver==DatabaseKind::Phoenix && parent.kind=="table") add("indexes","索引");
         if ((profile.driver==DatabaseKind::Vertica || profile.driver==DatabaseKind::Exasol) && parent.kind=="table") {
             add("foreignKeys","外键");
@@ -399,6 +408,17 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         if (!table.primaryKeyName.isEmpty()) add("primaryKey",table.primaryKeyName,"PRIMARY KEY",false);
         for (const auto& index:table.objects)
             add("index",index.name,index.method+" "+index.comment,false);
+    } else if (profile.driver==DatabaseKind::Teradata &&
+               (parent.kind=="indexes" || parent.kind=="foreignKeys" || parent.kind=="checks")) {
+        auto relation=parent;
+        relation.kind="table";
+        const auto definition=readTableDefinition(db,profile,relation,cancel);
+        const auto kind=parent.kind=="indexes"?TableObjectKind::Index:
+            parent.kind=="foreignKeys"?TableObjectKind::ForeignKey:TableObjectKind::Check;
+        if (kind==TableObjectKind::Index && !definition.primaryKeyName.isEmpty())
+            add("primaryKey",definition.primaryKeyName,"PRIMARY KEY",false);
+        for (const auto& object:definition.objects)
+            if (object.kind==kind) add(tableObjectKindKey(kind),object.name,object.expression,false);
     } else if ((profile.driver==DatabaseKind::Vertica || profile.driver==DatabaseKind::Exasol) &&
                (parent.kind=="foreignKeys" || parent.kind=="checks")) {
         auto relation=parent;

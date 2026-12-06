@@ -37,6 +37,9 @@ QString passwordSql(DatabaseKind kind, QString password, bool preview) {
     checkName(password, kind == DatabaseKind::YashanDb ? 64 : 1024);
     switch (accountEngine(kind)) {
     case E::Postgres: case E::Cockroach: return pgLiteral(password);
+    case E::Teradata:
+        if (password.contains('"')) fail("Teradata 密码不能包含双引号。");
+        return "\"" + password + "\"";
     case E::Oracle:
         if (password.contains('"'))
             fail("Oracle 密码不能包含双引号。");
@@ -444,6 +447,41 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
             object=quoteIdentifier(change.schema,p.driver)+"."+quoteIdentifier(change.object,p.driver);
         }
         return QString(grant?"GRANT ":"REVOKE ")+change.privilege+" ON "+object+direction+"ROLE "+target;
+    }
+    if (engine==E::Teradata) {
+        const auto name=change.principal.name;
+        const bool role=change.principal.kind==P::Role;
+        CatalogNode target;
+        target.kind="database";
+        target.database=name;
+        if (isSystemCatalogNode(p.driver,target) || name.compare("PUBLIC",Qt::CaseInsensitive)==0 ||
+            name.compare(p.user,Qt::CaseInsensitive)==0)
+            fail("请选择其他 Teradata 自定义用户或角色。");
+        const auto recipient=identifier(name,p.driver);
+        if (change.action==A::Drop) return QString(role?"DROP ROLE ":"DROP USER ")+recipient;
+        if (change.action==A::Create || change.action==A::Password) {
+            if (role) return "CREATE ROLE "+recipient;
+            if (change.password.isEmpty() || change.password.contains('"'))
+                fail("请输入有效的 Teradata 密码，双引号不可用。");
+            auto sql=QString(change.action==A::Create?"CREATE USER ":"MODIFY USER ")+recipient+" AS ";
+            if (change.action==A::Create) {
+                if (change.permanentSpaceMiB<0) fail("持久空间必须为非负值。");
+                sql+="PERMANENT = "+QString::number(qint64(change.permanentSpaceMiB)*1048576)+" BYTES, ";
+            }
+            return sql+"PASSWORD = "+passwordSql(p.driver,change.password,preview);
+        }
+        if (change.scope==S::Membership) {
+            if (name.compare(change.object,Qt::CaseInsensitive)==0) fail("角色不能加入自身。");
+            return roleStatement(p,change,recipient);
+        }
+        if (role && change.option) fail("Teradata 对象转授权只能授予用户。");
+        target.database=change.schema;
+        if (isSystemCatalogNode(p.driver,target)) fail("请选择 Teradata 用户数据库。");
+        auto object=identifier(change.schema,p.driver);
+        if (change.scope==S::Relation) object+="."+identifier(change.object,p.driver);
+        const bool grant=change.action==A::Grant;
+        return QString(grant?"GRANT ":"REVOKE ")+change.privilege+" ON "+object+
+            (grant?" TO ":" FROM ")+recipient+(grant && change.option?" WITH GRANT OPTION":"");
     }
     if (engine==E::Vertica) {
         const auto name=change.principal.name;

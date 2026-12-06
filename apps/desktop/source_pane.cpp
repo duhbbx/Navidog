@@ -82,6 +82,8 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     if(n.kind=="trigger")message->setText(existing?"触发器随表的数据写入自动执行。编辑保存会短暂删除后重建，并保留原有执行顺序；失败时尝试恢复。":"请将 ON 后的表名改为目标表，选择 BEFORE / AFTER 和 INSERT / UPDATE / DELETE，再编辑触发器逻辑。触发器由表写入自动执行，不能直接调用。");
     if(n.kind=="trigger" && (navidog::supportsCrossDatabaseTriggers(p.driver) ||
         p.driver==navidog::DatabaseKind::GreatSql)) message->setText(navidog::triggerDesignHint(p.driver));
+    if(n.kind=="trigger" && p.driver==navidog::DatabaseKind::Teradata)
+        message->setText(existing?"保存前核对服务器定义，再用原生 REPLACE TRIGGER 更新。":"在 ON 中指定目标表，并填写触发事件和动作。");
     if(n.kind=="sequence")message->setText(existing?"修改已有序列请使用 ALTER SEQUENCE。默认草稿保留序列参数，不重置起点，也不会读取下一值。":"编辑 CREATE SEQUENCE 后保存；新建完成后可以查看属性和修改参数。");
     if(n.kind=="sequence" && existing && (!navidog::supportsSequenceAlter(p.driver) || !baseline.creationContext.value("alterSupported").toBool(true)))message->setText("此连接提供序列新建、查看和删除操作；已有定义只读。");
     if(navidog::isPackageObject(n.kind))message->setText(n.kind=="packageBody"?"包体需实现包头中声明的子程序。保存包体保留包头。":"先保存包头，再通过包菜单新建 / 打开包体。修改包头后请检查包体；删除包头会同时删除包体。");

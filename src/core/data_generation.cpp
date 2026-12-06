@@ -698,6 +698,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             if (field.codec) charsets.insert(field.charset);
             else fallback = true;
         }
+        if (driver==K::Teradata && !teradataScalarColumn(column))
+            fail("Teradata 数据生成仅支持标量字段："+column.name);
         if (driver==K::Vertica && !verticaScalarColumn(column))
             fail("Vertica 数据生成仅支持标量字段："+column.name);
         const auto config = task.generationRules.value(column.name).toObject();
@@ -920,7 +922,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         if (warehouse) {
             if (beginWrite) beginWrite();
             execute(db,prefix+" ("+insertColumns.join(", ")+") "+tuples.join(" UNION ALL "),cancel);
-        } else if (insertIndices.isEmpty() && (driver == K::TdSql || driver==K::DatabricksSql || snowflake || driver==K::Vertica)) {
+        } else if (insertIndices.isEmpty() && (driver == K::TdSql || driver==K::DatabricksSql || snowflake || driver==K::Vertica || driver==K::Teradata)) {
             const auto column = std::find_if(table.columns.cbegin(),table.columns.cend(),[](const auto& candidate) {
                 return candidate.generatedExpression.isEmpty() && candidate.generation.isEmpty();
             });
@@ -949,7 +951,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                       value.toString().size() * 2) + 24;
         }
         if (bytes > batchBytesLimit) fail("生成的单行数据超过写入内存上限");
-        if (tuples.size() >= batchSize || batchBytes + bytes > batchBytesLimit) {
+        if (tuples.size() >= (driver==K::Teradata ? 1 : batchSize) || batchBytes + bytes > batchBytesLimit) {
             if (warehouse) fail("生成数据超出单条写入上限。");
             flush();
         }
@@ -963,7 +965,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 markers << warehouseValueSql(value,*fields[index].definition);
             } else if (driver==K::ManticoreSearch) {
                 markers << manticoreValue(value,*fields[index].definition);
-            } else if (driver==K::Access || driver==K::Spanner || driver==K::Vertica) {
+            } else if (driver==K::Access || driver==K::Spanner || driver==K::Vertica || driver==K::Teradata) {
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
             } else if (driver == K::SQLServer) {
                 markers << literal(value, driver);

@@ -252,7 +252,13 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
             if (!path.isEmpty()) file_->setText(path);
         });
     }else file_->hide();
-    dimension_=new navidog::ui::Select(fields_);dimension_->setObjectName("taskDimension");dimension_->setEditable(true);if(task.action==A::BuildBI)form->addRow("分组字段：",dimension_);else dimension_->hide();
+    const bool collectTeradataStats=p.driver==navidog::DatabaseKind::Teradata && task.action==A::Analyze;
+    dimension_=new navidog::ui::Select(fields_);
+    dimension_->setObjectName("taskDimension");
+    dimension_->setEditable(!collectTeradataStats);
+    if (task.action==A::BuildBI) form->addRow("分组字段：",dimension_);
+    else if (collectTeradataStats) form->addRow("统计范围",dimension_);
+    else dimension_->hide();
     grantee_=new navidog::ui::TextInput(fields_);grantee_->setObjectName("taskGrantee");granteeHost_=new navidog::ui::TextInput("%",fields_);granteeHost_->setObjectName("taskGranteeHost");revoke_=new navidog::ui::CheckBox("撤销所选权限",fields_);
     if (task.action==A::GrantPrivileges) {
         const bool impala=p.driver==navidog::DatabaseKind::Impala;
@@ -358,6 +364,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
         note = "导出表、索引、约束、触发器及可选数据。请在目标数据库提前准备此表引用的对象。";
     if(task.action==A::Optimize && p.driver==navidog::DatabaseKind::SQLite)note="SQLite 的 VACUUM 会整理整个数据库文件；请确认有足够磁盘空间。";
     if(task.action==A::Repair)note="数据库引擎可能仅对特定存储引擎支持修复；执行前请备份。维修选项："+task.option;
+    if (collectTeradataStats) note="可重新收集表的已有统计，或选择一个字段首次收集统计。";
     if(task.action==A::GrantPrivileges)note="显示账号可见的显式表权限；角色或数据库级继承权限可能不在列表中。仅对已存在的用户 / 角色授予或撤销所选权限。";
     if (task.action == A::GenerateData)
         note = "双击单元格配置规则。外键从已有父键采样，复合外键使用同一组值。可先预览样本和容量，写入时由数据库校验完整约束。";
@@ -456,15 +463,15 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
         connect(&service_,&navidog::QueryService::catalogCompleted,this,[this](const QString& id,const navidog::CatalogResult& result){if(id!=catalogId_)return;loading_=false;for(auto n:result.nodes)if(n.kind=="table")table_->addItem(n.object);message_->setText(result.error);updatePreview();});
         QTimer::singleShot(0,this,[this]{auto folder=original_.node;folder.kind="tables";if(!service_.catalog(profile_,folder,catalogId_,true)){loading_=false;message_->setText("数据库正在处理其他请求，可手动输入表名。");updatePreview();}});
     }
-    if(task.action==A::GenerateData || task.action==A::BuildBI){
-        metadataReady_=false;connect(&service_,&navidog::QueryService::tableDesignCompleted,this,[this](const QString& id,const navidog::TableDesignResult& result){if(id!=metadataId_)return;loading_=false;table_->setEnabled(original_.node.kind!="table");metadataReady_=result.error.isEmpty() && !result.definition.columns.isEmpty();message_->setText(result.error);if(metadataReady_){if (rules_) { rules_->load(result.definition, profile_.driver); updateRuleHelp(); }dimension_->clear();for(auto c:result.definition.columns)dimension_->addItem(c.name);}updatePreview();});
+    if(task.action==A::GenerateData || task.action==A::BuildBI || collectTeradataStats){
+        metadataReady_=false;connect(&service_,&navidog::QueryService::tableDesignCompleted,this,[this,collectTeradataStats](const QString& id,const navidog::TableDesignResult& result){if(id!=metadataId_)return;loading_=false;table_->setEnabled(original_.node.kind!="table");metadataReady_=result.error.isEmpty() && !result.definition.columns.isEmpty();message_->setText(result.error);if(metadataReady_){if (rules_) { rules_->load(result.definition, profile_.driver); updateRuleHelp(); }dimension_->clear();if (collectTeradataStats) dimension_->addItem("重新收集已有统计");for(const auto& c:result.definition.columns)dimension_->addItem(c.name,c.name);}updatePreview();});
         auto* retry=new navidog::ui::PushButton("重新读取字段");retry->setObjectName("taskMetadataRetry");layout->insertWidget(2,retry);connect(retry,&QPushButton::clicked,this,&TableTaskDialog::loadTableMetadata);
         if(original_.node.kind=="table")QTimer::singleShot(0,this,&TableTaskDialog::loadTableMetadata);
         else {connect(table_,QOverload<int>::of(&QComboBox::activated),this,[this]{loadTableMetadata();});connect(table_->lineEdit(),&QLineEdit::returnPressed,this,&TableTaskDialog::loadTableMetadata);}
     }else if(task.action==A::GrantPrivileges){loading_=true;metadataId_=QUuid::createUuid().toString();QTimer::singleShot(0,this,[this]{auto view=original_;view.action=A::TablePrivileges;if(!service_.tableTask(profile_,view,metadataId_)){loading_=false;updatePreview();}});}
     updatePreview();
 }
-navidog::TableTask TableTaskDialog::task() const {auto t=original_;t.node.kind="table";t.node.name=t.node.object=table_->currentText();t.targetName=target_->text();t.path=file_->text();t.withData=data_->isChecked();t.maxRows=rowLimit_->value();t.dimension=dimension_->currentText();t.grantee=grantee_->text();t.granteeHost=granteeHost_->text();t.revoke=revoke_->isChecked();for(auto* check:privileges_)if(check->isChecked())t.privileges<<check->text();if (rules_) {
+navidog::TableTask TableTaskDialog::task() const {auto t=original_;t.node.kind="table";t.node.name=t.node.object=table_->currentText();t.targetName=target_->text();t.path=file_->text();t.withData=data_->isChecked();t.maxRows=rowLimit_->value();t.dimension=profile_.driver==navidog::DatabaseKind::Teradata && t.action==A::Analyze ? dimension_->currentData().toString() : dimension_->currentText();t.grantee=grantee_->text();t.granteeHost=granteeHost_->text();t.revoke=revoke_->isChecked();for(auto* check:privileges_)if(check->isChecked())t.privileges<<check->text();if (rules_) {
         t.generationRules = rules_->rules();
         t.generation.size = generationSize_->text();
         t.generation.sizeMode = generationMode_->currentIndex() == 1

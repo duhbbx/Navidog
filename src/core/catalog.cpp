@@ -1,3 +1,4 @@
+#include "teradata_source.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/neo4j.hpp"
@@ -1373,6 +1374,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     auto sqlProfile=p;sqlProfile.driver=routineSqlKind(p.driver);
     return loadBaseCatalog(db,sqlProfile,n,cancel,definition);
   }
+  if(n.kind=="triggers" && p.driver==DatabaseKind::Teradata) return loadTeradataSources(db,n,cancel);
   if(n.kind=="triggers" && supportsCrossDatabaseTriggers(p.driver))return loadTriggerCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
@@ -2187,7 +2189,7 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
       result.nodes << child(n, "serverAccounts", "用户与权限", false);
   }
   const bool routineScope=(n.kind=="schema" || (n.kind=="database" &&
-      (isMySqlFamily(p.driver) || routineSqlKind(p.driver)==DatabaseKind::MySQL || p.driver==DatabaseKind::Firebird)));
+      (isMySqlFamily(p.driver) || routineSqlKind(p.driver)==DatabaseKind::MySQL || p.driver==DatabaseKind::Firebird || p.driver==DatabaseKind::Teradata)));
   if (n.kind == "connection" && tablespaceFamily(p.driver) != TablespaceFamily::Unsupported &&
       (p.driver != DatabaseKind::GoldenDb || goldenDbTablespacesAvailable(db,cancel))) {
     auto folder = child(n, "tablespaces", "表空间");

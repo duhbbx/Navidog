@@ -261,7 +261,9 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
     const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                       [&](const auto& entry) { return entry.id == id; });
     if(profile!=profiles_.cend() && existing && navidog::isRoutineObject(node.kind) &&
-       !navidog::supportsSourceDesign(profile->driver,node.kind) && navidog::supportsObjectProperties(profile->driver,node.kind)) {
+       (!navidog::supportsSourceDesign(profile->driver,node.kind) ||
+        (profile->driver==navidog::DatabaseKind::Teradata && node.tableProperties.value("teradataRoutineMetadataOnly").toBool())) &&
+       navidog::supportsObjectProperties(profile->driver,node.kind)) {
         showObjectProperties(id,node);return;
     }
     if (profile == profiles_.cend() || (!navidog::supportsSourceDesign(profile->driver, node.kind) &&
@@ -692,9 +694,10 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     const bool sqlServer = connection.driver==navidog::DatabaseKind::SQLServer;
     const bool postgres = navidog::usesTypedPgwireValues(connection.driver) || navidog::usesPostgresJdbcBindings(connection.driver);
     const bool db2 = connection.driver==navidog::DatabaseKind::Db2;
+    const bool teradata = connection.driver==navidog::DatabaseKind::Teradata;
     dialog.setObjectName(mysql ? "mysqlRoutineCall" : sqlServer ? "sqlServerRoutineCall" :
         postgres ? "postgresRoutineCall" : db2 ? "db2RoutineCall" : "jdbcRoutineCall");
-    dialog.setWindowTitle(QString(trace ? "跟踪调用 " : "调用 ") + (mysql ? definition.node.database : definition.node.schema) + "." + definition.node.object);
+    dialog.setWindowTitle(QString(trace ? "跟踪调用 " : "调用 ") + ((mysql || teradata) ? definition.node.database : definition.node.schema) + "." + definition.node.object);
     dialog.resize(800, 620);
     auto* layout = new QVBoxLayout(&dialog);
     auto* note = new QLabel("调用使用独立会话并自动提交。文本无需加引号，二进制值使用十六进制。");
@@ -952,6 +955,7 @@ void MainWindow::callSource(SourcePane* pane, bool trace) {
         return;
     }
     if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::Db2 ||
+        (pane->profile.driver==navidog::DatabaseKind::Teradata && node.kind=="procedure") ||
         pane->profile.driver==navidog::DatabaseKind::SQLServer ||
         navidog::usesTypedPgwireValues(pane->profile.driver) || navidog::usesPostgresJdbcBindings(pane->profile.driver) || navidog::supportsNativeMySqlRoutineCall(pane->profile.driver)) {
         if (auto target = databaseToolProfile(pane->profileId,node)) {

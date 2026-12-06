@@ -222,6 +222,9 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="database" && driver==DatabaseKind::GBase8a) return {opened?A::CloseDatabase:A::OpenDatabase,
             A::NamespaceProperties,A::EditDatabase,A::NewDatabase,A::DropNamespace,A::DropCascade,A::SetDatabaseTablespace,
             A::NewQuery,A::DatabaseConsole,A::NewTable,A::NewSourceList,A::SearchDatabase,A::Refresh,A::CopyName};
+        if (kind=="database" && driver==DatabaseKind::Teradata) return {opened?A::CloseDatabase:A::OpenDatabase,
+            A::NamespaceProperties,A::NewDatabase,A::DropNamespace,A::DropCascade,A::DumpDatabaseSql,
+            A::NewQuery,A::DatabaseConsole,A::NewTable,A::NewSourceList,A::SearchDatabase,A::Refresh,A::CopyName};
         if (kind=="database" && analyticalJdbcDatabaseScope(driver)) return {opened?A::CloseDatabase:A::OpenDatabase,
             A::NamespaceProperties,A::NewQuery,A::DatabaseConsole,A::NewTable,A::NewSourceList,A::SearchDatabase,A::Refresh,A::CopyName};
         if (kind=="connection") {
@@ -233,11 +236,15 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,
             A::NewTable,A::NewSourceList,A::DropNamespace,A::DropCascade,A::DumpDatabaseSql,A::SearchDatabase,A::Refresh,A::CopyName};
         if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
-        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,A::RenameTable,
-            A::DropTable,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::Dictionary,A::MaintainTable,
-            A::TablePermissions,A::TableModel,A::Refresh,A::CopyName};
-        if (kind=="columns" || kind=="foreignKeys" || kind=="checks" || (kind=="indexes" && driver==DatabaseKind::GBase8a)) return {A::NewTableChild,A::Refresh,A::CopyName};
-        if (kind=="column" || kind=="foreignKey" || kind=="check" || (kind=="index" && driver==DatabaseKind::GBase8a))
+        if (kind=="table") {
+            QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,A::RenameTable,
+                A::DropTable,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::Dictionary,A::MaintainTable,A::TablePermissions};
+            if (driver==DatabaseKind::Teradata || driver==DatabaseKind::Vertica) actions<<A::GenerateTableData;
+            return actions<<A::TableModel<<A::Refresh<<A::CopyName;
+        }
+        const bool indexes=driver==DatabaseKind::GBase8a || driver==DatabaseKind::Teradata;
+        if (kind=="columns" || kind=="foreignKeys" || kind=="checks" || (kind=="indexes" && indexes)) return {A::NewTableChild,A::Refresh,A::CopyName};
+        if (kind=="column" || kind=="foreignKey" || kind=="check" || (kind=="index" && indexes))
             return details({A::EditTableChild,A::DeleteTableChild,A::Definition,A::Refresh,A::CopyName});
     }
     if (hasOlapWorkbench(driver)) {
@@ -663,6 +670,9 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
         return baseNodeActions(n.kind,opened,driver);
     }
     auto actions=nodeActions(n.kind,opened,driver);
+    if (driver==DatabaseKind::Teradata && isRoutineObject(n.kind) &&
+        n.tableProperties.value("teradataRoutineMetadataOnly").toBool())
+        return {NodeAction::ObjectProperties,NodeAction::Separator,NodeAction::Refresh,NodeAction::CopyName};
     const bool oceanBaseDatabase = driver == DatabaseKind::OceanBase && n.kind == "database";
     if (!oceanBaseDatabase && (n.kind == "database" || n.kind == "schema") &&
         isSystemCatalogNode(driver, n)) {

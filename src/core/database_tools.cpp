@@ -374,7 +374,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
-    if (kind==K::Neo4j || hasOlapWorkbench(kind)) return !schema && !withData;
+    if (kind==K::Neo4j || kind==K::Teradata || hasOlapWorkbench(kind)) return !schema && !withData;
     if (kind==K::Vertica || kind==K::BigQuery || kind==K::Spanner || kind==K::SapHana) return schema && !withData;
     if (kind==K::Snowflake || kind==K::DatabricksSql) return !withData;
     if (kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind)) return schema && !withData;

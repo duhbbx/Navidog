@@ -549,7 +549,8 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         auto request = baseline.node;
         const bool mysql = navidog::isMySqlFamily(profile.driver) || navidog::hasOlapWorkbench(profile.driver);
         const bool sqlite = profile.driver == K::SQLite;
-        const auto localScope = mysql ? request.database : request.schema;
+        const bool databaseScope=mysql || profile.driver==K::Teradata;
+        const auto localScope = databaseScope ? request.database : request.schema;
         const bool catalogScoped=profile.driver==K::Snowflake || profile.driver==K::DatabricksSql;
         const auto database=request.database;
         if (catalogScoped && !object.referenceDatabase.isEmpty()) request.database=object.referenceDatabase;
@@ -566,7 +567,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
                 editor->addChoices({}, true);
                 return;
             }
-            request.kind = mysql || navidog::usesSchemaAtConnection(profile.driver) || profile.driver == K::DuckDb || usesTranswarpWarehouse(profile.driver)
+            request.kind = databaseScope || navidog::usesSchemaAtConnection(profile.driver) || profile.driver == K::DuckDb || usesTranswarpWarehouse(profile.driver)
                 ? "connection" : "database";
             draftChoices << targetScope;
         } else if (column == 3) {
@@ -593,8 +594,11 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
                 editor->lineEdit()->setPlaceholderText("请先选择引用 Schema");
                 return;
             }
-            if (mysql) request.database = targetScope;
-            else request.schema = targetScope;
+            if (databaseScope) {
+                request.database=targetScope;
+                request.schema.clear();
+                request.key.clear();
+            } else request.schema = targetScope;
         }
         editor->addChoices(draftChoices, column==2 || column==10);
         if (!referenceLoader_) return;
@@ -731,7 +735,12 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             sections->setTabVisible(tab,false);
         if (p.driver==K::GBase8a && type!=O::Index) sections->setTabVisible(tab,false);
         if (p.driver==K::GBase8a && type==O::Index) for (const auto column:{2,4,5,6}) view->setColumnHidden(column,true);
-        if (p.driver==K::Teradata || (p.driver==K::Exasol && type!=O::ForeignKey) ||
+        if (p.driver==K::Teradata) {
+            if (type==O::Trigger) sections->setTabVisible(tab,false);
+            if (type==O::Index) for (const auto column:{2,4,5,6}) view->setColumnHidden(column,true);
+            if (type==O::ForeignKey) for (const auto column:{5,6,7,8}) view->setColumnHidden(column,true);
+        }
+        if ((p.driver==K::Exasol && type!=O::ForeignKey) ||
             (p.driver==K::Phoenix && type!=O::Index)) sections->setTabVisible(tab,false);
         if (p.driver==K::Phoenix && type==O::Index)
             for (const auto field:{2,4,6}) view->hideColumn(field);
@@ -1469,7 +1478,7 @@ void TablePane::updateTools() {
 void TablePane::addItem(bool insertAtCurrent){
     if (!add->isEnabled()) return;
     if(sections->currentWidget()==fieldPage_){int r=insertAtCurrent?qMax(0,fields->currentIndex().row()):model->rowCount();model->insertColumn(r,profile.driver);fields->setCurrentIndex(model->index(r,0));fields->edit(model->index(r,0));return;}auto v=sections->currentWidget()->property("objectKind");if(!v.isValid())return;auto type=O(v.toInt());auto* m=objectModels[int(type)];navidog::TableObject o;o.kind=type;auto base=navidog::tableObjectKindKey(type)+"_";int n=m->rowCount()+1;do{o.name=base+QString::number(n++);}while(std::any_of(m->objects.begin(),m->objects.end(),[&](auto a){return a.name==o.name;}));if (type == O::ForeignKey && profile.driver != K::SQLite)
-    o.referenceSchema = (navidog::isMySqlFamily(profile.driver) || navidog::hasOlapWorkbench(profile.driver))
+    o.referenceSchema = (navidog::isMySqlFamily(profile.driver) || navidog::hasOlapWorkbench(profile.driver) || profile.driver==K::Teradata)
         ? baseline.node.database : baseline.node.schema;
     if (type==O::Index && profile.driver==K::BigQuery) o.method="SEARCH";
     if (type==O::Index && profile.driver==K::GBase8a) o.method="HASH";

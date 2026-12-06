@@ -28,7 +28,7 @@ ArgumentType argumentType(const CatalogNode& parameter) {
 
 int jdbcType(const QString& text) {
     static const QHash<QString,int> codes{
-        {"BIT",-7},{"BOOLEAN",16},{"TINYINT",-6},{"SMALLINT",5},{"INT",4},{"INTEGER",4},
+        {"BIT",-7},{"BOOLEAN",16},{"TINYINT",-6},{"BYTEINT",-6},{"SMALLINT",5},{"INT",4},{"INTEGER",4},
         {"BIGINT",-5},{"PLS_INTEGER",4},{"BINARY_INTEGER",4},{"NUMBER",3},{"NUMERIC",3},{"DECIMAL",3},{"DEC",3},
         {"REAL",7},{"FLOAT",6},{"DOUBLE",8},{"DOUBLE PRECISION",8},{"BINARY_FLOAT",7},{"BINARY_DOUBLE",8},{"DECFLOAT",3},
         {"CHAR",1},{"CHARACTER",1},{"NCHAR",-15},{"VARCHAR",12},{"VARCHAR2",12},{"NVARCHAR",-9},{"NVARCHAR2",-9},
@@ -220,15 +220,17 @@ QString jdbcDebugCallSql(DatabaseKind kind, const SourceDefinition& definition, 
 JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& definition,
                                 const QHash<int,JdbcRoutineArgument>& values) {
     const auto db2 = kind == DatabaseKind::Db2;
-    if (!usesSchemaOnlyJdbc(kind) && !db2) fail("此数据库不支持此 JDBC 调用方式。");
+    const auto teradata = kind == DatabaseKind::Teradata;
+    if (!usesSchemaOnlyJdbc(kind) && !db2 && !teradata) fail("此数据库不支持此 JDBC 调用方式。");
     const auto& node = definition.node;
     if (!definition.exists || (node.kind != "function" && node.kind != "procedure"))
         fail("请选择已保存的函数或存储过程。");
+    if (teradata && (node.kind!="procedure" || isSystemCatalogNode(kind,node))) fail("请选择 Teradata 用户存储过程。");
     if (definition.parameters.size() > 256) fail("例程参数数量超过上限。");
     if (db2 && (node.key.isEmpty() || definition.creationContext.value("db2MemberUnimplemented").toBool()))
         fail("请选择保有精确 SPECIFIC NAME 且已实现的 Db2 例程。");
     if (db2 && isSystemCatalogNode(kind,node)) fail("请选择 Db2 用户例程。");
-    auto name = identifier(node.schema, kind) + ".";
+    auto name = identifier(teradata?node.database:node.schema, kind) + ".";
     if (isPackageMember(node)) name += identifier(node.tableProperties.value("packageName").toString(), kind) + ".";
     name += identifier(node.object, kind);
     JdbcRoutineCall result;
@@ -250,7 +252,7 @@ JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& defin
             continue;
         }
         if (mode.input && input.mode == JdbcRoutineArgumentMode::Default) {
-            if (db2) fail("Db2 调用需要提供全部输入参数，以准确匹配重载。");
+            if (db2 || teradata) fail("请为所选例程提供全部输入参数。");
             if (mode.output || !parameter.tableProperties.value("defaulted").toBool())
                 fail("此参数没有可用默认值：" + parameter.name);
             skipped = true;
@@ -258,7 +260,17 @@ JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& defin
         }
         if (db2 && !parameter.tableProperties.value("db2ParameterBuiltin",true).toBool())
             fail("Db2 用户定义类型参数请在查询编辑器中显式转换后调用。");
-        const auto type = jdbcType(mode.type);
+        auto typeName=mode.type;
+        if (teradata) {
+            static const QRegularExpression attributes(R"(\s+(?:CHARACTER SET|CASESPECIFIC|NOT CASESPECIFIC|FORMAT|TITLE)\b.*$)",
+                QRegularExpression::CaseInsensitiveOption);
+            typeName.remove(attributes);
+            const auto base=typeName.section('(',0,0).trimmed().toUpper();
+            if (base=="BYTE") typeName="BINARY";
+            if (base=="VARBYTE") typeName="VARBINARY";
+            if (base=="CHARACTER VARYING") typeName="VARCHAR";
+        }
+        const auto type = jdbcType(typeName);
         if (db2Function) {
             static const QRegularExpression castType(R"(\A[A-Z][A-Z ]*(?:\([1-9][0-9]{0,9}(?:,[0-9]{1,10})?\))?\z)");
             const auto declaration = mode.type.toUpper();
@@ -293,13 +305,15 @@ JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& defin
 QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDefinition& definition,
                                  const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel) {
     const bool db2 = profile.driver == DatabaseKind::Db2;
-    if ((!usesSchemaOnlyJdbc(profile.driver) && !db2) || profile.readOnly || profile.http.enabled)
+    const bool teradata = profile.driver == DatabaseKind::Teradata;
+    if ((!usesSchemaOnlyJdbc(profile.driver) && !db2 && !teradata) || profile.readOnly || profile.http.enabled)
         fail("执行例程需要可写的 JDBC 连接。");
     const auto call = jdbcRoutineCall(profile.driver, definition, args);
     auto connection = profile;
     connection.advanced.initialSql.clear();
+    if (teradata) connection.database=definition.node.database;
     const auto db = connectDatabase(connection);
-    applyQuerySchema(*db, profile, definition.node.schema, cancel);
+    if (!teradata) applyQuerySchema(*db, profile, definition.node.schema, cancel);
     const auto current = readSourceDefinition(*db, profile, definition.node, cancel);
     if (db2 && (current.creationContext.value("db2RoutineId") != definition.creationContext.value("db2RoutineId") ||
         current.creationContext.value("db2ModuleId") != definition.creationContext.value("db2ModuleId")))

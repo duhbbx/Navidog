@@ -396,6 +396,7 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
     case E::Firebird:
         return firstColumn(read(db, "SELECT RDB$GET_CONTEXT('SYSTEM','DB_NAME') FROM RDB$DATABASE", cancel)).value(0);
     case E::ClickHouse: return firstColumn(read(db, "SELECT currentDatabase()", cancel)).value(0);
+    case E::Teradata: return firstColumn(read(db,"SELECT DATABASE",cancel)).value(0);
     case E::Databend: return firstColumn(read(db,"SELECT current_database()",cancel)).value(0);
     case E::MySql: case E::Doris: case E::StarRocks:
         return firstColumn(read(db, "SELECT DATABASE()", cancel)).value(0);
@@ -428,6 +429,25 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
         });
         break;
     }
+    case E::Teradata:
+        readSection(out.notice,cancel,"Teradata 用户",[&] {
+            for (const auto& name:firstColumn(read(db,"SELECT UserName FROM DBC.UsersV ORDER BY 1",cancel))) {
+                CatalogNode node;
+                node.kind="database";
+                node.database=name;
+                if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::User,{},
+                    isSystemCatalogNode(p.driver,node) || name.compare(p.user,Qt::CaseInsensitive)==0};
+            }
+        });
+        readSection(out.notice,cancel,"Teradata 角色",[&] {
+            for (const auto& row:read(db,"SELECT RoleName,ExtRole FROM DBC.RoleInfoVX ORDER BY 1",cancel).rows) {
+                const auto name=row.value(0).toString();
+                const bool external=row.value(1).toString()=="Y";
+                if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::Role,external?"外部角色":"角色",
+                    external || name.compare("PUBLIC",Qt::CaseInsensitive)==0};
+            }
+        });
+        break;
     case E::Vertica:
         readSection(out.notice,cancel,"Vertica 用户",[&] {
             for (const auto& row:read(db,"SELECT user_name,CASE WHEN is_super_user THEN 1 ELSE 0 END,"
@@ -653,6 +673,19 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
         appendRows(details,read(db,QString(role?"SHOW GRANTS FOR ROLE ":"SHOW GRANTS FOR ")+name,cancel),"直接授权");
         break;
     }
+    case E::Teradata:
+        appendRows(details,read(db,"SELECT RoleName,Grantor,WithAdmin,DefaultRole FROM DBC.RoleMembersVX "
+            "WHERE Grantee="+key+" ORDER BY 1",cancel),"所属角色、授权者、管理权限、默认角色");
+        if (principal.kind==P::Role) {
+            appendRows(details,read(db,"SELECT Grantee,Grantor,WithAdmin FROM DBC.RoleMembersVX "
+                "WHERE RoleName="+key+" ORDER BY 1",cancel),"成员");
+            appendRows(details,read(db,"SELECT DatabaseName,TableName,ColumnName,AccessRight,GrantorName FROM DBC.AllRoleRightsV "
+                "WHERE RoleName="+key+" ORDER BY 1,2,3,4",cancel),"直接授权");
+        } else {
+            appendRows(details,read(db,"SELECT DatabaseName,TableName,ColumnName,AccessRight,GrantorName,GrantAuthority "
+                "FROM DBC.AllRightsVX WHERE UserName="+key+" ORDER BY 1,2,3,4",cancel),"直接授权");
+        }
+        break;
     case E::Vertica:
         appendRows(details,read(db,"SELECT object_name,grantor FROM v_catalog.grants WHERE object_type='ROLE' "
             "AND grantee="+key+" ORDER BY object_name",cancel),"所属角色");
@@ -829,6 +862,16 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
 
 QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
+    case E::Teradata: {
+        QStringList databases;
+        for (const auto& name:firstColumn(read(db,"SELECT DatabaseName FROM DBC.DatabasesVX ORDER BY 1",cancel))) {
+            CatalogNode node;
+            node.kind="database";
+            node.database=name;
+            if (!name.isEmpty() && !isSystemCatalogNode(p.driver,node)) databases<<name;
+        }
+        return databases;
+    }
     case E::Vertica: {
         QStringList schemas;
         for (const auto& name:firstColumn(read(db,"SELECT schema_name FROM v_catalog.schemata ORDER BY schema_name",cancel))) {
@@ -888,6 +931,9 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
     if (engine==E::Databend) return firstColumn(read(db,"SELECT name FROM system.tables WHERE catalog=current_catalog() AND database="+
         databendString(schema)+" AND table_type='BASE TABLE' ORDER BY name",cancel));
+    if (engine==E::Teradata)
+        return firstColumn(read(db,"SELECT TableName FROM DBC.TablesVX WHERE TableKind IN ('T','O','V') AND DatabaseName="+
+            literal(schema)+" ORDER BY 1",cancel));
     if (engine==E::Vertica) {
         if (scope==S::Sequence)
             return firstColumn(read(db,"SELECT sequence_name FROM v_catalog.sequences WHERE sequence_schema="+

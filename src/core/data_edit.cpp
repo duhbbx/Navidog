@@ -36,7 +36,7 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
-    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || usesSchemaOnlyJdbc(kind) ||
+    return kind == K::Firebird || kind == K::H2 || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || usesSchemaOnlyJdbc(kind) ||
         usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) ||
         usesPostgresCoordinator(kind) || kind==K::Snowflake || kind==K::DatabricksSql;
 }
@@ -860,6 +860,11 @@ QString h2EditRestriction(Database& db, const CatalogNode& table, const Cancella
 }
 
 QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, const Cancellation& cancel) {
+    if (kind==K::Teradata) {
+        const auto identity=teradataWritableTableId(db,table,cancel);
+        return identity.isEmpty() || identity!=table.key
+            ? QString("仅具有主键的 Teradata 普通持久表支持编辑，请刷新目录。") : QString{};
+    }
     if (kind==K::Vertica) {
         const auto identity=verticaWritableTableId(db,table,cancel);
         return identity.isEmpty() || table.key!=identity
@@ -1750,6 +1755,9 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     else definition.node.tableProperties["queryEditIdentity"] = identity;
                 }
             }
+            if (k==K::Teradata && std::any_of(definition.columns.cbegin(),definition.columns.cend(),
+                                               [](const auto& column){return !teradataScalarColumn(column);}))
+                restriction="Teradata 数据编辑需要完整的标量字段快照。";
             if (k==K::Vertica && std::any_of(definition.columns.cbegin(),definition.columns.cend(),
                                               [](const auto& column){return !verticaScalarColumn(column);}))
                 restriction="Vertica 数据编辑需要完整的标量字段快照。";
@@ -2130,6 +2138,13 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql)
             connection.advanced.initialSql.clear();
+        if (p.driver==K::Teradata) {
+            connection.database=schema.node.database;
+            connection.advanced.initialSql.clear();
+            if (std::any_of(schema.columns.cbegin(),schema.columns.cend(),
+                            [](const auto& column){return !teradataScalarColumn(column);}))
+                fail("Teradata 数据编辑需要完整的标量字段快照。");
+        }
         if (p.driver==K::Vertica) {
             if (!schema.node.database.isEmpty()) connection.database=schema.node.database;
             connection.advanced.initialSql.clear();
@@ -2195,6 +2210,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (hasGaussDatabaseNode(p.driver)) gaussTransaction(*db,TransactionAction::Begin,cancel);
             else driverEditTransaction(*db, TransactionAction::Begin, cancel);
             transaction = true;
+            if (p.driver==K::Teradata)
+                check(*db,teradataWriteLockSql(table),{},cancel,{1,8192,1024});
             if (p.driver==K::SapHana || p.driver==K::Vertica)
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE NOWAIT",{},cancel);
             if (p.driver==K::Db2 && !queryEditIdentity.isEmpty())
@@ -2281,7 +2298,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 })) fail("通过表数据页修改 Holodesk Rowkey 可能覆盖其他行。请先迁移键值。");
             const bool transwarp=usesTranswarpWarehouse(p.driver);
             for (const auto index:change.defaulted)
-                if ((!databricks && !transwarp && p.driver!=K::Spanner && p.driver!=K::Vertica) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
+                if ((!databricks && !transwarp && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
                     schema.columns.value(index).defaultExpression.isEmpty())
                     fail("待提交行的默认值选项无效。");
             if (databricks)
@@ -2339,7 +2356,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     values << "DEFAULT";
                 }
                 if (fields.isEmpty() && (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::Db2 ||
-                    (p.driver==K::Snowflake || p.driver==K::Spanner || p.driver==K::Vertica || databricks))) {
+                    (p.driver==K::Snowflake || p.driver==K::Spanner || p.driver==K::Vertica || p.driver==K::Teradata || databricks))) {
                     for (int i = 0; i < schema.columns.size(); ++i) {
                         const auto& column = schema.columns[i];
                         if (column.protectedReason.isEmpty() && column.generatedExpression.isEmpty()) {
@@ -2368,7 +2385,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 if (touched.isEmpty()) continue;
                 QStringList fields;
                 for (const auto index:touched) fields<<cols[index]+" = "+
-                    (change.defaulted.contains(index) ? (transwarp ? "("+currentSchema.columns[index].defaultExpression+")" : QString("DEFAULT")) :
+                    (change.defaulted.contains(index) ? (transwarp ? "("+currentSchema.columns[index].defaultExpression+")" :
+                        p.driver==K::Teradata ? "DEFAULT("+cols[index]+")" : QString("DEFAULT")) :
                         bindColumn(args,change.values[index],p.driver,schema.columns[index]));
                 if (p.driver == K::GoldenDb && std::any_of(touched.cbegin(), touched.cend(), [&](int field) {
                         return schema.goldenDbShardKeys.contains(schema.columns.value(field).name);

@@ -433,7 +433,7 @@ private slots:
         QVERIFY(std::any_of(details.properties.cbegin(),details.properties.cend(),[](const auto& field){return field.first=="p" && field.second=="IN INTEGER";}));
         QVERIFY(std::none_of(details.properties.cbegin(),details.properties.cend(),[](const auto& field){return field.first=="other";}));
         QCOMPARE(db.metadataRequests.last(),JdbcMetadata::FunctionColumns);
-        const auto actions=nodeActions("function",true,p.driver);
+        const auto actions=nodeActions(n,true,p.driver);
         QVERIFY(actions.contains(NodeAction::ObjectProperties));
         QVERIFY(!actions.contains(NodeAction::NewSource));
     }

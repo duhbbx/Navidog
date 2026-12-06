@@ -629,10 +629,10 @@ bool supportsTableAction(K k,A a) {
         return a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::Analyze ||
             a==A::ImportCsv || a==A::ExportCsv || a==A::Dictionary || a==A::ReverseModel;
     if (k==K::Exasol && (a==A::Analyze || a==A::GrantPrivileges || a==A::TablePrivileges)) return false;
-    if (k==K::Teradata && (a==A::Analyze || a==A::Truncate || a==A::GrantPrivileges || a==A::TablePrivileges))
+    if (k==K::Teradata && a==A::Truncate)
         return false;
     if (hasAnalyticalJdbcWorkbench(k))
-        return a!=A::Optimize && a!=A::Check && a!=A::Repair && a!=A::BuildBI && (a!=A::GenerateData || k==K::Vertica);
+        return a!=A::Optimize && a!=A::Check && a!=A::Repair && a!=A::BuildBI && (a!=A::GenerateData || k==K::Vertica || k==K::Teradata);
     if (hasOlapWorkbench(k)) return a!=A::Check && a!=A::Optimize && a!=A::Repair && a!=A::BuildBI && a!=A::ReverseModel;
     if (k==K::Databend)
         return a!=A::Analyze && a!=A::Check && a!=A::Repair && a!=A::BuildBI && a!=A::ReverseModel;
@@ -728,11 +728,22 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         }
         if (task.action==A::Analyze && k==K::Phoenix) return "UPDATE STATISTICS "+table;
         if (task.action==A::Analyze && k==K::GBase8a) return "ANALYZE TABLE "+table;
+        if (task.action==A::Analyze && k==K::Teradata) {
+            if (task.dimension.isEmpty()) return "COLLECT STATISTICS ON "+table;
+            validName(task.dimension,k);
+            return "COLLECT STATISTICS COLUMN ("+quoteIdentifier(task.dimension,k)+") ON "+table;
+        }
         if (task.action==A::Analyze && k==K::Vertica) return "SELECT ANALYZE_STATISTICS("+literal(table,k)+")";
+        if (task.action==A::TablePrivileges && k==K::Teradata)
+            return "SELECT UserName AS Grantee,'USER' AS PrincipalType,AccessRight,GrantAuthority,GrantorName,ColumnName "
+                "FROM DBC.AllRightsVX WHERE DatabaseName="+literal(task.node.database,k)+" AND TableName="+
+                literal(task.node.object,k)+" UNION ALL SELECT RoleName,'ROLE',AccessRight,'N',GrantorName,ColumnName "
+                "FROM DBC.AllRoleRightsV WHERE DatabaseName="+literal(task.node.database,k)+" AND TableName="+
+                literal(task.node.object,k)+" ORDER BY 1,2,3,6";
         if (task.action==A::TablePrivileges && k==K::Vertica)
             return "SELECT grantee,privileges_description,grantor FROM v_catalog.grants WHERE object_schema="+
                 literal(task.node.schema,k)+" AND object_name="+literal(task.node.object,k)+" AND object_type='TABLE'";
-        if (task.action==A::GrantPrivileges && k==K::Vertica) {
+        if (task.action==A::GrantPrivileges && (k==K::Vertica || k==K::Teradata)) {
             const QStringList allowed{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
             if (task.privileges.isEmpty()) fail("请选择表权限。");
             for (const auto& privilege:task.privileges)
@@ -2025,10 +2036,17 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.applied=true;
             out.report="已复制为 "+task.targetName+"。";
         } else if(a==A::ReverseModel) {
-            auto schema=readTableDefinition(*db,p,task.node,cancel,false);QJsonArray columns,refs,indexes;
+            const bool analytical=hasAnalyticalJdbcWorkbench(p.driver);
+            auto schema=readTableDefinition(*db,p,task.node,cancel,analytical);QJsonArray columns,refs,indexes;
             for(auto c:schema.columns)columns<<QJsonObject{{"name",c.name},{"type",c.type},{"pk",c.primaryKey},{"nullable",c.nullable}};
             QString refSql;
-            if(p.driver==K::SQLite)refSql="SELECT [table],[from]||' → '||[to] AS detail FROM pragma_foreign_key_list("+literal(task.node.object,p.driver)+", "+literal(task.node.schema.isEmpty()?"main":task.node.schema,p.driver)+")";
+            if (analytical) {
+                for (const auto& relation:schema.objects) {
+                    if (relation.kind!=TableObjectKind::ForeignKey) continue;
+                    const auto scope=relation.referenceSchema.isEmpty()?relation.referenceDatabase:relation.referenceSchema;
+                    refs<<QJsonObject{{"table",(scope.isEmpty()?QString{}:scope+".")+relation.referenceTable},{"detail",relation.name}};
+                }
+            } else if(p.driver==K::SQLite)refSql="SELECT [table],[from]||' → '||[to] AS detail FROM pragma_foreign_key_list("+literal(task.node.object,p.driver)+", "+literal(task.node.schema.isEmpty()?"main":task.node.schema,p.driver)+")";
             else if(navidog::usesNativePostgres(p.driver))refSql="SELECT n.nspname||'.'||t.relname,pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_class t ON t.oid=c.confrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE c.contype='f' AND c.conrelid="+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(task.node) : tableQualifiedName(p,task.node),p.driver)+"::regclass";
             else if(mysql(p.driver))refSql="SELECT CONCAT(referenced_table_schema,'.',referenced_table_name),CONCAT(column_name,' → ',referenced_column_name) FROM information_schema.key_column_usage WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver)+" AND referenced_table_name IS NOT NULL";
             else if(p.driver==K::SQLServer)refSql="SELECT OBJECT_SCHEMA_NAME(referenced_object_id)+'.'+OBJECT_NAME(referenced_object_id),name FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID("+literal(tableQualifiedName(p,task.node),p.driver)+")";
@@ -2054,6 +2072,11 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     if (p.driver == K::MariaDB) run("SET SESSION check_constraint_checks = 1");
                     begin();
                 }
+            }
+            if (p.driver==K::Teradata && !task.generation.preview) {
+                run(teradataWriteLockSql(tableQualifiedName(p,task.node)));
+                if (teradataWritableTableId(*db,task.node,cancel,false).isEmpty())
+                    fail("请选择可写的 Teradata 普通用户表。");
             }
             if (p.driver==K::Vertica && !task.generation.preview) {
                 run("LOCK TABLE "+tableQualifiedName(p,task.node)+" IN EXCLUSIVE MODE NOWAIT");

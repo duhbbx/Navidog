@@ -2,14 +2,21 @@
 #include "navidog/table_design.hpp"
 #include "navidog/background_tasks.hpp"
 
+class QIODevice;
+
 namespace navidog {
 bool hasAnalyticalJdbcWorkbench(DatabaseKind);
 bool analyticalJdbcDatabaseScope(DatabaseKind);
 QString analyticalJdbcName(const ConnectionProfile&,const CatalogNode&);
 QString analyticalJdbcDefinitionSql(const ConnectionProfile&,const CatalogNode&);
+void writeTeradataStructure(Database&,const CatalogNode&,QIODevice&,const TaskContext&);
+QString exportTeradataStructure(const ConnectionProfile&,const CatalogNode&,const QString&,const TaskContext&);
 QString exportVerticaSchema(const ConnectionProfile&,const CatalogNode&,const QString&,const TaskContext&);
 QString verticaWritableTableId(Database&,const CatalogNode&,const Cancellation&,bool requirePrimaryKey = true);
 bool verticaScalarColumn(const TableColumn&);
+QString teradataWritableTableId(Database&,const CatalogNode&,const Cancellation&,bool requirePrimaryKey = true);
+bool teradataScalarColumn(const TableColumn&);
+QString teradataWriteLockSql(const QString& qualifiedTable);
 QString analyticalJdbcSchemaSql(DatabaseKind,const QString&);
 TableDefinition readAnalyticalJdbcTable(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&,bool details);
 QString phoenixScalarSql(const QVariant&,const QString& type);

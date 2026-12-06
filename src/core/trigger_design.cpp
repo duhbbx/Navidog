@@ -302,7 +302,7 @@ bool supportsCrossDatabaseTriggers(K k) {
 }
 bool supportsTriggerState(K k) {
     return k==K::SapHana || (usesPostgresTriggers(k) && k!=K::Doltgres) || usesOracleTriggers(k) ||
-           k == K::SQLServer || k==K::Firebird || k==K::GreatSql || k==K::GoldenDb;
+           k == K::SQLServer || k==K::Firebird || k==K::GreatSql || k==K::GoldenDb || k==K::Teradata;
 }
 QString triggerDesignHint(K k) {
     if(k==K::GreatSql)return "GreatSQL 新版可原位替换启用中的触发器，保留创建会话设置和执行顺序。已禁用的定义可查看，状态使用原生 ALTER TRIGGER 管理。";
@@ -723,6 +723,11 @@ QString triggerStateSql(const ConnectionProfile &p, const SourceDefinition &d, b
     if (!supportsTriggerState(p.driver))
         fail("此数据库不提供独立启用／禁用触发器操作");
     const auto &n = d.node;
+    if (p.driver==K::Teradata) {
+        if (n.kind!="trigger" || n.database.isEmpty() || n.object.isEmpty() || isSystemCatalogNode(p.driver,n))
+            fail("请选择 Teradata 用户数据库中的触发器。");
+        return "ALTER TRIGGER "+qualified(n.database,n.object,p.driver)+(enabled?" ENABLED":" DISABLED");
+    }
     if (p.driver == K::GreatSql || p.driver == K::GoldenDb) {
         const auto database = n.database.isEmpty() ? p.database : n.database;
         if (n.kind != "trigger" || database.isEmpty() || n.object.isEmpty())

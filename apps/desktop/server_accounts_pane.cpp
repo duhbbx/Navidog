@@ -521,7 +521,8 @@ void ServerAccountsPane::updateScope() {
         privilege_->addItems(accountPrivileges(engine_,choice));
     }
     const bool delegation=accountDelegationAvailable(engine_,choice) &&
-        !(p && p->kind==P::Role && engine_==E::Oracle && choice!=S::Membership && choice!=S::Server);
+        !(p && p->kind==P::Role && ((engine_==E::Oracle && choice!=S::Membership && choice!=S::Server) ||
+            (engine_==E::Teradata && choice!=S::Membership)));
     option_->setText(grantLabel(engine_,choice));
     option_->setVisible(delegation);
     if (!delegation) option_->setChecked(false);
@@ -608,6 +609,13 @@ void ServerAccountsPane::principalAction(A action, P kind) {
         if (usesPassword) {
             form->addRow("密码",secret);
             form->addRow("确认密码",again);
+        }
+        QSpinBox *permanentSpace=nullptr;
+        if (action==A::Create && user && engine_==E::Teradata) {
+            permanentSpace=new QSpinBox(&dialog);
+            permanentSpace->setRange(0,1048576);
+            permanentSpace->setSuffix(" MiB");
+            form->addRow("用户持久空间",permanentSpace);
         }
         QComboBox *dataSpace=nullptr, *indexSpace=nullptr, *quotaMode=nullptr;
         QSpinBox *quotaValue=nullptr;
@@ -706,6 +714,7 @@ void ServerAccountsPane::principalAction(A action, P kind) {
                 default: change.tablespaceQuotaMiB.reset();
                 }
             }
+            if (permanentSpace) change.permanentSpaceMiB=permanentSpace->value();
             dialog.accept();
         });
         if (dialog.exec()!=QDialog::Accepted) return;
