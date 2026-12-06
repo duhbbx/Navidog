@@ -1,4 +1,5 @@
 #include "main_window.hpp"
+#include <QListWidget>
 #include "query_session_controller.hpp"
 #include "query_snippet_controller.hpp"
 #include "connection_controller.hpp"
@@ -189,19 +190,45 @@ void MainWindow::resumeConnectionEdit() {
 }
 
 bool MainWindow::confirmConnectionTabClosure(const QString& id) {
-    QVector<QPointer<WorkspacePane>> targets;QStringList titles;bool running=false;
-    for(int i=0;i<tabs_->count();++i)if(auto* pane=dynamic_cast<WorkspacePane*>(tabs_->widget(i));pane && pane->profileId==id) {
-        targets<<pane;titles<<tabs_->tabText(i);
-        if(auto* query=dynamic_cast<QueryPane*>(pane);query && query->executing)running=true;
+    QVector<QPointer<WorkspacePane>> targets;
+    auto* list = new QListWidget;
+    bool running = false;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        auto* pane = dynamic_cast<WorkspacePane*>(tabs_->widget(i));
+        if (!pane || pane->profileId != id) continue;
+        targets << pane;
+        auto title = tabs_->tabText(i);
+        auto* row = new QListWidgetItem(tabs_->tabIcon(i), title, list);
+        row->setToolTip(title.endsWith(" *") ? "有未保存修改" : title);
+        if (auto* query = dynamic_cast<QueryPane*>(pane); query && query->executing) running = true;
     }
-    if(targets.isEmpty())return true;
-    navidog::ui::MessageDialog box(QMessageBox::Question,"编辑连接前关闭标签",QString("此连接还有 %1 个打开的标签。\n可以关闭这些标签后继续编辑，或返回自行处理。\n\n关闭时会确认未保存修改；未提交的查询事务将回滚。%2").arg(targets.size()).arg(running?"正在运行的查询会先停止，已提交的修改不会撤销。":""),QMessageBox::NoButton,this);
-    box.setObjectName("connectionCloseTabsPrompt");box.setDetailedText(titles.join('\n'));
-    auto* close=box.addButton("关闭相关标签并编辑",QMessageBox::AcceptRole);close->setObjectName("closeConnectionTabsAndEdit");
-    auto* manual=box.addButton("返回自行处理",QMessageBox::RejectRole);manual->setObjectName("handleConnectionTabsManually");box.setDefaultButton(manual);
-    box.addButton(QMessageBox::Cancel);
-    box.exec();
-    if(box.clickedButton()==close)closeWorkspacePanes(targets,id,true);
-    else if(box.clickedButton()==manual && targets.front())tabs_->setCurrentWidget(targets.front());
+    if (targets.isEmpty()) {
+        delete list;
+        return true;
+    }
+    const auto summary = QString("此连接还有 %1 个打开的标签。关闭时会确认未保存修改，未提交的查询事务会回滚。%2")
+        .arg(targets.size()).arg(running ? "正在运行的查询会先停止。" : "");
+    navidog::ui::Dialog dialog(this);
+    dialog.setObjectName("connectionCloseTabsPrompt");
+    dialog.setWindowTitle("编辑连接前关闭标签");
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* notice = new QLabel(summary);
+    notice->setWordWrap(true);
+    layout->addWidget(notice);
+    list->setObjectName("connectionCloseTabsList");
+    list->setSelectionMode(QAbstractItemView::NoSelection);
+    list->setMinimumHeight(100);
+    layout->addWidget(list);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    auto* close = buttons->addButton("关闭相关标签并编辑", QDialogButtonBox::AcceptRole);
+    close->setObjectName("closeConnectionTabsAndEdit");
+    auto* cancel = buttons->button(QDialogButtonBox::Cancel);
+    cancel->setText("取消");
+    cancel->setDefault(true);
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    if (dialog.exec() == QDialog::Accepted)
+        closeWorkspacePanes(targets, id, true);
     return false;
 }

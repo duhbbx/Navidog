@@ -38,6 +38,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind == "tablespaces") return {A::Refresh, A::CopyName};
         if (kind == "tablespace") return {A::ObjectProperties, A::CopyName};
     }
+    if (kind == "serverAccounts") return {A::ServerAccounts};
     if (tablespaceFamily(driver) != TablespaceFamily::Unsupported) {
         if (kind == "tablespaces") {
             if (driver == DatabaseKind::OceanBase)
@@ -662,6 +663,12 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
         return baseNodeActions(n.kind,opened,driver);
     }
     auto actions=nodeActions(n.kind,opened,driver);
+    const bool oceanBaseDatabase = driver == DatabaseKind::OceanBase && n.kind == "database";
+    if (!oceanBaseDatabase && (n.kind == "database" || n.kind == "schema") &&
+        isSystemCatalogNode(driver, n)) {
+        actions.removeAll(NodeAction::DropNamespace);
+        actions.removeAll(NodeAction::DropCascade);
+    }
     if (driver==DatabaseKind::Access && n.kind=="table" && !accessLocalTable(n)) {
         for (auto action : {NodeAction::AlterTable,NodeAction::RenameTable,NodeAction::DropTable,
                 NodeAction::DeleteRows,NodeAction::CopyTable,NodeAction::ImportTable,NodeAction::DumpTable,

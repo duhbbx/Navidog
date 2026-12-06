@@ -28,8 +28,8 @@ private:
     navidog::ConnectionProfile original_;
     QVector<navidog::ConnectionGroup> groups_;
     navidog::QueryService& service_;
-    QString testId_;
-    std::optional<navidog::ConnectionProfile> testedProfile_;
+    QString testId_, databaseListId_;
+    std::optional<navidog::ConnectionProfile> testedProfile_, databaseListProfile_;
     bool testing_=false,editing_=false,driverReady_=false;
     navidog::DatabaseKind kind_=navidog::DatabaseKind::Unknown;
     navidog::DatabaseKind pendingKind_=navidog::DatabaseKind::Unknown;
@@ -38,7 +38,7 @@ private:
     navidog::ui::Select *version_,*group_,*oceanBaseMode_,*h2Mode_;
     navidog::ui::NumberInput* port_;
     navidog::ui::CheckBox *tls_,*readOnly_,*passwordless_;
-    navidog::ui::Button *redisUri_;
+    navidog::ui::Button *redisUri_, *generalDatabases_, *initialDatabases_;
     navidog::ui::Select *redisMode_;
     navidog::ui::TextInput *redisMaster_, *redisSeeds_, *redisSentinelUser_, *redisSentinelPassword_;
     navidog::ui::CheckBox *redisSentinelAuth_;
@@ -68,6 +68,7 @@ private:
     void showSettings();
     void showPicker();
     bool validate(bool requireName=true);
+    void loadInitialDatabases();
     void setTesting(bool);
     void setResult(const QString&, const QString& color = {});
 };

@@ -108,6 +108,7 @@ class NavigationPane final : public QWidget {
     void treeRebuilt();
     void connectionRenamed(const QString &id, const QString &name);
     void objectsRequested(QTreeWidgetItem *item);
+    void serverAccountsRequested(const QString& profileId);
     void previewRequested(QTreeWidgetItem *item);
     void tableChildRequested(QTreeWidgetItem *item);
     void sourceRequested(QTreeWidgetItem *item);

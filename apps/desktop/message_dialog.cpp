@@ -6,7 +6,6 @@
 #include <QPlainTextEdit>
 #include <QScreen>
 #include <QScrollArea>
-#include <QShowEvent>
 
 namespace navidog::ui {
 namespace {
@@ -236,7 +235,11 @@ void MessageDialog::reject() {
     else QDialog::reject();
 }
 
-void MessageDialog::showEvent(QShowEvent* event) {
+void MessageDialog::setVisible(bool visible) {
+    if (!visible || isVisible()) {
+        QDialog::setVisible(visible);
+        return;
+    }
     const auto* display = parentWidget() ? parentWidget()->screen() : QGuiApplication::primaryScreen();
     const auto available = display ? display->availableGeometry().size() : QSize(800, 600);
     const int width = qMin(available.width() - 24, qMax(466, layout()->minimumSize().width()));
@@ -263,7 +266,8 @@ void MessageDialog::showEvent(QShowEvent* event) {
         defaultButton_->setDefault(true);
         defaultButton_->setFocus();
     }
-    QDialog::showEvent(event);
+    layout()->activate();
+    QDialog::setVisible(true);
 }
 
 } // namespace navidog::ui

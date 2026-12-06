@@ -353,7 +353,6 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
     } else if (node == "database" || node == "schema") {
         add("tables", "表");
         add("views", "视图");
-        if (kind==DatabaseKind::GBase8a && !isSystemCatalogNode(kind,parent)) add("tablespaces","表空间");
         if(supportsCrossDatabaseTriggers(kind))add("triggers","触发器");
         if (kind == DatabaseKind::ClickHouse || isDistributedPostgres(kind) || hasOlapWorkbench(kind))
             add("materializedViews", "物化视图");

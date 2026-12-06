@@ -20,6 +20,8 @@ namespace navidog {
 namespace {
 using Family = TablespaceFamily;
 using Action = TablespaceAction;
+const QRegularExpression oceanBaseCommunity(R"(OceanBase[_ -]?CE\b|\bCommunity Edition\b)",
+                                           QRegularExpression::CaseInsensitiveOption);
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 
 QString identifier(const QString& value, const ConnectionProfile& profile) {
@@ -812,6 +814,11 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
 
 QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, const CatalogNode& node) {
     const auto family = tablespaceFamily(profile.driver);
+    if (family == Family::OceanBaseMySql &&
+        (node.kind == "tablespaces" || node.kind == "tablespace") &&
+        (node.tableProperties.value("tablespaceDdlUnavailable").toBool() ||
+         oceanBaseCommunity.match(profile.serverVersion).hasMatch()))
+        return {};
     if (family == Family::Unsupported || family == Family::MariaDb || family == Family::GoldenDb || profile.readOnly || profile.http.enabled ||
         profile.driver == DatabaseKind::PolarDbXStandard)
         return {};
@@ -1358,11 +1365,24 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
     fail("无效的表空间操作");
 }
 
+bool oceanBaseCommunityTablespaceDdlUnavailable(Database& db, const Cancellation& cancel) {
+    try {
+        const auto version = db.execute("SELECT VERSION()", {1, 4096, 1024}, cancel);
+        return version.error.isEmpty() && !version.cancelled &&
+            oceanBaseCommunity.match(version.rows.value(0).value(0).toString()).hasMatch();
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 CatalogResult loadTablespaces(Database& db, const ConnectionProfile& profile, const Cancellation& cancel) {
     CatalogResult result;
     try {
         const auto entries = spaces(db, profile, cancel);
         result.nodes = entries.nodes;
+        if (profile.driver == DatabaseKind::OceanBase && oceanBaseCommunityTablespaceDdlUnavailable(db, cancel))
+            for (auto& node : result.nodes)
+                node.tableProperties["tablespaceDdlUnavailable"] = true;
         result.truncated = entries.truncated;
     } catch (const std::exception& error) {
         result.cancelled = cancel->load();
@@ -1794,6 +1814,9 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
             (postgresIndex || profile.driver==DatabaseKind::YugabyteDb)) target.database = node.database;
         if (target.driver==DatabaseKind::GBase8a) target.database=node.database;
         const auto db = connectDatabase(target);
+        if (target.driver == DatabaseKind::OceanBase && !moveDatabase &&
+            oceanBaseCommunityTablespaceDdlUnavailable(*db, cancel))
+            fail("OceanBase 社区版没有开放此表空间 DDL。当前连接仍可查看服务器提供的表空间目录。");
         if (target.driver==DatabaseKind::GBase8a) {
             auto current=node;
             if (moveDatabase) {
@@ -1931,6 +1954,9 @@ CatalogObjectChangeResult applyTablespace(const ConnectionProfile& profile, cons
         const auto outcome = db->executeDefinition(sql, {}, cancel);
         result.cancelled = outcome.cancelled || cancel->load();
         result.error = outcome.error;
+        if (target.driver == DatabaseKind::OceanBase && request.action == Action::Create &&
+            result.error.contains("not supported", Qt::CaseInsensitive))
+            result.error += "\n当前 OceanBase MySQL 租户未开放 CREATE TABLESPACE。请核对部署版本、版本许可和该租户的表空间能力。";
         result.applied = !outcome.cancelled && outcome.error.isEmpty();
         if (moveDatabase && (target.driver==DatabaseKind::PolarDbPostgres || target.driver==DatabaseKind::HighGo || usesGaussWireCatalog(target.driver) ||
             usesPostgresCoordinator(target.driver)) && result.applied) {

@@ -57,6 +57,7 @@ constexpr bool supportsDatabaseTablespaceMove(DatabaseKind kind) {
            kind == DatabaseKind::OceanBase || kind==DatabaseKind::GBase8a;
 }
 bool supportsOceanBaseMySqlDefaultTablespace(const QString& serverVersion);
+bool oceanBaseCommunityTablespaceDdlUnavailable(Database&, const Cancellation&);
 ConnectionProfile databaseTablespaceAdmin(ConnectionProfile, const CatalogNode&);
 CatalogObjectDetails readDatabaseTablespaceSettings(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 TablespaceFamily tablespaceFamily(DatabaseKind);

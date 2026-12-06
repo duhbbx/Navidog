@@ -1100,7 +1100,8 @@ private slots:
         auto *root = navigation->connectionItem(profile.id);
         QVERIFY(root);
         navigation->openConnection(root);
-        QTRY_COMPARE(root->childCount(), 20);
+        QTRY_COMPARE(root->childCount(), 21);
+        QCOMPARE(root->child(20)->text(0), QString("用户与权限"));
         QCOMPARE(root->child(0)->text(0), QString("db0"));
         QCOMPARE(root->child(2)->text(0), QString("db2"));
         QCOMPARE(root->child(10)->text(0), QString("db10"));
@@ -6498,6 +6499,7 @@ private slots:
         root->parent()->setExpanded(true);
         root->setExpanded(true);
         QTRY_COMPARE(root->childCount(), 1);
+        QVERIFY(suffix(root).isEmpty());
         auto *database = root->child(0);
         database->setExpanded(true);
         QTRY_VERIFY(database->childCount() > 0);
@@ -6656,7 +6658,7 @@ private slots:
         auto *database = connection->child(0);
         database->setExpanded(true);
         QTRY_VERIFY(childByKind(database, "tables"));
-        QCOMPARE(countText(connection), QString("1"));
+        QVERIFY(countText(connection).isEmpty());
         QVERIFY(countText(database).isEmpty());
         auto *tables = childByKind(database, "tables");
         QTRY_COMPARE(countText(tables), QString("2"));
@@ -6870,6 +6872,60 @@ private slots:
         QCOMPARE(pane->profileId, mysql.id);
         navidog::ui::Select select;navidog::ui::applyTheme(&select);select.addItems({"First","Second"});select.resize(180,32);select.show();QTest::mouseClick(&select,Qt::LeftButton,{},QPoint(select.width()-10,select.height()/2));QTRY_VERIFY(select.view()->isVisible());select.hidePopup();
     }
+    void namespaceDropKeepsConfirmationOpenUntilServerResult() {
+        using namespace navidog;
+        NamespaceDropDialog dialog(DatabaseKind::OceanBase, NamespaceKind::Database,
+                                   "owned", "DROP DATABASE `owned`;", nullptr);
+        int calls = 0;
+        dialog.setSubmit([&] { ++calls; return true; });
+        dialog.show();
+        auto* name = dialog.findChild<QLineEdit*>("confirmNamespaceDrop");
+        auto* submit = dialog.findChild<QPushButton*>("executeNamespaceDrop");
+        QVERIFY(name && submit);
+        name->setText("owned");
+        submit->click();
+        QCOMPARE(calls, 1);
+        QVERIFY(dialog.isVisible() && !submit->isEnabled());
+        dialog.reject();
+        QVERIFY(dialog.isVisible());
+        NamespaceResult failure;
+        failure.error = "server declined the request";
+        dialog.finish(failure);
+        QVERIFY(dialog.isVisible() && submit->isEnabled());
+        submit->click();
+        QCOMPARE(calls, 2);
+        NamespaceResult success;
+        success.applied = true;
+        dialog.finish(success);
+        QCOMPARE(dialog.result(), int(QDialog::Accepted));
+        QVERIFY(!dialog.isVisible());
+    }
+
+    void tableDraftTriggerFollowsTableNameAndShowsPrimaryKey() {
+        using namespace navidog;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::OceanBase;
+        CatalogNode node;
+        node.kind = "table";
+        node.database = "owned";
+        node.name = node.object = "first_name";
+        TablePane pane(profile, node, false);
+        auto* name = pane.findChild<QLineEdit*>("tableName");
+        auto* trigger = pane.findChild<QPlainTextEdit*>("tableTriggerSql");
+        QVERIFY(name && trigger);
+        QVERIFY(!qvariant_cast<QIcon>(pane.model->index(0, 0).data(Qt::DecorationRole)).isNull());
+        pane.focusObject("trigger", {}, 1);
+        QVERIFY(trigger->toPlainText().contains("ON `owned`.`first_name`"));
+        trigger->setPlainText(trigger->toPlainText().replace("SET @navidog_trigger_seen = 1;",
+            "SET @navidog_trigger_seen = 'owned.first_name';"));
+        name->setText("renamed");
+        QVERIFY(trigger->toPlainText().contains("ON `owned`.`renamed`"));
+        QVERIFY(trigger->toPlainText().contains("'owned.first_name'"));
+        auto* feedback = pane.findChild<QLabel*>("tableDesignMessage");
+        QVERIFY(feedback);
+        QCOMPARE(feedback->property("level").toString(), QString("warning"));
+    }
+
     void namespaceDropDialogRequiresTheExactName() {
         using namespace navidog;
         NamespaceDropDialog dialog(DatabaseKind::PostgreSQL, NamespaceKind::Schema,
@@ -7148,9 +7204,18 @@ a
         query->editor->setPlainText("SELECT 'draft retained'");query->editor->document()->setModified(true);
         root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);tree->setCurrentItem(database);QVERIFY(window.findChild<QAction*>("menuNewTable")->isEnabled());window.findChild<QAction*>("menuNewTable")->trigger();auto* table=dynamic_cast<TablePane*>(tabs->currentWidget());QVERIFY(table);QPointer<TablePane> draft=table;QVERIFY(table->dirty());tree->setCurrentItem(root);
         int mode=0;bool sawPrompt=false,edited=false;QTimer prompts;prompts.setInterval(5);connect(&prompts,&QTimer::timeout,&window,[&]{
-            if(auto* box=qobject_cast<navidog::ui::MessageDialog*>(QApplication::activeModalWidget())) {
-                if(box->objectName()=="connectionCloseTabsPrompt"){sawPrompt=true;QCOMPARE(tabs->count(),3);box->findChild<QPushButton*>(mode==0?"handleConnectionTabsManually":"closeConnectionTabsAndEdit")->click();}
-                else if(box->objectName()=="workspaceSaveSql")box->button(QMessageBox::Discard)->click();
+            auto* active = QApplication::activeModalWidget();
+            if (active && active->objectName()=="connectionCloseTabsPrompt") {
+                sawPrompt=true;
+                QCOMPARE(tabs->count(),3);
+                auto* list = active->findChild<QListWidget*>("connectionCloseTabsList");
+                QVERIFY(list && list->count()==2 && !list->item(0)->icon().isNull());
+                QVERIFY(!active->findChild<QPushButton*>("handleConnectionTabsManually"));
+                auto* buttons = active->findChild<QDialogButtonBox*>();
+                (mode==0 ? buttons->button(QDialogButtonBox::Cancel) :
+                           active->findChild<QPushButton*>("closeConnectionTabsAndEdit"))->click();
+            } else if(auto* box=qobject_cast<navidog::ui::MessageDialog*>(active)) {
+                if(box->objectName()=="workspaceSaveSql")box->button(QMessageBox::Discard)->click();
                 else if(box->objectName()=="workspaceDiscardChanges")box->button(mode==1?QMessageBox::Cancel:QMessageBox::Discard)->click();
                 else box->reject();
             }else if(auto* dialog=window.findChild<QDialog*>("connectionDialog");dialog && dialog->isVisible()){edited=true;dialog->reject();}
@@ -8706,7 +8771,14 @@ a
         orders->setExpanded(true); QTRY_COMPARE_WITH_TIMEOUT(orders->childCount(),5,3000);
         auto* columns=orders->child(0); columns->setExpanded(true); QTRY_VERIFY_WITH_TIMEOUT(columns->childCount()>0,3000);
         QVERIFY(columns->child(0)->text(0).startsWith("id INTEGER"));
+        QVERIFY(columns->childCount() > 1);
+        // Column artwork is drawn in the branch gutter, with no item decoration.
         QVERIFY(columns->child(0)->icon(0).isNull());
+        QVERIFY(columns->child(1)->icon(0).isNull());
+        const auto primary = columns->child(0)->data(0, Qt::UserRole+2).value<navidog::CatalogNode>();
+        const auto regular = columns->child(1)->data(0, Qt::UserRole+2).value<navidog::CatalogNode>();
+        QVERIFY(primary.tableProperties.value("primaryKeyColumn").toBool());
+        QVERIFY(!regular.tableProperties.value("primaryKeyColumn").toBool());
         if(!qEnvironmentVariableIsEmpty("NAVIDOG_UI_SCREENSHOT")) QVERIFY(window.grab().save(qEnvironmentVariable("NAVIDOG_UI_SCREENSHOT")));
         auto* tabs = window.findChild<QTabWidget*>("queryTabs"); QVERIFY(tabs);
         QTest::mouseClick(window.findChild<QToolButton*>("newQuery"), Qt::LeftButton); QCOMPARE(tabs->count(), 2);
@@ -10589,6 +10661,141 @@ a
         }
     }
 
+    void namespacePickersFollowSystemObjectVisibility() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile profile;
+        profile.id = "owned-pg";
+        profile.name = "Owned picker fixture";
+        profile.driver = DatabaseKind::PostgreSQL;
+        profile.database = "business";
+        ProfileStore(localStorePath(directory.path())).saveWorkspace({{profile}, {}});
+        struct DraftPage final : WorkspacePane {
+            QJsonObject sessionState() const override {
+                return {{"kind", "query"}, {"profileId", "owned-pg"}, {"database", "business"},
+                        {"schema", "pg_catalog"}, {"sql", "SELECT 1"}};
+            }
+        };
+        {
+            QMainWindow holder;
+            QTabWidget tabs;
+            tabs.addTab(new DraftPage, "Owned query");
+            WorkspaceSessionStore(directory.path()).save(holder, tabs, true);
+        }
+
+        MainWindow window(directory.path(), nullptr, nullptr, false);
+        window.show();
+        auto *navigation = window.findChild<NavigationPane *>("navigationPane");
+        auto *pane = window.findChild<QueryPane *>();
+        auto *preferences = window.findChild<QAction *>("applicationSettingsAction");
+        QVERIFY(navigation && pane && preferences);
+        QCOMPARE(preferences->text(), QString("首选项"));
+        QCOMPARE(preferences->menuRole(), QAction::PreferencesRole);
+        QCOMPARE(pane->profileId, profile.id);
+        QCOMPARE(pane->schema, QString("pg_catalog"));
+
+        CatalogResult databases;
+        databases.nodes = {{"database", "business", "business"},
+                           {"database", "template1", "template1"}};
+        CatalogResult schemas;
+        schemas.nodes = {{"schema", "public", "business", "public"},
+                         {"schema", "pg_catalog", "business", "pg_catalog"}};
+        const auto publishCatalog = [&] {
+            navigation->catalogLoaded(profile.id, {"connection"}, databases);
+            navigation->catalogLoaded(profile.id, {"database", "business", "business"}, schemas);
+        };
+        const auto showSystemObjects = [&](bool enabled) {
+            QTimer::singleShot(0, &window, [&] {
+                auto *dialog = window.findChild<QDialog *>("applicationSettings");
+                QVERIFY(dialog);
+                auto *toggle = dialog->findChild<QAbstractButton *>("settingsNavigationShowSystemObjects");
+                auto *buttons = dialog->findChild<QDialogButtonBox *>();
+                if (!toggle || !buttons || !buttons->button(QDialogButtonBox::Save)) {
+                    dialog->reject();
+                    QFAIL("Missing object navigation preference");
+                }
+                toggle->setChecked(enabled);
+                buttons->button(QDialogButtonBox::Save)->click();
+            });
+            preferences->trigger();
+        };
+        publishCatalog();
+        QVERIFY(pane->databaseContext->findText("template1") >= 0);
+        QVERIFY(pane->schemaContext->findData("pg_catalog") >= 0);
+
+        showSystemObjects(false);
+        publishCatalog();
+        QCOMPARE(pane->databaseContext->findText("template1"), -1);
+        QVERIFY(pane->databaseContext->findData("business") >= 0);
+        QCOMPARE(pane->schemaContext->findText("pg_catalog"), -1);
+        QVERIFY(pane->schemaContext->findData("public") >= 0);
+        QCOMPARE(pane->schemaContext->currentText(), QString("pg_catalog"));
+        QCOMPARE(pane->schema, QString("pg_catalog"));
+
+        showSystemObjects(true);
+        QVERIFY(pane->databaseContext->findData("template1") >= 0);
+        QVERIFY(pane->schemaContext->findData("pg_catalog") >= 0);
+    }
+
+    void connectionManagementRowsStayAtBottomAfterCatalogRefresh() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        ConnectionProfile profile;
+        profile.id = "owned-ordering";
+        profile.name = "Owned catalog ordering fixture";
+        profile.database = ensureDemoDatabase(directory.path());
+        ProfileStore(localStorePath(directory.path())).saveWorkspace({{profile}, {}});
+        MainWindow window(directory.path(), nullptr, nullptr, false);
+        auto* navigation = window.findChild<NavigationPane*>("navigationPane");
+        auto* service = window.findChild<QueryService*>();
+        QVERIFY(navigation && service);
+        auto* root = navigation->connectionItem(profile.id);
+        QVERIFY(root);
+        const auto request = root->data(0, Qt::UserRole + 4).toString();
+        QVERIFY(!request.isEmpty());
+
+        const auto node = [](const QString& kind, const QString& name) {
+            CatalogNode value;
+            value.kind = kind;
+            value.name = name;
+            if (kind == "database") value.database = name;
+            if (kind == "schema") value.schema = name;
+            return value;
+        };
+        const auto names = [&] {
+            QStringList result;
+            for (int i = 0; i < root->childCount(); ++i)
+                result << root->child(i)->text(0);
+            return result;
+        };
+        const auto submitCatalog = [&](const QVector<CatalogNode>& nodes) {
+            navigation->expandCatalog(root, true);
+            QVERIFY(service->catalogBusy());
+            // Deliver the test catalog while the owned SQLite catalog read is in flight.
+            CatalogResult result;
+            result.nodes = nodes;
+            service->catalogCompleted(request, result);
+            QTRY_VERIFY(!service->catalogBusy());
+        };
+
+        const auto accounts = node("serverAccounts", "用户与权限");
+        const auto tablespaces = node("tablespaces", "表空间");
+        const auto first = node("database", "first");
+        submitCatalog({tablespaces, first, accounts});
+        QCOMPARE(names(), (QStringList{"first", "用户与权限", "表空间"}));
+        const auto accountIndex = navigation->indexFor(root->child(1));
+        const auto tablespaceIndex = navigation->indexFor(root->child(2));
+
+        const auto second = node("database", "second");
+        const auto schema = node("schema", "example_schema");
+        submitCatalog({first, second, accounts, tablespaces, schema});
+        QCOMPARE(names(), (QStringList{"first", "second", "example_schema", "用户与权限", "表空间"}));
+        QCOMPARE(navigation->indexFor(root->child(3)), accountIndex);
+        QCOMPARE(navigation->indexFor(root->child(4)), tablespaceIndex);
+    }
+
     void catalogCompletionWaitsForAnOpenNavigationMenu() {
         QTemporaryDir directory;
         MainWindow window(directory.path());
@@ -10703,7 +10910,7 @@ a
     }
     void tableDesignerPrimaryKeyOrderIsIndependentOfColumnOrder() {
         using namespace navidog;
-        TableColumnModel model;
+        TableColumnModel model(DatabaseKind::SQLite);
         model.resetColumns({{.name="a", .type="INTEGER"},
                             {.name="b", .type="INTEGER"},
                             {.name="c", .type="INTEGER"}});
@@ -10799,7 +11006,7 @@ a
         QVERIFY(engine && charset && engine->isVisible() && charset->isVisible());
         QVERIFY(engine->mapTo(options, QPoint{}).y() < charset->mapTo(options, QPoint{}).y());
         QCOMPARE(pane.message->text(), QString("请填写表名"));
-        QVERIFY(pane.message->property("alert").toBool());
+        QCOMPARE(pane.message->property("level").toString(), QString("error"));
         QVERIFY(pane.findChild<QLabel*>("tableDesignFeedbackIcon")->isVisible());
         if (!qEnvironmentVariableIsEmpty("NAVIDOG_TABLE_OPTIONS_SCREENSHOT"))
             QVERIFY(pane.grab().save(qEnvironmentVariable("NAVIDOG_TABLE_OPTIONS_SCREENSHOT")));
@@ -10810,17 +11017,17 @@ a
         QVERIFY(pane.canSave());
         QVERIFY(pane.sql->toPlainText().contains("utf8mb4"));
         QVERIFY(pane.message->text().contains("DDL 会自动提交"));
-        QVERIFY(pane.message->property("alert").toBool());
+        QCOMPARE(pane.message->property("level").toString(), QString("warning"));
 
         pane.setDesignInProgress(true, "正在保存表结构…");
         QCOMPARE(pane.message->text(), QString("正在保存表结构…"));
-        QVERIFY(!pane.message->property("alert").toBool());
+        QCOMPARE(pane.message->property("level").toString(), QString("info"));
         pane.setDesignInProgress(false);
         navidog::TableDesignResult result;
         result.error = "服务器拒绝了本次操作。";
         pane.applyDesignResult(result, true);
         QCOMPARE(pane.message->text(), result.error);
-        QVERIFY(pane.message->property("alert").toBool());
+        QCOMPARE(pane.message->property("level").toString(), QString("error"));
     }
     void tableDesignerCreatesChangesAndRestoresDrafts() {
         QTemporaryDir directory;
@@ -11524,6 +11731,46 @@ a
         pane.stopAutomaticRefresh();
         QVERIFY(!timer->isActive());
     }
+    void initialDatabaseListUsesCurrentDraftAndLeavesItEditable() {
+        using namespace navidog;
+        bool configured = false;
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_OCEANBASE_MYSQL_PORT", &configured);
+        if (!configured) QSKIP("Requires a disposable OceanBase CE fixture");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::OceanBase;
+        profile.name = "Owned OceanBase connection";
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "root@test";
+        profile.database = "draft_database";
+        profile.tls = false;
+        profile.credentialSource = CredentialSource::Passwordless;
+        QueryService service;
+        ConnectionDialog dialog(profile, true, {}, service);
+        dialog.show();
+        auto* field = dialog.findChild<QLineEdit*>("initialDatabase");
+        auto* refresh = dialog.findChild<QToolButton*>("loadInitialDatabases");
+        QVERIFY(field && refresh && field->completer());
+        QSignalSpy completed(&service, &QueryService::catalogCompleted);
+        refresh->click();
+        QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 1, 8000);
+        QVERIFY(!field->isReadOnly());
+        QCOMPARE(field->text(), QString("draft_database"));
+        const auto* names = field->completer()->model();
+        const auto hasDatabase = [&](const QString& name) {
+            for (int row = 0; row < names->rowCount(); ++row)
+                if (names->index(row, 0).data().toString() == name) return true;
+            return false;
+        };
+        QVERIFY(hasDatabase("test"));
+        field->setText("manual_selection");
+        QCOMPARE(dialog.profile().database, QString("manual_selection"));
+        refresh->click();
+        QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 2, 8000);
+        QCOMPARE(field->text(), QString("manual_selection"));
+        QCOMPARE(service.sessionCount(), 0);
+    }
+
     void connectionDraftCanBeTestedWithoutOpeningOrSavingIt() {
         QTemporaryDir dir;navidog::ConnectionProfile profile;profile.id="test-only";profile.name="Test draft";profile.database=navidog::ensureDemoDatabase(dir.path());
         navidog::QueryService service;

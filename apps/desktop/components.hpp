@@ -282,6 +282,8 @@ inline void setTextMenuIcons(QMenu& menu) {
 inline void setButtonIcon(QToolButton* button, QuickActionIcon icon, const QColor& foreground = {}) {
     button->setIcon(quickActionIcon(icon, false, foreground));
     button->setIconSize(QSize(15, 15));
+    // Qt 会在带文字按钮的 sizeHint 里给文字加两个空格的宽度。
+    // 图标和文字从起始边绘制时，这段留白落在文字末端，从左到右排列时在右侧。
     button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 }
 class Button : public QToolButton {
@@ -291,6 +293,21 @@ public:
     }
     Button(const QString& text, const QString& name, QuickActionIcon icon, QWidget* parent = nullptr)
         : Button(text, name, parent) { setButtonIcon(this, icon); }
+
+    QSize sizeHint() const override {
+        auto hint = QToolButton::sizeHint();
+        QStyleOptionToolButton option;
+        initStyleOption(&option);
+        const auto reserved = QStyleOptionToolButton::HasMenu | QStyleOptionToolButton::MenuButtonPopup |
+            QStyleOptionToolButton::Arrow;
+        if (option.toolButtonStyle == Qt::ToolButtonTextBesideIcon && !option.icon.isNull() &&
+            !option.text.isEmpty() && !(option.features & reserved)) {
+            // 扣除 Qt 在文字末端多计的两个空格，保留样式表定义的内边距和最小宽度。
+            const int extra = 2 * option.fontMetrics.horizontalAdvance(QLatin1Char(' '));
+            hint.setWidth(qMax(minimumWidth(), hint.width() - extra));
+        }
+        return hint;
+    }
 };
 class ToolbarMenu final : public QMenu {
 public:
@@ -329,7 +346,9 @@ inline QMenu* attachToolbarMenu(QToolButton* button, Qt::AlignmentFlag alignment
     return menu;
 }
 inline void compactToolbarRow(QHBoxLayout* row, int top = 2, int bottom = 2, int sides = 4) {
+    // 整行内容距离工具栏四周的外边距，顺序为左、上、右、下。
     row->setContentsMargins(sides, top, sides, bottom);
+    // 相邻控件边框之间的间隙。按钮本身的内边距由 applyTheme 中的 padding 控制。
     row->setSpacing(1);
     if (auto* toolbar = row->parentWidget())
         toolbar->setProperty("compactToolbar", true);
@@ -531,14 +550,46 @@ public:
         setSeparatorsCollapsible(true);
         setToolTipsVisible(false);
     }
-    void execAt(const QPoint& globalPosition,QWidget* anchor) {
+    void execAt(const QPoint& globalPosition,QWidget* anchor, bool fitScreen = false) {
+        auto position = globalPosition;
+        bool useColumns = false;
+        if (fitScreen) {
+            const auto* screen = QGuiApplication::screenAt(position);
+            if (!screen && anchor) screen = anchor->screen();
+            if (screen) {
+                const auto available = screen->availableGeometry().adjusted(4, 4, -4, -4);
+                const auto preferred = sizeHint();
+                useColumns = preferred.height() > available.height() ||
+                    actions().size() * 22 > available.height();
+                if (useColumns) {
+                    auto* columnStyle = new ColumnStyle;
+                    columnStyle->setParent(this);
+                    setStyle(columnStyle);
+                }
+                const auto menuSize = sizeHint();
+                position.setX(qBound(available.left(), position.x(),
+                    qMax(available.left(), available.right() - menuSize.width() + 1)));
+                position.setY(qBound(available.top(), position.y(),
+                    qMax(available.top(), available.bottom() - menuSize.height() + 1)));
+            }
+        }
 #ifdef Q_OS_MACOS
-        if(QGuiApplication::platformName()=="cocoa" && showNativeContextMenu(this,anchor,globalPosition))return;
+        if (!useColumns && QGuiApplication::platformName()=="cocoa" && showNativeContextMenu(this,anchor,position)) return;
 #else
-        Q_UNUSED(anchor);
+        Q_UNUSED(useColumns);
 #endif
-        exec(globalPosition);
+        exec(position);
     }
+
+private:
+    class ColumnStyle final : public QProxyStyle {
+    public:
+        ColumnStyle() : QProxyStyle(QStyleFactory::create("Fusion")) {}
+        int styleHint(StyleHint hint, const QStyleOption* option, const QWidget* widget,
+                      QStyleHintReturn* result) const override {
+            return hint == SH_Menu_Scrollable ? 0 : QProxyStyle::styleHint(hint, option, widget, result);
+        }
+    };
 };
 class ObjectTree : public QTreeWidget {
 public:
@@ -686,6 +737,7 @@ inline void applyTheme(QWidget* widget) {
     widget->setStyleSheet(R"(
         QMainWindow, QDialog { background:#f8fafc; color:#253548; }
         QWidget { font-family:"PingFang SC","Segoe UI","Noto Sans CJK SC",sans-serif; font-size:12px; color:#253548; }
+        /* 普通按钮的内边距。两个值依次是上下、左右，作用于边框与图标、文字之间。 */
         QToolButton, QPushButton { padding:4px 9px; border:1px solid transparent; border-radius:3px; background:transparent; }
         QToolButton:hover, QPushButton:hover { background:#e7edf5; border-color:#d1dbe7; }
         QToolButton:disabled, QPushButton:disabled { color:#a1adba; }
@@ -707,10 +759,12 @@ inline void applyTheme(QWidget* widget) {
         QTabWidget::tab-bar { alignment:left; }
         QToolButton#closeWorkspaceTab { font-size:15px; min-width:14px; padding:0px 2px; margin:0px; }
         QWidget#globalToolbar { background:#f0f1f3; border-bottom:1px solid #cbd2d9; }
+        /* compactToolbarRow 标记的工具栏按钮使用紧凑内边距，每边 4px。 */
         QWidget[compactToolbar="true"] QToolButton, QWidget[compactToolbar="true"] QPushButton { padding:4px 4px; }
         QWidget#globalToolbar QToolButton { border-radius:6px; min-width:38px; padding:4px 4px; }
         QWidget#globalToolbar QToolButton[categorySelected="true"] { background:#deedf9; border-color:#bdd8ed; color:#194c79; }
         QWidget#globalToolbar QToolButton:hover { background:#e7eff6; border-color:#cadceb; }
+        /* 下拉工具按钮单独设置左右内边距，右侧留给菜单箭头。 */
         QToolButton[toolbarMenu="true"] { border-radius:6px; padding-left:9px; padding-right:22px; }
         QWidget[compactToolbar="true"] QToolButton[toolbarMenu="true"] { padding-left:4px; padding-right:18px; }
         QWidget#globalToolbar QToolButton[toolbarMenu="true"] { padding-right:18px; }
@@ -722,6 +776,7 @@ inline void applyTheme(QWidget* widget) {
         QToolButton#openModels::menu-indicator { subcontrol-position:right bottom; right:8px; bottom:6px; }
         QToolButton#queryToolbarMore { background:#f8fafc; border:1px solid #d6e2eb; }
         QToolButton#queryToolbarMore:hover, QToolButton#queryToolbarMore:open { background:#e7f0f8; border-color:#bcd5e9; }
+        /* 查询 Pane 的运行按钮覆盖紧凑样式，左右内边距为 7px。 */
         QWidget#queryToolbar QToolButton#runQuery { padding:4px 7px; }
         QWidget#queryViewToolbar QToolButton:checked { background:#e6f0f9; border-color:#c8daea; }
         QToolButton[primary="true"] { background:#295f9b; color:white; }

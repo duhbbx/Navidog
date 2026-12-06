@@ -172,7 +172,15 @@ QString optionName(const QString& value) {
     return value;
 }
 
+bool isOceanBaseSystemNamespace(const QString& name) {
+    static const QSet<QString> known{"oceanbase", "__recyclebin", "sys", "lbacsys",
+        "oraauditor", "sys_external_tbs", "ocs", "information_schema", "mysql", "performance_schema"};
+    return known.contains(name.toCaseFolded());
+}
+
 bool isSystemSchema(K driver, const QString& schema) {
+    if (driver == K::OceanBaseOracle && isOceanBaseSystemNamespace(schema))
+        return true;
     if (isCqlFamily(driver)) return schema=="system" || schema.startsWith("system_");
     if (driver==K::UxDb) {
         const auto name=schema.toLower();
@@ -199,9 +207,9 @@ bool isSystemSchema(K driver, const QString& schema) {
     }
     if (usesOracleSql(driver)) {
         static const QSet<QString> owners{"SYS", "SYSTEM", "OUTLN", "XDB", "MDSYS", "CTXSYS",
-            "ORDSYS", "DBSNMP", "AUDSYS", "GSMADMIN_INTERNAL", "OJVMSYS", "WMSYS", "LBACSYS"};
-        return owners.contains(schema) || (driver == K::OceanBaseOracle &&
-            schema.compare("OCEANBASE", Qt::CaseInsensitive) == 0);
+            "ORDSYS", "DBSNMP", "AUDSYS", "GSMADMIN_INTERNAL", "OJVMSYS", "WMSYS", "LBACSYS",
+            "APPQOSSYS", "DVSYS", "DVF", "GGSYS", "ORDDATA", "ORDPLUGINS", "OLAPSYS", "ANONYMOUS"};
+        return owners.contains(schema.toUpper());
     }
     const auto name = schema.toCaseFolded();
     if (driver==K::BigQuery) return name=="information_schema" || name.startsWith("_script") || name.startsWith("_session");
@@ -217,7 +225,8 @@ bool isSystemSchema(K driver, const QString& schema) {
     if (driver == K::Dameng) return name == "sys" || name == "sysdba" || name == "sysauditor" || name == "syssso";
     if (driver == K::Db2) {
         return name == "syscat" || name == "sysstat" || name == "sysibm" ||
-            name == "sysibmadm" || name == "sysibmts" || name == "sysproc" || name == "sysfun";
+            name == "sysibmadm" || name == "sysibmts" || name == "sysproc" || name == "sysfun" ||
+            name == "syspublic" || name == "systools" || name == "db2qp";
     }
     if (driver == K::DuckDb) return name == "information_schema" || name == "pg_catalog";
     return (driver == K::H2 || isTrinoFamily(driver)) && name == "information_schema";
@@ -228,7 +237,9 @@ bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
     if (driver==K::Access) return accessSystemName(node.object.isEmpty() ? node.name : node.object);
     if (driver==K::ManticoreSearch)
         return node.object.startsWith("system.",Qt::CaseInsensitive);
-    if (search_detail::isSystemDatabase(driver, node.database) || isSystemSchema(driver, node.schema))
+    const auto database = node.kind == "database" && node.database.isEmpty() ? node.name : node.database;
+    const auto schema = node.kind == "schema" && node.schema.isEmpty() ? node.name : node.schema;
+    if (search_detail::isSystemDatabase(driver, database) || isSystemSchema(driver, schema))
         return true;
     if ((driver == K::Dolt || driver==K::Doltgres) && node.kind != "database" &&
         node.object.startsWith("dolt_", Qt::CaseInsensitive))
@@ -260,7 +271,7 @@ bool isSystemDatabase(K driver, const QString& database) {
     if (driver == K::TdSql && (name == "sysdb" || name == "__tencentdb__" || name == "__recyclebin")) return true;
     if (driver == K::TiDB && (name == "metrics_schema" || name == "inspection_schema"))
         return true;
-    if (driver == K::OceanBase && (name == "oceanbase" || name == "__recyclebin"))
+    if ((driver == K::OceanBase || driver == K::OceanBaseOracle) && isOceanBaseSystemNamespace(name))
         return true;
     if (driver == K::PolarDbX && (name == "__cdc__" || name == "__meta_db__"))
         return true;

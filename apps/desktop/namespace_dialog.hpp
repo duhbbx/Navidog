@@ -46,8 +46,15 @@ public:
   NamespaceDropDialog(navidog::DatabaseKind, navidog::NamespaceKind,
                       const QString &name, const QString &sql, QWidget *parent, bool cascade = false);
   void done(int result) override;
+  void setSubmit(std::function<bool()> submit);
+  void finish(const navidog::NamespaceResult&);
 
 private:
+  void setApplying(bool);
+  std::function<bool()> submit_;
+  bool applying_ = false;
+  QPushButton *drop_ = nullptr, *cancel_ = nullptr;
+  QLabel* feedback_ = nullptr;
   const QString name_;
   navidog::ui::TextInput *confirmation_;
 };

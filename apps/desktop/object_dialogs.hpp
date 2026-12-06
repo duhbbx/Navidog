@@ -18,8 +18,9 @@ private:
     SqlReadOnlyView* sql_;
     QLabel* status_;
 };
+using ObjectDropFinished = std::function<void(const CatalogObjectChangeResult&)>;
 bool confirmObjectDrop(QWidget* parent, const ConnectionProfile&, const CatalogNode&, CatalogObjectChange,
-                       const QString& sql);
+                       const QString& sql, std::function<bool(ObjectDropFinished)> submit = {});
 std::optional<QString> chooseObjectName(QWidget* parent, const ConnectionProfile&, const CatalogNode&);
 bool confirmObjectBatchDrop(QWidget* parent, DatabaseKind, int count, bool cascade, const QStringList& sql);
 }

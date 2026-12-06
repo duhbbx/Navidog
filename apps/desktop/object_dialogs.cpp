@@ -124,10 +124,18 @@ void ObjectDetailsDialog::showDetails(const CatalogObjectDetails& details) {
 }
 
 bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const CatalogNode& node,
-                       CatalogObjectChange change, const QString& sql) {
+                       CatalogObjectChange change, const QString& sql,
+                       std::function<bool(ObjectDropFinished)> submit) {
     const bool cascade = change == CatalogObjectChange::DropCascade;
     const auto action = cascade ? QString("级联删除") : QString("删除");
-    Dialog dialog(parent);
+    class DropDialog final : public Dialog {
+    public:
+        using Dialog::Dialog;
+        bool running = false;
+        void done(int result) override {
+            if (!running) Dialog::done(result);
+        }
+    } dialog(parent);
     dialog.setObjectName("sourceDropDialog");
     const auto type = isCqlFamily(profile.driver) && node.kind == "view"
         ? QString("物化视图") : catalogObjectTypeName(node.kind);
@@ -161,12 +169,38 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
     auto* remove = buttons->addButton(action, QDialogButtonBox::AcceptRole);
     remove->setObjectName("executeObjectDrop");
     remove->setEnabled(false);
-    buttons->button(QDialogButtonBox::Cancel)->setText("取消");
+    auto* cancel = buttons->button(QDialogButtonBox::Cancel);
+    cancel->setText("取消");
+    auto* status = new QLabel(&dialog);
+    status->setTextFormat(Qt::PlainText);
+    status->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    status->setWordWrap(true);
+    layout->addWidget(status);
     QObject::connect(confirmation, &QLineEdit::textChanged, remove, [remove, &node](const QString& value) {
         remove->setEnabled(value == node.object);
     });
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        if (confirmation->text() == node.object) dialog.accept();
+        if (dialog.running || confirmation->text() != node.object) return;
+        if (!submit) { dialog.accept(); return; }
+        const auto setRunning = [&](bool value) {
+            dialog.running = value;
+            confirmation->setEnabled(!value);
+            cancel->setEnabled(!value);
+            remove->setEnabled(!value);
+        };
+        setRunning(true);
+        status->setText("正在删除，等待数据库返回结果…");
+        const bool started = submit([guard = QPointer<Dialog>(&dialog), setRunning, status](const CatalogObjectChangeResult& result) {
+            if (!guard) return;
+            setRunning(false);
+            if (result.applied) guard->accept();
+            else status->setText(result.cancelled ? "删除已停止，请刷新目录核对结果" :
+                result.error + (result.diagnostics.isEmpty() ? QString{} : "\n" + result.diagnostics));
+        });
+        if (!started) {
+            setRunning(false);
+            status->setText("删除未启动，请检查连接状态后重试。");
+        }
     });
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     layout->addWidget(buttons);

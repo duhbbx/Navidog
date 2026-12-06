@@ -62,9 +62,6 @@ QuickEntryBar::QuickEntryBar(QWidget *parent) : OverflowStrip(parent) {
     connect(addAction("BI", "openBi", Icon::Bi), &QToolButton::clicked,
             this, &QuickEntryBar::biRequested);
 
-    stopCatalogButton_ = addButton("停止加载", "stopCatalog", Icon::Stop);
-    stopCatalogButton_->hide();
-    connect(stopCatalogButton_, &QToolButton::clicked, this, &QuickEntryBar::stopCatalogRequested);
     complete(actions);
     row()->addStretch();
 }
@@ -73,9 +70,6 @@ void QuickEntryBar::setNewConnectionEnabled(bool enabled) {
     connectionButton_->setEnabled(enabled);
 }
 
-void QuickEntryBar::setCatalogBusy(bool busy) {
-    stopCatalogButton_->setVisible(busy);
-}
 
 void QuickEntryBar::setSelectedCategory(const QString &kind) {
     for (auto entry = categoryButtons_.cbegin(); entry != categoryButtons_.cend(); ++entry) {

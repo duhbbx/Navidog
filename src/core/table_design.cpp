@@ -147,12 +147,85 @@ QueryResult checked(Database& db,const QString& sql,const Cancellation& cancel) 
     if(r.truncated || r.cellTruncated)fail("表结构超过读取上限，未加载不完整结构");return r;
 }
 
+int mySqlIntegerWidth(const QString& type) {
+    const auto base = type.toLower().section(QRegularExpression("[(\\s]"), 0, 0);
+    if (base == "tinyint") return 8;
+    if (base == "smallint") return 16;
+    if (base == "mediumint") return 24;
+    if (base == "int" || base == "integer") return 32;
+    if (base == "bigint") return 64;
+    return 0;
+}
+
+void validateMySqlForeignKeys(Database& db, const TableDefinition& before,
+                              const TableDefinition& after, const Cancellation& cancel) {
+    const auto localColumn = [&](const QString& name) -> const TableColumn* {
+        for (const auto& field : after.columns)
+            if (field.name.compare(name, Qt::CaseInsensitive) == 0) return &field;
+        return nullptr;
+    };
+    for (const auto& key : after.objects) {
+        if (key.kind != TableObjectKind::ForeignKey || before.objects.contains(key)) continue;
+        const auto database = key.referenceSchema.isEmpty() ? after.node.database : key.referenceSchema;
+        if (database.isEmpty() || key.referenceTable.isEmpty()) continue;
+        const bool self = database == after.node.database && key.referenceTable == after.node.object;
+        QHash<QString, QPair<QString, QString>> parentColumns;
+        if (self) {
+            for (const auto& field : after.columns)
+                parentColumns.insert(field.name.toCaseFolded(), {field.type, field.collation});
+        } else {
+            QueryResult metadata;
+            try {
+                metadata = db.executeBound("SELECT COLUMN_NAME,COLUMN_TYPE,COLLATION_NAME "
+                    "FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",
+                    {database, key.referenceTable}, {4096, 2 * 1024 * 1024, 8192}, cancel);
+            } catch (const std::exception&) {
+                continue; // The server still validates when catalog access is unavailable.
+            }
+            if (metadata.cancelled || cancel->load()) fail("保存已停止");
+            if (!metadata.error.isEmpty() || metadata.truncated || metadata.cellTruncated || metadata.rows.isEmpty())
+                continue;
+            for (const auto& row : metadata.rows)
+                parentColumns.insert(row.value(0).toString().toCaseFolded(),
+                                     {row.value(1).toString(), row.value(2).toString()});
+        }
+        for (int i = 0; i < key.columns.size() && i < key.referenceColumns.size(); ++i) {
+            const auto* from = localColumn(key.columns[i]);
+            if (!from) continue;
+            const auto target = key.referenceColumns[i];
+            const auto to = parentColumns.constFind(target.toCaseFolded());
+            if (to == parentColumns.cend())
+                fail(QString("外键 %1 引用的字段不存在：%2.%3.%4").arg(key.name, database, key.referenceTable, target));
+            const int localWidth = mySqlIntegerWidth(from->type);
+            const int parentWidth = mySqlIntegerWidth(to->first);
+            static const QRegularExpression character(R"(^(?:var)?char\b)", QRegularExpression::CaseInsensitiveOption);
+            const bool incompatible = (localWidth && parentWidth && (localWidth != parentWidth ||
+                from->type.contains("unsigned", Qt::CaseInsensitive) != to->first.contains("unsigned", Qt::CaseInsensitive))) ||
+                (localWidth && character.match(to->first).hasMatch()) ||
+                (parentWidth && character.match(from->type).hasMatch());
+            if (incompatible)
+                fail(QString("外键 %1 的字段类型不匹配：%2（%3）引用 %4.%5.%6（%7）。请统一两端类型和整数符号。")
+                    .arg(key.name, from->name, from->type, database, key.referenceTable, target, to->first));
+            const auto collation = from->collation.isEmpty() ? after.collation : from->collation;
+            if (!collation.isEmpty() && !to->second.isEmpty() && collation.compare(to->second, Qt::CaseInsensitive) != 0)
+                fail(QString("外键 %1 的字符排序规则不匹配：%2（%3）引用 %4.%5.%6（%7）。")
+                    .arg(key.name, from->name, collation, database, key.referenceTable, target, to->second));
+        }
+    }
+}
+
 void executeTableDdl(Database& db, const ConnectionProfile& profile, const CatalogNode& node,
                      const QString& sql, const Cancellation& cancel) {
     const auto execute=[&] {
         const auto response=db.executeDefinition(sql,{},cancel);
         if (response.cancelled) fail("保存已停止");
-        if (!response.error.isEmpty()) fail(response.error);
+        if (!response.error.isEmpty()) {
+            auto error = response.error;
+            if (isMySqlFamily(profile.driver) && sql.contains("FOREIGN KEY", Qt::CaseInsensitive) &&
+                error.contains("foreign key", Qt::CaseInsensitive))
+                error += "\n请核对引用表和字段、两端类型与字符排序规则、父表索引及现有数据是否存在孤立引用。";
+            fail(error);
+        }
     };
     const auto table=tableQualifiedName(profile,node);
     const auto dropPrefix="DROP INDEX "+table+"@";
@@ -1245,6 +1318,8 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
                 !sameTableStructure(current,before))
                 fail("表结构已被其他操作修改，请重新读取后再保存。");
         }
+        if (isMySqlFamily(p.driver))
+            validateMySqlForeignKeys(*db, before, after, cancel);
         QString mysqlMode;
         if(mysql(p.driver)){auto mode=checked(*db,"SELECT @@SESSION.sql_mode",cancel);mysqlMode=mode.rows.isEmpty()?QString{}:mode.rows[0][0].toString();}
         for(auto sql:statements) {if(cancel->load())fail("保存已停止");

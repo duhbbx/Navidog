@@ -628,7 +628,7 @@ void TableTaskDialog::finishRequest(const navidog::TableTaskResult& outcome) {
             (outcome.commitUnknown ? "\n提交结果未确认，请核对数据库后再操作。" : ""));
         if (tasks_ && !isVisible()) { QDialog::reject(); return; }
         updatePreview();
-        if (!tasks_ || estimated) navidog::ui::MessageDialog::warning(this, "操作失败", message_->text());
+        if ((!tasks_ || estimated) && original_.action != A::Drop) navidog::ui::MessageDialog::warning(this, "操作失败", message_->text());
         return;
     }
     message_->setText(outcome.report);

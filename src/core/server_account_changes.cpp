@@ -135,6 +135,13 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
     const auto role=change.principal.kind==P::Role;
     const auto action=change.action;
     checkName(change.principal.name,128,engine==E::MySql && action!=A::Create && !role);
+    if (action == A::Drop && !role && engine == E::Oracle) {
+        CatalogNode schema;
+        schema.kind = "schema";
+        schema.schema = change.principal.name;
+        if (isSystemCatalogNode(p.driver, schema))
+            fail("不能删除数据库内置用户和其 Schema。");
+    }
     const auto name=principalSql(p.driver,change.principal);
     const auto kind=engine==E::SqlServerInstance ? (role ? "SERVER ROLE " : "LOGIN ") :
                     (role ? "ROLE " : "USER ");

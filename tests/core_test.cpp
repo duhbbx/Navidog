@@ -70,6 +70,35 @@ class CoreTest : public QObject {
     QTemporaryDir dir_;
     navidog::ConnectionProfile profile_;
 private slots:
+    void oceanBaseNamespaceVisibilityAndDeletionAreIndependent() {
+        using namespace navidog;
+        using K = DatabaseKind;
+        ConnectionProfile profile;
+        profile.driver = K::OceanBase;
+        for (const auto& name : QStringList{"LBACSYS", "ORAAUDITOR", "sys_external_tbs", "ocs"}) {
+            CatalogNode database;
+            database.kind = "database";
+            database.name = database.database = name;
+            QVERIFY(isSystemCatalogNode(K::OceanBase, database));
+            QVERIFY(nodeActions(database, true, K::OceanBase).contains(NodeAction::DropNamespace));
+            QCOMPARE(dropNamespaceSql(profile, NamespaceKind::Database, name),
+                     QString("DROP DATABASE `%1`;").arg(name));
+        }
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile, NamespaceKind::Database, "oceanbase"), std::exception);
+        for (const auto& name : QStringList{"SYS", "lbacsys", "oraauditor"}) {
+            CatalogNode schema;
+            schema.kind = "schema";
+            schema.name = schema.schema = name;
+            QVERIFY(isSystemCatalogNode(K::OceanBaseOracle, schema));
+            QVERIFY(!nodeActions(schema, true, K::OceanBaseOracle).contains(NodeAction::DropCascade));
+        }
+        CatalogNode custom;
+        custom.kind = "database";
+        custom.name = custom.database = "ocs_business";
+        QVERIFY(!isSystemCatalogNode(K::OceanBase, custom));
+        QVERIFY(!isSystemCatalogNode(K::MySQL, {"database", "LBACSYS", "LBACSYS"}));
+    }
+
     void dangerousSqlRecognizesAllRelationalDriversAndCommandEngines() {
         using namespace navidog;
         using K = DatabaseKind;
@@ -3976,6 +4005,74 @@ private slots:
         service.disconnectProfile(profile_.id); QTRY_COMPARE_WITH_TIMEOUT(service.sessionCount(),0,3000);
     }
 
+    void oceanBaseForeignKeyPreflightExplainsTheConflictingColumns() {
+        using namespace navidog;
+        bool configured = false;
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_OCEANBASE_MYSQL_PORT", &configured);
+        if (!configured) QSKIP("Requires a disposable OceanBase CE fixture");
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::OceanBase;
+        profile.host = "127.0.0.1";
+        profile.port = port;
+        profile.user = "root@test";
+        profile.tls = false;
+        profile.credentialSource = CredentialSource::Passwordless;
+        auto database = connectDatabase(profile);
+        const auto cancel = cancellation();
+        QVERIFY(oceanBaseCommunityTablespaceDdlUnavailable(*database, cancel));
+        CatalogNode root;
+        root.kind = "connection";
+        const auto catalog = loadCatalog(*database, profile, root, cancel);
+        QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
+        const auto tablespaces = std::find_if(catalog.nodes.cbegin(), catalog.nodes.cend(),
+            [](const CatalogNode& entry) { return entry.kind == "tablespaces"; });
+        QVERIFY(tablespaces != catalog.nodes.cend());
+        QVERIFY(tablespaceActions(profile, *tablespaces).isEmpty());
+        QVERIFY(std::any_of(catalog.nodes.cbegin(), catalog.nodes.cend(),
+            [](const CatalogNode& entry) { return entry.kind == "serverAccounts"; }));
+        auto scope = QUuid::createUuid().toString(QUuid::Id128);
+        scope.prepend("navidog_fk_");
+        const auto quoted = quoteIdentifier(scope, profile.driver);
+        auto created = database->execute("CREATE DATABASE " + quoted, {}, cancel);
+        QVERIFY2(created.error.isEmpty(), qPrintable(created.error));
+        const auto cleanup = qScopeGuard([&] {
+            database->execute("DROP DATABASE " + quoted, {}, cancellation());
+        });
+        auto parent = database->execute("CREATE TABLE "+quoted+".parent(id INT PRIMARY KEY)", {}, cancel);
+        QVERIFY2(parent.error.isEmpty(), qPrintable(parent.error));
+        profile.database = scope;
+        TableDefinition before;
+        before.node.kind = "table";
+        before.node.database = scope;
+        before.node.name = before.node.object = "child_table";
+        auto after = before;
+        TableColumn identifier;
+        identifier.name = "id";
+        identifier.type = "INT";
+        identifier.nullable = false;
+        identifier.primaryKey = 1;
+        TableColumn reference;
+        reference.name = "parent_id";
+        reference.type = "VARCHAR(255)";
+        after.columns = {identifier, reference};
+        TableObject foreign;
+        foreign.kind = TableObjectKind::ForeignKey;
+        foreign.name = "fk_child_parent";
+        foreign.columns = QStringList{"parent_id"};
+        foreign.referenceTable = "parent";
+        foreign.referenceSchema = scope;
+        foreign.referenceColumns = QStringList{"id"};
+        after.objects = {foreign};
+        const auto mismatch = applyTableChanges(profile, before, after, cancel);
+        QCOMPARE(mismatch.appliedStatements, 0);
+        QVERIFY2(mismatch.error.contains("字段类型不匹配") && mismatch.error.contains("parent_id") &&
+                 mismatch.error.contains("fk_child_parent"), qPrintable(mismatch.error));
+        after.columns[1].type = "INT";
+        const auto applied = applyTableChanges(profile, before, after, cancel);
+        QVERIFY2(applied.error.isEmpty(), qPrintable(applied.error));
+        QVERIFY(applied.definition.exists);
+    }
+
     void oceanBaseOracleProfilesChooseOracleSql() {
         using namespace navidog;
         using K = DatabaseKind;
@@ -4807,7 +4904,8 @@ private slots:
             QCOMPARE(actions.contains(NodeAction::EnableTrigger),supportsTriggerState(k));
             QCOMPARE(actions.contains(NodeAction::TriggerFunction),usesPostgresTriggers(k));
             const bool triggerCompile = usesOracleTriggers(k) || k == DatabaseKind::SQLServer ||
-                k == DatabaseKind::YugabyteDb || k == DatabaseKind::OpenGauss || usesPostgresCatalogDdl(k);
+                k == DatabaseKind::YugabyteDb || k == DatabaseKind::OpenGauss || k == DatabaseKind::Db2 ||
+                usesPostgresJdbcBindings(k) || usesPostgresCatalogDdl(k);
             QCOMPARE(actions.contains(NodeAction::CompileObject), triggerCompile);
             QVERIFY(!actions.contains(NodeAction::CallSource));QVERIFY(!actions.contains(NodeAction::EditConnection));
             ConnectionProfile p;p.driver=k;CatalogNode n;n.kind="trigger";n.name=n.object="owned_trigger";
@@ -4818,7 +4916,10 @@ private slots:
             QVERIFY(rewritten.contains("owned_table"));
             if(usesPostgresTriggers(k)) {
                 QVERIFY(!sql.contains("TRIGGER \"owned_schema\"."));
-                QVERIFY(sql.contains("RETURNS trigger"));
+                if (hasGaussDatabaseNode(k))
+                    QVERIFY(sql.contains("EXECUTE PROCEDURE") && !sql.contains("CREATE FUNCTION"));
+                else
+                    QVERIFY(sql.contains("RETURNS trigger"));
                 QVERIFY(sourceDropSql(p,n).contains(" ON \"owned_schema\".\"owned_table\""));
                 auto other=n;other.key="other_table";QVERIFY(sourceTemplate(p,other)!=sql);
             }

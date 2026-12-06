@@ -12,7 +12,6 @@ public:
     explicit QuickEntryBar(QWidget *parent = nullptr);
 
     void setNewConnectionEnabled(bool enabled);
-    void setCatalogBusy(bool busy);
     void setSelectedCategory(const QString &kind);
     void setModelActions(const QList<QAction *> &actions);
 
@@ -25,11 +24,9 @@ signals:
     void backupRequested();
     void automationRequested();
     void biRequested();
-    void stopCatalogRequested();
 
 private:
     QToolButton *connectionButton_;
-    QToolButton *stopCatalogButton_;
     QMenu *modelMenu_;
     QHash<QString, QToolButton *> categoryButtons_;
 };
