@@ -298,6 +298,7 @@ const std::unordered_map<std::string, Entries> &registry() {
     add("CURRENT_USER",scalar,PG|MY|SS|H2,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
     for (auto name:{"CURRENT_CATALOG","CURRENT_ROLE","CURRENT_SCHEMA","USER"})
       add(name,scalar,PG,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
+    add("USER",scalar,mask(Dialect::Derby),0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
     for (auto name:{"USER","SESSION_USER","SYSTEM_USER"})
       if (auto found=out.find(name);found!=out.end()) found->second.front().dialects|=SS;
       else add(name,scalar,SS,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);

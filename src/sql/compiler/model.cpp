@@ -589,6 +589,8 @@ public:
       m.useSchema = identifier(c, *s.useSchema);
       if (c.dialect == Dialect::H2) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     }
+    if (s.kind == StatementKind::UseSchema && c.dialect == Dialect::Derby)
+      m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     if (s.vitessTarget) m.vitessTarget = lowerVitessTarget(c, *s.vitessTarget);
     if (s.vitessVSchema) {
       m.vitessVSchema = lowerVitessVSchema(c, *s.vitessVSchema);
@@ -5515,9 +5517,9 @@ public:
       bind(m, timestamp, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
       validateTiDbTimestamp(c, m, timestamp);
     }
-    if (c.dialect == Dialect::PostgreSQL &&
-        (usesCoreSqlGrammar(c.options.extension) || c.options.extension == SqlExtension::SpannerPostgres))
-      validatePostgresGeneratedWrites(c, m, insertSourceWidth);
+    if (c.dialect == Dialect::Derby || (c.dialect == Dialect::PostgreSQL &&
+        (usesCoreSqlGrammar(c.options.extension) || c.options.extension == SqlExtension::SpannerPostgres)))
+      validateGeneratedColumnWrites(c, m, insertSourceWidth);
     if (c.options.extension == SqlExtension::Dameng)
       validateDamengIdentityWrites(m, s);
     auto id = m.id;

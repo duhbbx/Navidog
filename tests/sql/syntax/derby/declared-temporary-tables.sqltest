@@ -1,0 +1,128 @@
+catalog session_table <<SQL
+DECLARE GLOBAL TEMPORARY TABLE scratch (id int, computed int GENERATED ALWAYS AS (id + 1)) NOT LOGGED;
+SQL
+case implicit-session-schema valid <<SQL
+DECLARE GLOBAL TEMPORARY TABLE work_data (id int) NOT LOGGED;
+SQL
+case explicit-session-schema valid <<SQL
+DECLARE GLOBAL TEMPORARY TABLE SESSION.work_data (id int NOT NULL DEFAULT 9, flag BOOLEAN) NOT LOGGED;
+SQL
+case quoted-session-schema-is-case-sensitive semantic-error InvalidQueryShape <<SQL
+DECLARE GLOBAL TEMPORARY TABLE "session".work_data (id int) NOT LOGGED;
+SQL
+case global-temporary-table-belongs-to-session semantic-error InvalidQueryShape <<SQL
+DECLARE GLOBAL TEMPORARY TABLE APP.work_data (id int) NOT LOGGED;
+SQL
+case row-retention-clauses valid <<SQL
+DECLARE GLOBAL TEMPORARY TABLE work_data (id BIGINT) ON COMMIT PRESERVE ROWS NOT LOGGED ON ROLLBACK DELETE ROWS;
+SQL
+case clause-order-is-flexible valid <<SQL
+DECLARE GLOBAL TEMPORARY TABLE work_data (id BIGINT) ON ROLLBACK DELETE ROWS ON COMMIT DELETE ROWS NOT LOGGED;
+SQL
+case logging-clause-is-required syntax-error <<SQL
+DECLARE GLOBAL TEMPORARY TABLE work_data (id INT) ON COMMIT PRESERVE ROWS;
+SQL
+case rollback-cannot-preserve-rows syntax-error <<SQL
+DECLARE GLOBAL TEMPORARY TABLE work_data (id INT) NOT LOGGED ON ROLLBACK PRESERVE ROWS;
+SQL
+case duplicate-not-logged syntax-error <<SQL
+DECLARE GLOBAL TEMPORARY TABLE work_data (id INT) NOT LOGGED NOT LOGGED;
+SQL
+case duplicate-commit syntax-error <<SQL
+DECLARE GLOBAL TEMPORARY TABLE work_data (id INT) ON COMMIT DELETE ROWS NOT LOGGED ON COMMIT PRESERVE ROWS;
+SQL
+case duplicate-rollback syntax-error <<SQL
+DECLARE GLOBAL TEMPORARY TABLE work_data (id INT) NOT LOGGED ON ROLLBACK DELETE ROWS ON ROLLBACK DELETE ROWS;
+SQL
+case select-into-temporary-table-is-unavailable syntax-error <<SQL
+DECLARE GLOBAL TEMPORARY TABLE work_data AS SELECT 1 WITH NO DATA NOT LOGGED;
+SQL
+case identity-is-unavailable semantic-error InvalidQueryShape <<SQL
+DECLARE GLOBAL TEMPORARY TABLE work_data (id INT GENERATED ALWAYS AS IDENTITY) NOT LOGGED;
+SQL
+case unique-constraint-is-unavailable semantic-error InvalidQueryShape <<SQL
+DECLARE GLOBAL TEMPORARY TABLE work_data (id INT, CONSTRAINT uq_data UNIQUE(id)) NOT LOGGED;
+SQL
+case inline-check-is-unavailable semantic-error InvalidQueryShape <<SQL
+DECLARE GLOBAL TEMPORARY TABLE work_data (id INT CHECK (id > 0)) NOT LOGGED;
+SQL
+case lob-column-is-unavailable semantic-error InvalidQueryShape <<SQL
+DECLARE GLOBAL TEMPORARY TABLE work_data (data BLOB) NOT LOGGED;
+SQL
+case long-column-is-unavailable semantic-error InvalidQueryShape <<SQL
+DECLARE GLOBAL TEMPORARY TABLE work_data (data LONG VARCHAR) NOT LOGGED;
+SQL
+case bounded-binary-column-is-supported valid <<SQL
+DECLARE GLOBAL TEMPORARY TABLE work_data (data VARCHAR(5) FOR BIT DATA) NOT LOGGED;
+SQL
+case bind-temporary-table-in-session valid catalog=session_table <<SQL
+SELECT id, computed FROM SESSION.scratch;
+SQL
+case no-implicit-session-qualifier semantic-error UnknownTable catalog=session_table <<SQL
+SELECT id FROM scratch;
+SQL
+case use-declared-temporary-table-in-script script-valid <<SQL
+DECLARE GLOBAL TEMPORARY TABLE scratch (id int) NOT LOGGED;
+INSERT INTO SESSION.scratch VALUES (1);
+SELECT id FROM SESSION.scratch;
+DROP TABLE SESSION.scratch;
+SQL
+case temporary-table-cannot-be-altered semantic-error InvalidQueryShape catalog=session_table <<SQL
+ALTER TABLE SESSION.scratch ADD COLUMN more INT;
+SQL
+case temporary-table-cannot-be-indexed semantic-error InvalidQueryShape catalog=session_table <<SQL
+CREATE INDEX scratch_idx ON SESSION.scratch(id);
+SQL
+case generated-expression-and-default-insert valid catalog=session_table <<SQL
+INSERT INTO SESSION.scratch VALUES (1, DEFAULT);
+SQL
+case generated-expression-and-default-update valid catalog=session_table <<SQL
+UPDATE SESSION.scratch SET computed = DEFAULT WHERE id = 1;
+SQL
+case generated-expression-rejects-explicit-insert semantic-error InvalidQueryShape catalog=session_table <<SQL
+INSERT INTO SESSION.scratch VALUES (1, 2);
+SQL
+case generated-expression-rejects-explicit-update semantic-error InvalidQueryShape catalog=session_table <<SQL
+UPDATE SESSION.scratch SET computed = 2 WHERE id = 1;
+SQL
+case duplicate-temporary-table script-error DuplicateAlias <<SQL
+DECLARE GLOBAL TEMPORARY TABLE scratch (id int) NOT LOGGED;
+DECLARE GLOBAL TEMPORARY TABLE SESSION.scratch (id int) NOT LOGGED;
+SQL
+case physical-and-temporary-table-are-distinct script-valid <<SQL
+CREATE TABLE SESSION.scratch (permanent_column int);
+DECLARE GLOBAL TEMPORARY TABLE scratch (temporary_column int) NOT LOGGED;
+SELECT temporary_column FROM SESSION.scratch;
+DROP TABLE SESSION.scratch;
+SELECT permanent_column FROM SESSION.scratch;
+SQL
+case unqualified-table-resolves-to-current-schema script-valid <<SQL
+CREATE TABLE scratch (permanent_column int);
+DECLARE GLOBAL TEMPORARY TABLE scratch (temporary_column int) NOT LOGGED;
+SELECT permanent_column FROM scratch;
+SELECT temporary_column FROM SESSION.scratch;
+SQL
+case session-schema-can-be-selected script-valid <<SQL
+DECLARE GLOBAL TEMPORARY TABLE scratch (temporary_column int) NOT LOGGED;
+SET CURRENT SQLID = 'SESSION';
+SELECT temporary_column FROM scratch;
+SET SCHEMA APP;
+SQL
+case named-schema-switch-uses-the-chosen-schema script-error UnknownColumn <<SQL
+CREATE TABLE scratch (permanent_column int);
+DECLARE GLOBAL TEMPORARY TABLE scratch (temporary_column int) NOT LOGGED;
+SET SCHEMA SESSION;
+SELECT permanent_column FROM scratch;
+SQL
+case runtime-schema-parameter-defers-unqualified-lookup script-valid catalog=session_table <<SQL
+SET CURRENT SCHEMA ?;
+SELECT id FROM scratch;
+SELECT id FROM SESSION.scratch;
+SQL
+case runtime-schema-user-defers-unqualified-lookup script-valid catalog=session_table <<SQL
+SET CURRENT SCHEMA USER;
+SELECT id FROM scratch;
+SQL
+case sqlid-requires-current-qualifier syntax-error <<SQL
+SET SQLID APP;
+SQL

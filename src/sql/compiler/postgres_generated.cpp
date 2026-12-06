@@ -280,8 +280,8 @@ void validatePostgresGeneratedColumns(Compilation &c) {
   }
 }
 
-void validatePostgresGeneratedWrites(Compilation &c, const ModelStatement &q,
-                                     std::optional<std::size_t> sourceWidth) {
+void validateGeneratedColumnWrites(Compilation &c, const ModelStatement &q,
+                                    std::optional<std::size_t> sourceWidth) {
   if ((q.kind != StatementKind::Insert && q.kind != StatementKind::Update && q.kind != StatementKind::Merge) ||
       !q.targetTable || !q.target || !q.target->definition || q.target->definition->kind != ObjectKind::Table)
     return;
@@ -290,14 +290,15 @@ void validatePostgresGeneratedWrites(Compilation &c, const ModelStatement &q,
   for (std::size_t i = 0; i < table.columns.size(); ++i) {
     checkStop(c);
     const auto &column = table.columns[i];
-    if (postgresGeneratedColumn(column.postgresGenerated)) generated.emplace(column.name, i);
+    if (postgresGeneratedColumn(column.postgresGenerated) || column.derbyGeneratedExpression)
+      generated.emplace(column.name, i);
   }
   if (generated.empty()) return;
   const bool spanner = c.options.extension == SqlExtension::SpannerPostgres;
+  const std::string_view dialect = spanner ? "Spanner" : c.dialect == Dialect::Derby ? "Derby" : "PostgreSQL";
   const auto reject = [&](SourceRange origin, std::string_view column) {
-    c.report(DiagnosticCode::InvalidQueryShape, origin, spanner
-        ? "Spanner generated column " + std::string(column) + " is not directly writable"
-        : "PostgreSQL generated column " + std::string(column) + " accepts only DEFAULT");
+    c.report(DiagnosticCode::InvalidQueryShape, origin, std::string(dialect) + " generated column " +
+        std::string(column) + (spanner ? " is not directly writable" : " accepts only DEFAULT"));
   };
   const auto positions = [&](const std::vector<std::string> &names) {
     std::vector<std::pair<std::size_t, std::string_view>> result;

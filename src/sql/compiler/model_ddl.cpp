@@ -1482,6 +1482,9 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     }
   }
   out.hsqlTableStorage = in.hsqlTableStorage;
+  out.derbyTemporaryTable = in.derbyTemporaryTable;
+  if (out.derbyTemporaryTable && out.name.size() == 1)
+    out.name.insert(out.name.begin(), "SESSION");
   out.informixNoLog = in.informixNoLog;
   out.teradataMultiset = in.teradataMultiset;
   if (in.mppLayout) {

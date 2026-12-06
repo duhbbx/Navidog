@@ -139,8 +139,11 @@ struct ScriptContext::Impl {
   std::uint32_t sqlAnywhereVariableId = 0;
   std::optional<SqlExtension> h2Mode;
   std::optional<bool> sqlAnywhereQuotedIdentifier, sqlAnywhereLimitKeyword, sqlAnywhereLimitNonKeyword;
-  const DeclaredRelation *sqlAnywhereRelation(Key identity, bool local) const;
-  const CatalogSnapshot *sqlAnywhereBaseCatalog() const;
+  bool layeredRelation(const Key &key) const {
+    return dialect == Dialect::SqlAnywhere || (dialect == Dialect::Derby && key.schema == "SESSION");
+  }
+  const DeclaredRelation *scopedRelation(Key identity, bool local) const;
+  const CatalogSnapshot *unscopedBaseCatalog() const;
   SqlAnywhereVariableKey sqlAnywhereVariableKey(bool database, const NameResolutionContext &,
                                                 const std::vector<std::string> &) const;
   std::optional<Diagnostic> observeSqlAnywhereVariable(const ModelProgram &, const ModelStatement &,
@@ -406,6 +409,7 @@ struct ScriptContext::Impl {
     if (mysql(dialect) && !ctx.separateMySqlSchema)
       out.schema = out.database;
     if (dialect == Dialect::H2 && out.schema.empty()) out.schema = "PUBLIC";
+    if (dialect == Dialect::Derby && out.schema.empty() && !ctx.derbySchemaUnknown) out.schema = "APP";
     if (dialect == Dialect::Pinot) out.schema.clear();
     out.database = canonical(out.database);
     out.schema = canonical(out.schema);
@@ -1016,6 +1020,8 @@ std::vector<std::string> ScriptContext::sqlServerCursorNames(bool globalOnly, st
 NameResolutionContext ScriptContext::namesAtStatement(NameResolutionContext result) const {
   if (d->oracleSessionSchema) result.schema = *d->oracleSessionSchema;
   if (d->selectedSchema) result.schema = *d->selectedSchema;
+  if (d->dialect == Dialect::Derby && d->selectedSchema)
+    result.derbySchemaUnknown = d->selectedSchema->empty();
   if (d->vitessTarget) {
     result.vitessTarget = d->vitessTarget;
     result.database = result.schema = d->vitessTarget->keyspace;
@@ -1174,21 +1180,21 @@ bool ScriptContext::columnNameEquals(std::string_view a,
              ? fold(std::string(a)) == fold(std::string(b))
              : a == b;
 }
-const DeclaredRelation *ScriptContext::Impl::sqlAnywhereRelation(Key identity, bool local) const {
+const DeclaredRelation *ScriptContext::Impl::scopedRelation(Key identity, bool local) const {
   identity.localTemporary = local;
   for (auto scope = this; scope;) {
     if (const auto found = scope->relations.find(identity); found != scope->relations.end())
       return &found->second;
     const auto *parent = scope->baseCurrent() ? dynamic_cast<const ScriptContext *>(scope->base) : nullptr;
-    scope = parent && parent->d->dialect == Dialect::SqlAnywhere ? parent->d.get() : nullptr;
+    scope = parent && parent->d->dialect == dialect ? parent->d.get() : nullptr;
   }
   return nullptr;
 }
-const CatalogSnapshot *ScriptContext::Impl::sqlAnywhereBaseCatalog() const {
+const CatalogSnapshot *ScriptContext::Impl::unscopedBaseCatalog() const {
   auto scope = this;
   while (scope->baseCurrent()) {
     const auto *parent = dynamic_cast<const ScriptContext *>(scope->base);
-    if (!parent || parent->d->dialect != Dialect::SqlAnywhere) return scope->base;
+    if (!parent || parent->d->dialect != dialect) return scope->base;
     scope = parent->d.get();
   }
   return nullptr;
@@ -1218,7 +1224,7 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
   if (name.empty() || name.size() > 3)
     return {};
   if (ctx.db2iLibraryLookup && name.size() == 1) return db2iLibraryRelation(ctx, name.front()).first;
-  if (ctx.db2SchemaUnknown && name.size() == 1) return {};
+  if ((ctx.db2SchemaUnknown || ctx.derbySchemaUnknown) && name.size() == 1) return {};
   if (d->dialect == Dialect::PostgreSQL && name.size() == 1 && (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
     return postgresPathRelation(ctx, name.front()).first;
   if (d->dialect == Dialect::Oracle &&
@@ -1231,13 +1237,13 @@ ScriptContext::findTable(const NameResolutionContext &ctx,
     return table;
   }
   auto key = d->relationKey(ctx, name);
-  if (d->dialect == Dialect::SqlAnywhere) {
-    const auto *local = d->sqlAnywhereRelation(key, true);
+  if (d->layeredRelation(key)) {
+    const auto *local = d->scopedRelation(key, true);
     if (local && local->state != State::Absent)
       return local->state == State::Present ? std::optional<TableDefinition>{local->table} : std::nullopt;
-    if (const auto *permanent = d->sqlAnywhereRelation(key, false))
+    if (const auto *permanent = d->scopedRelation(key, false))
       return permanent->state == State::Present ? std::optional<TableDefinition>{permanent->table} : std::nullopt;
-    const auto *base = d->sqlAnywhereBaseCatalog();
+    const auto *base = d->unscopedBaseCatalog();
     auto found = base ? base->findTable(ctx, name) : std::nullopt;
     return local && found && found->sessionTemporary ? std::nullopt : found;
   }
@@ -1393,18 +1399,18 @@ bool ScriptContext::tableLookupComplete(
   if (name.empty() || name.size() > 3)
     return false;
   if (ctx.db2iLibraryLookup && name.size() == 1) return db2iLibraryRelation(ctx, name.front()).second;
-  if (ctx.db2SchemaUnknown && name.size() == 1) return false;
+  if ((ctx.db2SchemaUnknown || ctx.derbySchemaUnknown) && name.size() == 1) return false;
   if (d->dialect == Dialect::PostgreSQL && name.size() == 1 && (ctx.postgresSearchPath || ctx.postgresSearchPathUnknown))
     return postgresPathRelation(ctx, name.front()).second;
   auto key = d->relationKey(ctx, name);
-  if (d->dialect == Dialect::SqlAnywhere) {
-    if (const auto *local = d->sqlAnywhereRelation(key, true)) {
+  if (d->layeredRelation(key)) {
+    if (const auto *local = d->scopedRelation(key, true)) {
       if (local->state != State::Absent) return local->state == State::Present;
       if (!name.back().empty() && name.back().front() == '#') return true;
     }
-    if (const auto *permanent = d->sqlAnywhereRelation(key, false))
+    if (const auto *permanent = d->scopedRelation(key, false))
       return permanent->state != State::Unknown;
-    const auto *base = d->sqlAnywhereBaseCatalog();
+    const auto *base = d->unscopedBaseCatalog();
     return base && base->tableLookupComplete(ctx, name);
   }
   if (d->dialect == Dialect::Pinot && d->pinotPhysicalState(key)) return true;
@@ -2414,7 +2420,7 @@ ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t li
     if (!exposed || d->cqlShadowsBase(*exposed) || (accept && !accept(database,*exposed,name,kind))) return false;
     const auto key = d->key({database,*exposed,d->dialect},{name});
     if (d->relations.count(key) || d->couchbaseShadowsBase(key)) return false;
-    if (d->dialect == Dialect::SqlAnywhere) {
+    if (d->layeredRelation(key)) {
       auto local = key;
       local.localTemporary = true;
       const auto own = d->relations.find(local);
@@ -2431,8 +2437,8 @@ ScriptContext::matchingRelations(const NameResolutionContext &ctx,std::size_t li
     if (out.size() < limit && entry.second.state == State::Present &&
         entry.first.database == d->canonical(ctx.database) &&
         (!accept || accept(entry.second.table.database,entry.second.table.schema,entry.second.table.name,entry.second.table.kind))) {
-      if (d->dialect == Dialect::SqlAnywhere && !entry.first.localTemporary)
-        if (const auto *local = d->sqlAnywhereRelation(entry.first, true);
+      if (d->layeredRelation(entry.first) && !entry.first.localTemporary)
+        if (const auto *local = d->scopedRelation(entry.first, true);
             local && local->state == State::Present) continue;
       out.push_back(entry.second.table);
     }
@@ -3491,6 +3497,10 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                         "CQL keyspace was dropped earlier in this script: " + *q.useSchema};
     d->selectedSchema = *q.useSchema;
+    return {};
+  }
+  if (q.kind == StatementKind::UseSchema && d->dialect == Dialect::Derby && !q.arguments.empty()) {
+    d->selectedSchema = std::string{};
     return {};
   }
   if (q.ddl && q.ddl->couchbaseNamespace) return d->observeCouchbaseNamespace(q, *this);
@@ -4759,6 +4769,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   if (ddl.object != ObjectKind::Table && ddl.object != ObjectKind::View &&
       ddl.object != ObjectKind::MaterializedView)
     return {};
+  if (q.context.derbySchemaUnknown && ddl.name.size() == 1) return {};
   std::optional<NameResolutionContext> db2iCreateNamespace;
   if (q.context.db2iLibraryLookup && q.kind == StatementKind::Create && ddl.name.size() == 1) {
     if (!q.context.db2iCurrentLibrary) return {};
@@ -4775,7 +4786,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   };
   auto key = q.kind == StatementKind::Create ? d->key(ddlNames, ddl.name) : targetKey(ddl.name);
   if (d->dialect == Dialect::SqlAnywhere && !ddl.name.empty() && ddl.object == ObjectKind::Table) {
-    const auto *local = d->sqlAnywhereRelation(key, true);
+    const auto *local = d->scopedRelation(key, true);
     const bool localExists = local && local->state == State::Present;
     if (q.kind == StatementKind::Create) {
       key.localTemporary = ddl.sqlAnywhereTemporaryTable && ddl.sqlAnywhereTemporaryTable->local();
@@ -4790,6 +4801,13 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     } else if (q.kind == StatementKind::Alter && localExists) {
       key.localTemporary = true;
     }
+  }
+  if (ddl.derbyTemporaryTable) {
+    key.localTemporary = true;
+    const auto *local = d->scopedRelation(key, true);
+    if (local && local->state == State::Present)
+      return Diagnostic{DiagnosticCode::DuplicateAlias, q.origin,
+                        "Derby declared temporary table already exists in SESSION"};
   }
   const auto &oracleView = ddl.oracleView;
   if (q.kind == StatementKind::Alter && oracleView) {
@@ -4949,8 +4967,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     for (const auto &name : names) {
       if (ddlNames.db2iLibraryLookup && name.size() == 1 && !tableLookupComplete(ddlNames, name)) continue;
       auto target = targetKey(name);
-      if (d->dialect == Dialect::SqlAnywhere && ddl.object == ObjectKind::Table)
-        if (const auto *local = d->sqlAnywhereRelation(target, true); local && local->state == State::Present)
+      if (d->layeredRelation(target) && ddl.object == ObjectKind::Table)
+        if (const auto *local = d->scopedRelation(target, true); local && local->state == State::Present)
           target.localTemporary = true;
       if (explicitPostgresPath && name.size() == 1) {
         if (!tableLookupComplete(q.context, name)) continue;

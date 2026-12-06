@@ -1228,6 +1228,7 @@ public:
   using EmbeddedJavaParser::EmbeddedJavaParser;
 
 private:
+  std::optional<Statement> dialectStatement() override;
   void validateDialectStatement(const Statement &) override;
   void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
   void pagination(SelectStatement &) override;

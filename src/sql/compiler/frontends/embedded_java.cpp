@@ -94,17 +94,98 @@ std::pair<std::string, int> HsqlDbParser::binaryOperator() const {
   return Parser::binaryOperator();
 }
 
+std::optional<Statement> DerbyParser::dialectStatement() {
+  if (at("SET") && at("SQLID", 1)) fail("Derby SET SQLID requires CURRENT");
+  if (at("SET") && (at("SCHEMA", 1) ||
+      (at("CURRENT", 1) && (at("SCHEMA", 2) || at("SQLID", 2))))) {
+    take();
+    if (!eat("CURRENT") || !eat("SQLID")) expect("SCHEMA");
+    eat("=");
+    Statement statement;
+    statement.kind = StatementKind::UseSchema;
+    if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("USER");
+    if (eat("USER")) {
+      const auto origin = previous().range;
+      statement.arguments.push_back(node({ExprKind::Call, origin, "KEYWORD",
+                                          {{context_.ast.intern("USER"), false, origin}}, {}}));
+    } else if (current().kind == TokenKind::Parameter && current().value == "?") {
+      statement.arguments.push_back(primary());
+    } else if (current().kind == TokenKind::String) {
+      const auto schema = take();
+      statement.useSchema = NamePart{context_.ast.intern(schema.value), true, schema.range};
+    } else {
+      const auto schema = referencedName(NameCompletionKind::Schema);
+      if (schema.size() != 1) fail("Derby SET SCHEMA expects an unqualified schema name");
+      statement.useSchema = schema.front();
+    }
+    if (statement.useSchema && context_.ast.identifier(statement.useSchema->identifier).empty())
+      fail("Derby schema name must be nonempty");
+    return statement;
+  }
+  if (!at("DECLARE") || !at("GLOBAL", 1)) return {};
+  const auto begin = take().range.begin;
+  expect("GLOBAL");
+  expect("TEMPORARY");
+  expect("TABLE");
+  Statement statement;
+  statement.kind = StatementKind::Create;
+  auto &ddl = statement.ddl.emplace();
+  ddl.object = ObjectKind::Table;
+  ddl.temporary = ddl.globalTemporary = ddl.unlogged = true;
+  auto &temporary = ddl.derbyTemporaryTable.emplace();
+  ddl.name = qualifiedName();
+  expect("(");
+  do {
+    syntaxNode();
+    if (constraintStart()) ddl.constraints.push_back(constraintSpec());
+    else ddl.definitions.push_back(columnSpec());
+  } while (eat(","));
+  expect(")");
+  bool notLogged = false;
+  for (;;) {
+    if (completionNameAhead()) {
+      auto &keywords = nameCompletionProbe_->keywords;
+      if (!notLogged) keywords.emplace_back("NOT LOGGED");
+      if (!temporary.preserveRowsOnCommit) keywords.emplace_back("ON COMMIT");
+      if (!temporary.explicitRollback) keywords.emplace_back("ON ROLLBACK DELETE ROWS");
+    }
+    if (eat("NOT")) {
+      if (notLogged) fail("duplicate Derby temporary table NOT LOGGED clause");
+      expect("LOGGED");
+      notLogged = true;
+    } else if (eat("ON")) {
+      if (eat("COMMIT")) {
+        if (temporary.preserveRowsOnCommit) fail("duplicate Derby temporary table ON COMMIT clause");
+        temporary.preserveRowsOnCommit = eat("PRESERVE");
+        if (!*temporary.preserveRowsOnCommit) expect("DELETE");
+      } else {
+        expect("ROLLBACK");
+        if (temporary.explicitRollback) fail("duplicate Derby temporary table ON ROLLBACK clause");
+        expect("DELETE");
+        temporary.explicitRollback = true;
+      }
+      expect("ROWS");
+    } else {
+      break;
+    }
+  }
+  if (!notLogged) fail("Derby temporary table declarations require NOT LOGGED");
+  temporary.origin = {begin, previous().range.end};
+  return statement;
+}
+
 void DerbyParser::validateDialectStatement(const Statement &statement) {
   if (statement.ddl && (statement.ddl->ifExists || statement.ddl->ifNotExists))
     fail("Derby DDL does not support IF EXISTS or IF NOT EXISTS", DiagnosticCode::UnsupportedSyntax);
 }
 
 void DerbyParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
+  const auto base = asciiUpper(context_.ast.identifier(type.name.front().identifier));
+  const bool longCharacter = type.name.size() == 1 && base == "LONG" && eat("VARCHAR");
+  if (longCharacter) type.modifiers.emplace_back("VARCHAR");
   if (!at("FOR") || !at("BIT", 1)) return;
   if (type.name.size() != 1 ||
-      (asciiUpper(context_.ast.identifier(type.name.front().identifier)) != "VARCHAR" &&
-       asciiUpper(context_.ast.identifier(type.name.front().identifier)) != "CHAR" &&
-       asciiUpper(context_.ast.identifier(type.name.front().identifier)) != "CHARACTER"))
+      (!longCharacter && base != "VARCHAR" && base != "CHAR" && base != "CHARACTER"))
     fail("Derby FOR BIT DATA requires a character string type");
   take();
   expect("BIT");

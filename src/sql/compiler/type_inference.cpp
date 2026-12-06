@@ -43,6 +43,7 @@ ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<st
   if (dialect == Dialect::Flink)
     column.writable = !syntax.generated && !(syntax.flinkMetadata && syntax.flinkMetadata->virtualColumn);
   if (dialect == Dialect::H2) column.writable = !syntax.generated;
+  if (dialect == Dialect::Derby) column.derbyGeneratedExpression = syntax.generated != 0;
   if (dialect == Dialect::PostgreSQL) {
     column.postgresGenerated = PostgresGeneratedStorage::Ordinary;
     if (syntax.generated) {

@@ -5307,6 +5307,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
                     : "proceduralScalar");
     if (m.context.db2iLibraryLookup) out << ",\"db2iLibraryLookup\":true";
     if (m.context.edbAutonomous) out << ",\"edbAutonomous\":true";
+    if (m.context.derbySchemaUnknown) out << ",\"derbySchemaUnknown\":true";
     out << "},\"catalogChecked\":" << (m.catalogChecked ? "true" : "false")
         << ",\"distinct\":" << (m.distinct ? "true" : "false")
         << ",\"fixedJoinOrder\":" << (m.fixedJoinOrder ? "true" : "false")

@@ -2048,8 +2048,38 @@ void validateEmbeddedJavaTables(Compilation &c) {
   const bool derby = c.dialect == Dialect::Derby;
   for (const auto &query : c.model.queries) {
     checkStop(c);
+    if (derby && query.ddl &&
+        ((query.kind == StatementKind::Alter && query.ddl->object == ObjectKind::Table) ||
+         (query.kind == StatementKind::Create && query.ddl->object == ObjectKind::Index))) {
+      if (std::any_of(query.tables.begin(), query.tables.end(), [](const auto &table) {
+            return table.definition && table.definition->sessionTemporary;
+          }))
+        c.report(DiagnosticCode::InvalidQueryShape, query.origin,
+                 "Derby declared temporary tables cannot be altered or indexed");
+    }
     if (query.kind != StatementKind::Create || !query.ddl || query.ddl->object != ObjectKind::Table) continue;
     const auto &ddl = *query.ddl;
+    if (ddl.derbyTemporaryTable) {
+      if (ddl.name.size() != 2 || ddl.name.front() != "SESSION")
+        c.report(DiagnosticCode::InvalidQueryShape, query.origin,
+                 "Derby declared temporary tables must use the SESSION schema");
+      for (const auto &constraint : ddl.constraints)
+        c.report(DiagnosticCode::InvalidQueryShape, constraint.origin,
+                 "Derby declared temporary tables cannot have table constraints");
+      for (const auto &column : ddl.definitions) {
+        checkStop(c);
+        if (column.identity != IdentityKind::None || !column.constraints.empty())
+          c.report(DiagnosticCode::InvalidQueryShape, column.origin,
+                   "Derby declared temporary tables cannot have identity columns or column constraints");
+        if (column.type.name.size() == 1) {
+          const auto name = asciiUpper(column.type.name.front());
+          if (name == "BLOB" || name == "CLOB" || name == "LONG")
+            c.report(DiagnosticCode::InvalidQueryShape, column.type.origin,
+                     "Derby declared temporary tables cannot contain long or LOB columns");
+        }
+      }
+      continue;
+    }
     bool hasIdentity = false;
     for (const auto &column : ddl.definitions) {
       checkStop(c);

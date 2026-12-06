@@ -3400,6 +3400,14 @@ public:
       value(std::string(storage == HsqlTableStorage::Memory ? "MEMORY" :
                         storage == HsqlTableStorage::Cached ? "CACHED" : "TEXT"));
     }
+    if (d.derbyTemporaryTable) {
+      key("derbyTemporaryTable");
+      const auto &temporary = *d.derbyTemporaryTable;
+      out << "{\"preserveRowsOnCommit\":" << (temporary.preserveRowsOnCommit.value_or(false) ? "true" : "false")
+          << ",\"explicitCommit\":" << (temporary.preserveRowsOnCommit ? "true" : "false")
+          << ",\"explicitRollback\":" << (temporary.explicitRollback ? "true" : "false")
+          << ",\"origin\":[" << temporary.origin.begin << ',' << temporary.origin.end << "]}";
+    }
     if (d.igniteIndex) {
       const auto &index = *d.igniteIndex;
       key("igniteIndex");

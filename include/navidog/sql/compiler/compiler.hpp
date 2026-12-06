@@ -4188,6 +4188,12 @@ template <class Name> struct BasicIgniteZone {
   SourceRange origin;
 };
 enum class HsqlTableStorage { Memory, Cached, Text };
+struct DerbyTemporaryTable {
+  // Both clauses delete rows by default. The optional commit value records an explicit clause.
+  std::optional<bool> preserveRowsOnCommit;
+  bool explicitRollback = false;
+  SourceRange origin;
+};
 enum class YashanTableOrganization { Heap, Tac, Lsc };
 enum class YashanMaintenance { Transform, Compact, BuildAc, Mcol };
 struct YashanMaintenanceOption {
@@ -4969,6 +4975,7 @@ template <class Name, class Qualified> struct BasicDdl {
   std::optional<KwDbTimeSeriesDatabase> kwDbTimeSeriesDatabase;
   std::optional<BasicKwDbTimeSeriesTable<Name, Qualified>> kwDbTimeSeriesTable;
   std::optional<HsqlTableStorage> hsqlTableStorage;
+  std::optional<DerbyTemporaryTable> derbyTemporaryTable;
   std::optional<BasicIgniteTable<Name>> igniteTable;
   std::shared_ptr<const BasicIgniteZone<Name>> igniteZone = {};
   std::optional<IgniteSecondaryIndex> igniteIndex;
@@ -5548,6 +5555,7 @@ struct ColumnDefinition {
   bool nonNullKnown=false;
   bool hidden=false; // Explicitly addressable but absent from wildcard expansion.
   PostgresGeneratedStorage postgresGenerated = PostgresGeneratedStorage::Unknown;
+  bool derbyGeneratedExpression = false;
   std::shared_ptr<const OracleCollectionBinding> oracleCollection = {};
   bool writable = true;
   bool cqlStatic = false;
@@ -5754,6 +5762,7 @@ struct NameResolutionContext {
   std::shared_ptr<const VitessRoutingTarget> vitessTarget = {};
   bool oracleGroupByPositionEnabled = false;
   bool db2SchemaUnknown = false;
+  bool derbySchemaUnknown = false;
   // In *SYS mode an unset current schema uses the server's ordered library list.
   bool db2iLibraryLookup = false;
   std::shared_ptr<const std::vector<std::string>> db2iLibraryList = {};

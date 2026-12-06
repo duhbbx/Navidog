@@ -157,7 +157,7 @@ TableDefinition sqliteJsonWalkOutput(std::string name);
 std::optional<std::string> validateOracleSessionSetting(const OracleSessionSetting &);
 std::string_view postgresGenerationSystemColumn(const ModelDdl &, const ModelExpression &);
 void validatePostgresGeneratedColumns(Compilation &);
-void validatePostgresGeneratedWrites(Compilation &, const ModelStatement &, std::optional<std::size_t> sourceWidth);
+void validateGeneratedColumnWrites(Compilation &, const ModelStatement &, std::optional<std::size_t> sourceWidth);
 std::optional<std::string> validateOracleCompilerSetting(const OracleSessionSetting &);
 void validateOracleFlashback(Compilation &);
 void validateTiDbSnapshots(Compilation &);
