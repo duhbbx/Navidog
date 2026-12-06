@@ -113,7 +113,7 @@ Navidog 是使用 C++ 和 Qt Widgets 开发的原生数据库工作台。可以�
 
 Windows、macOS 和受支持的 Linux 桌面目标提供绿色版和安装版，可在 [GitHub Releases](https://github.com/duhbbx/Navidog/releases) 下载。构建记录见 [GitHub Actions](https://github.com/duhbbx/Navidog/actions/workflows/build.yml)，各平台依赖和统信 UOS、麒麟、鸿蒙的构建入口见 [构建指南](BUILDING.md)。
 
-最新版本说明见 [0.57.84 Apache Drill 引号模式和文件结构](docs/release-0.57.84.md)。
+最新版本说明见 [0.57.85 YDB 二级索引](docs/release-0.57.85.md)。
 
 桌面版需要 CMake 3.24+、C++20 编译器、Qt 6.4+（含 Core5Compat）和 SQLite 开发库。
 

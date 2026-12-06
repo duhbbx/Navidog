@@ -42,7 +42,7 @@
 | 30 | SingleStore | 独立前端使用 MySQL 词法和原生协议，保留行存、列存、引用表、分片键和排序键。检查键引用、唯一性约束和时序列类型。 | 补流水线 DDL、向量、旧列存索引语法及实际服务端验收。 |
 | 31 | 阿里云 Hologres | PostgreSQL 原生协议和独立方言。支持内联表属性、存储方向、布局键、编码与数据生命周期。已接目录绑定、核心约束与版本检查。 | 补旧版 CALL 的布局语义、动态表、外表和云上验收。 |
 | 32 | MonetDB | 独立词法、Parser 和 IR。支持原始与转义字符串、十六进制 BLOB、Unicode 引用与 UESCAPE、合并表、复制表和分区成员操作。 | 补远程表、索引、分区成员生命周期和桌面官方驱动。 |
-| 33 | YDB / YQL | 独立词法、大小写敏感标识符、ANSI 字符串模式、带类型的参数作用域、行列存储和哈希分区、TTL 与目录绑定。 | 对照 YDB 26.2 验证数值类型后缀、分区主键、TTL 和 UPSERT。下一步补具名表达式、复合参数类型、二级索引及桌面驱动。 |
+| 33 | YDB / YQL | 独立词法、大小写敏感标识符、ANSI 字符串模式、带类型的参数作用域、行列存储和哈希分区、TTL 与目录绑定。 | 对照 YDB 26.2 验证数值类型后缀、分区主键、TTL、UPSERT 与全局二级索引。下一步补具名表达式、复合参数类型、专用索引及桌面驱动。 |
 | 34 | CrateDB | 独立本地前端复用兼容词法，支持嵌套对象类型、分片路由与分区、全文索引、常用建表参数和 SET／RESET，以及对象字面量、数组字段投影和未知键设置。已对照 CrateDB 6.5.1 验证。 | 补 DYNAMIC 对象的运行时字段、单分区操作、刷新语句、更多设置和桌面连接。 |
 | 35 | Apache Drill | 独立 Lexer 与 Parser，支持会话及系统引号策略、文件表函数与内联结构、分区 CTAS、工作区、数组与对象下标及元数据查询。对照 Apache Drill 1.22.0 验证。 | 补 LATERAL、运行时提供的外部文件结构及 JDBC 桌面接入。 |
 | 36 | Azure Synapse 专用 SQL 池 | T-SQL 词法和独立建表前端，保留分布方式、存储索引、CTAS、范围边界和非强制键。支持数据库级分布开关、CTAS 查询提示和脚本内表重命名。 | 补 COPY INTO 和实际专用 SQL 池验收。 |
@@ -197,7 +197,7 @@
 | VoltDB / Volt Active Data | 57 | 无引号名称和参数、表和流、分区键、ASSUMEUNIQUE、TTL、导出和迁移、目录绑定与版本边界 |
 | Oracle TimesTen Classic／Scaleout | 63 | 位置和命名参数、FIRST 和 ROWS、TT 原生类型、CTAS、全局临时表、哈希索引、老化和分布策略 |
 | CrateDB | 109 | 参数与标识符、数组与对象、分片路由、全文索引、对象键校验、字段投影与会话设置 |
-| YDB / YQL | 80 | 字符串模式、数值字面量后缀与边界、命名参数、声明作用域和类型、行列存储、哈希分区、TTL ISO 时长、UPSERT、REPLACE INTO 及目录校验 |
+| YDB / YQL | 131 | 字符串模式、数值字面量、命名参数、行列存储、哈希分区、TTL、UPSERT、REPLACE INTO、二级索引及目录校验 |
 | MonetDB | 89 | 原始字符串、转义、BLOB、Unicode 字面量和标识符、合并表分区、CTAS、分区成员类型与顺序检查 |
 | Hologres | 41 | PostgreSQL 名称和参数、建表属性与版本、分布键和主键约束、存储模式、属性列和原始值、ALTER 目录校验 |
 | SingleStore | 34 | 行存和引用表、分片和排序键、列组、时序列与自动统计选项、列绑定和唯一键覆盖 |
@@ -746,3 +746,5 @@ ctest --test-dir build/compiler --output-on-failure
 - 2026-12-06 · CrateDB 新增 49 条用例。对象字面量及字段选取支持嵌套、数组投影、带引号键和精确类型。SET error_on_unknown_object_key 追踪会话状态；STRICT 字段始终检查，DYNAMIC 列中运行时新增键保留未知。已在 CrateDB 6.5.1 对照。 [对象和数组](https://docs.cratedb.com/projects/crate-reference/en/latest/general/ddl/data-types.html#objects) [会话设置](https://docs.cratedb.com/projects/crate-reference/en/latest/config/session.html#error-on-unknown-object-key)
 
 - 2026-12-06 · Apache Drill 增加 56 条用例。系统和会话的引号设置依优先级生效，重置会话设置后恢复系统模式。文件表参数、内联字段及属性进入 AST 和 IR，已声明的列能绑定，未知文件列交给服务端解析。已对照 Drill 1.22.0，外部文件结构保留路径供后续解析。 [引号选项](https://drill.apache.org/docs/lexical-structure/) · [文件表](https://drill.apache.org/docs/plugin-configuration-basics/)
+
+- 2026-12-06 · YDB 增加 51 条二级索引用例，对照 26.2.1.16。AST 与 IR 保留同步、异步、唯一、索引键和覆盖列。脚本上下文跟踪新增、重命名和删除，按大小写检查索引名及 VIEW 访问路径。LOCAL、向量、全文索引、专用参数与桌面驱动待补。 [CREATE TABLE](https://ydb.tech/docs/en/yql/reference/syntax/create_table/?version=v26.2) · [ALTER TABLE](https://ydb.tech/docs/en/yql/reference/syntax/alter_table/indexes?version=v26.2)
