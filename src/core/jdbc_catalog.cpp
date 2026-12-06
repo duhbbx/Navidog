@@ -548,7 +548,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     if ((current.isEmpty() && !manualSearch && !isSpanner(p.driver)) || cancel->load())
         return out;
     if (!current.isEmpty()) out.searchPath = QStringList{current};
-    out.caseSensitive = p.driver == DatabaseKind::Db2 || p.driver == DatabaseKind::HsqlDb;
+    out.caseSensitive = p.driver == DatabaseKind::Db2 || p.driver == DatabaseKind::HsqlDb || p.driver == DatabaseKind::Derby;
     if (p.driver == DatabaseKind::OpenGauss) {
         try {
             const auto settings = db.execute("SELECT version(), current_setting('sql_compatibility')",
