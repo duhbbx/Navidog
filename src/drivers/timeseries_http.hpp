@@ -13,5 +13,7 @@ struct TimeSeriesHttpQuery {
 TimeSeriesHttpQuery influxFluxQuery(const QString& script, const QString& organization);
 TimeSeriesHttpQuery influxQlV1Query(const QString& script, const QString& database);
 QueryResult decodeInfluxQlV1(const QByteArray& body, QueryLimits limits, const Cancellation& cancel);
+TimeSeriesHttpQuery influxV3Query(const QString& script, const QString& database, bool readOnly);
+QueryResult decodeInfluxV3(const QByteArray& body, QueryLimits limits, const Cancellation& cancel);
 QueryResult decodeInfluxFlux(const QByteArray& body, QueryLimits limits, const Cancellation& cancel);
 }

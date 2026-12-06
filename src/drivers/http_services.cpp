@@ -62,7 +62,7 @@ const QVector<HttpServiceInfo> services{
     {K::VictoriaMetrics,"victoriametrics","VictoriaMetrics",8428,Auth::Basic,"https://docs.victoriametrics.com/victoriametrics/"},
     {K::Nacos,"nacos","Nacos",8848,Auth::Nacos,"https://nacos.io/en/docs/latest/manual/admin/admin-api/"},
     {K::InfluxDb,"influxdb","InfluxDB",8086,Auth::Influx,"https://docs.influxdata.com/influxdb/v2/api/query/","组织 / 数据库："},
-    {K::InfluxDb3,"influxdb3","InfluxDB 3.x",8181,Auth::Bearer,"https://docs.influxdata.com/influxdb3/core/api/server-information/"},
+    {K::InfluxDb3,"influxdb3","InfluxDB 3.x",8181,Auth::Bearer,"https://docs.influxdata.com/influxdb3/core/api/query-data/","数据库："},
     {K::Turso,"turso","Turso",443,Auth::Bearer,"https://docs.turso.tech/sdk/http/reference"},
     {K::CloudflareD1,"cloudflare-d1","Cloudflare D1",443,Auth::Bearer,
      "https://developers.cloudflare.com/api/resources/d1/subresources/database/methods/get/","账户 ID / 数据库 ID："},
@@ -1214,6 +1214,9 @@ public:
                 return timeSeriesQuery(native::influxFluxQuery(script, profile_.database), limits, cancel,
                                        native::decodeInfluxFlux);
             }
+            if (info_.kind == K::InfluxDb3 && operation != "info")
+                return timeSeriesQuery(native::influxV3Query(script, profile_.database, profile_.readOnly), limits,
+                                       cancel, native::decodeInfluxV3);
             if (isHttpDocumentOperation(operation)) return documentOperation(command,limits,cancel);
             if (info_.kind==K::CouchDb && operation!="info") {
                 couchDbOperation(command,out,cancel);
@@ -1487,7 +1490,7 @@ const HttpServiceInfo *httpServiceInfo(DatabaseKind kind) {
 const QVector<HttpServiceInfo> &httpServiceInfos() { return services; }
 
 bool usesTimeSeriesHttpQuery(DatabaseKind kind) {
-    return kind == K::InfluxDb;
+    return kind == K::InfluxDb || kind == K::InfluxDb3;
 }
 
 void validateHttpService(const ConnectionProfile &profile) {

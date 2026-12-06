@@ -127,10 +127,12 @@ QString stringOption(const QJsonObject& command, const char* key) {
 
 // Qt exposes large unsigned numbers as doubles. Parse alongside an isomorphic JSON
 // document containing number lexemes, while retaining the original value types.
-QJsonDocument jsonNumberLexemes(const QByteArray& json) {
+QJsonDocument jsonNumberLexemes(const QByteArray& json, QStringList* fieldOrder = nullptr) {
     QByteArray preserved;
     preserved.reserve(json.size());
     bool quoted = false;
+    qsizetype stringStart = 0;
+    int depth = 0;
     for (qsizetype i = 0; i < json.size(); ++i) {
         const auto ch = json.at(i);
         if (quoted && ch == '\\' && i + 1 < json.size()) {
@@ -138,7 +140,24 @@ QJsonDocument jsonNumberLexemes(const QByteArray& json) {
             preserved += json.at(++i);
             continue;
         }
-        if (ch == '"') quoted = !quoted;
+        if (ch == '"') {
+            if (!quoted) stringStart = i;
+            else if (fieldOrder && depth == 1) {
+                auto after = i + 1;
+                while (after < json.size() && std::string_view(" \t\r\n").find(json.at(after)) != std::string_view::npos)
+                    ++after;
+                if (after < json.size() && json.at(after) == ':') {
+                    const auto name = QJsonDocument::fromJson('[' + json.mid(stringStart, i - stringStart + 1) + ']').array();
+                    if (name.size() != 1 || !name.first().isString()) fail("查询结果包含无效的 JSON 字段名");
+                    *fieldOrder << name.first().toString();
+                }
+            }
+            quoted = !quoted;
+        }
+        if (!quoted) {
+            if (ch == '{' || ch == '[') ++depth;
+            else if (ch == '}' || ch == ']') --depth;
+        }
         if (!quoted && (ch == '-' || (ch >= '0' && ch <= '9'))) {
             const auto start = i;
             while (i + 1 < json.size() && std::string_view("0123456789+-.eE").find(json.at(i + 1)) != std::string_view::npos) ++i;
@@ -397,4 +416,99 @@ QueryResult decodeInfluxQlV1(const QByteArray& body, QueryLimits limits, const C
     out.cancelled = cancel->load();
     return out;
 }
+
+TimeSeriesHttpQuery influxV3Query(const QString& script, const QString& database, bool readOnly) {
+    auto query = script;
+    auto db = database.trimmed();
+    QString language = "sql";
+    QJsonObject params;
+    if (script.trimmed().startsWith('{')) {
+        const auto document = QJsonDocument::fromJson(script.toUtf8());
+        if (!document.isObject()) fail("InfluxDB 3.x 查询命令需要有效的 JSON 对象");
+        const auto command = document.object();
+        const QSet<QString> keys{"operation", "query", "db", "language", "params"};
+        for (const auto& key : command.keys())
+            if (!keys.contains(key)) fail("未知的 InfluxDB 3.x 查询参数：" + key);
+        if (stringOption(command, "operation") != "query") fail("查询命令的 operation 应为 query");
+        query = stringOption(command, "query");
+        if (command.contains("db")) db = stringOption(command, "db").trimmed();
+        if (command.contains("language")) language = stringOption(command, "language").trimmed().toLower();
+        if (command.contains("params") && !command.value("params").isObject()) fail("params 需要一个 JSON 对象");
+        params = command.value("params").toObject();
+    }
+    if (language != "sql" && language != "influxql") fail("查询语言应为 SQL 或 InfluxQL");
+    if (query.trimmed().isEmpty() || query.contains(QChar(0)) || db.contains(QChar(0)))
+        fail("请输入有效的查询及数据库名称");
+    if (db.isEmpty() && language == "sql") fail("请在连接设置填写数据库名称，或在查询中提供 db");
+    if (readOnly) {
+        const auto bytes = query.toUtf8().toStdString();
+        validate(query, sql::Dialect::InfluxDb3);
+        const auto lexed = sql::lex(bytes, sql::Dialect::InfluxDb3);
+        bool first = true;
+        const QSet<QByteArray> reads{"SELECT", "WITH", "SHOW", "DESCRIBE", "EXPLAIN", "VALUES", "TABLE"};
+        const QSet<QByteArray> writes{"INTO", "INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER",
+            "TRUNCATE", "MERGE", "COPY", "SET", "GRANT", "REVOKE", "EXECUTE", "CALL"};
+        for (const auto& token : lexed.tokens) {
+            if (token.kind == sql::TokenKind::Comment) continue;
+            const auto word = token.kind == sql::TokenKind::Word
+                ? QByteArray(bytes.data() + token.begin, token.end - token.begin).toUpper() : QByteArray{};
+            if ((first && !reads.contains(word)) || writes.contains(word))
+                fail("只读连接只允许查询语句");
+            first = false;
+        }
+        if (first) fail("请输入只读查询语句");
+    }
+    QJsonObject request{{"q", query}, {"format", "jsonl"}};
+    if (!db.isEmpty()) request["db"] = db;
+    if (!params.isEmpty()) request["params"] = params;
+    return {language == "sql" ? QByteArray("/api/v3/query_sql") : QByteArray("/api/v3/query_influxql"),
+            QJsonDocument(request).toJson(QJsonDocument::Compact), "application/json", "application/jsonl"};
+}
+
+QueryResult decodeInfluxV3(const QByteArray& body, QueryLimits limits, const Cancellation& cancel) {
+    Collector out(limits);
+    QHash<QString,int> indexes;
+    qsizetype position = 0;
+    while (position < body.size() && !cancel->load()) {
+        auto end = body.indexOf('\n', position);
+        if (end < 0) end = body.size();
+        const auto line = body.mid(position, end - position).trimmed();
+        position = end + 1;
+        if (line.isEmpty()) continue;
+        if (out.result.rows.size() >= limits.maxRows) { out.result.truncated = true; break; }
+        const auto document = QJsonDocument::fromJson(line);
+        if (!document.isObject()) fail("InfluxDB 3.x 返回了无效的 JSONL 行");
+        const auto object = document.object();
+        QStringList names;
+        const auto exact = jsonNumberLexemes(line, &names).object();
+        if (names.size() != object.size() || object.size() != exact.size())
+            fail("InfluxDB 3.x 返回了重复字段名或无效的数字");
+        for (const auto& name : names) {
+            if (indexes.contains(name)) continue;
+            if (out.result.columns.size() >= 4096) fail("InfluxDB 3.x 返回过多字段");
+            // JSONL can omit null fields. Charge backfilled NULL cells to the same cache.
+            const auto backfill = qint64(out.result.rows.size()) * 48;
+            if (out.result.cachedBytes + backfill > limits.maxBytes) {
+                out.result.truncated = true;
+                break;
+            }
+            indexes.insert(name, int(out.result.columns.size()));
+            out.result.columns << name;
+            out.result.columnTypes << QString{};
+            for (auto& existing : out.result.rows) existing.append(QVariant{});
+            out.result.cachedBytes += backfill;
+        }
+        if (out.result.truncated) break;
+        QVector<QVariant> row(out.result.columns.size());
+        for (const auto& name : names) {
+            const auto index = indexes.value(name);
+            row[index] = jsonSeriesCell(object.value(name), exact.value(name), limits,
+                                        out.result.columnTypes[index], out.result.cellTruncated);
+        }
+        if (!out.add(std::move(row))) break;
+    }
+    out.result.cancelled = cancel->load();
+    return std::move(out.result);
+}
+
 }

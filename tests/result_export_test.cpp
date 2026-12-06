@@ -1001,6 +1001,55 @@ private slots:
                                  std::runtime_error);
     }
 
+    void influxV3JsonLinesWorkspace() {
+        using namespace navidog::native;
+        const auto query = influxV3Query("WITH sample AS (SELECT 1 AS n) SELECT n FROM sample", "metrics", true);
+        QCOMPARE(query.method, QByteArray("POST"));
+        QCOMPARE(query.target, QByteArray("/api/v3/query_sql"));
+        QCOMPARE(query.accept, QByteArray("application/jsonl"));
+        QCOMPARE(QJsonDocument::fromJson(query.body).object().value("db").toString(), "metrics");
+        const QJsonObject influxQlCommand{{"operation","query"},{"language","InfluxQL"},{"db","iot"},
+            {"query","SELECT * FROM cpu WHERE host=$host"},{"params",QJsonObject{{"host","node-a"}}}};
+        const auto influxQl = influxV3Query(QString::fromUtf8(QJsonDocument(influxQlCommand).toJson()), "metrics", false);
+        QCOMPARE(influxQl.target, QByteArray("/api/v3/query_influxql"));
+        const auto payload = QJsonDocument::fromJson(influxQl.body).object();
+        QCOMPARE(payload.value("db").toString(), "iot");
+        QCOMPARE(payload.value("format").toString(), "jsonl");
+        QCOMPARE(payload.value("params").toObject().value("host").toString(), "node-a");
+        QVERIFY_EXCEPTION_THROWN(influxV3Query("SELECT 1", {}, false), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(influxV3Query("SELECT 1; DELETE FROM cpu", "metrics", true), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(influxV3Query("EXPLAIN CREATE TABLE metrics (id INT)", "metrics", true),
+                                 std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(influxV3Query("{\"operation\":\"query\",\"query\":\"SELECT 1\",\"params\":[]}",
+                                               "metrics", false), std::runtime_error);
+        const QByteArray lines =
+            "{\"time\":\"2026-12-06T10:30:40.123456789Z\",\"amount\":18446744073709551615,\"tag\":\"\",\"flag\":true}\r\n"
+            "{\"time\":\"2026-12-06T10:30:41Z\",\"amount\":18446744073709551614,\"flag\":false,\"later\":{\"n\":2}}\n"
+            "{\"time\":null,\"amount\":-2.3e-4,\"tag\":\"abc\\\"def\",\"flag\":true,\"later\":null}";
+        const auto cancel = cancellation();
+        const auto result = decodeInfluxV3(lines, {}, cancel);
+        QCOMPARE(result.columns, (QStringList{"time","amount","tag","flag","later"}));
+        QCOMPARE(result.columnTypes, (QStringList{"TEXT","NUMERIC","TEXT","BOOLEAN","TEXT"}));
+        QCOMPARE(result.rows.size(), 3);
+        QCOMPARE(result.rows[0][1].toString(), "18446744073709551615");
+        QCOMPARE(result.rows[1][4].toString(), R"({"n":2})");
+        QVERIFY(!result.rows[0][4].isValid());
+        QVERIFY(!result.rows[1][2].isValid());
+        QVERIFY(!result.rows[2][0].isValid());
+        QCOMPARE(filterCachedResult(result, DatabaseKind::InfluxDb3,
+            "WHERE amount > 18446744073709551614 AND flag AND tag = ''", cancel), QVector<int>{0});
+        QCOMPARE(filterCachedResult(result, DatabaseKind::InfluxDb3,
+            "amount < 0 AND time IS NULL", cancel), QVector<int>{2});
+        QueryLimits limits;
+        limits.maxRows = 2;
+        const auto capped = decodeInfluxV3(lines, limits, cancel);
+        QCOMPARE(capped.rows.size(), 2);
+        QVERIFY(capped.truncated);
+        QVERIFY_EXCEPTION_THROWN(decodeInfluxV3("{\"a\":1,\"a\":2}\n", {}, cancel), std::runtime_error);
+        cancel->store(true);
+        QVERIFY(decodeInfluxV3(lines, {}, cancel).cancelled);
+    }
+
     void httpDocumentsUseNativeConditionalWrites() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::CosmosDb;
