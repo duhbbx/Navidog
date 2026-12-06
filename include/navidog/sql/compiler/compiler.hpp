@@ -1214,6 +1214,13 @@ using RowLockSyntax = BasicRowLock<QualifiedName>;
 using ModelRowLock = BasicRowLock<std::vector<std::string>>;
 enum class Db2Isolation { UncommittedRead, CursorStability, ReadStability, RepeatableRead };
 enum class Db2KeepLocks { Share, Update, Exclusive };
+enum class DerbyCursorMode { ReadOnly, FetchOnly, Update };
+template<class Name> struct BasicDerbyCursorClause {
+  std::optional<DerbyCursorMode> mode;
+  std::optional<Db2Isolation> isolation;
+  std::vector<Name> columns;
+  SourceRange origin;
+};
 struct Db2IsolationSetting {
   std::optional<Db2Isolation> level;
   SourceRange origin;
@@ -5524,6 +5531,7 @@ struct Statement {
   ExprId cubridOrderFilter = 0;
   std::optional<BasicCubridIndexHints<QualifiedName>> cubridIndexHints;
   std::optional<Db2ReadOptions> db2Read;
+  std::optional<BasicDerbyCursorClause<NamePart>> derbyCursor;
   std::optional<SapAseIsolation> sapAseIsolation;
   std::optional<Db2IsolationSetting> db2WriteIsolation;
   std::optional<Db2IsolationSetting> db2SetIsolation;
@@ -6431,6 +6439,7 @@ struct ModelStatement {
   ExprId cubridOrderFilter = 0;
   std::optional<BasicCubridIndexHints<std::vector<std::string>>> cubridIndexHints;
   std::optional<Db2ReadOptions> db2Read;
+  std::optional<BasicDerbyCursorClause<std::string>> derbyCursor;
   std::optional<SapAseIsolation> sapAseIsolation;
   std::optional<Db2IsolationSetting> db2WriteIsolation;
   std::optional<Db2IsolationSetting> db2SetIsolation;

@@ -95,6 +95,7 @@ std::pair<std::string, int> HsqlDbParser::binaryOperator() const {
 }
 
 std::optional<Statement> DerbyParser::dialectStatement() {
+  if (at("DECLARE") && at("CURSOR", 2)) fail("Derby cursor names are assigned by JDBC");
   if (at("SET") && at("SQLID", 1)) fail("Derby SET SQLID requires CURRENT");
   if (at("SET") && (at("SCHEMA", 1) ||
       (at("CURRENT", 1) && (at("SCHEMA", 2) || at("SQLID", 2))))) {
@@ -196,6 +197,55 @@ void DerbyParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
 void DerbyParser::pagination(SelectStatement &query) {
   offsetFetch(query, false);
   if (query.limit.withTies) fail("Derby FETCH requires ONLY", DiagnosticCode::InvalidQueryShape);
+}
+
+void DerbyParser::queryTail(SelectStatement &query) {
+  pagination(query);
+  const auto offer = [&](std::initializer_list<const char *> words) {
+    if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+  };
+  BasicDerbyCursorClause<NamePart> cursor;
+  cursor.origin.begin = current().range.begin;
+  if (eat("FOR")) {
+    offer({"UPDATE", "READ ONLY", "FETCH ONLY"});
+    if (eat("UPDATE")) {
+      cursor.mode = DerbyCursorMode::Update;
+      offer({"OF", "WITH"});
+      if (eat("OF")) {
+        do {
+          syntaxNode();
+          if (query.tables.size() == 1) noteTableColumn(query.tables.front().name);
+          cursor.columns.push_back(namePart());
+          if (at(".")) fail("Derby FOR UPDATE OF requires unqualified column names");
+        } while (eat(","));
+      }
+    } else {
+      cursor.mode = eat("READ") ? DerbyCursorMode::ReadOnly : DerbyCursorMode::FetchOnly;
+      if (*cursor.mode == DerbyCursorMode::FetchOnly) expect("FETCH");
+      offer({"ONLY"});
+      expect("ONLY");
+    }
+  }
+  constexpr std::array levels{Db2Isolation::UncommittedRead, Db2Isolation::CursorStability,
+                              Db2Isolation::ReadStability, Db2Isolation::RepeatableRead};
+  if (at("WITH") && !at("NO", 1) && !at("DATA", 1) && !at("CHECK", 1)) {
+    take();
+    offer({"UR", "CS", "RS", "RR"});
+    const auto level = std::find_if(levels.begin(), levels.end(), [&](auto candidate) {
+      return at(db2IsolationName(candidate));
+    });
+    if (level == levels.end()) fail("Derby WITH isolation requires UR, CS, RS or RR");
+    cursor.isolation = *level;
+    take();
+  }
+  if (cursor.mode == DerbyCursorMode::Update && (at("NOWAIT") || at("SKIP") || at("WAIT")))
+    fail("Derby FOR UPDATE has no lock-wait modifier");
+  if (cursor.mode || cursor.isolation) {
+    if (at("FOR")) fail("Derby allows one cursor mode before WITH isolation");
+    if (cursor.isolation && at("WITH")) fail("duplicate Derby isolation clause");
+    cursor.origin.end = previous().range.end;
+    query.derbyCursor = std::move(cursor);
+  }
 }
 
 std::pair<std::string, int> DerbyParser::binaryOperator() const {

@@ -824,6 +824,14 @@ public:
     m.tableQuery = s.tableQuery;
     m.valuesQuery = s.valuesQuery;
     m.db2Read = s.db2Read;
+    if (s.derbyCursor) {
+      const auto &written = *s.derbyCursor;
+      auto &cursor = m.derbyCursor.emplace();
+      cursor.mode = written.mode;
+      cursor.isolation = written.isolation;
+      cursor.origin = written.origin;
+      for (const auto &column : written.columns) cursor.columns.push_back(identifier(c, column));
+    }
     m.sapAseIsolation = s.sapAseIsolation;
     if (m.sapAseIsolation && (loweringDepth != 1 || s.sqlServerOutput))
       c.report(DiagnosticCode::InvalidQueryShape, m.sapAseIsolation->origin,
@@ -1777,6 +1785,9 @@ public:
       m.ctes[index] = std::move(out);
     }
     if (s.setOperation) {
+      if (m.derbyCursor && m.derbyCursor->mode == DerbyCursorMode::Update)
+        c.report(DiagnosticCode::InvalidQueryShape, m.derbyCursor->origin,
+                 "Derby FOR UPDATE requires a simple SELECT over one base table");
       auto set = *s.setOperation;
       const auto leftBegin = c.model.queries.size();
       const auto beforeOperands = ctes.mySqlWithClauses;
@@ -5533,6 +5544,7 @@ public:
     if (c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None)
       validateOracleViewWrite(c, m);
     inferModelTypes(m, {c.dialect, c.options.extension});
+    if (m.derbyCursor && m.derbyCursor->mode == DerbyCursorMode::Update) validateDerbyUpdatableCursor(s, m);
     if (!m.rowLocks.empty() && hasFeatureGrammar(activeProfile(), SqlFeature::PostgresRowLocks)) {
       const auto features = inspectQueryFeatures(m, c.dialect, c.options.limits.nodes, c.options.shouldStop);
       const auto restriction = m.distinct ? "DISTINCT" :
@@ -8736,6 +8748,31 @@ private:
       }
       if (conflict)
         c.report(DiagnosticCode::InvalidQueryShape, expression.origin, "conflicting property name in FOR JSON PATH");
+    }
+  }
+  void validateDerbyUpdatableCursor(const SelectStatement &syntax, const ModelSelect &query) {
+    const auto &cursor = *query.derbyCursor;
+    const auto features = inspectQueryFeatures(query, c.dialect, c.options.limits.nodes, c.options.shouldStop);
+    const bool subquery = std::any_of(query.expressions.begin(), query.expressions.end(),
+                                     [](const auto &expression) { return expression.query != 0; });
+    const auto *source = query.tables.size() == 1 ? &query.tables.front() : nullptr;
+    const auto *table = source ? source->definition.get() : nullptr;
+    if (!source || source->query || source->name.empty() || (table && table->kindKnown && table->kind != ObjectKind::Table) ||
+        query.valuesQuery || query.distinct || !query.orderBy.empty() ||
+        !query.groupBy.empty() || !query.groupingSets.empty() || query.having || subquery ||
+        (features && (features->aggregate || features->window || features->tableFunction))) {
+      c.report(DiagnosticCode::InvalidQueryShape, cursor.origin,
+               "Derby FOR UPDATE requires a simple SELECT over one base table");
+      return;
+    }
+    if (!table || !table->complete) return;
+    for (std::size_t i = 0; i < cursor.columns.size(); ++i) {
+      checkStop(c);
+      if (std::none_of(table->columns.begin(), table->columns.end(), [&](const auto &column) {
+            return columnEquals(column.name, cursor.columns[i]);
+          }))
+        c.report(DiagnosticCode::UnknownColumn, syntax.derbyCursor->columns[i].range,
+                 "Derby FOR UPDATE column not found: " + cursor.columns[i]);
     }
   }
   void validateRowLockTargets(const SelectStatement &s, ModelSelect &m,

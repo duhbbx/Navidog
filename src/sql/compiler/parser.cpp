@@ -2368,7 +2368,7 @@ void Parser::valueRows(Statement &s) {
   do {
     if (context_.dialect == Dialect::MySQL) expect("ROW");
     const bool enclosed = eat("(");
-    if (!enclosed && context_.dialect != Dialect::Db2 && context_.dialect != Dialect::Trino)
+    if (!enclosed && context_.dialect != Dialect::Db2 && context_.dialect != Dialect::Trino && context_.dialect != Dialect::Derby)
       fail("expected '('");
     std::vector<ExprId> row;
     do {
@@ -2686,6 +2686,11 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   if (s.fabricWarehouseSnapshot && (nested || setOperand || setPrecedence() != 0)) {
     context_.report(DiagnosticCode::UnsupportedSyntax, s.fabricWarehouseSnapshot->origin,
                     "Fabric Warehouse time travel requires the outer query");
+    throw ParseFailure{};
+  }
+  if (s.derbyCursor && (nested || embedded || setPrecedence() != 0)) {
+    context_.report(DiagnosticCode::ExpectedToken, s.derbyCursor->origin,
+                    "Derby cursor and isolation clauses require the outer query");
     throw ParseFailure{};
   }
   if (s.db2Read && (nested || embedded || setPrecedence() != 0)) {

@@ -837,6 +837,24 @@ void sapAseIsolationJson(std::ostream &out, const std::optional<SapAseIsolation>
   out << '}';
 }
 
+template<class Name, class WriteColumns>
+void derbyCursorJson(std::ostream &out, const std::optional<BasicDerbyCursorClause<Name>> &cursor,
+                     WriteColumns writeColumns) {
+  if (!cursor) return;
+  out << ",\"derbyCursor\":{\"range\":";
+  range(out, cursor->origin);
+  if (cursor->mode) {
+    constexpr std::array<std::string_view, 3> modes{"READ ONLY", "FETCH ONLY", "UPDATE"};
+    out << ",\"mode\":" << json(modes.at(static_cast<std::size_t>(*cursor->mode)));
+  }
+  if (cursor->isolation) out << ",\"isolation\":" << json(db2IsolationName(*cursor->isolation));
+  if (!cursor->columns.empty()) {
+    out << ",\"columns\":";
+    writeColumns(cursor->columns);
+  }
+  out << '}';
+}
+
 void db2ReadJson(std::ostream &out, const std::optional<Db2ReadOptions> &read) {
   if (!read) return;
   out << ",\"db2Read\":{\"range\":";
@@ -5068,6 +5086,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
                 [&](const auto &path) { names(out, c, path); });
   rowLocksJson(out, s.rowLocks, [&](const auto &target) { names(out, c, target); });
   db2ReadJson(out, s.db2Read);
+  derbyCursorJson(out, s.derbyCursor, [&](const auto &columns) { names(out, c, columns); });
   sapAseIsolationJson(out, s.sapAseIsolation);
   db2IsolationJson(out, "db2SetIsolation", s.db2SetIsolation);
   db2LockTimeoutJson(out, s.db2SetLockTimeout);
@@ -5666,6 +5685,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
                   [&](const auto &path) { strings(out, path); });
     rowLocksJson(out, m.rowLocks, [&](const auto &target) { strings(out, target); });
     db2ReadJson(out, m.db2Read);
+    derbyCursorJson(out, m.derbyCursor, [&](const auto &columns) { strings(out, columns); });
     sapAseIsolationJson(out, m.sapAseIsolation);
     db2IsolationJson(out, "db2SetIsolation", m.db2SetIsolation);
     db2LockTimeoutJson(out, m.db2SetLockTimeout);

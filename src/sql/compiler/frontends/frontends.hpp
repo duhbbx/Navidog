@@ -1233,6 +1233,7 @@ private:
   void validateDialectStatement(const Statement &) override;
   void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
   void pagination(SelectStatement &) override;
+  void queryTail(SelectStatement &) override;
   std::pair<std::string, int> binaryOperator() const override;
 };
 class FirebirdParser final : public Parser {

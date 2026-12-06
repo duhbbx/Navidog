@@ -12416,6 +12416,27 @@ select sales_id from orders;)";
     CHECK(!parse(sql)->ok());
   CHECK(!parse("SET SCHEMA '" + std::string(129, 'x') + "';")->ok());
 }
+void derbyCursorClauses() {
+  constexpr auto dialect = Dialect::Derby;
+  const std::string sql = "SELECT id FROM accounts FOR UPDATE OF balance, note WITH RS;";
+  const auto compiled = compile(dialect, sql);
+  success(*compiled);
+  const auto &cursor = *compiled->model.at(0).derbyCursor;
+  CHECK(cursor.mode == DerbyCursorMode::Update && cursor.isolation == Db2Isolation::ReadStability);
+  CHECK(cursor.columns.size() == 2 && cursor.columns.front() == "BALANCE");
+  CHECK(compiled->source.slice(cursor.origin) == "FOR UPDATE OF balance, note WITH RS");
+  CHECK(dumpModel(*compiled).find("\"isolation\":\"RS\"") != std::string::npos);
+  CHECK(dumpAST(*compiled).find("\"derbyCursor\"") != std::string::npos);
+  const auto formatted = formatSql(dialect, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  success(*compile(dialect, formatted.sql));
+
+  const auto positioned = compile(dialect, "DELETE FROM accounts WHERE CURRENT OF \"active accounts\";");
+  success(*positioned);
+  const auto &reference = *positioned->model.at(0).currentOf;
+  CHECK(reference.name == "active accounts" && reference.kind == CursorReferenceKind::Named);
+  CHECK(positioned->source.slice(reference.nameOrigin) == "\"active accounts\"");
+}
 void db2IsolationSettings() {
   constexpr auto d = Dialect::Db2;
   const std::string sql =
@@ -12857,6 +12878,7 @@ int main() {
       {"Oracle direct DELETE binds the target and read source separately", oracleDirectDelete},
       {"Set operators enforce engine versions, typing and precedence", versionedSetOperators},
       {"Db2 isolation tracks requested statement and session scopes", db2IsolationSettings},
+      {"Derby cursor read modes and isolation retain a typed source clause", derbyCursorClauses},
       {"MariaDB RETURNING binds the write target and respects version limits", mariaDbReturning},
       {"H2 EXPLAIN retains the planned statement and execution mode", h2Explain},
       {"YugabyteDB table primary key and split bound metadata", yugabyteTableLayout},

@@ -1,0 +1,123 @@
+catalog accounts <<SQL
+CREATE TABLE accounts (id int PRIMARY KEY, balance int, note varchar(64));
+CREATE TABLE events (id int PRIMARY KEY);
+SQL
+case default-updatable-cursor valid catalog=accounts <<SQL
+SELECT * FROM accounts FOR UPDATE;
+SQL
+case read-only-with-isolation valid catalog=accounts <<SQL
+SELECT * FROM accounts FOR READ ONLY WITH RS;
+SQL
+case synonymous-fetch-only-valid-on-values valid <<SQL
+VALUES 1 FOR FETCH ONLY;
+SQL
+case repeatable-read-valid-on-values valid <<SQL
+VALUES 1 WITH RR;
+SQL
+case cursor-stability-valid-without-cursor-mode valid catalog=accounts <<SQL
+SELECT * FROM accounts WITH CS;
+SQL
+case uncommitted-read-can-accompany-for-update valid catalog=accounts <<SQL
+SELECT * FROM accounts FOR UPDATE WITH UR;
+SQL
+case repeatable-read-can-accompany-for-update valid catalog=accounts <<SQL
+SELECT * FROM accounts FOR UPDATE WITH RR;
+SQL
+case isolation-precedes-no-cursor-clause syntax-error <<SQL
+SELECT * FROM accounts WITH CS FOR UPDATE;
+SQL
+case duplicate-isolation-is-rejected syntax-error <<SQL
+SELECT * FROM accounts WITH CS WITH RR;
+SQL
+case unknown-isolation-is-rejected syntax-error <<SQL
+SELECT * FROM accounts WITH NC;
+SQL
+case explicit-updatable-columns-valid valid catalog=accounts <<SQL
+SELECT * FROM accounts FOR UPDATE OF id, balance;
+SQL
+case unprojected-updatable-columns-are-visible valid catalog=accounts <<SQL
+SELECT id FROM accounts a FOR UPDATE OF balance;
+SQL
+case repeated-updatable-columns-are-accepted valid catalog=accounts <<SQL
+SELECT id FROM accounts FOR UPDATE OF balance, balance;
+SQL
+case missing-updatable-column semantic-error UnknownColumn catalog=accounts <<SQL
+SELECT * FROM accounts FOR UPDATE OF missing;
+SQL
+case updatable-columns-are-unqualified syntax-error <<SQL
+SELECT * FROM accounts a FOR UPDATE OF a.balance;
+SQL
+case no-wait-is-foreign-grammar syntax-error <<SQL
+SELECT * FROM accounts FOR UPDATE OF balance NOWAIT;
+SQL
+case skip-locked-is-foreign-grammar syntax-error <<SQL
+SELECT * FROM accounts FOR UPDATE SKIP LOCKED;
+SQL
+case simultaneous-read-and-write-modes-are-rejected syntax-error <<SQL
+SELECT * FROM accounts FOR UPDATE FOR READ ONLY;
+SQL
+case distinct-cursor-cannot-update semantic-error InvalidQueryShape catalog=accounts <<SQL
+SELECT DISTINCT id FROM accounts FOR UPDATE;
+SQL
+case ordered-cursor-cannot-update semantic-error InvalidQueryShape catalog=accounts <<SQL
+SELECT id FROM accounts ORDER BY id FOR UPDATE;
+SQL
+case paginated-cursor-can-update valid catalog=accounts <<SQL
+SELECT id FROM accounts OFFSET 1 ROWS FETCH NEXT ROW ONLY FOR UPDATE;
+SQL
+case grouped-cursor-cannot-update semantic-error InvalidQueryShape catalog=accounts <<SQL
+SELECT id FROM accounts GROUP BY id FOR UPDATE;
+SQL
+case aggregated-cursor-cannot-update semantic-error InvalidQueryShape catalog=accounts <<SQL
+SELECT MAX(balance) FROM accounts FOR UPDATE;
+SQL
+case scalar-subquery-prevents-cursor-updates semantic-error InvalidQueryShape catalog=accounts <<SQL
+SELECT id, (SELECT MAX(id) FROM events) FROM accounts FOR UPDATE;
+SQL
+case predicate-subquery-prevents-cursor-updates semantic-error InvalidQueryShape catalog=accounts <<SQL
+SELECT * FROM accounts WHERE EXISTS (SELECT * FROM events) FOR UPDATE;
+SQL
+case derived-row-source-prevents-cursor-updates semantic-error InvalidQueryShape catalog=accounts <<SQL
+SELECT t.id FROM (SELECT * FROM accounts) t FOR UPDATE;
+SQL
+case joined-cursor-cannot-update semantic-error InvalidQueryShape catalog=accounts <<SQL
+SELECT accounts.id FROM accounts JOIN events ON accounts.id = events.id FOR UPDATE;
+SQL
+case compound-cursor-cannot-update semantic-error InvalidQueryShape catalog=accounts <<SQL
+SELECT id FROM accounts UNION ALL SELECT id FROM events FOR UPDATE;
+SQL
+case compound-cursor-can-be-read-only valid catalog=accounts <<SQL
+SELECT id FROM accounts UNION ALL SELECT id FROM events FOR READ ONLY WITH CS;
+SQL
+case values-cursor-cannot-update semantic-error InvalidQueryShape <<SQL
+VALUES 1 FOR UPDATE;
+SQL
+case inner-cursor-clause-is-rejected syntax-error ExpectedToken <<SQL
+SELECT * FROM (SELECT * FROM accounts FOR UPDATE) t;
+SQL
+case inner-readonly-clause-is-rejected syntax-error ExpectedToken <<SQL
+SELECT * FROM accounts WHERE id IN (SELECT id FROM events FOR READ ONLY);
+SQL
+case inner-isolation-is-rejected syntax-error ExpectedToken <<SQL
+SELECT * FROM (SELECT * FROM accounts WITH UR) t;
+SQL
+case updating-view-through-cursor-is-rejected script-error InvalidQueryShape catalog=accounts <<SQL
+CREATE VIEW account_view AS SELECT * FROM accounts;
+SELECT * FROM account_view FOR UPDATE;
+SQL
+case generated-column-may-appear-in-updatable-list script-valid <<SQL
+CREATE TABLE accounts (id int PRIMARY KEY, v int, g int GENERATED ALWAYS AS (v + 1));
+SELECT * FROM accounts FOR UPDATE OF g;
+SQL
+case positioned-update-references-a-jdbc-cursor valid catalog=accounts <<SQL
+UPDATE accounts SET balance = 100 WHERE CURRENT OF active_accounts;
+SQL
+case positioned-delete-references-a-jdbc-cursor valid catalog=accounts <<SQL
+DELETE FROM accounts WHERE CURRENT OF "active accounts";
+SQL
+case positioned-delete-does-not-allow-extra-conditions syntax-error <<SQL
+DELETE FROM accounts WHERE CURRENT OF active_accounts AND id = 1;
+SQL
+case no-sql-syntax-to-create-jdbc-cursor syntax-error <<SQL
+DECLARE active_accounts CURSOR FOR SELECT * FROM accounts FOR UPDATE;
+SQL

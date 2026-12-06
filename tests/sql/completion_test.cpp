@@ -1810,6 +1810,14 @@ int main() {
                   "UPDATE SET", CompletionKind::Keyword), "H2 suggested unsupported conflict updates");
       expect(h2("SELECT H2VER|"), "H2VERSION", CompletionKind::Function);
       expect(h2("SELECT id FROM readings FOR UPDATE W|"), "WAIT", CompletionKind::Keyword);
+      MemoryCatalog derbyCatalog;
+      derbyCatalog.tables.push_back({"app", "APP", "ACCOUNTS", {{"BALANCE", ValueType::Integer}}, true, true});
+      expect(complete(Dialect::Derby, "SELECT * FROM accounts FOR FE|", &derbyCatalog, "APP"),
+             "FETCH ONLY", CompletionKind::Keyword);
+      expect(complete(Dialect::Derby, "SELECT * FROM accounts FOR UPDATE OF bal|", &derbyCatalog, "APP"),
+             "BALANCE", CompletionKind::Column);
+      expect(complete(Dialect::Derby, "SELECT * FROM accounts FOR READ ONLY WITH R|", &derbyCatalog, "APP"),
+             "RS", CompletionKind::Keyword);
       expect(h2("SELECT id FROM readings QUA|"), "QUALIFY", CompletionKind::Keyword);
       expect(h2("SELECT ROW_NUMBER() OVER (ORDER BY id) AS rank_n FROM readings QUALIFY rank|"),
              "RANK_N", CompletionKind::Column);
