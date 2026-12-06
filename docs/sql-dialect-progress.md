@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 本批新增 179 条方言用例，涵盖 H2 三种兼容模式、EDB SPL 和 Snowflake 动态表及事务。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 · 0.57.65 新增 51 条方言用例，涵盖 H2 Legacy、DB2、Derby 和 HSQLDB 模式。当前累计 12,702 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -83,7 +83,7 @@
 | 62 | H2 2.x Oracle / STRICT | 独立 h2-oracle 和 h2-strict 编译配置。覆盖 H2 原生字面量、Oracle 兼容类型和空字符串语义、序列、当前 schema、DDL 隐式提交、MERGE 分支、ALTER COLUMN 与生成列 VALUES 写入验证。 | H2 Legacy JDBC URL 与脚本可选择 Regular、Oracle 和 STRICT。其余兼容模式已登记在第 63–66 项。补读取普通 H2 连接的实际模式和运行时约束验证。 |
 | 63 | H2 2.x PostgreSQL 模式 | 独立 h2-postgresql 配置，支持模式切换、ON CONFLICT DO NOTHING、UPDATE FROM、分组序号和 H2 兼容类型。 | 补基于实际模式和标识符大小写的系统列绑定，其余 PostgreSQL 扩展逐项核对。 |
 | 64 | H2 2.x MySQL 和 MariaDB 模式 | 独立 h2-mysql 和 h2-mariadb 配置，脚本和 JDBC URL 可选。覆盖 0x 二进制、INSERT IGNORE、INSERT SET、ON DUPLICATE KEY UPDATE、REPLACE INTO、内联索引、命名唯一约束及数值显示宽度。 | 待补两种模式各自的外键唯一性规则、字符集表选项、TRUNCATE 自增行为和实际列目录大小写。 |
-| 65 | H2 2.x SQL Server 模式 | 独立 h2-mssqlserver 配置，覆盖模式切换、方括号标识符、0x 二进制、MONEY 和日期类型、IDENTITY、表提示以及带 TOP 的 UPDATE 和 DELETE。 | 继续补原生 LOG 与 CONVERT 参数规则、IDENTITY 序列行为，以及桌面执行的模式化分句和参数识别。 |
+| 65 | H2 2.x SQL Server 模式 | 独立 h2-mssqlserver 配置，覆盖模式切换、方括号标识符、0x 二进制、MONEY 和日期类型、IDENTITY、表提示以及带 TOP 的 UPDATE 和 DELETE。桌面执行、参数识别和检查共用脚本中的模式化分句。 | 继续补原生 LOG 与 CONVERT 参数规则、IDENTITY 序列行为，以及跨独立执行批次的服务端会话模式读取。 |
 | 66 | H2 2.x Legacy、DB2、Derby、HSQLDB 模式 | 四套独立编译配置与脚本模式，已对照 51 条 H2 2.5.252 用例。覆盖兼容分页、声明类型、自增列、空 IN、系统虚表、读取隔离子句、序列及字符串拼接。 | 补 DB2 时间格式边界及 HSQLDB 存储选项，核对会话模式切换后的目录大小写与序列行为。 |
 
 ## 待接入的 SQL 前端
