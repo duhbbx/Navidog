@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 · 0.57.72 新增 66 条方言用例，涵盖 Spanner GoogleSQL 变更流、Spanner PostgreSQL 条件建流和 EDB 包公开类型。当前累计 13,158 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 · 0.57.73 新增 83 条方言用例，涵盖 Snowflake 历史查询、CLONE 以及 Db2 LUW 业务时态定义与写入。当前累计 13,241 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -11,12 +11,12 @@
 | 顺序 | 待做项 | 本轮结束时的进度 | 下一步与验收条件 |
 | --- | --- | --- | --- |
 | 1 | OceanBase Oracle 模式 | 本地阶段通过。59 条独立用例，覆盖表组成员、多列 DDL、序列选项及过程作用域。已验证表组、列 DDL 和序列的同方言 SQL 生成 | 待企业租户验证目录、执行、计划和结果类型。开发可继续下一项。 |
-| 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 本地已覆盖查询、表锁、会话锁超时、`EXPLAIN` 以及带条件和 `SIGNAL` 的 `MERGE`。 | 待 Db2 LUW 实库验证。后续补时态表的 `MERGE`、可更新游标、SQL PL 和原生计划表读取。达梦继续补事件谓词、触发器顺序和 MPP 触发器。 |
+| 2 | 达梦 DM8 与 Db2 LUW | 达梦已验证 `IN` 参数赋值、`OUT IN`、计算函数、过程结果集和行级 DML 触发器。Db2 本地已覆盖查询、表锁、会话锁超时、`EXPLAIN` 以及带条件和 `SIGNAL` 的 `MERGE`，以及 `BUSINESS_TIME` 表与写入范围。 | 待 Db2 LUW 实库验证。后续补时态读取、ALTER 维护、SYSTEM_TIME、可更新游标、SQL PL 和原生计划表读取。达梦继续补事件谓词、触发器顺序和 MPP 触发器。 |
 | 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 扩展迭代器、多层集合与记录读写、静态和动态 FORALL、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、状态读取及 23ai 行版本返回，关联数组可从集合、静态和动态 SQL、显式游标与 REF CURSOR 构造。PostgreSQL PL/pgSQL 过程及会话级名称绑定，MySQL `DO`、存储函数结果集限制、`SELECT … INTO`、用户变量表达式赋值、复合触发器和复合查询锁定，MariaDB 复合触发器、多事件触发和更新列过滤，SQL Server `EXEC … WITH RESULT SETS`、`sp_executesql`、表类型目录、表值参数、内联索引、内存优化表类型和动态分支、循环与异常处理的结果描述已接入。 | 后续补 MySQL 外层排序与嵌套 WITH 的版本化绑定、Oracle 复杂锚定类型，以及 T-SQL 运行时调用和影响结果描述的会话状态。 |
 | 4 | Firebird、Trino 与 PrestoSQL 的方言前端 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数、二进制数组及由这些字面量组成的 `ROW` 数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、嵌套复合字段及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 17.12.1.0 已实测分区挂载、会话开关、`ALTER SYSTEM` 的集群与重载选项。其他产品继续使用现有兼容前端。 | 补 PolarDB 15 的实库回归和多节点配置传播验证。其他产品按各自版本和兼容模式验证语法差异。 |
 | 6 | GoogleSQL 与 Spark SQL 家族 | BigQuery、Spanner GoogleSQL、Hive、Spark SQL 和 Databricks SQL 已接入本地 Lexer、Parser、目录绑定及 IR。GoogleSQL 字面量、显式数组、结构体元素类型及有符号 INT64 边界已对照两个模拟器。 | GoogleSQL 已覆盖显式和同一 FROM 作用域内的隐式 `UNNEST WITH OFFSET` 以及 `IN UNNEST`。值表投影已覆盖 `AS STRUCT` 与 `AS VALUE`，继续补多层结构体字段路径及集合修饰。Spanner 已覆盖表级主键、交错表、行删除策略、视图安全模式和变更流，继续补列选项、索引和依赖的目录校验。Spark、Hive、Databricks 已覆盖 `LATERAL VIEW` 的 `EXPLODE`、`POSEXPLODE` 与 `INLINE`。已接入 `STACK`、`JSON_TUPLE` 和 Hive 的 `PARSE_URL_TUPLE`，Spark 与 Databricks 已覆盖 FROM 表值函数、显式 LATERAL 与版本边界。继续补命名窗口、分区写入和数据源 DDL。 |
-| 7 | Spanner PostgreSQL、Redshift、Snowflake | Spanner PostgreSQL 支持交错表和索引、TTL、UPSERT、生成列、变更流和视图安全模式。Redshift 支持分布和排序键、窗口过滤、SUPER 路径、JSON 函数和 PartiQL 行源。Snowflake 支持标识符大小写、半结构化路径和函数、窗口过滤、动态表、显式事务、FLATTEN 和链式 LATERAL。 | Spanner PostgreSQL 补服务器目录中的 TTL、生成列与变更流元数据，以及读取变更流的系统函数。Spanner 的跨视图依赖待补。Redshift 补列级编码和 SUPER 会话设置。Snowflake 补结构化 ARRAY／MAP 的类型、对象通配符过滤、Time Travel、Stage、脚本语言和动态表增量定义。三种方言仍需云端对照。 |
+| 7 | Spanner PostgreSQL、Redshift、Snowflake | Spanner PostgreSQL 支持交错表和索引、TTL、UPSERT、生成列、变更流和视图安全模式。Redshift 支持分布和排序键、窗口过滤、SUPER 路径、JSON 函数和 PartiQL 行源。Snowflake 支持标识符大小写、半结构化路径和函数、窗口过滤、动态表、显式事务、FLATTEN、链式 LATERAL、Time Travel 和表／模式／库克隆。 | Spanner PostgreSQL 补服务器目录中的 TTL、生成列与变更流元数据，以及读取变更流的系统函数。Spanner 的跨视图依赖待补。Redshift 补列级编码和 SUPER 会话设置。Snowflake 补结构化 ARRAY／MAP 的类型、对象通配符过滤、CHANGES 与 STREAM、其他对象的克隆、Stage、脚本语言和动态表增量定义。三种方言仍需云端对照。 |
 | 8 | Impala、Dremio、Databend | 三个本地前端已接入。Impala 支持分区列、排序键、存储子句和 CTAS 分区顺序。Dremio 支持 Iceberg 分区变换及本地排序。Databend 支持两种聚簇策略、限定标识符、美元引号及 `QUALIFY`。 | Impala 补 Kudu、外部表和复杂行源。Dremio 补 Nessie 版本引用、`UNNEST` 及嵌套类型。Databend 补按版本与目录类型识别分区能力、半结构化取值及 Stage。 |
 | 9 | Kylin、SAP HANA、Phoenix | 三个前端已接入。Kylin 支持只读查询、分组和窗口。SAP HANA 支持行列存储表、装载粒度及 UPSERT。Phoenix 支持原子 UPSERT、预分区和无符号整型。 | Kylin 待验证 Kylin 服务端及 Kylin 特有函数。HANA 待验证 SQLScript、临时表和实际目录。Phoenix 待验证 HBase 集群的列族和原子写入。 |
 | 10 | Informix、Vertica、Teradata、Exasol | 已接入本地前端。Informix 支持前置分页与无日志临时表。Vertica 支持分区限行和表分段。Teradata 支持 QUALIFY、TOP 和主分布索引。Exasol 支持表分布和分区键。 | 补 Informix SPL 和分布式限定名、Vertica 投影对象、Teradata SAMPLE 与 CTAS、Exasol PREFERRING。四种数据库的服务端验收待做。 |
@@ -204,7 +204,7 @@
 | Spanner GoogleSQL | 217 | 命名参数、字节文字、数组和结构体、`UNNEST WITH OFFSET`、值表投影、表级主键及排序、交错表、行删除策略、列类型与长度、派生表列绑定、`QUALIFY` 方言边界、视图安全作用域及变更流 |
 | Spanner PostgreSQL | 183 | 参数和名称解析、UPSERT、交错表和索引、TTL 策略、生成列类型和写入、ALTER 依赖、变更流及视图安全模式 |
 | Redshift | 70 | `QUALIFY`、`TOP`、分布和排序键、`ENCODE AUTO`、`SUPER`／`VARBYTE`、PartiQL 路径、JSON 函数及 `UNNEST`、`UNPIVOT` 行源 |
-| Snowflake | 109 | 半结构化路径和函数、动态表、窗口、显式事务和 DDL 隐式提交、FLATTEN 与链式作用域 |
+| Snowflake | 156 | 半结构化路径和函数、动态表、窗口、显式事务和 DDL 隐式提交、FLATTEN、链式作用域、Time Travel 和克隆 |
 | Impala | 13 | 反引号和名称大小写、字符串列别名、复合列类型、`LIMIT … OFFSET`、分区列、文件格式、存储路径、排序键和 CTAS 分区列顺序 |
 | Dremio | 16 | 按路径绑定表、`QUALIFY` 窗口过滤、Iceberg 分区变换和参数类型、`LOCALSORT BY`、CTAS 布局字段 |
 | Databend | 19 | 引号和大小写、美元引号字符串、`UINT64`／`VARIANT`、分页和 `QUALIFY`、`LINEAR`／`HILBERT` 聚簇键与 CTAS 字段绑定 |
@@ -267,7 +267,7 @@
 | H2 DB2 模式 | 15 | 读取隔离后缀、虚表、带模式名的序列、位字符类型和兼容分页 |
 | H2 Derby 模式 | 12 | 隔离级别与 JOIN 尾部限制、虚表、标准自增和分页 |
 | H2 HSQLDB 模式 | 12 | LIMIT、MINUS、日期函数、文字加法和声明类型 |
-| Db2 LUW | 107 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` |
+| Db2 LUW | 143 | 分页、读写隔离级别、会话路径与锁超时、显式表锁、参数占位符、`EXPLAIN` 计划选项、`MERGE` 和 `BUSINESS_TIME` 写入 |
 | Db2 for i | 151 | 系统命名字符、库路径、物理名称、记录格式、VOLATILE、脚本绑定和替换、RRN、SET SCHEMA DEFAULT、库列表、对象和列标签 |
 | Db2 for z/OS | 285 | 数据库、缓冲池、CCSID、存储组、卷集合、加密标签、UTS 分区、页号、工作文件、表位置、删除保护、表选项与物理脚本依赖 |
 | MariaDB Oracle 模式 | 148 | 引号、DUAL、MINUS、类型重映射、脚本目录、函数、过程、局部作用域、循环、游标及异常处理 |
@@ -718,3 +718,7 @@ ctest --test-dir build/compiler --output-on-failure
 
 - 2026-12-06 · Spanner GoogleSQL 增加变更流的 CREATE、ALTER、DROP、OPTIONS 和依赖检查。追踪关系和字段按服务器规则匹配大小写，补全跳过已选字段与自动追踪的主键。两种方言的条件建流可从脚本目录确认已有定义。41 条用例包含模拟器实测行为，托管服务的保留期上限和 DROP IF EXISTS 按官方文档覆盖。 [Spanner GoogleSQL DDL](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/data-definition-language#change_stream_statements)
 - 2026-12-06 · EDB 包规范支持公开记录类型、弱类型及强类型 REF CURSOR。源码、AST、IR 和脚本目录保留字段类型、默认值、锚定类型和游标结果类型，包体及外部块共享类型解析与补全。25 条用例通过本地回归，公开静态游标、包体签名匹配和 EPAS 商业实例待验证。 [EDB 自定义包类型](https://www.enterprisedb.com/docs/epas/latest/application_programming/02_packages/04_using_packages_with_user_defined_types/)
+
+
+- 2026-12-06 · Snowflake 接入 AT／BEFORE、Iceberg 快照引用与表、模式、数据库的 CLONE。AST 与 IR 保留历史定位表达式和克隆选项。语义检查识别 CTE 引用、非独立时间表达式和明确的类型错误。脚本目录保留普通表克隆的字段，历史克隆的字段交由服务器确认。新增 47 条本地用例，待云实例对照。 [历史读取](https://docs.snowflake.com/en/sql-reference/constructs/at-before) [克隆](https://docs.snowflake.com/en/sql-reference/sql/create-clone)
+- 2026-12-06 · Db2 LUW 接入 PERIOD BUSINESS_TIME 和 UPDATE、DELETE、MERGE 的时态范围。检查已知的边界列类型、空值声明、被引用列和目标表，按同脚本的时间列推导参数类型。新增 36 条本地用例，待 Db2 LUW 实库对照。 [创建应用时态表](https://www.ibm.com/docs/en/db2/11.5.x?topic=aptt-creating) [MERGE](https://www.ibm.com/docs/en/db2/11.5.x?topic=statements-merge)
