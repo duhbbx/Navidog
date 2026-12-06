@@ -688,6 +688,11 @@ template<class Name> struct DuckDbLambdaParameter {
 enum class MySqlFullTextMode { Default, NaturalLanguage, Boolean, QueryExpansion, NaturalLanguageExpansion };
 std::string_view mySqlFullTextModeName(MySqlFullTextMode);
 
+template <class Name> struct BasicInformixRelationLocation {
+  std::optional<Name> database, server;
+  SourceRange origin;
+};
+
 struct Expr {
   ExprKind kind = ExprKind::Null;
   SourceRange range;
@@ -730,6 +735,7 @@ struct Expr {
   std::shared_ptr<const OracleAssociativeIteration> oracleAssociativeIteration = {};
   std::shared_ptr<const OracleIteratorCursorBinding> oracleIteratorCursor = {};
   std::uint32_t oracleIteratorSymbol = 0;
+  std::shared_ptr<const BasicInformixRelationLocation<NamePart>> informixLocation;
 };
 template<class Name> struct WildcardReplacement {
   ExprId expression = 0;
@@ -1146,6 +1152,7 @@ struct TableSource {
   std::optional<BasicCouchbaseSource<NamePart>> couchbaseSource;
   std::optional<FirebirdProcedureSource> firebirdProcedure = {};
   ExprId derbyTableFunction = 0;
+  std::shared_ptr<const BasicInformixRelationLocation<NamePart>> informixLocation;
 };
 struct ClickHouseOrderFill {
   ExprId from = 0, to = 0, step = 0, staleness = 0;
@@ -6321,6 +6328,7 @@ struct ModelExpression {
           ? operands.size() - jsonConstructor->ordering->size() : 0;
     return aggregateInputOrder ? aggregateInputOrder->arguments : operands.size();
   }
+  std::shared_ptr<const BasicInformixRelationLocation<std::string>> informixLocation;
 };
 struct ModelSqlServerScalarAssignment : SqlServerScalarAssignment {
   std::uint32_t localSymbol = 0;
@@ -6432,6 +6440,7 @@ struct ModelTable {
   std::optional<BasicCouchbaseSource<std::string>> couchbaseSource;
   std::optional<FirebirdProcedureSource> firebirdProcedure = {};
   ExprId derbyTableFunction = 0;
+  std::shared_ptr<const BasicInformixRelationLocation<std::string>> informixLocation;
 };
 struct ScopeSymbol {
   std::string name;

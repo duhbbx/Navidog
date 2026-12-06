@@ -7132,6 +7132,24 @@ int main() {
              "NUMALLOCATEDPAGES", CompletionKind::Column);
     }
     {
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "public", "local_ledger", {{"current_balance", ValueType::Integer}}});
+      catalog.tables.push_back({"archive", "finance", "ledger", {{"archived_balance", ValueType::Integer}}});
+      auto informix = [&](std::string sql) {
+        return complete(Dialect::Informix, std::move(sql), &catalog);
+      };
+      expect(informix("SELECT * FROM archive:finance.le|"), "ledger", CompletionKind::Table);
+      expect(informix("SELECT a.arch| FROM archive:finance.ledger a"), "archived_balance", CompletionKind::Column);
+      expect(informix("UPDATE archive:finance.ledger SET arch|=2"), "archived_balance", CompletionKind::Column);
+      expect(informix("INSERT INTO archive:finance.ledger (arch|) VALUES (2)"), "archived_balance", CompletionKind::Column);
+      check(!find(informix("UPDATE app@edge:public.local_ledger SET curr|=2"), "current_balance", CompletionKind::Column),
+            "Informix offered a local target column on a remote server");
+      check(!find(informix("SELECT a.curr| FROM app@edge:public.local_ledger a"), "current_balance", CompletionKind::Column),
+            "Informix leaked a local column into a remote relation");
+      check(!find(informix("SELECT * FROM archive@edge:finance.le|"), "ledger", CompletionKind::Table),
+            "Informix suggested a local cached relation for a remote server");
+    }
+    {
       auto at = [&](std::string text) {
         lastCompletionInput = text;
         const auto cursor = text.find('|');

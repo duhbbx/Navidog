@@ -1,0 +1,35 @@
+case select-from-database-and-owner-qualified-source valid <<SQL
+SELECT t.trade_id FROM trading:reporter.daily t;
+SQL
+case select-from-qualified-remote-source valid <<SQL
+SELECT t.trade_id FROM trading@prod:reporter.daily t;
+SQL
+case insert-into-qualified-target valid <<SQL
+INSERT INTO trading@prod:reporter.daily (trade_id) VALUES (?);
+SQL
+case remote-name-needs-colon syntax-error <<SQL
+SELECT * FROM trading@prod reporter.daily;
+SQL
+case remote-name-permits-spacing-and-server-case valid <<SQL
+SELECT TRADING @ PROD:reporter.daily.trade_id FROM trading @ prod : reporter.daily;
+SQL
+case remote-name-needs-explicit-database syntax-error <<SQL
+SELECT * FROM @prod:reporter.daily;
+SQL
+case qualified-star valid <<SQL
+SELECT trading:reporter.daily.* FROM trading:reporter.daily;
+SQL
+case qualified-column-hides-aliased-table semantic-error UnknownColumn <<SQL
+SELECT trading:reporter.daily.trade_id FROM trading:reporter.daily d;
+SQL
+case qualified-update-and-delete valid <<SQL
+UPDATE trading:reporter.daily SET open_total = 1 WHERE trade_id = 99;
+DELETE FROM trading:reporter.daily WHERE trading:reporter.daily.trade_id = 99;
+SQL
+case distinct-databases-can-use-the-same-physical-name valid <<SQL
+SELECT primary_db:trade.id, archive:trade.id
+FROM primary_db:trade JOIN archive:trade ON primary_db:trade.id=archive:trade.id;
+SQL
+case duplicate-physical-name-in-the-same-database semantic-error DuplicateAlias <<SQL
+SELECT * FROM trade_db:trade CROSS JOIN trade_db:trade;
+SQL

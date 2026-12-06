@@ -293,6 +293,8 @@ struct NameCompletionProbe {
   std::size_t offset;
   NameCompletionKind kind = NameCompletionKind::None;
   std::optional<bool> oraclePublicSynonym = {};
+  std::optional<std::string> informixDatabase;
+  bool informixRemoteRelation = false;
   std::optional<bool> oraclePublicDatabaseLink = {};
   bool oracleDatabaseLinkDdl = false, postgresForeignData = false, postgresEventTrigger = false;
   bool mySqlAccountManagement = false;
@@ -487,6 +489,7 @@ protected:
   bool mysqlAlterDirective(DdlSyntax &);
   void noteReferencedName(NameCompletionKind);
   void noteTableColumn(const QualifiedName &table, const std::optional<NamePart> &alias = {});
+  void noteTableColumn(const TableSource &);
   NameCompletionProbe *nameCompletionProbe_ = nullptr;
   ExprId node(Expr expression);
   void syntaxNode();
@@ -794,6 +797,7 @@ protected:
   virtual void queryTail(SelectStatement &s) { pagination(s); lockingRead(s); }
   virtual bool tableAliasWithAS() const { return true; }
   virtual bool customAliasBoundary() const { return false; }
+  virtual void namedTableReference(TableSource &, bool allowWildcard, NameCompletionKind);
   virtual void tableRevision(TableSource &, bool) {}
   virtual void tableRevisionAfterAlias(TableSource &, bool) {}
   virtual bool dialectRowSourceAhead() const { return false; }

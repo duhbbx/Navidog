@@ -9,6 +9,12 @@
 #include <algorithm>
 
 namespace {
+bool supportsRelatedDatabaseMetadata(navidog::DatabaseKind kind) {
+  using navidog::DatabaseKind;
+  return navidog::isMySqlFamily(kind) || kind == DatabaseKind::SQLServer ||
+         kind == DatabaseKind::Informix || kind == DatabaseKind::GBase8s;
+}
+
 qint64 snapshotBytes(const navidog::MetadataSnapshot &s) {
   qint64 bytes = sizeof(s);
   for (const auto &o : s.objects) {
@@ -197,7 +203,7 @@ void MetadataController::updateEditorSnapshots(const Context &context) {
 QVector<navidog::MetadataSnapshotPtr> MetadataController::relatedSnapshots(const Context &context) const {
   QVector<navidog::MetadataSnapshotPtr> related;
   const auto &profile = *context.profile;
-  if (!navidog::isMySqlFamily(profile.driver) && profile.driver != navidog::DatabaseKind::SQLServer)
+  if (!supportsRelatedDatabaseMetadata(profile.driver))
     return related;
   const auto identity = navidog::metadataIdentity(profile);
   for (auto entry = snapshotOrder_.crbegin(); entry != snapshotOrder_.crend(); ++entry) {
@@ -300,8 +306,7 @@ void MetadataController::publish(const QString &key, const QString &profileId,
     if (!context.editor || !context.profile)
       continue;
     const bool primary = context.key == key;
-    if (!primary && !navidog::isMySqlFamily(context.profile->driver) &&
-        context.profile->driver != navidog::DatabaseKind::SQLServer)
+    if (!primary && !supportsRelatedDatabaseMetadata(context.profile->driver))
       continue;
     if (primary && refreshResult) {
       context.editor->setProperty("metadataSyncError", refreshResult->error);

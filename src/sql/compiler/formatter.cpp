@@ -687,6 +687,8 @@ class Layout {
       return false;
     if (dialect == Dialect::Oracle && (a.symbol("%") || b.symbol("%") || a.symbol("@") || b.symbol("@")))
       return false;
+    if (dialect == Dialect::Informix && (a.symbol("@") || b.symbol("@") || a.symbol(":") || b.symbol(":")))
+      return false;
     const bool gap = b.range.begin > a.range.end;
     if (nonStructuralSymbol(a) && nonStructuralSymbol(b))
       return gap;

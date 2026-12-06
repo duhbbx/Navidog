@@ -236,6 +236,8 @@ MetadataSnapshotPtr MetadataCatalog::relatedSnapshot(
   if ((isMySqlDialect(ctx.dialect) && name.size() == 2) ||
       (ctx.dialect == Dialect::SQLServer && name.size() == 3))
     return relatedSnapshot(name.front());
+  if (ctx.dialect == Dialect::Informix)
+    return relatedSnapshot(ctx.database);
   return {};
 }
 const std::vector<std::size_t> *MetadataCatalog::relationObjectsFor(

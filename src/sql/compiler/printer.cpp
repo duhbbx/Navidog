@@ -588,6 +588,7 @@ class Printer {
         continue;
       }
       const auto &e = expression(q, action.id);
+      if (e.informixLocation) fail("Informix distributed column reference requires native name resolution");
       if (columns && (e.kind == ExprKind::Name || e.outputColumn)) {
         const auto resolved = columns(q.id, action.id);
         if (!resolved)
@@ -2176,6 +2177,8 @@ class Printer {
         fail("a table variable requires the source Transact-SQL batch semantics");
       parameter(table.name.front());
     } else {
+      if (table.informixLocation)
+        fail("Informix database and server qualifiers require the original statement");
       name(table.name);
     }
     if (table.oracleDatabaseLink) {

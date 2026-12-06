@@ -1,0 +1,147 @@
+catalog stores <<SQL
+CREATE TABLE accounts (id INTEGER, local_balance DECIMAL(14,2));
+CREATE TABLE app.public.accounts (id INTEGER, local_balance DECIMAL(14,2));
+CREATE TABLE archive.finance.accounts (id INTEGER, archived_balance DECIMAL(14,2));
+CREATE TABLE archive.public.events (event_id BIGINT, recorded_at DATE);
+SQL
+case local-database-owner-qualified-source valid catalog=stores <<SQL
+SELECT a.archived_balance FROM archive:finance.accounts a WHERE a.id = ?;
+SQL
+case local-database-only-qualification valid <<SQL
+SELECT e.event_id FROM archive:events e;
+SQL
+case qualified-column-members-are-known semantic-error UnknownColumn catalog=stores <<SQL
+SELECT a.local_balance FROM archive:finance.accounts a;
+SQL
+case unknown-relation-in-known-local-database semantic-error UnknownTable catalog=stores <<SQL
+SELECT p.id FROM archive:finance.absent p;
+SQL
+case unknown-external-database-without-catalog valid <<SQL
+SELECT a.archived_balance FROM unsynced:accounts a;
+SQL
+case remote-names-do-not-bind-to-local-catalog valid catalog=stores <<SQL
+SELECT a.remote_value FROM app@edge:public.accounts a;
+SQL
+case remote-name-without-explicit-owner valid <<SQL
+SELECT * FROM archive@edge:accounts;
+SQL
+case remote-server-without-explicit-database valid <<SQL
+SELECT * FROM @edge:accounts;
+SQL
+case cross-database-join-binds-owners-and-aliases valid catalog=stores <<SQL
+SELECT l.local_balance, r.archived_balance FROM accounts AS l
+JOIN archive:finance.accounts AS r ON r.id=l.id;
+SQL
+case cross-server-join-can-use-remote-aliased-column valid catalog=stores <<SQL
+SELECT l.local_balance, r.remote_balance FROM accounts l
+JOIN archive@edge:finance.accounts r ON r.id=l.id;
+SQL
+case valid-local-candidate-check-not-masked-by-remote-source semantic-error UnknownColumn catalog=stores <<SQL
+SELECT l.missing FROM accounts l JOIN archive@edge:finance.accounts r ON l.id=r.id;
+SQL
+case insert-select-with-qualified-read-and-write valid catalog=stores <<SQL
+INSERT INTO archive:finance.accounts (id,archived_balance)
+SELECT id, local_balance FROM app:public.accounts;
+SQL
+case insert-into-remote-keeps-target-and-parameters valid <<SQL
+INSERT INTO archive@edge:finance.accounts (id,archived_balance) VALUES (?,?);
+SQL
+case insert-target-is-checked-against-qualified-database semantic-error UnknownColumn catalog=stores <<SQL
+INSERT INTO archive:finance.accounts (local_balance) VALUES (10);
+SQL
+case update-local-qualified-table valid catalog=stores <<SQL
+UPDATE archive:finance.accounts SET archived_balance=20 WHERE id=?;
+SQL
+case update-target-other-database-type semantic-error UnknownColumn catalog=stores <<SQL
+UPDATE archive:finance.accounts SET local_balance=20 WHERE id=?;
+SQL
+case update-remote-qualified-table valid catalog=stores <<SQL
+UPDATE app@edge:public.accounts SET remote_balance=20 WHERE id=?;
+SQL
+case delete-qualified-table valid catalog=stores <<SQL
+DELETE FROM archive:finance.accounts WHERE id=?;
+SQL
+case delete-remote-qualified-table valid <<SQL
+DELETE FROM archive@edge:finance.accounts WHERE id=?;
+SQL
+case database-qualification-bypasses-cte-shadowing valid catalog=stores <<SQL
+WITH events AS (SELECT id FROM accounts) SELECT e.event_id FROM archive:public.events e;
+SQL
+case uppercase-database-names-fold-to-lowercase valid catalog=stores <<SQL
+SELECT a.archived_balance FROM ARCHIVE:finance.accounts a;
+SQL
+case quoted-owner-and-table-on-remote-server valid <<SQL
+SELECT a."Total" FROM archive@edge:"Finance"."Accounts" AS a;
+SQL
+case colon-can-be-followed-by-separating-space valid <<SQL
+SELECT * FROM archive@edge: finance.accounts;
+SQL
+case remote-server-and-at-must-be-adjacent syntax-error <<SQL
+SELECT * FROM archive@ edge:finance.accounts;
+SQL
+case remote-database-and-at-must-be-adjacent syntax-error <<SQL
+SELECT * FROM archive @edge:finance.accounts;
+SQL
+case remote-server-cannot-be-quoted syntax-error <<SQL
+SELECT * FROM archive@"edge":finance.accounts;
+SQL
+case remote-server-requires-lowercase syntax-error <<SQL
+SELECT * FROM archive@Edge:finance.accounts;
+SQL
+case database-cannot-be-delimited syntax-error <<SQL
+SELECT * FROM "Archive":finance.accounts;
+SQL
+case remote-name-needs-colon syntax-error <<SQL
+SELECT * FROM archive@edge finance.accounts;
+SQL
+case qualification-cannot-have-a-second-owner syntax-error <<SQL
+SELECT * FROM archive@edge:country.finance.accounts;
+SQL
+case remote-name-needs-relation syntax-error <<SQL
+SELECT * FROM archive@edge:;
+SQL
+case remote-name-needs-server syntax-error <<SQL
+SELECT * FROM archive@:accounts;
+SQL
+case unrelated-at-character-is-not-an-expression unsupported <<SQL
+SELECT balance @ v FROM accounts;
+SQL
+case unrelated-colon-is-not-an-expression unsupported <<SQL
+SELECT balance : v FROM accounts;
+SQL
+case qualified-column-binds-external-database-and-owner valid catalog=stores <<SQL
+SELECT archive:finance.accounts.archived_balance FROM archive:finance.accounts;
+SQL
+case qualified-column-uses-external-table-shape semantic-error UnknownColumn catalog=stores <<SQL
+SELECT archive:finance.accounts.local_balance FROM archive:finance.accounts;
+SQL
+case qualified-column-does-not-match-another-database semantic-error UnknownColumn catalog=stores <<SQL
+SELECT app:public.accounts.archived_balance FROM archive:finance.accounts;
+SQL
+case qualified-column-does-not-match-another-owner semantic-error UnknownColumn catalog=stores <<SQL
+SELECT archive:public.accounts.archived_balance FROM archive:finance.accounts;
+SQL
+case qualified-column-rejects-relation-name-hidden-by-alias semantic-error UnknownColumn catalog=stores <<SQL
+SELECT archive:finance.accounts.archived_balance FROM archive:finance.accounts a;
+SQL
+case qualified-column-may-omit-owner-when-unambiguous valid catalog=stores <<SQL
+SELECT archive:accounts.archived_balance FROM archive:finance.accounts;
+SQL
+case qualified-star-expands-known-external-columns valid catalog=stores <<SQL
+SELECT found.archived_balance FROM (SELECT archive:finance.accounts.* FROM archive:finance.accounts) found;
+SQL
+case qualified-star-does-not-export-local-column semantic-error UnknownColumn catalog=stores <<SQL
+SELECT found.local_balance FROM (SELECT archive:finance.accounts.* FROM archive:finance.accounts) found;
+SQL
+case qualified-column-matches-remote-location-without-local-catalog valid catalog=stores <<SQL
+SELECT archive@edge:finance.accounts.external_balance FROM archive@edge:finance.accounts;
+SQL
+case qualified-column-does-not-match-other-server semantic-error UnknownColumn catalog=stores <<SQL
+SELECT archive@remote:finance.accounts.external_balance FROM archive@edge:finance.accounts;
+SQL
+case qualified-column-literal-location-is-preserved-in-DML valid catalog=stores <<SQL
+DELETE FROM archive:finance.accounts WHERE archive:finance.accounts.id=1;
+SQL
+case qualified-column-needs-only-one-owner syntax-error <<SQL
+SELECT archive:office.finance.accounts.id FROM archive:finance.accounts;
+SQL

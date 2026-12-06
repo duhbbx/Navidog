@@ -962,6 +962,10 @@ private:
   DmlGrammar dmlGrammar() const override { return {}; }
   DdlGrammar ddlGrammar() const override { return {}; }
   bool nameToken() const override;
+  bool informixLocationAhead() const;
+  BasicInformixRelationLocation<NamePart> informixLocation();
+  ExprId specializedValue() override;
+  void namedTableReference(TableSource &, bool, NameCompletionKind) override;
   void selectBeforeQuantifier(SelectStatement &) override;
   void pagination(SelectStatement &) override;
 

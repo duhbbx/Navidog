@@ -3068,6 +3068,22 @@ void oracleDatabaseLinkReferenceJson(std::ostream &out, const std::optional<Orac
   out << '}';
 }
 template<class Name, class WriteName>
+void informixLocationJson(std::ostream &out, const std::shared_ptr<const BasicInformixRelationLocation<Name>> &location,
+                          WriteName writeName) {
+  if (!location) return;
+  out << ",\"informixLocation\":{\"range\":";
+  range(out, location->origin);
+  if (location->database) {
+    out << ",\"database\":";
+    writeName(*location->database);
+  }
+  if (location->server) {
+    out << ",\"server\":";
+    writeName(*location->server);
+  }
+  out << '}';
+}
+template<class Name, class WriteName>
 void oracleStorageJson(std::ostream &out, const std::shared_ptr<const BasicOracleStorage<Name>> &storage,
                        WriteName writeName) {
   if (!storage) return;
@@ -4235,6 +4251,7 @@ void syntaxDml(std::ostream &out, const Compilation &c, const Statement &s) {
     out << "{\"name\":";
     names(out, c, s.target->name);
     oracleDatabaseLinkReferenceJson(out, s.target->oracleDatabaseLink);
+    informixLocationJson(out, s.target->informixLocation, [&](const auto &n) { names(out, c, {n}); });
     couchbaseSourceJson(out, s.target->couchbaseSource, [&](const auto &name) { namePartJson(out, c, name); });
     out << ",\"alias\":";
     alias(out, c, s.target->alias);
@@ -4396,6 +4413,7 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
     out << "{\"name\":";
     strings(out, m.targetReference->name);
     oracleDatabaseLinkReferenceJson(out, m.targetReference->oracleDatabaseLink);
+    informixLocationJson(out, m.targetReference->informixLocation, [&](const auto &n) { out << json(n); });
     out << ",\"alias\":" << json(m.targetReference->alias)
         << ",\"inheritance\":" << int(m.targetReference->inheritance);
     indexHintsJson(out, m.targetReference->indexHints, [&](const auto &entries) { strings(out, entries); });
@@ -5172,6 +5190,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
       numbers(out, t.iotDbWildcards);
     }
     oracleDatabaseLinkReferenceJson(out, t.oracleDatabaseLink);
+    informixLocationJson(out, t.informixLocation, [&](const auto &n) { names(out, c, {n}); });
     out << ",\"alias\":";
     alias(out, c, t.alias);
     out << ",\"columnAliases\":";
@@ -5331,6 +5350,7 @@ std::string dumpAST(const Compilation &c) {
     numbers(out, e.operands);
     if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : e.kind == ExprKind::ArrayConstructor ? ",\"arrayType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
     windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowValuePositionJson(out,e.windowValuePosition);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
+    informixLocationJson(out, e.informixLocation, [&](const auto &n) { names(out, c, {n}); });
     oracleIteratorJson(out, c, e);
     oracleListAggJson(out, e.oracleListAgg);
     groupConcatJson(out, e.mysqlGroupConcat);
@@ -5608,6 +5628,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       numbers(out, e.operands);
       if(e.castType){out<<(e.kind==ExprKind::TypedLiteral ? ",\"literalType\":" : e.kind == ExprKind::ArrayConstructor ? ",\"arrayType\":" : (e.mySqlJsonValue || e.postgresJson) ? ",\"returnType\":" : ",\"castType\":");dumpTypeSpec(out,c,*e.castType);}
       windowJson(out, e.window);windowNullTreatmentJson(out,e.windowNullTreatment);windowValuePositionJson(out,e.windowValuePosition);windowSourceJson(out,e.windowSource);intervalJson(out,e.interval);withinGroupJson(out,e.withinGroup);constructorJson(out,e.jsonConstructor);
+      informixLocationJson(out, e.informixLocation, [&](const auto &n) { out << json(n); });
       oracleIteratorJson(out, c, e);
     oracleListAggJson(out, e.oracleListAgg);
       groupConcatJson(out, e.mysqlGroupConcat);
@@ -5766,6 +5787,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
           << ",\"inheritance\":" << int(t.inheritance)
           << ",\"pseudo\":" << (t.pseudo ? "true" : "false");
       oracleDatabaseLinkReferenceJson(out, t.oracleDatabaseLink);
+      informixLocationJson(out, t.informixLocation, [&](const auto &n) { out << json(n); });
       if (t.mysqlDual) out << ",\"mysqlDual\":true";
       if (t.sqlServerTableVariable) out << ",\"tableVariable\":true";
       if (t.oracleSynonym != OracleSynonymResolution::None)

@@ -13012,6 +13012,67 @@ void hsqlDbPeriodPredicates() {
   CHECK(!generateSql(compiled->model, Dialect::PostgreSQL).ok());
 }
 
+void informixQualifiedRelations() {
+  constexpr auto dialect = Dialect::Informix;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "public", "ledger", {{"id", ValueType::Integer}, {"local_balance", ValueType::Integer}}});
+  catalog.tables.push_back({"archive", "finance", "ledger", {{"id", ValueType::Integer}, {"archived_balance", ValueType::Integer}}});
+  const NameResolutionContext names{"app", "public", dialect};
+  const std::string source =
+      "select past.archived_balance, remote.remote_balance from archive:finance.ledger past "
+      "join app@edge:public.ledger remote on past.id=remote.id";
+  const auto parsed = compile(dialect, source, {}, &catalog, names);
+  success(*parsed);
+  const auto &query = parsed->model.at(0);
+  CHECK(query.tables.size() == 2 && !query.catalogChecked);
+  const auto &past = query.tables[0];
+  CHECK(past.informixLocation && past.informixLocation->database == "archive" && !past.informixLocation->server);
+  CHECK(past.definition && past.definition->database == "archive" && past.definition->schema == "finance");
+  const auto &remote = query.tables[1];
+  CHECK(remote.informixLocation && remote.informixLocation->server == "edge" && !remote.definition);
+  CHECK(parsed->source.slice(remote.informixLocation->origin) == "app@edge:public.ledger");
+  CHECK(dumpAST(*parsed).find("\"informixLocation\"") != std::string::npos);
+  CHECK(dumpModel(*parsed).find("\"server\":\"edge\"") != std::string::npos);
+  const auto formatted = formatSql(dialect, source);
+  CHECK(formatted.ok() && formatted.syntaxSupported && formatted.sql.find("app@edge:public.ledger") != std::string::npos);
+  success(*compile(dialect, formatted.sql, {}, &catalog, names));
+
+  const auto qualified = compile(dialect,
+      "SELECT archive:finance.ledger.archived_balance, app:public.ledger.* "
+      "FROM archive:finance.ledger JOIN ledger ON archive:finance.ledger.id=app:public.ledger.id",
+      {}, &catalog, names);
+  success(*qualified);
+  const auto &qualifiedQuery = qualified->model.at(0);
+  const auto &column = qualifiedQuery.expressions.at(qualifiedQuery.projections.front().expression);
+  CHECK(column.informixLocation && column.informixLocation->database == "archive");
+  CHECK(column.binding && column.binding->table == 0 && column.binding->column == 1);
+  CHECK(qualified->source.slice(column.origin) == "archive:finance.ledger.archived_balance");
+  const auto &star = qualifiedQuery.expressions.at(qualifiedQuery.projections.back().expression);
+  CHECK(star.kind == ExprKind::Star && star.informixLocation && star.informixLocation->database == "app");
+
+  LanguageOptions gbase;
+  gbase.extension = SqlExtension::GBase8s;
+  const auto bare = compile(dialect,
+      "SELECT ledger.local_balance FROM archive:finance.ledger "
+      "JOIN app:public.ledger ON archive:finance.ledger.id=app:public.ledger.id", gbase, &catalog, names);
+  success(*bare);
+  const auto &bareQuery = bare->model.at(0);
+  const auto &bareColumn = bareQuery.expressions.at(bareQuery.projections.front().expression);
+  CHECK(bareColumn.binding && bareColumn.binding->table == 1);
+  const auto misplaced = compile(dialect, "SELECT ledger.archived_balance FROM archive:finance.ledger",
+                                 gbase, &catalog, names);
+  CHECK(!misplaced->ok() && has(*misplaced, DiagnosticCode::UnknownColumn));
+  const auto duplicate = compile(dialect, "SELECT * FROM ledger CROSS JOIN app:public.ledger",
+                                 gbase, &catalog, names);
+  CHECK(!duplicate->ok() && has(*duplicate, DiagnosticCode::DuplicateAlias));
+
+  const auto update = compile(dialect, "UPDATE archive:finance.ledger SET archived_balance=? WHERE id=?", {}, &catalog, names);
+  success(*update);
+  CHECK(update->model.at(0).targetReference->informixLocation->database == "archive");
+  const auto wrongColumn = compile(dialect, "UPDATE archive:finance.ledger SET local_balance=10", {}, &catalog, names);
+  CHECK(!wrongColumn->ok() && has(*wrongColumn, DiagnosticCode::UnknownColumn));
+}
+
 void verticaProjectionModel() {
   constexpr auto dialect = Dialect::Vertica;
   const std::string source = "CREATE TABLE public.base_trade (id INT, city VARCHAR(20), bid INT); "
@@ -13464,6 +13525,7 @@ int main() {
       {"Db2 isolation tracks requested statement and session scopes", db2IsolationSettings},
       {"Derby MERGE binds write targets and table function source columns", derbyMergeModel},
       {"Derby triggers bind transition rows and preserve native definitions", derbyTriggerScopes},
+      {"Informix preserves database and server qualifiers without local catalog contamination", informixQualifiedRelations},
       {"Exasol preference terms bind to row sources and retain native order", exasolSkylineModel},
       {"Trino and PrestoSQL preserve row field names, positions and type facets", trinoRowFields},
       {"HyperSQL period predicates preserve operand shape, types and origin", hsqlDbPeriodPredicates},

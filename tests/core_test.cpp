@@ -1912,6 +1912,52 @@ private slots:
         QVERIFY(stored != preserved.definition.objects.end());
         QCOMPARE(stored->predicate, savedPredicate);
     }
+    void informixMetadataIsScopedToTheReferencedDatabase() {
+      using namespace navidog;
+      using namespace navidog::sql::compiler;
+      const auto snapshot = [](DatabaseKind kind, const QString &database, const QString &column) {
+        auto result = std::make_shared<MetadataSnapshot>();
+        result->profileId = "owned-informix";
+        result->driver = kind;
+        result->database = database;
+        result->schema = "finance";
+        result->searchPath = {"finance"};
+        result->verified = result->tablesComplete = result->columnsComplete = true;
+        result->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        MetadataObject table;
+        table.key = "ledger";
+        table.kind = "table";
+        table.database = database;
+        table.schema = "finance";
+        table.name = "ledger";
+        table.columns = {{column, "INTEGER", {}, 1}};
+        result->objects.push_back(std::move(table));
+        return result;
+      };
+      for (const auto kind : {DatabaseKind::Informix, DatabaseKind::GBase8s}) {
+        auto active = snapshot(kind, "owned", "id");
+        auto archive = snapshot(kind, "archive", "old_id");
+        auto privateDatabase = snapshot(kind, "private", "secret_id");
+        privateDatabase->profileId = "different-connection";
+        MetadataCatalog catalog(active, {archive, privateDatabase});
+        const NameResolutionContext names{"owned", "finance", Dialect::Informix};
+        LanguageOptions options;
+        if (kind == DatabaseKind::GBase8s) options.extension = SqlExtension::GBase8s;
+        const auto query = compile(Dialect::Informix,
+            "SELECT old_id FROM archive:finance.ledger", options, &catalog, names);
+        QVERIFY(query->ok());
+        const auto &table = query->model.at(0).tables.front();
+        QVERIFY(table.definition && table.definition->database == "archive");
+        const auto missing = compile(Dialect::Informix,
+            "SELECT id FROM archive:finance.ledger", options, &catalog, names);
+        QVERIFY(!missing->ok());
+        const auto foreign = compile(Dialect::Informix,
+            "SELECT secret_id FROM private:finance.ledger", options, &catalog, names);
+        QVERIFY(foreign->ok() && !foreign->model.at(0).catalogChecked);
+        QVERIFY(!foreign->model.at(0).tables.front().definition);
+      }
+    }
+
     void metadataTypesArePreparedOnceAndRebuiltFromDisk() {
       using namespace navidog;using namespace navidog::sql::compiler;
       MetadataSnapshot snapshot;snapshot.key="owned-typed-metadata";snapshot.profileId="owned-types";

@@ -3995,13 +3995,19 @@ class Completer {
     return true;
   }
   void targetColumns() {
-    if (columnListTarget.empty()) return;
+    if (columnListTarget.empty() || nameSite.informixRemoteRelation) return;
     const auto *snapshot=alterActions?static_cast<const CatalogSnapshot *>(alterActions.get()):catalog;
+    std::optional<NameResolutionContext> scoped;
+    if (nameSite.informixDatabase) {
+      scoped = names;
+      scoped->database = *nameSite.informixDatabase;
+    }
+    const auto &lookup = scoped ? *scoped : names;
     const bool googleStream = nameSite.spannerStreamSelectedColumns &&
                               options.language.extension == SqlExtension::Spanner;
     const auto table = !nameSite.sqlServerOutputIntoLocal && snapshot
         ? googleStream ? findSpannerGoogleRelation(*snapshot, names, columnListTarget, [&] { stop(); })
-                       : snapshot->findTable(names, columnListTarget)
+                       : snapshot->findTable(lookup, columnListTarget)
         : std::optional<TableDefinition>{};
     std::unordered_set<std::string> googleSelected;
     if (googleStream)
@@ -8848,6 +8854,12 @@ class Completer {
     if (names.cockroachTransactionTimestamp || (cursorQuery && cursorQuery->context.cockroachHistoricalRead))
       return {};
     if (catalog && !(sqlServerOutput && relation.table.pseudo)) {
+      if (relation.table.informixLocation) {
+        if (relation.table.informixLocation->server) return {};
+        auto lookup = names;
+        if (relation.table.informixLocation->database) lookup.database = *relation.table.informixLocation->database;
+        return catalog->findTable(lookup, relation.table.name);
+      }
       if (dialect == Dialect::Oracle && options.language.extension == SqlExtension::None)
         if (const auto *script = dynamic_cast<const ScriptContext *>(catalog))
           return script->resolveOracleRelation(names, relation.table.name).table;
@@ -9598,6 +9610,7 @@ class Completer {
   }
   NameResolutionContext qualifiedCatalogContext() const {
     auto lookup = names;
+    if (nameSite.informixDatabase) lookup.database = *nameSite.informixDatabase;
     if ((mysql(dialect) && qualifier.size() == 1) ||
         ((dialect == Dialect::SQLServer || dialect == Dialect::Trino) && qualifier.size() == 2) ||
         (dialect == Dialect::Trino && nameSite.kind == NameCompletionKind::Schema && qualifier.size() == 1))
@@ -9656,6 +9669,7 @@ class Completer {
     return listing;
   }
   void relations() {
+    if (nameSite.informixRemoteRelation) return;
     const auto kind = nameSite.kind;
     const bool onlyFunctions = kind == NameCompletionKind::RowFunction;
     if (dialect == Dialect::SQLServer && qualifier.empty() && !quotedPrefix && !onlyFunctions &&
@@ -9670,7 +9684,8 @@ class Completer {
         }
       if (parameterPrefix || nameSite.sqlServerTableVariable) return;
     }
-    const bool physicalRelation = privilegeRelation || kind == NameCompletionKind::LockRelation ||
+    const bool physicalRelation = nameSite.informixDatabase.has_value() ||
+                                  privilegeRelation || kind == NameCompletionKind::LockRelation ||
                                   kind == NameCompletionKind::SqlServerAlterIndexRelation;
     if (qualifier.empty() && !onlyFunctions && kind != NameCompletionKind::Relation && !physicalRelation) {
       const bool nativeMySqlWith = dialect == Dialect::MySQL && options.language.extension == SqlExtension::None &&

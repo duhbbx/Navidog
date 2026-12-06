@@ -386,6 +386,16 @@ void Parser::noteTableColumn(const QualifiedName &table, const std::optional<Nam
   for (const auto &part : table) site.columnTable.push_back(canonical(part));
   site.columnAlias = alias ? canonical(*alias) : site.columnTable.back();
 }
+void Parser::noteTableColumn(const TableSource &table) {
+  noteTableColumn(table.name, table.alias);
+  if (!table.informixLocation || !completionNameAhead()) return;
+  const auto &location = *table.informixLocation;
+  nameCompletionProbe_->informixRemoteRelation = location.server.has_value();
+  if (location.database)
+    nameCompletionProbe_->informixDatabase = canonicalIdentifier(
+        context_.dialect, context_.ast.identifier(location.database->identifier), false);
+}
+
 void Parser::groupingClause(Statement &s) {
   using Group=std::vector<ExprId>;using Sets=std::vector<Group>;
   const auto maxSets=std::min<std::size_t>(4096,context_.options.limits.groupingSets);
@@ -2206,6 +2216,10 @@ ClickHouseSampleRatio Parser::clickHouseSampleRatio() {
   return ratio;
 }
 
+void Parser::namedTableReference(TableSource &table, bool allowWildcard, NameCompletionKind role) {
+  table.name = qualifiedName(allowWildcard, role);
+}
+
 TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWildcard,
                          SqlServerHintSite hintSite, bool rowSource) {
   auto start = current().range.begin;
@@ -2275,7 +2289,7 @@ TableSource Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWild
   const bool parenthesized = only && eat("(");
   const auto nameRole = rowSource ? NameCompletionKind::RowSource : NameCompletionKind::Relation;
   if (!sqlServerTableVariableName(source, nameRole))
-    source.name = qualifiedName(allowDeleteWildcard, nameRole);
+    namedTableReference(source, allowDeleteWildcard, nameRole);
   oracleDatabaseLinkReference(source);
   const bool deletePartitionAfterAlias = allowDeleteWildcard && context_.dialect == Dialect::MySQL &&
       context_.options.extension == SqlExtension::None;

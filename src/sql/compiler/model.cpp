@@ -1544,6 +1544,7 @@ public:
       out.oracleIteratorCursor = e.oracleIteratorCursor;
       if (out.oracleIteratorCursor) out.oracleIteratorRow = out.oracleIteratorCursor->row;
       out.oracleIteratorSymbol = e.oracleIteratorSymbol;
+      out.informixLocation = lowerInformixLocation(e.informixLocation);
       out.type = literalType(out);
       if (c.options.extension == SqlExtension::EdbAdvancedServer && s.hierarchy && s.hierarchy->connectBy &&
           out.kind == ExprKind::Name && out.name.size() == 1 && !out.nameQuoted.front() && out.name.front() == "level") {
@@ -2114,9 +2115,11 @@ public:
       out.iotDbWildcards = t.iotDbWildcards;
       out.xuguSubpartition = t.xuguSubpartition;
       out.oracleDatabaseLink = t.oracleDatabaseLink;
+      out.informixLocation = lowerInformixLocation(t.informixLocation);
       out.sqlServerTableVariable = t.sqlServerTableVariable;
       if (!t.name.empty())
         out.sourceNameOrigin={t.name.front().range.begin,t.name.back().range.end};
+      if (out.informixLocation) out.sourceNameOrigin = out.informixLocation->origin;
       out.alias = t.alias ? identifier(c, *t.alias) : "";
       if (t.couchbaseSource) {
         const auto &written = *t.couchbaseSource;
@@ -2218,7 +2221,7 @@ public:
                                    !t.couchbaseSource;
       out.join = explicitLateral && t.join == JoinKind::Inner ? JoinKind::Cross : t.join;
       out.condition = explicitLateral ? 0 : ids[t.condition];
-      const auto *cte = out.name.size() == 1 && !out.oracleDatabaseLink &&
+      const auto *cte = out.name.size() == 1 && !out.oracleDatabaseLink && !out.informixLocation &&
           !(out.couchbaseSource && out.couchbaseSource->nameSpace)
           ? ctes.find(cteKey(out.name.front())) : nullptr;
       if (!fabricCteDefinitions.empty() && !cte && out.name.size() == 1 &&
@@ -2652,7 +2655,7 @@ public:
           }
         }
         m.catalogChecked = false;
-      } else if (out.oracleDatabaseLink) {
+      } else if (out.oracleDatabaseLink || (out.informixLocation && out.informixLocation->server)) {
         // The local catalog, including its negative lookups, has no authority
         // over a remote relation's columns or existence.
         m.catalogChecked = false;
@@ -2660,6 +2663,12 @@ public:
                  !m.context.cockroachHistoricalRead) {
         // Historical rows can have a different schema from today's catalog.
         std::optional<TableDefinition> definition;
+        std::optional<NameResolutionContext> informixDatabase;
+        if (out.informixLocation && out.informixLocation->database) {
+          informixDatabase = names;
+          informixDatabase->database = *out.informixLocation->database;
+        }
+        const auto &lookupContext = informixDatabase ? *informixDatabase : names;
         const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
         if ((c.dialect == Dialect::Oracle && c.options.extension == SqlExtension::None) || edb) {
           if (const auto *script = dynamic_cast<const ScriptContext *>(catalog)) {
@@ -2671,8 +2680,9 @@ public:
             definition = catalog->findTable(names, out.name);
           }
         } else if (catalog) {
-          definition = catalog->findTable(names, out.name);
+          definition = catalog->findTable(lookupContext, out.name);
         }
+        if (!definition && informixDatabase) m.catalogChecked = false;
         const bool ivoryDual = c.options.extension == SqlExtension::IvorySql &&
             !out.name.empty() && out.name.back() == "dual" &&
             ((out.name.size() == 1 && names.ivorySqlMode == IvorySqlMode::Oracle) ||
@@ -2756,11 +2766,9 @@ public:
           c.report(DiagnosticCode::ResourceLimit, out.sourceNameOrigin,
                    "synonym chain exceeds the local resolution limit");
         else if (out.oracleSynonym == Synonym::None && catalog && !out.definition &&
-                 !(s.rowPolicy && s.rowPolicy->ifExists) && catalog->tableLookupComplete(names, out.name))
+                 !(s.rowPolicy && s.rowPolicy->ifExists) && catalog->tableLookupComplete(lookupContext, out.name))
           c.report(DiagnosticCode::UnknownTable,
-                   t.name.empty() ? t.range
-                                  : SourceRange{t.name.front().range.begin,
-                                                t.name.back().range.end},
+                   t.name.empty() ? t.range : out.sourceNameOrigin,
                    "table not found in supplied catalog snapshot");
         if (out.definition && out.definition->mysqlNdbEngine == true && !out.partitionSelection.empty())
           c.report(DiagnosticCode::InvalidQueryShape, t.partitionSelectionRange,
@@ -2864,7 +2872,8 @@ public:
         c.report(DiagnosticCode::DuplicateAlias, t.range,
                  "Couchbase SQL++ source name is already in an enclosing scope: " + symbol);
       for (const auto &existing : m.scope.tables)
-        if (!symbol.empty() && existing.name == symbol)
+        if (!symbol.empty() && existing.name == symbol &&
+            (c.dialect != Dialect::Informix || !distinctInformixRelations(m, m.tables[existing.table], out)))
           c.report(DiagnosticCode::DuplicateAlias, t.range,
                    "duplicate table alias: " + symbol);
       m.scope.tables.push_back({symbol, m.tables.size()});
@@ -3955,6 +3964,7 @@ public:
       ModelTable reference;
       reference.name = qualified(c, s.target->name);
       reference.oracleDatabaseLink = s.target->oracleDatabaseLink;
+      reference.informixLocation = lowerInformixLocation(s.target->informixLocation);
       reference.sqlServerTableVariable = s.target->sqlServerTableVariable;
       reference.alias = s.target->alias ? identifier(c, *s.target->alias) : "";
       reference.inheritance = s.target->inheritance;
@@ -9324,9 +9334,54 @@ private:
       return asciiUpper(a) == asciiUpper(b);
     return catalog ? catalog->relationNameEquals(a, b) : a == b;
   }
-  bool matchesTable(const ModelSelect &m, std::size_t i,
-                    const std::vector<std::string> &prefix) const {
+  std::shared_ptr<const BasicInformixRelationLocation<std::string>> lowerInformixLocation(
+      const std::shared_ptr<const BasicInformixRelationLocation<NamePart>> &syntax) const {
+    if (!syntax) return {};
+    auto location = std::make_shared<BasicInformixRelationLocation<std::string>>();
+    location->origin = syntax->origin;
+    if (syntax->database) location->database = identifier(c, *syntax->database);
+    if (syntax->server) location->server = identifier(c, *syntax->server);
+    return location;
+  }
+  std::string_view informixDatabase(const ModelSelect &query, const ModelTable &table) const {
+    const auto *location = table.informixLocation.get();
+    if (location && location->database) return *location->database;
+    if (table.definition && !table.definition->database.empty()) return table.definition->database;
+    return query.context.database;
+  }
+  bool distinctInformixRelations(const ModelSelect &query, const ModelTable &left, const ModelTable &right) const {
+    if (!left.alias.empty() || !right.alias.empty() || left.query || right.query || left.pseudo || right.pseudo)
+      return false;
+    const auto server = [](const ModelTable &table) -> std::string_view {
+      const auto *location = table.informixLocation.get();
+      return location && location->server ? std::string_view(*location->server) : std::string_view{};
+    };
+    if (server(left) != server(right)) return true;
+    const auto first = informixDatabase(query, left), second = informixDatabase(query, right);
+    if (!relationEquals(first, second) && (!first.empty() || !second.empty())) return true;
+    return left.name.size() > 1 && right.name.size() > 1 && !relationEquals(left.name.front(), right.name.front());
+  }
+  bool matchesTable(const ModelSelect &m, std::size_t i, const std::vector<std::string> &prefix,
+                    const BasicInformixRelationLocation<std::string> *location = nullptr) const {
     const auto &t = m.tables[i];
+    if (location) {
+      if (t.query || t.pseudo || !t.alias.empty() || t.name.empty() || prefix.empty() ||
+          !relationEquals(prefix.back(), t.name.back())) return false;
+      const auto *source = t.informixLocation.get();
+      if ((source && source->server) || location->server)
+        if (!source || source->server != location->server || source->database != location->database)
+          return false;
+      const auto database = informixDatabase(m, t);
+      if (location->database && !database.empty() && !relationEquals(*location->database, database))
+        return false;
+      if (prefix.size() == 1) return true;
+      const std::string_view owner = t.name.size() > 1 ? t.name.front() :
+          t.definition ? t.definition->schema : std::string_view{};
+      return owner.empty() || relationEquals(prefix.front(), owner);
+    }
+    if (c.dialect == Dialect::Informix && !prefix.empty() && t.alias.empty() && t.informixLocation &&
+        !m.context.database.empty() && !relationEquals(informixDatabase(m, t), m.context.database))
+      return false;
     if (c.dialect == Dialect::Trino && t.alias.empty() && !t.name.empty() &&
         prefix.size() > 1 && prefix.size() <= 3) {
       if (prefix.size() <= t.name.size())
@@ -10389,7 +10444,7 @@ private:
           foundTable = !m.tables.empty();
         } else
           for (std::size_t i = 0; i < m.tables.size(); ++i) {
-            if (!matchesTable(m, i, prefix))
+            if (!matchesTable(m, i, prefix, e.informixLocation.get()))
               continue;
             const auto &t = m.tables[i];
             if (prefix.empty() && m.firebirdReturning && t.rowVersion) continue;
@@ -10551,7 +10606,7 @@ private:
     std::vector<ColumnBinding> hiddenRowids;
     for (auto i : frame.visible) {
       const auto &t = m.tables[i];
-      if (qualified && !matchesTable(m, i, prefix))
+      if (qualified && !matchesTable(m, i, prefix, e.informixLocation.get()))
         continue;
       result.qualifier |= qualified;
       if (!t.definition || !t.definition->complete) {

@@ -515,6 +515,8 @@ public:
         }))
       context.fail(q.origin, "Oracle flashback must be evaluated by the database at the requested snapshot");
     for (const auto &table : q.tables) {
+      if (table.informixLocation)
+        context.fail(table.informixLocation->origin, "Informix qualified relations require native name resolution");
       if (table.doltRevision)
         context.fail(table.doltRevision->origin, "Dolt revisions require the server's commit history");
       if (table.oracleRowSource)

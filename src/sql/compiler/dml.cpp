@@ -605,7 +605,7 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
     if (sqlServerXmlModifyAhead()) {
       if (assignment.sqlServerVariable)
         fail("XML modify cannot be combined with SQL Server variable assignment");
-      if (target) noteTableColumn(target->name, target->alias);
+      if (target) noteTableColumn(*target);
       const auto column = namePart();
       assignment.targets.push_back(node({ExprKind::Name, column.range, {}, {column}, {}}));
       assignment.sqlServerOperation = SqlServerScalarOperator::XmlModify;
@@ -616,7 +616,7 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
     const bool tuple = eat("(");
     do {
       const auto begin = current().range.begin;
-      if (target && !target->oracleDatabaseLink) noteTableColumn(target->name, target->alias);
+      if (target && !target->oracleDatabaseLink) noteTableColumn(*target);
       auto name = qualifiedName();
       if (!qualified && name.size() != 1)
         fail("assignment target must be an unqualified column");
@@ -952,7 +952,7 @@ void Parser::conflict(Statement &s) {
     h2DuplicateKeyTarget_ = &*s.target;
     do {
       syntaxNode();
-      noteTableColumn(s.target->name);
+      noteTableColumn(*s.target);
       const auto name = qualifiedName();
       if (name.size() > 3) fail("H2 duplicate-key update accepts up to three column name parts");
       Assignment assignment;
@@ -1234,7 +1234,7 @@ Statement Parser::insert(InsertVerb verb) {
   TableSource target;
   target.range.begin = current().range.begin;
   if (!sqlServerTableVariableName(target, NameCompletionKind::Relation))
-    target.name = referencedName(NameCompletionKind::Relation);
+    namedTableReference(target, false, NameCompletionKind::Relation);
   oracleDatabaseLinkReference(target);
   mysqlPartitionSelection(target);
   if ((g.insertTargetAlias || context_.dialect == Dialect::Oracle) && at("AS")) {
@@ -1259,6 +1259,7 @@ Statement Parser::insert(InsertVerb verb) {
     take();
     if (!g.mysql || !eat(")")) {
       do {
+        if (s.target->informixLocation) noteTableColumn(*s.target);
         s.columns.push_back(namePart());
       } while (eat(","));
       expect(")");
@@ -1297,7 +1298,7 @@ Statement Parser::insert(InsertVerb verb) {
     if (context_.dialect == Dialect::H2) {
       do {
         syntaxNode();
-        noteTableColumn(s.target->name);
+        noteTableColumn(*s.target);
         const auto column = namePart();
         Assignment assignment;
         assignment.targets.push_back(node({ExprKind::Name, column.range, {}, {column}, {}}));

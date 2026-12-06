@@ -20,6 +20,76 @@ bool InformixParser::nameToken() const {
   return Parser::nameToken();
 }
 
+bool InformixParser::informixLocationAhead() const {
+  return at("@") || (nameToken() && (at("@", 1) || at(":", 1)));
+}
+
+BasicInformixRelationLocation<NamePart> InformixParser::informixLocation() {
+  BasicInformixRelationLocation<NamePart> location;
+  location.origin.begin = current().range.begin;
+  const bool gbase = context_.options.extension == SqlExtension::GBase8s;
+  if (!at("@")) {
+    location.database = namePart();
+    const auto spelling = context_.ast.identifier(location.database->identifier);
+    if (location.database->quoted || spelling.size() > 128)
+      fail("Informix database qualifiers require an undelimited name of at most 128 bytes");
+  } else if (gbase) {
+    fail("GBase 8s requires the database name before @");
+  }
+  if (at("@")) {
+    const auto separator = take();
+    if (!gbase && ((location.database && location.database->range.end != separator.range.begin) ||
+                   separator.range.end != current().range.begin))
+      fail("Informix database and server names must be adjacent to @");
+    location.server = namePart();
+    const auto spelling = context_.ast.identifier(location.server->identifier);
+    if (location.server->quoted || spelling.size() > 128 ||
+        (!gbase && spelling.find_first_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos))
+      fail(gbase ? "GBase 8s requires an undelimited server name of at most 128 bytes"
+                 : "Informix requires a lowercase undelimited server name of at most 128 bytes");
+  }
+  expect(":");
+  return location;
+}
+
+void InformixParser::namedTableReference(TableSource &source, bool wildcard, NameCompletionKind role) {
+  if (!informixLocationAhead()) {
+    Parser::namedTableReference(source, wildcard, role);
+    return;
+  }
+  auto location = informixLocation();
+  if (completionNameAhead()) {
+    nameCompletionProbe_->informixRemoteRelation = location.server.has_value();
+    if (location.database)
+      nameCompletionProbe_->informixDatabase = canonicalIdentifier(
+          context_.dialect, context_.ast.identifier(location.database->identifier), false);
+  }
+  source.name = qualifiedName(wildcard, role);
+  if (source.name.size() > 2)
+    fail("Informix table references allow one owner after the database qualifier");
+  location.origin.end = source.name.back().range.end;
+  source.informixLocation = std::make_shared<const decltype(location)>(std::move(location));
+}
+
+ExprId InformixParser::specializedValue() {
+  if (!(at(":", 1) && at(".", 3)) &&
+      !(at("@") && at(":", 2) && at(".", 4)) &&
+      !(at("@", 1) && at(":", 3) && at(".", 5)))
+    return 0;
+  if (!informixLocationAhead()) return 0;
+  auto location = informixLocation();
+  Expr value;
+  value.name = qualifiedName(true, NameCompletionKind::None);
+  if (value.name.size() < 2 || value.name.size() > 3)
+    fail("Informix qualified columns require a table and at most one owner");
+  value.kind = context_.ast.identifier(value.name.back().identifier) == "*" && !value.name.back().quoted
+      ? ExprKind::Star : ExprKind::Name;
+  location.origin.end = value.name.back().range.end;
+  value.range = location.origin;
+  value.informixLocation = std::make_shared<const decltype(location)>(std::move(location));
+  return node(std::move(value));
+}
+
 void InformixParser::selectBeforeQuantifier(SelectStatement &query) {
   const auto bound = [&](std::size_t offset) {
     if (cursor_ + offset >= tokens_.size()) return false;
