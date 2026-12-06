@@ -4819,7 +4819,8 @@ private slots:
             QVERIFY(rewritten.contains("owned_table"));
             if(usesPostgresTriggers(k)) {
                 QVERIFY(!sql.contains("TRIGGER \"owned_schema\"."));
-                QVERIFY(sql.contains("RETURNS trigger"));
+                QVERIFY(sql.contains("EXECUTE PROCEDURE"));
+                QCOMPARE(sql.contains("RETURNS trigger"), !hasGaussDatabaseNode(k));
                 QVERIFY(sourceDropSql(p,n).contains(" ON \"owned_schema\".\"owned_table\""));
                 auto other=n;other.key="other_table";QVERIFY(sourceTemplate(p,other)!=sql);
             }

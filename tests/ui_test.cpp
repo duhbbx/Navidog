@@ -617,7 +617,7 @@ private slots:
         inc->setText("0");QVERIFY(!execute->isEnabled());QVERIFY(dialog.previewSql().isEmpty());
         p.readOnly=true;SequenceDialog readonly(p,n,true);readonly.acceptDefinition(d);
         QCOMPARE(readonly.previewSql(),d.sql);QVERIFY(!readonly.findChild<QPushButton*>("executeSequenceParameters")->isEnabled());
-        p.readOnly=false;p.driver=DatabaseKind::Doltgres;SequenceDialog noAlter(p,n,true);noAlter.acceptDefinition(d);
+        p.readOnly=false;p.driver=DatabaseKind::DuckDb;SequenceDialog noAlter(p,n,true);noAlter.acceptDefinition(d);
         QCOMPARE(noAlter.previewSql(),d.sql);QVERIFY(!noAlter.findChild<QPushButton*>("executeSequenceParameters")->isEnabled());
         const auto path=qEnvironmentVariable("NAVIDOG_SEQUENCE_FORM_SCREENSHOT");
         if(!path.isEmpty()){inc->setText("7");QApplication::processEvents();QVERIFY(dialog.grab().save(path));}
@@ -11037,7 +11037,9 @@ a
             QVERIFY(tools && tools->menu());
             QStringList commands;
             for (const auto* action : tools->menu()->actions()) commands << action->text();
-            QCOMPARE(commands,(QStringList{"导入向导","导出整表","数据字典"}));
+            QStringList expected{"导入向导","导出整表","数据字典"};
+            if (driver == DatabaseKind::DuckDb) expected << "数据生成";
+            QCOMPARE(commands,expected);
             profile.readOnly = true;
             DataPane readOnly(profile,table,service,resolver);
             auto* readOnlyTools = readOnly.findChild<QToolButton*>("dataTableTools");
@@ -11076,7 +11078,10 @@ a
             QVERIFY(tools && tools->menu());
             QStringList commands;
             for (const auto* action : tools->menu()->actions()) commands << action->text();
-            QCOMPARE(commands, (QStringList{"导出整表", "数据字典"}));
+            const auto expected = pane == &editable
+                ? QStringList{"导入向导", "导出整表", "数据字典", "数据生成"}
+                : QStringList{"导出整表", "数据字典"};
+            QCOMPARE(commands, expected);
         }
         QVERIFY(!readOnlyView.findChild<QToolButton*>("dataTableTools"));
         for (const auto* name : {"insertDataRow","deleteDataRow","commitData","discardData"}) {

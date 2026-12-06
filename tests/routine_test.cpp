@@ -492,7 +492,7 @@ private slots:
         const auto d=readSourceDefinition(db,p,n,cancellation());
         QCOMPARE(d.parameters.size(),2);
         QCOMPARE(db.querySchemas,QStringList{QStringLiteral("owned")});
-        QVERIFY(db.queries[0].contains(QString(QChar(96))+"app.owned.INFORMATION_SCHEMA.ROUTINES"+QChar(96)));
+        QVERIFY(db.queries[0].contains("`app`.`owned`.INFORMATION_SCHEMA.ROUTINES"));
         QVERIFY(db.queries[1].contains("specific_name='owned_routine'"));
     }
     void hanaRoutineEditsUseAlterAndKeepExecutionSettings() {
