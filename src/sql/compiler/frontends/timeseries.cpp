@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "navidog/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
