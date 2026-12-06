@@ -2286,6 +2286,18 @@ public:
         auto output = sqliteJsonWalkOutput(out.alias.empty() ? out.name.back() : out.alias);
         chargeColumns(output.columns.size());
         out.definition = std::make_shared<const TableDefinition>(std::move(output));
+      } else if (t.derbyTableFunction) {
+        out.derbyTableFunction = ids.at(t.derbyTableFunction);
+        auto &call = m.expressions.at(out.derbyTableFunction);
+        auto visible = lateralTableInputs(s, t, m.tables.size() - tableOffset);
+        for (auto &index : visible) index += tableOffset;
+        const auto scope = shapeForTables(m, visible);
+        for (const auto argument : call.operands)
+          bind(m, argument, visible, false, ctes, outer, pendingQueries, scope);
+        auto result = derbyTableFunctionOutput(call);
+        if (!result.complete) m.catalogChecked = false;
+        chargeColumns(result.columns.size());
+        out.definition = std::make_shared<const TableDefinition>(std::move(result));
       } else if (t.firebirdProcedure) {
         out.firebirdProcedure = t.firebirdProcedure;
         auto visible = lateralTableInputs(s, t, m.tables.size() - tableOffset);
@@ -4905,6 +4917,7 @@ public:
     const Visible targetVisible =
         m.targetTable ? Visible{*m.targetTable} : Visible{};
     const auto targetShape = shapeForTables(m, targetVisible);
+    const bool derbyMerge = c.dialect == Dialect::Derby && m.kind == StatementKind::Merge;
     auto bindAssignments =
         [&](const std::vector<Assignment> &assignments, const Visible &rhsScope,
             std::shared_ptr<const Shape> rhsShape, bool multi) {
@@ -4912,6 +4925,7 @@ public:
           const bool strictAssignments = c.dialect == Dialect::PostgreSQL ||
                                          c.dialect == Dialect::Oracle ||
                                          c.dialect == Dialect::SQLServer ||
+                                         derbyMerge ||
                                          (c.dialect == Dialect::Db2 && m.kind == StatementKind::Merge);
           for (const auto &a : assignments) {
             if (a.sqlServerVariable) {
@@ -4927,9 +4941,18 @@ public:
               const auto &destination=m.expressions[e];
               const bool partial=destination.kind==ExprKind::Subscript;
               const auto root=partial?destination.operands.front():e;
+              auto &targetName = m.expressions[root].name;
+              std::vector<std::string> writtenName;
+              if (derbyMerge && targetName.size() > 1) {
+                // Derby resolves a MERGE assignment on the target using the
+                // final column name, independent of its written qualifier.
+                writtenName = std::move(targetName);
+                targetName = {writtenName.back()};
+              }
               m.expressions[root].localSymbol = 0;
               bind(m, root, multi ? visible : targetVisible, false, ctes, outer,
                    pendingQueries, multi ? visibleShape : targetShape);
+              if (!writtenName.empty()) targetName = std::move(writtenName);
               if (partial) {
                 for (auto part=std::next(destination.operands.begin());part!=destination.operands.end();++part)
                   bind(m,*part,rhsScope,false,ctes,outer,pendingQueries,rhsShape);
@@ -5000,14 +5023,50 @@ public:
         if (!m.targetTable || table != *m.targetTable)
           sourceVisible.push_back(table);
       const auto sourceShape = shapeForTables(m, sourceVisible);
+      const auto disallowDerbyMergeAggregates = [&](ExprId root) {
+        if (!root) return;
+        std::vector<ExprId> remaining{root};
+        while (!remaining.empty()) {
+          checkStop(c);
+          const auto &value = m.expressions.at(remaining.back());
+          remaining.pop_back();
+          if (value.kind == ExprKind::Call) {
+            const auto builtin = builtinOperator(Dialect::Derby, value.name, value.nameQuoted, value.operands.size());
+            if (value.routineKind == RoutineKind::Aggregate ||
+                (!value.routineResolved && builtin && builtin->kind == RoutineKind::Aggregate))
+              c.report(DiagnosticCode::InvalidQueryShape, value.origin,
+                       "Derby MERGE does not accept an aggregate expression in this clause");
+          }
+          remaining.insert(remaining.end(), value.operands.begin(), value.operands.end());
+        }
+      };
+      if (derbyMerge && m.target && sourceVisible.size() == 1) {
+        disallowDerbyMergeAggregates(m.mergeOn);
+        const auto &sourceTable = m.tables.at(sourceVisible.front());
+        const auto &target = *m.target;
+        const auto visibleName = [](const ModelTable &table) {
+          return !table.alias.empty() ? table.alias : table.name.back();
+        };
+        if (visibleName(sourceTable) == visibleName(target))
+          c.report(DiagnosticCode::DuplicateAlias, sourceTable.sourceNameOrigin,
+                   "Derby MERGE source and target must have different correlation names");
+        const auto checkRelation = [&](const ModelTable &table, const bool source) {
+          if (table.definition && table.definition->kindKnown && table.definition->kind != ObjectKind::Table)
+            c.report(DiagnosticCode::InvalidQueryShape, table.sourceNameOrigin,
+                     source ? "Derby MERGE source must be a base table or table function"
+                            : "Derby MERGE target must be a base table");
+        };
+        checkRelation(sourceTable, true);
+        checkRelation(target, false);
+      }
       for (std::size_t i = 0; i < m.mergeClauses.size(); ++i) {
         const auto &clause = m.mergeClauses[i];
         const auto &branchVisible =
-            clause.match == MergeMatch::Matched            ? visible
+            derbyMerge || clause.match == MergeMatch::Matched ? visible
             : clause.match == MergeMatch::NotMatchedTarget ? sourceVisible
                                                            : targetVisible;
         const auto branchShape =
-            clause.match == MergeMatch::Matched            ? visibleShape
+            derbyMerge || clause.match == MergeMatch::Matched ? visibleShape
             : clause.match == MergeMatch::NotMatchedTarget ? sourceShape
                                                            : targetShape;
         bind(m, clause.condition, branchVisible, false, ctes, outer,
@@ -5022,6 +5081,30 @@ public:
         for (auto id : clause.values)
           bind(m, id, branchVisible, false, ctes, outer, pendingQueries,
                branchShape);
+        if (derbyMerge) {
+          disallowDerbyMergeAggregates(clause.condition);
+          for (const auto &assignment : clause.assignments) disallowDerbyMergeAggregates(assignment.value);
+          for (const auto value : clause.values) disallowDerbyMergeAggregates(value);
+        }
+        if (derbyMerge && clause.match == MergeMatch::NotMatchedTarget && m.targetTable) {
+          auto remaining = clause.values;
+          if (clause.condition) remaining.push_back(clause.condition);
+          while (!remaining.empty()) {
+            checkStop(c);
+            const auto &value = m.expressions.at(remaining.back());
+            remaining.pop_back();
+            const auto target = *m.targetTable;
+            bool targetReference = value.binding && value.binding->scope == m.id && value.binding->table == target;
+            if (!value.binding && value.kind == ExprKind::Name && value.name.size() > 1) {
+              const std::vector<std::string> qualifier(value.name.begin(), value.name.end() - 1);
+              targetReference = matchesTable(m, target, qualifier);
+            }
+            if (targetReference)
+              c.report(DiagnosticCode::UnknownColumn, value.origin,
+                       "Derby MERGE WHEN NOT MATCHED cannot refer to the target row");
+            remaining.insert(remaining.end(), value.operands.begin(), value.operands.end());
+          }
+        }
         validateTargetColumns(clause.columns,s.mergeClauses[i].columns,
                               m.target?m.target->definition.get():nullptr,"MERGE INSERT");
         if (clause.action == MergeAction::Insert && !clause.defaultValues && clause.columns.empty())
@@ -6557,6 +6640,7 @@ private:
         work.insert(work.end(), t.sparkGenerator->arguments.begin(), t.sparkGenerator->arguments.end());
       if (t.firebirdProcedure)
         work.insert(work.end(), t.firebirdProcedure->arguments.begin(), t.firebirdProcedure->arguments.end());
+      work.push_back(t.derbyTableFunction);
       if (t.tiDbSnapshot) work.push_back(t.tiDbSnapshot->timestamp);
       if (t.snowflakeTimeTravel) work.push_back(t.snowflakeTimeTravel->value);
       if (t.hsqlDbHistory) {
@@ -7336,6 +7420,49 @@ private:
     output.definition = std::make_shared<const TableDefinition>(std::move(definition));
     output.googleSqlUnnest = std::move(unnest);
   }
+  TableDefinition derbyTableFunctionOutput(ModelExpression &call) {
+    TableDefinition result;
+    result.name = call.name.back();
+    call.routineKind = RoutineKind::TableFunction;
+    if (call.name.size() == 2 && call.name.front() == "SYSCS_DIAG" && call.name.back() == "SPACE_TABLE") {
+      static constexpr std::pair<const char *, const char *> columns[] = {
+          {"CONGLOMERATENAME", "VARCHAR(128)"}, {"ISINDEX", "SMALLINT"}, {"NUMALLOCATEDPAGES", "BIGINT"},
+          {"NUMFREEPAGES", "BIGINT"}, {"NUMUNFILLEDPAGES", "BIGINT"}, {"PAGESIZE", "INTEGER"},
+          {"ESTIMSPACESAVING", "BIGINT"}, {"TABLEID", "CHAR(36)"},
+      };
+      if (call.operands.size() > 2)
+        c.report(DiagnosticCode::RoutineArgumentCount, call.origin, "Derby SPACE_TABLE expects zero to two arguments");
+      for (const auto &[column, spelling] : columns) {
+        auto type = catalogTypeFromText(Dialect::Derby, spelling).value_or(SqlType{});
+        const auto notNull = std::string_view(column) != "CONGLOMERATENAME";
+        type.nullability = notNull ? Nullability::NotNull : Nullability::Nullable;
+        result.columns.push_back({column, valueCategory(type), std::make_shared<const SqlType>(std::move(type)), notNull});
+      }
+      return result;
+    }
+    if (catalog) {
+      const auto signatures = catalog->findRoutines(names, call.name, false);
+      const RoutineDefinition *match = nullptr;
+      for (const auto &routine : signatures) {
+        checkStop(c);
+        if (routine.minArguments > call.operands.size() ||
+            (!routine.variadic && call.operands.size() > routine.maxArguments)) continue;
+        if (match) {
+          match = nullptr;
+          break;
+        }
+        match = &routine;
+      }
+      if (match && match->tableResult) return *match->tableResult;
+      if (match && match->kind == RoutineKind::Scalar)
+        c.report(DiagnosticCode::InvalidQueryShape, call.origin, "Derby TABLE requires a table-valued function");
+      else if (signatures.empty() && catalog->routineLookupComplete(names, call.name, false))
+        c.report(DiagnosticCode::UnknownRoutine, call.origin, "Derby table function was not found in the current catalog");
+    }
+    result.complete = result.arityKnown = false;
+    return result;
+  }
+
   std::optional<TableDefinition> firebirdProcedureOutput(const std::vector<std::string> &name,
                                                          std::size_t arguments, SourceRange origin, bool explicitCall) {
     if (name.empty() || name.size() > 2) return {};
@@ -9174,6 +9301,9 @@ private:
     else if (c.dialect == Dialect::HsqlDb && supplied != width)
       c.report(DiagnosticCode::InvalidQueryShape, origin,
                "HyperSQL INSERT without a target list requires one value per visible column");
+    else if (c.dialect == Dialect::Derby && m.kind == StatementKind::Merge && supplied != width)
+      c.report(DiagnosticCode::InvalidQueryShape, origin,
+               "Derby MERGE INSERT requires one value per implied target column");
     else if (c.dialect == Dialect::Db2 && m.kind == StatementKind::Merge && supplied != width)
       c.report(DiagnosticCode::InvalidQueryShape, origin,
                "Db2 MERGE INSERT without a column list must supply one value per visible target column");

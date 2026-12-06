@@ -72,16 +72,20 @@ Statement Parser::h2MergeInto(bool replace) {
 Statement Parser::merge() {
   const auto grammar = ddlGrammar();
   const bool db2 = context_.dialect == Dialect::Db2;
+  const bool derby = context_.dialect == Dialect::Derby;
   const bool postgresModern = grammar.postgres && usesCoreSqlGrammar(context_.options.extension);
   const bool h2MergeWhere = grammar.h2 && supportsH2ModeFeature(context_.options.extension, H2ModeFeature::MergeWhere);
-  if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver && !grammar.h2 && !db2)
+  if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver && !grammar.h2 && !db2 && !derby)
     fail("MERGE is unavailable in this dialect baseline");
   Statement s;
   s.kind = StatementKind::Merge;
   if (postgresModern && !context_.options.postgresAtLeast(15))
     fail("MERGE requires PostgreSQL 15 or later", DiagnosticCode::UnsupportedVersion);
+  const auto &version = context_.options.nativeProductVersion;
+  if (derby && version && !version->couldMeet(10, 11))
+    fail("Derby MERGE requires 10.11 or later", DiagnosticCode::UnsupportedVersion);
   const auto offer = [&](std::initializer_list<const char *> options) {
-    if ((!grammar.h2 && !db2) || !nameCompletionProbe_ ||
+    if ((!grammar.h2 && !db2 && !derby) || !nameCompletionProbe_ ||
         current().range.begin != nameCompletionProbe_->offset) return;
     auto &site = *nameCompletionProbe_;
     site.keywords.insert(site.keywords.end(), options.begin(), options.end());
@@ -99,12 +103,23 @@ Statement Parser::merge() {
     fail("MERGE target must be a named relation");
   if (grammar.h2 && s.target->name.size() > 2)
     fail("H2 MERGE requires a table with at most one schema qualifier");
+  if (derby && !s.target->columnAliases.empty())
+    fail("Derby MERGE does not allow derived column names on its target");
   offer({"USING"});
   expect("USING");
+  if (derby && completionNameAhead())
+    nameCompletionProbe_->expressionKeywords = {"TABLE"};
   s.from = db2 ? joinedTable(s) : tableFactor(s);
   if (!db2 && s.relations.at(s.from - 1).left)
     fail("MERGE joined sources require an explicit source subquery",
          DiagnosticCode::UnsupportedSyntax);
+  if (derby) {
+    const auto &source = s.tables.at(s.relations.at(s.from - 1).table);
+    if (source.query)
+      fail("Derby MERGE requires a base table or a TABLE(function) source", DiagnosticCode::UnsupportedSyntax);
+    if (!source.columnAliases.empty())
+      fail("Derby MERGE does not allow derived column names on its source");
+  }
   offer({"ON"});
   expect("ON");
   if (grammar.oracle) {
@@ -132,6 +147,7 @@ Statement Parser::merge() {
       if (at("BY")) {
         if (grammar.h2) fail("H2 MERGE uses WHEN NOT MATCHED without BY SOURCE or BY TARGET");
         if (db2) fail("Db2 LUW MERGE uses WHEN NOT MATCHED without BY SOURCE or BY TARGET");
+        if (derby) fail("Derby MERGE uses WHEN NOT MATCHED without BY SOURCE or BY TARGET");
         if (postgresModern && !context_.options.postgresAtLeast(17))
           fail("MERGE BY SOURCE / BY TARGET requires PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
         take();
@@ -168,6 +184,9 @@ Statement Parser::merge() {
       offer({"SET"});
       expect("SET");
       assignments(clause.assignments, !grammar.postgres && !db2, &*s.target);
+      if (derby && std::any_of(clause.assignments.begin(), clause.assignments.end(),
+                              [](const auto &a) { return a.targets.size() != 1; }))
+        fail("Derby MERGE UPDATE requires one target column per SET assignment");
       if (grammar.oracle) {
         for (const auto &a : clause.assignments)
           if (a.targets.size() != 1)
@@ -223,7 +242,7 @@ Statement Parser::merge() {
       }
       clause.identityOverride = identityOverrideClause();
       if (eat("DEFAULT")) {
-        if (grammar.oracle || grammar.h2 || db2)
+        if (grammar.oracle || grammar.h2 || db2 || derby)
           fail("MERGE requires an explicit VALUES list in this dialect");
         expect("VALUES");
         clause.defaultValues = true;
@@ -235,6 +254,7 @@ Statement Parser::merge() {
           clause.values.push_back(assignmentValue());
         } while (eat(","));
         expect(")");
+        if (derby && at(",")) fail("Derby MERGE INSERT accepts one VALUES tuple");
         if (!clause.columns.empty() &&
             clause.columns.size() != clause.values.size())
           fail("MERGE INSERT column/value counts differ");
@@ -314,6 +334,22 @@ Statement Parser::merge() {
                                     firstAction[category] == clause.action))
         fail("two SQL Server MERGE branches need an initial predicate and "
              "different UPDATE/DELETE actions");
+    }
+    if (derby) {
+      auto roots = clause.values;
+      if (clause.condition) roots.push_back(clause.condition);
+      for (const auto &assignment : clause.assignments) roots.push_back(assignment.value);
+      while (!roots.empty()) {
+        checkStop(context_);
+        const auto &value = context_.ast.expression(roots.back());
+        roots.pop_back();
+        if (value.query) {
+          context_.report(DiagnosticCode::InvalidQueryShape, value.range,
+                          "Derby MERGE WHEN branches do not support subqueries");
+          throw ParseFailure{};
+        }
+        roots.insert(roots.end(), value.operands.begin(), value.operands.end());
+      }
     }
     clause.origin.end = previous().range.end;
     s.mergeClauses.push_back(std::move(clause));

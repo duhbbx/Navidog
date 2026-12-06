@@ -1145,6 +1145,7 @@ struct TableSource {
   std::shared_ptr<const BasicSparkGenerator<QualifiedName>> sparkGenerator = {};
   std::optional<BasicCouchbaseSource<NamePart>> couchbaseSource;
   std::optional<FirebirdProcedureSource> firebirdProcedure = {};
+  ExprId derbyTableFunction = 0;
 };
 struct ClickHouseOrderFill {
   ExprId from = 0, to = 0, step = 0, staleness = 0;
@@ -5809,6 +5810,7 @@ struct ColumnDefinition {
   bool mysqlNdbBit = false, mysqlNdbVirtual = false, mysqlNdbExplicitDisk = false;
   bool edbSystemRowId = false;
   std::optional<HsqlDbRowBoundary> hsqlDbBoundary;
+  bool derbyIdentityAlways = false;
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &, DialectProfile);
@@ -6429,6 +6431,7 @@ struct ModelTable {
   std::shared_ptr<const ModelSparkGenerator> sparkGenerator = {};
   std::optional<BasicCouchbaseSource<std::string>> couchbaseSource;
   std::optional<FirebirdProcedureSource> firebirdProcedure = {};
+  ExprId derbyTableFunction = 0;
 };
 struct ScopeSymbol {
   std::string name;

@@ -521,6 +521,8 @@ public:
         context.fail(table.oracleRowSource->syntax.origin, "Oracle table functions and collections require native evaluation");
       if (table.trinoUnnest)
         context.fail(table.trinoUnnest->syntax.origin, "Trino collection expansion requires native evaluation");
+      if (table.derbyTableFunction)
+        context.fail(q.expressions.at(table.derbyTableFunction).origin, "Derby table functions require native evaluation");
       if (table.firebirdProcedure)
         context.fail(table.firebirdProcedure->origin, "Firebird selectable procedures require native execution");
     }

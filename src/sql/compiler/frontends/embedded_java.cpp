@@ -631,6 +631,36 @@ void validateDerbyTrigger(Compilation &c, const ModelStatement &query, std::size
   }
 }
 
+TableSource DerbyParser::dialectRowSource() {
+  TableSource source;
+  source.range.begin = current().range.begin;
+  expect("TABLE");
+  expect("(");
+  const auto functionBegin = current().range.begin;
+  source.name = referencedName(NameCompletionKind::RowFunction);
+  if (source.name.size() > 2) fail("Derby table functions only allow a schema qualifier");
+  expect("(");
+  std::vector<ExprId> arguments;
+  if (!eat(")")) {
+    do {
+      if (arguments.size() >= context_.options.limits.columnsPerQuery)
+        fail("Derby table function argument limit exceeded", DiagnosticCode::ResourceLimit);
+      const auto value = expression();
+      requireScalar(value);
+      arguments.push_back(value);
+    } while (eat(","));
+    expect(")");
+  }
+  source.derbyTableFunction = node({ExprKind::Call, {functionBegin, previous().range.end}, {},
+                                   source.name, std::move(arguments)});
+  expect(")");
+  source.alias = alias(true);
+  if (!source.alias) fail("Derby TABLE(function) requires a correlation name");
+  if (at("(")) columnList(source.columnAliases);
+  source.range.end = previous().range.end;
+  return source;
+}
+
 std::optional<Statement> DerbyParser::dialectStatement() {
   if ((at("CREATE") || at("DROP")) && at("TRIGGER", 1)) return triggerStatement();
   if (at("DECLARE") && at("CURSOR", 2)) fail("Derby cursor names are assigned by JDBC");

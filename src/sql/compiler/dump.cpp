@@ -5212,6 +5212,7 @@ void syntaxQuery(std::ostream &out, const Compilation &c,
     if (t.sparkGenerator)
       sparkGeneratorJson(out, *t.sparkGenerator, [&](const auto &name) { names(out, c, name); });
     if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
+    if (t.derbyTableFunction) out << ",\"derbyTableFunction\":" << t.derbyTableFunction;
     oracleFlashbackJson(out, t.oracleFlashback);
     netezzaTimeTravelJson(out, t.netezzaTimeTravel);
     snowflakeTimeTravelJson(out, t.snowflakeTimeTravel);
@@ -5802,6 +5803,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       if (t.sparkGenerator)
         sparkGeneratorJson(out, t.sparkGenerator->syntax, [&](const auto &name) { strings(out, name); });
       if (t.firebirdProcedure) firebirdProcedureSourceJson(out, *t.firebirdProcedure);
+      if (t.derbyTableFunction) out << ",\"derbyTableFunction\":" << t.derbyTableFunction;
       oracleFlashbackJson(out, t.oracleFlashback);
       netezzaTimeTravelJson(out, t.netezzaTimeTravel);
       snowflakeTimeTravelJson(out, t.snowflakeTimeTravel);

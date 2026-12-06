@@ -12733,6 +12733,50 @@ void derbyCursorClauses() {
   CHECK(reference.name == "active accounts" && reference.kind == CursorReferenceKind::Named);
   CHECK(positioned->source.slice(reference.nameOrigin) == "\"active accounts\"");
 }
+void derbyMergeModel() {
+  constexpr auto dialect = Dialect::Derby;
+  MemoryCatalog catalog;
+  catalog.tables.push_back({"app", "APP", "DESTINATION", {{"ID", ValueType::Integer}, {"AMOUNT", ValueType::Integer}}});
+  catalog.tables.push_back({"app", "APP", "INCOMING", {{"ID", ValueType::Integer}, {"AMOUNT", ValueType::Integer}}});
+  const NameResolutionContext names{"app", "APP", dialect};
+  const std::string sql =
+      "MERGE INTO destination AS d USING incoming AS s ON d.id = s.id "
+      "WHEN MATCHED AND s.amount < 0 THEN DELETE "
+      "WHEN MATCHED THEN UPDATE SET s.amount = s.amount "
+      "WHEN NOT MATCHED THEN INSERT(id, amount) VALUES(s.id,s.amount);";
+  const auto parsed = compile(dialect, sql, {}, &catalog, names);
+  success(*parsed);
+  const auto &merge = parsed->model.at(0);
+  CHECK(merge.kind == StatementKind::Merge && merge.mergeClauses.size() == 3 && merge.targetTable);
+  CHECK(merge.mergeClauses[0].action == MergeAction::Delete && merge.mergeClauses[0].condition);
+  const auto &update = merge.mergeClauses[1].assignments.at(0);
+  const auto &destination = merge.expressions.at(update.targets.at(0));
+  CHECK(destination.name.front() == "S" && destination.binding->table == *merge.targetTable);
+  CHECK(merge.expressions.at(update.value).binding->table != *merge.targetTable);
+  CHECK(merge.mergeClauses[2].action == MergeAction::Insert && merge.mergeClauses[2].values.size() == 2);
+  const auto formatted = formatSql(dialect, sql);
+  CHECK(formatted.ok() && formatted.syntaxSupported);
+  success(*compile(dialect, formatted.sql, {}, &catalog, names));
+  CHECK(!generateSql(parsed->model, Dialect::PostgreSQL).ok());
+
+  const auto function = compile(dialect,
+      "MERGE INTO destination d USING TABLE(SYSCS_DIAG.SPACE_TABLE('APP','DESTINATION')) s "
+      "ON d.id = s.NUMALLOCATEDPAGES WHEN MATCHED THEN DELETE", {}, &catalog, names);
+  success(*function);
+  const auto &query = function->model.at(0);
+  const auto &source = query.tables.at(1);
+  CHECK(source.derbyTableFunction && source.alias == "S" && source.definition && source.definition->arityKnown);
+  const auto &call = query.expressions.at(source.derbyTableFunction);
+  CHECK(call.kind == ExprKind::Call && call.routineKind == RoutineKind::TableFunction && call.operands.size() == 2);
+  CHECK(source.definition->columns.at(2).name == "NUMALLOCATEDPAGES" &&
+        source.definition->columns.at(2).sqlType->bits == 64);
+  CHECK(dumpAST(*function).find("\"derbyTableFunction\"") != std::string::npos);
+  CHECK(dumpModel(*function).find("\"derbyTableFunction\"") != std::string::npos);
+  const auto formattedFunction = formatSql(dialect, function->source.text());
+  CHECK(formattedFunction.ok() && formattedFunction.syntaxSupported);
+  success(*compile(dialect, formattedFunction.sql, {}, &catalog, names));
+}
+
 void derbyTriggerScopes() {
   constexpr auto dialect = Dialect::Derby;
   MemoryCatalog catalog;
@@ -13418,6 +13462,7 @@ int main() {
       {"Oracle direct DELETE binds the target and read source separately", oracleDirectDelete},
       {"Set operators enforce engine versions, typing and precedence", versionedSetOperators},
       {"Db2 isolation tracks requested statement and session scopes", db2IsolationSettings},
+      {"Derby MERGE binds write targets and table function source columns", derbyMergeModel},
       {"Derby triggers bind transition rows and preserve native definitions", derbyTriggerScopes},
       {"Exasol preference terms bind to row sources and retain native order", exasolSkylineModel},
       {"Trino and PrestoSQL preserve row field names, positions and type facets", trinoRowFields},

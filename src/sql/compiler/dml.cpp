@@ -274,9 +274,11 @@ Statement Parser::statement(bool nested) {
       if (context_.dialect == Dialect::Firebird && !ctes.empty())
         fail("Firebird EXECUTE PROCEDURE is a standalone statement");
       s = callStatement();
-    } else if (at("MERGE"))
+    } else if (at("MERGE")) {
+      if (context_.dialect == Dialect::Derby && !ctes.empty())
+        fail("Derby MERGE does not accept a leading WITH clause");
       s = context_.dialect == Dialect::H2 && !h2MergeUsingAhead() ? h2MergeInto() : merge();
-    else if (at("INSERT"))
+    } else if (at("INSERT"))
       s = insert();
     else if (nativeUpsertMode())
       s = insert(InsertVerb::NativeUpsert);

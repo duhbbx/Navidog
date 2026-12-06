@@ -290,7 +290,7 @@ void validateGeneratedColumnWrites(Compilation &c, const ModelStatement &q,
   for (std::size_t i = 0; i < table.columns.size(); ++i) {
     checkStop(c);
     const auto &column = table.columns[i];
-    if (postgresGeneratedColumn(column.postgresGenerated) || column.derbyGeneratedExpression)
+    if (postgresGeneratedColumn(column.postgresGenerated) || column.derbyGeneratedExpression || column.derbyIdentityAlways)
       generated.emplace(column.name, i);
   }
   if (generated.empty()) return;

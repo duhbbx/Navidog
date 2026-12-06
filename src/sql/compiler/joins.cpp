@@ -274,7 +274,8 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
   source.sourceLateralKeyword |= lateralKeyword;
   if (lateralDerived) source.range.begin = lateralBegin;
   if (postgresFunction || pgJson || lateralDerived || source.oracleRowSource || source.trinoUnnest ||
-      source.googleSqlUnnest || source.firebirdProcedure || source.snowflakeFlatten || source.redshiftSuperSource ||
+      source.googleSqlUnnest || source.firebirdProcedure || source.derbyTableFunction ||
+      source.snowflakeFlatten || source.redshiftSuperSource ||
       (source.sparkGenerator && source.sourceLateralKeyword) ||
       (source.couchbaseSource && source.couchbaseSource->expression))
     source.lateralOuter = preceding;

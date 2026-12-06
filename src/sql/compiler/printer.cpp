@@ -2895,6 +2895,8 @@ class Printer {
       postgresUnpivot(q,t);
       return;
     }
+    if (t.derbyTableFunction)
+      fail("Derby table functions require the original statement");
     if (t.firebirdProcedure) {
       if (!firebird() || program.sourceDialect != Dialect::Firebird)
         fail("Firebird selectable procedures require native row-source semantics");
@@ -5081,6 +5083,8 @@ class Printer {
     return *spec;
   }
   void merge(const ModelStatement &q) {
+    if ((dialect == Dialect::Derby || program.sourceDialect == Dialect::Derby) && dialect != program.sourceDialect)
+      fail("Derby MERGE requires native branch binding and generated column semantics");
     if ((db2() || program.sourceDialect == Dialect::Db2) && dialect != program.sourceDialect)
       fail("Db2 MERGE requires native row matching and update semantics");
     if (q.db2MergeElseIgnore && !db2())

@@ -7115,6 +7115,23 @@ int main() {
             "HyperSQL offered history syntax on a server before 2.5");
     }
     {
+      MemoryCatalog catalog;
+      catalog.tables.push_back({"app", "APP", "INVENTORY", {{"ID", ValueType::Integer}, {"AMOUNT", ValueType::Integer}}});
+      catalog.tables.push_back({"app", "APP", "INCOMING", {{"ID", ValueType::Integer}, {"QUANTITY", ValueType::Integer}}});
+      auto derby = [&](std::string sql) {
+        return complete(Dialect::Derby, std::move(sql), &catalog, "APP");
+      };
+      expect(derby("MERGE IN|"), "INTO", CompletionKind::Keyword);
+      expect(derby("MERGE INTO INV|"), "INVENTORY", CompletionKind::Table);
+      expect(derby("MERGE INTO inventory d USING INC|"), "INCOMING", CompletionKind::Table);
+      expect(derby("MERGE INTO inventory d USING incoming s ON d.id=s.id WHEN MAT|"), "MATCHED", CompletionKind::Keyword);
+      expect(derby("MERGE INTO inventory d USING incoming s ON d.id=s.id WHEN MATCHED THEN UPDATE SET AM|=s.quantity"),
+             "AMOUNT", CompletionKind::Column);
+      expect(derby("MERGE INTO inventory d USING TABLE(SYSCS_DIAG.SPACE_TABLE('APP','INVENTORY')) s "
+                   "ON d.id = s.NUMALL| WHEN MATCHED THEN DELETE"),
+             "NUMALLOCATEDPAGES", CompletionKind::Column);
+    }
+    {
       auto at = [&](std::string text) {
         lastCompletionInput = text;
         const auto cursor = text.find('|');

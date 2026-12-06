@@ -1282,6 +1282,8 @@ public:
   using EmbeddedJavaParser::EmbeddedJavaParser;
 
 private:
+  bool dialectRowSourceAhead() const override { return at("TABLE") && at("(", 1); }
+  TableSource dialectRowSource() override;
   std::optional<Statement> dialectStatement() override;
   Statement triggerStatement() override;
   void validateDialectStatement(const Statement &) override;
