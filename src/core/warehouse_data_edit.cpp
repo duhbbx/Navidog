@@ -1,6 +1,7 @@
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/hive_catalog.hpp"
 #include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
 #include <QRegularExpression>
 #include <QSet>
 #include <QDateTime>
@@ -22,6 +23,8 @@ QString typeName(const TableColumn& column) {
 }
 
 QString rowIdentity(DatabaseKind driver,const QString& prefix) {
+    if (driver==DatabaseKind::Impala)
+        return "CONCAT(HEX("+prefix+"INPUT__FILE__NAME),'/',CAST("+prefix+"FILE__POSITION AS STRING))";
     if (driver==DatabaseKind::SparkSql)
         return "CONCAT(CAST("+prefix+"_metadata.row_id AS STRING),'/',CAST("+
             prefix+"_metadata.row_commit_version AS STRING))";
@@ -103,6 +106,18 @@ bool hiveWritableTable(const TableDefinition& table) {
 
 QString hiveRowIdentitySql() { return rowIdentity(DatabaseKind::Hive,{}); }
 QString sparkRowIdentitySql() { return rowIdentity(DatabaseKind::SparkSql,{}); }
+QString impalaRowIdentitySql() { return rowIdentity(DatabaseKind::Impala,{}); }
+
+bool impalaWritableTable(const TableDefinition& table) {
+    const auto& properties=table.node.tableProperties;
+    return table.node.kind=="table" && table.engine=="ICEBERG" && !table.node.key.isEmpty() &&
+        properties.value("impalaIcebergV2").toBool() &&
+        properties.value("write.merge.isolation-level","serializable").toString().toLower()=="serializable" &&
+        std::all_of(table.columns.cbegin(),table.columns.cend(),[](const auto& field) {
+            return !typeName(field).isEmpty() &&
+                !QStringList{"INPUT__FILE__NAME","FILE__POSITION"}.contains(field.name.toUpper());
+        });
+}
 
 bool sparkWritableTable(const TableDefinition& table) {
     return table.node.kind=="table" && table.engine=="DELTA" && !table.node.key.isEmpty() &&
@@ -116,9 +131,12 @@ namespace {
 QString mergeEditsSql(const ConnectionProfile& profile,const TableDefinition& table,
                       const QVector<DataRowChange>& changes) {
     const bool spark=profile.driver==DatabaseKind::SparkSql;
-    if (profile.readOnly || !(spark ? sparkWritableTable(table) : hiveWritableTable(table)))
-        fail(spark ? "Spark 编辑需要支持行跟踪的 Delta 表。" : "Hive 数据编辑需要未分区的托管 ORC 完整 ACID 表。");
-    const auto engine=spark ? QString("Spark") : QString("Hive");
+    const bool impala=profile.driver==DatabaseKind::Impala;
+    const auto writable=spark ? sparkWritableTable(table) : impala ? impalaWritableTable(table) : hiveWritableTable(table);
+    if (profile.readOnly || !writable)
+        fail(spark ? "Spark 编辑需要支持行跟踪的 Delta 表。" :
+            impala ? "Impala 编辑需要提供行位置的串行化 Iceberg V2 表。" : "Hive 数据编辑需要未分区的托管 ORC 完整 ACID 表。");
+    const auto engine=spark ? QString("Spark") : impala ? QString("Impala") : QString("Hive");
     if (changes.size()>1000 || table.columns.isEmpty() || table.columns.size()>512)
         fail(engine+" 批量修改超出行数或列数上限。");
     const auto name=tableQualifiedName(profile,table.node);
@@ -132,11 +150,12 @@ QString mergeEditsSql(const ConnectionProfile& profile,const TableDefinition& ta
         const auto guard=spark ? QString("raise_error('Navidog: obsolete Delta row version')") :
             QString("assert_true(s.op = 'I')");
         const auto error="CAST("+guard+" AS "+typeName(table.columns[i])+")";
-        insert<<"CASE WHEN s.op = 'I' THEN s.after_"+index+" ELSE "+error+" END";
+        if (impala) insert<<"s.after_"+index;
+        else insert<<"CASE WHEN s.op = 'I' THEN s.after_"+index+" ELSE "+error+" END";
     }
 
     QSet<QString> identities;
-    QStringList source;
+    QStringList source, verification;
     qsizetype bytes=0;
     for (const auto& change:changes) {
         if (change.state==DataRowState::Clean || (change.state==DataRowState::Modified && change.touched.isEmpty())) continue;
@@ -147,7 +166,10 @@ QString mergeEditsSql(const ConnectionProfile& profile,const TableDefinition& ta
         if (!inserted) {
             static const QRegularExpression hiveIdentity(R"(\A[0-9]{1,20}/[0-9]{1,10}/[0-9]{1,20}\z)");
             static const QRegularExpression sparkIdentity(R"(\A[0-9]{1,20}/[0-9]{1,20}\z)");
-            if (!(spark ? sparkIdentity : hiveIdentity).match(change.version).hasMatch() || identities.contains(change.version))
+            static const QRegularExpression impalaIdentity(R"(\A(?:[A-Fa-f0-9]{2})+/[0-9]{1,20}\z)");
+            if ((impala && change.version.size()>16405) ||
+                !(spark ? sparkIdentity : impala ? impalaIdentity : hiveIdentity).match(change.version).hasMatch() ||
+                identities.contains(change.version))
                 fail("缺少唯一的 "+engine+" 行标识，请刷新数据。");
             identities.insert(change.version);
         }
@@ -165,6 +187,8 @@ QString mergeEditsSql(const ConnectionProfile& profile,const TableDefinition& ta
                 updated.insert(index);
             }
         }
+        QStringList verify;
+        if (impala && !inserted) verify<<rowIdentity(profile.driver,"g.")+" = "+hiveSqlLiteral(change.version);
         QStringList fields{inserted ? "'I' AS op" : deleted ? "'D' AS op" : "'U' AS op",
             hiveSqlLiteral(inserted ? QString{} : change.version)+" AS id"};
         for (int i=0;i<table.columns.size();++i) {
@@ -179,16 +203,32 @@ QString mergeEditsSql(const ConnectionProfile& profile,const TableDefinition& ta
                 if (!column.defaultExpression.isEmpty()) value=column.defaultExpression;
                 else if (!column.nullable) fail("请填写非空字段："+column.name);
             }
-            fields<<warehouseValueSql(inserted ? QVariant{} : change.original[i],column)+" AS before_"+index
+            const auto original=warehouseValueSql(inserted ? QVariant{} : change.original[i],column);
+            if (impala && !inserted)
+                verify<<"(g."+quoteIdentifier(column.name,profile.driver)+" <=> "+original+")";
+            fields<<original+" AS before_"+index
                   <<value+" AS after_"+index
                   <<(changed ? "TRUE AS changed_" : "FALSE AS changed_")+index;
         }
         source<<"SELECT "+fields.join(", ");
         bytes+=source.back().toUtf8().size();
+        if (!verify.isEmpty()) {
+            verification<<'('+verify.join(" AND ")+')';
+            bytes+=verification.back().toUtf8().size();
+        }
         if (bytes>8*1024*1024) fail("合并语句超出提交上限。");
     }
     if (source.isEmpty()) return {};
-    auto sql="MERGE INTO "+name+" t USING ("+source.join(" UNION ALL ")+
+    auto rows=source.join(" UNION ALL ");
+    if (!verification.isEmpty()) {
+        // Impala evaluates this guard in the same Iceberg snapshot as the MERGE.
+        // A decimal overflow on an obsolete batch aborts the entire statement.
+        const auto expected=QString::number(verification.size());
+        rows="SELECT d.* FROM ("+rows+") d CROSS JOIN (SELECT COUNT(*) matched FROM "+name+
+            " g WHERE "+verification.join(" OR ")+") v WHERE CASE WHEN v.matched = "+expected+
+            " THEN 1 ELSE CAST(CONCAT('"+QString(39,'9')+"',CAST(v.matched AS STRING)) AS DECIMAL(38,0)) END = 1";
+    }
+    auto sql="MERGE INTO "+name+" t USING ("+rows+
         ") s ON s.op <> 'I' AND "+rowIdentity(profile.driver,"t.")+" = s.id AND "+matchOriginal.join(" AND ");
     if (hasDelete) sql+=" WHEN MATCHED AND s.op = 'D' THEN DELETE";
     for (int i=0;i<table.columns.size();++i) {
@@ -200,36 +240,42 @@ QString mergeEditsSql(const ConnectionProfile& profile,const TableDefinition& ta
     if (!updates.isEmpty()) sql+=" WHEN MATCHED AND s.op = 'U' THEN UPDATE SET "+updates.join(", ");
     // A stale or missing original enters the INSERT arm and aborts the same
     // table transaction. There are no independently committed row statements.
-    return sql+" WHEN NOT MATCHED THEN INSERT VALUES ("+insert.join(", ")+")";
+    return sql+(impala ? " WHEN NOT MATCHED AND s.op = 'I' THEN INSERT VALUES (" :
+        " WHEN NOT MATCHED THEN INSERT VALUES (")+insert.join(", ")+")";
 }
 
 DataCommitResult commitMerge(const ConnectionProfile& profile,const TableDefinition& table,
                             const QVector<DataRowChange>& changes,const Cancellation& cancel) {
     const bool spark=profile.driver==DatabaseKind::SparkSql;
+    const bool impala=profile.driver==DatabaseKind::Impala;
     DataCommitResult outcome;
     std::unique_ptr<Database> db;
     bool started=false;
     try {
         if (cancel->load()) { outcome.cancelled=true; return outcome; }
         auto scoped=spark ? scopeSparkCatalog(profile,table.node.database) : profile;
-        if (!spark) scoped.database=table.node.schema;
+        if (!spark) scoped.database=impala ? table.node.database : table.node.schema;
         scoped.advanced.initialSql.clear();
         const auto sql=mergeEditsSql(scoped,table,changes);
         if (sql.isEmpty()) return outcome;
         db=connectDatabase(scoped);
-        const auto current=spark ? readSparkTable(*db,scoped,table.node,cancel,false) :
-            readHiveTable(*db,scoped,table.node,cancel,false);
-        if (!(spark ? sparkWritableTable(current) : hiveWritableTable(current)) ||
+        const auto current=readTableDefinition(*db,scoped,table.node,cancel,false);
+        const bool allowed=spark ? sparkWritableTable(current) : impala ? impalaWritableTable(current) : hiveWritableTable(current);
+        if (!allowed ||
             current.node.key!=table.node.key || current.columns!=table.columns)
             fail("表身份或字段已变化，请重新读取后核对。");
-        if (spark) {
+        if (impala) {
+            const auto option=db->execute("SET ABORT_ON_ERROR=true",{},cancel);
+            if (!option.error.isEmpty()) fail(option.error);
+        }
+        if (spark || impala) {
             const auto plan=db->execute("EXPLAIN "+sql,{32,512*1024,256*1024},cancel);
             if (!plan.error.isEmpty()) fail(plan.error);
             for (const auto& row:plan.rows) {
                 const auto text=row.value(0).toString();
                 if (text.contains("Error occurred during query planning",Qt::CaseInsensitive) ||
                     text.contains("AnalysisException",Qt::CaseInsensitive))
-                    fail("Spark 无法计划此 Delta 行跟踪写入。"+text.left(1500));
+                    fail("无法计划此原子写入。"+text.left(1500));
             }
         }
         if (cancel->load()) { outcome.cancelled=true; return outcome; }
@@ -262,6 +308,17 @@ QString sparkMergeEditsSql(const ConnectionProfile& profile,const TableDefinitio
                           const QVector<DataRowChange>& changes) {
     if (profile.driver!=DatabaseKind::SparkSql) fail("Spark 数据编辑需要 Spark 连接。");
     return mergeEditsSql(profile,table,changes);
+}
+
+QString impalaMergeEditsSql(const ConnectionProfile& profile,const TableDefinition& table,
+                           const QVector<DataRowChange>& changes) {
+    if (profile.driver!=DatabaseKind::Impala) fail("Impala 数据编辑需要 Impala 连接。");
+    return mergeEditsSql(profile,table,changes);
+}
+
+DataCommitResult commitImpalaDataChanges(const ConnectionProfile& profile,const TableDefinition& table,
+                                        const QVector<DataRowChange>& changes,const Cancellation& cancel) {
+    return commitMerge(profile,table,changes,cancel);
 }
 
 DataCommitResult commitHiveDataChanges(const ConnectionProfile& profile,const TableDefinition& table,

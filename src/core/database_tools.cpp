@@ -6,6 +6,7 @@
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/hive_catalog.hpp"
 #include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
 #include "table_design_internal.hpp"
 #include "database_search_internal.hpp"
 
@@ -89,6 +90,7 @@ QString qualified(const CatalogNode& node, K driver) {
     if (driver==K::Snowflake) return snowflakeQualifiedName({},node);
     if (driver==K::DatabricksSql) return databricksQualifiedName({},node);
     if (driver==K::SparkSql) return sparkQualifiedName({},node);
+    if (driver==K::Impala) return impalaQualifiedName({},node);
     const auto prefix = isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == K::ClickHouse ? node.database : node.schema;
     return (prefix.isEmpty() ? QString{} : quoteIdentifier(prefix, driver) + ".") +
            quoteIdentifier(node.object, driver);
@@ -109,14 +111,14 @@ QString dataPredicate(const TableColumn& column, K driver, const DatabaseSearchR
     const auto name = quoteIdentifier(column.name, driver);
     const auto type = driver == K::SQLServer ? "NVARCHAR(MAX)" :
                       isMySqlFamily(driver) ? "CHAR CHARACTER SET utf8mb4" :
-                      (isAnalyticalMySql(driver) || driver==K::DatabricksSql || driver==K::Hive || driver==K::SparkSql) ? "STRING" : driver == K::ClickHouse ? "String" :
+                      (isAnalyticalMySql(driver) || driver==K::DatabricksSql || driver==K::Hive || driver==K::SparkSql || driver==K::Impala) ? "STRING" : driver == K::ClickHouse ? "String" :
                       usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) ? "VARCHAR2(4000)" :
                       driver == K::Db2 ? "VARCHAR(32672)" : driver == K::H2 ? "VARCHAR" : "TEXT";
     const bool lob = usesOracleSql(driver) &&
         (column.type.compare("CLOB", Qt::CaseInsensitive) == 0 ||
          column.type.compare("NCLOB", Qt::CaseInsensitive) == 0);
     const auto value = lob ? "LOWER(" + name + ")" : "LOWER(CAST(" + name + " AS " + type + "))";
-    const auto needle = "LOWER(" + ((driver==K::Hive || driver==K::SparkSql) ? hiveSqlLiteral(request.text) : driver==K::DatabricksSql ? databricksLiteral(request.text) : driver==K::Snowflake ? snowflakeLiteral(request.text) :
+    const auto needle = "LOWER(" + ((driver==K::Hive || driver==K::SparkSql || driver==K::Impala) ? hiveSqlLiteral(request.text) : driver==K::DatabricksSql ? databricksLiteral(request.text) : driver==K::Snowflake ? snowflakeLiteral(request.text) :
         search_detail::literal(request.text, driver)) + ")";
     QString predicate;
     if (request.mode == DatabaseSearchMode::Exact) {
@@ -210,6 +212,7 @@ bool isSystemDatabase(K driver, const QString& database) {
     if (driver == K::Dolt && name == "dolt_cluster") return true;
     if (driver == K::Snowflake) return name=="snowflake" || name=="snowflake_sample_data";
     if (driver==K::DatabricksSql) return name=="system" || name=="samples";
+    if (driver==K::Impala) return name=="_impala_builtins" || name=="information_schema";
     if (driver == K::GoldenDb && QStringList{"sys","system","outln","xdb","dbsnmp","audsys"}.contains(name))
         return true;
     if (driver == K::TdSql && (name == "sysdb" || name == "__tencentdb__" || name == "__recyclebin")) return true;
@@ -320,6 +323,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
     if (kind==K::Snowflake || kind==K::DatabricksSql) return !withData;
     if (kind==K::Hive || kind==K::SparkSql) return schema && !withData;
+    if (kind==K::Impala) return !schema && !withData;
     if (isMongoFamily(kind)) return !schema && withData;
     if (usesPostgresDatabaseCatalogJdbc(kind)) return true;
     if (usesGaussJdbc(kind)) return schema;
@@ -672,6 +676,11 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             node.database = sqlite || service ? QString{} : object.database;
             node.schema = isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) ? QString{} : owner;
             if ((profile.driver==K::Snowflake || profile.driver==K::DatabricksSql) && routine) node.key=object.type;
+            if (profile.driver==K::Impala && routine) {
+                node.key=object.type.section(':',1);
+                node.tableProperties["impalaAggregate"]=object.type.startsWith("aggregate:");
+                if (node.key=="java") node.tableProperties["impalaBinary"]="JAVA";
+            }
             if (!relation && !routine) node.detail = object.type;
             if (fieldsSearch && relation) {
                 for (const auto& field : object.columns) {

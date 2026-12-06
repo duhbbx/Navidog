@@ -493,6 +493,22 @@ QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QSt
     if(mysql(p.driver)){if(!d.engine.isEmpty())out+=" ENGINE="+ident(d.engine);if(!d.charset.isEmpty())out+=" DEFAULT CHARACTER SET="+ident(d.charset);if(!d.collation.isEmpty())out+=" COLLATE="+ident(d.collation);if(!d.rowFormat.isEmpty())out+=" ROW_FORMAT="+ident(d.rowFormat);if(!d.comment.isEmpty())out+=" COMMENT="+ddlLiteral(d.comment,p.driver);}
     if(p.driver==K::SQLite){if(d.withoutRowid)out+=" WITHOUT ROWID";if(d.strict)out+=d.withoutRowid?", STRICT":" STRICT";}
     if (p.driver==K::Snowflake && !d.comment.isEmpty()) out+=" COMMENT="+snowflakeLiteral(d.comment);
+    if (p.driver==K::Impala) {
+        const auto format=d.engine.isEmpty() ? QString("PARQUET") : d.engine.trimmed().toUpper();
+        if (!QStringList{"PARQUET","ORC","TEXTFILE","AVRO","KUDU","ICEBERG"}.contains(format))
+            fail("请选择 Impala 支持的表存储格式。");
+        if (format=="KUDU") {
+            QStringList keys;
+            for (const auto& column:d.columns)
+                if (column.primaryKey) keys<<quoteIdentifier(column.name,p.driver);
+            if (keys.isEmpty()) fail("Kudu 托管表需要主键。");
+            out+=" PARTITION BY HASH ("+keys.join(", ")+") PARTITIONS 8";
+        }
+        if (!d.comment.isEmpty()) out+=" COMMENT "+hiveSqlLiteral(d.comment);
+        out+=" STORED AS "+format;
+        if (format=="ICEBERG" && d.node.tableProperties.value("impalaIcebergV2").toBool())
+            out+=" TBLPROPERTIES ('format-version'='2')";
+    }
     if (p.driver==K::SparkSql) {
         const auto format=d.engine.isEmpty() ? QString("PARQUET") : d.engine.trimmed().toUpper();
         if (!QStringList{"PARQUET","ORC","CSV","JSON","AVRO","DELTA","ICEBERG"}.contains(format))
@@ -555,6 +571,8 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
         if (after.comment.isEmpty() && before.comment != after.comment) options += " COMMENT=''";
         if (!options.isEmpty()) out << "ALTER TABLE " + table + options;
     }
+    if (k==K::Impala && before.exists && before.comment!=after.comment)
+        out<<"ALTER TABLE "+table+" SET TBLPROPERTIES ('comment'="+hiveSqlLiteral(after.comment)+")";
     if (k==K::SparkSql && before.exists && before.comment!=after.comment)
         out<<"COMMENT ON TABLE "+table+" IS "+hiveSqlLiteral(after.comment);
     if (k==K::Hive && before.exists && before.comment!=after.comment)

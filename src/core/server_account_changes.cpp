@@ -245,6 +245,28 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
     return statement;
 }
 
+QString impalaChange(const ConnectionProfile& profile,const ServerAccountChange& change) {
+    const auto kind=profile.driver;
+    const auto name=identifier(change.principal.name,kind);
+    if (change.action==A::Create) return "CREATE ROLE "+name;
+    if (change.action==A::Drop) return "DROP ROLE "+name;
+    const bool grant=change.action==A::Grant;
+    const auto command=QString(grant ? "GRANT " : "REVOKE ");
+    const auto direction=QString(grant ? " TO " : " FROM ");
+    if (change.scope==S::Membership)
+        return command+"ROLE "+name+direction+"GROUP "+identifier(change.object,kind);
+    QString target;
+    if (change.scope==S::Server) target="SERVER";
+    else {
+        if (change.schema.startsWith("_impala",Qt::CaseInsensitive))
+            fail("Impala 系统数据库授权由服务端管理。");
+        target=change.scope==S::Database ? "DATABASE "+identifier(change.schema,kind) :
+            "TABLE "+identifier(change.schema,kind)+"."+identifier(change.object,kind);
+    }
+    return command+change.privilege+" ON "+target+direction+(change.principal.kind==P::Role ? "ROLE " : "USER ")+name+
+        (change.option ? " WITH GRANT OPTION" : "");
+}
+
 QString hiveChange(const ConnectionProfile& profile,const ServerAccountChange& change) {
     const auto kind=profile.driver;
     const bool role=change.principal.kind==P::Role;
@@ -366,6 +388,7 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
     if (engine==E::Snowflake) return snowflakeChange(p,change,preview);
     if (engine==E::Databricks) return databricksChange(p,change);
     if (engine==E::Hive) return hiveChange(p,change);
+    if (engine==E::Impala) return impalaChange(p,change);
     return engine==E::Redis || engine==E::Mongo ? commandChange(p,change,preview) :
                                                  sqlChange(p,change,preview,mysqlLiteral);
 }

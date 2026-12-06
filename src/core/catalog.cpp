@@ -10,6 +10,7 @@
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/hive_catalog.hpp"
 #include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/goldendb.hpp"
@@ -760,7 +761,7 @@ QString quoteIdentifier(QString name, navidog::DatabaseKind driver) {
     name.replace("]", "]]");
     return "[" + name + "]";
   }
-  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver) || driver==DatabaseKind::DatabricksSql) ? QString("`") : QString("\"");
+  auto q = (navidog::isMySqlFamily(driver) || isAnalyticalMySql(driver) || driver == DatabaseKind::Databend || driver == DatabaseKind::Tdengine || navidog::isGraphDatabase(driver) || driver == DatabaseKind::Spanner || driver == DatabaseKind::BigQuery || isHiveThrift(driver) || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Impala) ? QString("`") : QString("\"");
   name.replace(q, q + q);
   return q + name + q;
 }
@@ -889,6 +890,18 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (isRedisFamily(p.driver))
     return "TYPE " + quoteRedisArgument(QByteArray::fromBase64(node.key.toLatin1()));
   auto name = qualified(p, node);
+  if (p.driver==DatabaseKind::Impala && node.kind=="impalaPartition") {
+    const auto values=node.tableProperties.value("impalaPartitionValues").toMap();
+    if (values.isEmpty()) return {};
+    QStringList predicates;
+    for (auto it=values.cbegin();it!=values.cend();++it) {
+      const auto field=quoteIdentifier(it.key(),p.driver);
+      const auto value=it.value().toString();
+      if (it.value().isNull() || value=="NULL" || value=="__HIVE_DEFAULT_PARTITION__") predicates<<field+" IS NULL";
+      else predicates<<"CAST("+field+" AS STRING)="+hiveSqlLiteral(value);
+    }
+    return "SELECT * FROM "+impalaQualifiedName(p,node)+" WHERE "+predicates.join(" AND ")+" LIMIT 100";
+  }
   if ((p.driver==DatabaseKind::Hive || p.driver==DatabaseKind::SparkSql) && node.kind=="hivePartition") {
     QStringList predicates;
     QSet<QString> names;
@@ -948,6 +961,12 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (isCqlFamily(p.driver))
     return "SELECT column_name, type, kind, position, clustering_order FROM system_schema.columns WHERE keyspace_name=" +
            sqlLiteral(n.schema,p) + " AND table_name=" + sqlLiteral(n.object,p);
+  if (p.driver==DatabaseKind::Impala) {
+    if (n.kind=="database" || n.kind=="schema") return "DESCRIBE DATABASE EXTENDED "+impalaQualifiedName(p,n);
+    if (n.kind=="function")
+      return QString(n.tableProperties.value("impalaAggregate").toBool() ? "SHOW CREATE AGGREGATE FUNCTION " : "SHOW CREATE FUNCTION ")+impalaQualifiedName(p,n);
+    return QString(n.kind=="view" ? "SHOW CREATE VIEW " : "SHOW CREATE TABLE ")+impalaQualifiedName(p,n);
+  }
   if (p.driver==DatabaseKind::SparkSql) {
     if (n.kind=="schema") return "DESCRIBE NAMESPACE EXTENDED "+sparkNamespaceSql(p,n);
     if (n.kind=="function") return "DESCRIBE FUNCTION EXTENDED "+sparkQualifiedName(p,n);
@@ -1263,6 +1282,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (isCqlFamily(p.driver)) return loadCassandraCatalog(db,p.driver,n,cancel);
   if (p.driver==DatabaseKind::Hive) return loadHiveObjectCatalog(db,p,n,cancel);
   if (p.driver==DatabaseKind::SparkSql) return loadSparkCatalog(db,p,n,cancel);
+  if (p.driver==DatabaseKind::Impala) return loadImpalaCatalog(db,p,n,cancel);
   if (isHiveThrift(p.driver)) return loadHiveCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::Ignite3) return loadIgniteCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Tdengine) return loadTdengineCatalog(db,p,n,cancel);

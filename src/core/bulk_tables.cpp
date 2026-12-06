@@ -1,5 +1,6 @@
 #include "navidog/hive_catalog.hpp"
 #include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
 #include "navidog/bulk_tables.hpp"
 #include "dolt_catalog.hpp"
 #include "navidog/tdsql_table.hpp"
@@ -25,7 +26,7 @@ bool oracle(K k) { return usesOracleSql(k) || k == K::Dameng; }
 bool jdbc(K k) { return usesJdbcCatalog(k) || isManualJdbc(k) || k == K::Access; }
 bool noForeignKeys(K k) {
     return isCqlFamily(k) || k == K::ClickHouse || k == K::Ignite3 || k == K::Tdengine ||
-           k == K::Databend || k == K::CnosDb || k == K::BigQuery || (isHiveThrift(k) && k!=K::Hive) || k == K::Redis || k == K::Valkey || isMongoFamily(k);
+           k == K::Databend || k == K::CnosDb || k == K::BigQuery || k==K::Impala || (isHiveThrift(k) && k!=K::Hive) || k == K::Redis || k == K::Valkey || isMongoFamily(k);
 }
 bool sqlTableEngine(K k) {
     return k == K::SQLite || mysql(k) || usesPostgresCompatibleSql(k) || oracle(k) || jdbc(k) ||
@@ -48,6 +49,7 @@ bool systemScope(const QString& scope, K driver) {
     if (driver == K::Db2 && name.startsWith("sys")) return true;
     if (driver==K::Snowflake && (name=="snowflake" || name=="snowflake_sample_data")) return true;
     if (driver==K::DatabricksSql && name=="samples") return true;
+    if (driver==K::Impala && name=="_impala_builtins") return true;
     if (isCqlFamily(driver) && name.startsWith("system")) return true;
     return isMongoFamily(driver) && QStringList{"admin","local","config"}.contains(name);
 }
@@ -64,6 +66,7 @@ QString quote(const CatalogNode& node, K k) {
     if (k==K::Snowflake) return snowflakeQualifiedName({},node);
     if (k==K::DatabricksSql) return databricksQualifiedName({},node);
     if (k==K::SparkSql) return sparkQualifiedName({},node);
+    if (k==K::Impala) return impalaQualifiedName({},node);
     QStringList parts;
     if (mysql(k) || k == K::ClickHouse || isCqlFamily(k) || k == K::Tdengine) {
         if (!node.database.isEmpty()) parts << node.database;
@@ -74,6 +77,7 @@ QString quote(const CatalogNode& node, K k) {
     return parts.join('.');
 }
 QString tableKey(const CatalogNode& node, K k) {
+    if (k==K::Impala) return (node.database+QChar(0x1f)+node.object).toCaseFolded();
     if (k==K::Snowflake || k==K::DatabricksSql || k==K::SparkSql) return node.database+QChar(0x1f)+node.schema+QChar(0x1f)+node.object;
     if (mysql(k) || k==K::ClickHouse || isCqlFamily(k))
         return (node.database.isEmpty()?node.schema:node.database) + QChar(0x1f) + node.object;
@@ -291,6 +295,12 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
         for (auto& node:out.tables) node=readHiveTable(db,profile,node,cancel,false).node;
     } else if (profile.driver==K::SparkSql) {
         for (auto& node:out.tables) node=readSparkTable(db,profile,node,cancel,false).node;
+    } else if (profile.driver==K::Impala) {
+        for (auto& node:out.tables) {
+            const auto table=readImpalaTable(db,profile,node,cancel,false);
+            node=table.node;
+            node.tableProperties["impalaStorageEngine"]=table.engine;
+        }
     }
     out.references=references(db,profile,out.tables,cancel);
     if (pg(profile.driver) && !out.tables.isEmpty()) {
@@ -320,7 +330,7 @@ bool supportsBulkTables(DatabaseKind k,const QString& node) {
 bool supportsBulkTruncate(DatabaseKind k) {
     return mysql(k) || usesPostgresCompatibleSql(k) || oracle(k) || isCqlFamily(k) ||
         k==K::Db2 || k==K::H2 || k==K::H2Legacy || k==K::SQLServer || k==K::ClickHouse ||
-        k==K::DuckDb || k==K::BigQuery || k==K::Databend || isHiveThrift(k) || k==K::Exasol || k==K::Snowflake || k==K::DatabricksSql || k==K::Redshift;
+        k==K::DuckDb || k==K::BigQuery || k==K::Databend || isHiveThrift(k) || k==K::Impala || k==K::Exasol || k==K::Snowflake || k==K::DatabricksSql || k==K::Redshift;
 }
 
 BulkTableInventory inspectBulkTables(const ConnectionProfile& p,const CatalogNode& scope,const Cancellation& cancel) {
@@ -433,6 +443,15 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         out.blockers<<"Dolt 批量操作需要直连或 SSH 会话。";
     if (k==K::DuckDb && !internal.isEmpty())
         out.notes<<"按依赖顺序逐表提交，以便 DuckDB 在处理父表时识别子表已清空。";
+    if (k==K::Impala && action!=A::Drop) {
+        for (const auto& node:in.tables) {
+            const auto storage=node.tableProperties.value("impalaStorageEngine").toString();
+            if (action==A::DeleteRows && !QStringList{"KUDU","ICEBERG"}.contains(storage))
+                out.blockers<<label(node)+" 不支持 Impala 行级 DELETE。";
+            if (action==A::Truncate && (storage=="KUDU" || node.detail=="EXTERNAL_TABLE"))
+                out.blockers<<label(node)+" 不支持 Impala TRUNCATE。";
+        }
+    }
     if (k==K::SparkSql && action!=A::Drop) {
         for (const auto& node:in.tables) {
             const auto provider=node.tableProperties.value("provider").toString().toUpper();

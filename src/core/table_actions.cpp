@@ -26,6 +26,7 @@
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/hive_catalog.hpp"
 #include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/sql.hpp"
 #include <QFile>
@@ -447,6 +448,7 @@ bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
     if (k==K::DatabricksSql || k==K::Hive) return a!=A::Check;
     if (k==K::SparkSql) return a!=A::Check && a!=A::GrantPrivileges && a!=A::TablePrivileges;
+    if (k==K::Impala) return a!=A::Check;
     if (k==K::Snowflake) return a!=A::Check && a!=A::Repair && a!=A::Optimize;
     if (isCqlFamily(k)) return a == A::ExportCsv || a == A::Dictionary;
     if(a==A::GenerateData)
@@ -477,7 +479,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     if((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) && p.http.enabled)
         fail("此数据库的表工具需要直连或 SSH 会话。");
     if ((copiesCatalogTable(p.driver) || typedMySqlTableFiles(p.driver) || usesTypedPgwireValues(p.driver) ||
-         hasGaussDatabaseNode(p.driver) || usesRenamedPostgresCatalog(p.driver) || p.driver==K::Snowflake || p.driver==K::DatabricksSql || p.driver==K::Hive || p.driver==K::SparkSql) &&
+         hasGaussDatabaseNode(p.driver) || usesRenamedPostgresCatalog(p.driver) || p.driver==K::Snowflake || p.driver==K::DatabricksSql || p.driver==K::Hive || p.driver==K::SparkSql || p.driver==K::Impala) &&
         tableActionWrites(task.action) && !preview &&
         isSystemCatalogNode(p.driver, task.node))
         fail("不能通过此菜单修改系统表。");
@@ -487,6 +489,15 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     const auto table=tableQualifiedName(p,task.node);const auto k=p.driver;
     switch(task.action) {
     case A::GrantPrivileges:{
+        if (k==K::Impala) {
+            validName(task.grantee,k);
+            static const QSet<QString> allowed{"SELECT","INSERT","REFRESH","ALTER","DROP","ALL"};
+            if (task.privileges.size()!=1) fail("请选择一项要变更的 Impala 权限。");
+            for (const auto& privilege:task.privileges)
+                if (!allowed.contains(privilege)) fail("Impala 表权限类型无效。");
+            return QString(task.revoke ? "REVOKE " : "GRANT ")+task.privileges.join(", ")+" ON TABLE "+table+
+                (task.revoke ? " FROM USER " : " TO USER ")+quoteIdentifier(task.grantee,k);
+        }
         validName(task.grantee,k);static const QSet<QString> allowed={"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};if(task.privileges.isEmpty())fail("请选择权限");for(auto priv:task.privileges)if(!allowed.contains(priv) || (k==K::PolarDbX && priv=="REFERENCES"))fail("权限类型无效");
         auto principal=mysql(k)?quoteIdentifier(task.grantee,k)+"@"+quoteIdentifier(task.granteeHost,k):quoteIdentifier(task.grantee,k);
         if (k==K::Hive) {
@@ -508,6 +519,8 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             (task.revoke?" FROM ":" TO ")+(k==K::Snowflake ? "ROLE " : "")+principal;
     }
     case A::TablePrivileges:
+        if (k==K::Impala) return p.user.isEmpty() ? QString{} :
+            "SHOW GRANT USER "+quoteIdentifier(p.user,k)+" ON TABLE "+table;
         if (k==K::Hive) return "SHOW GRANT ON TABLE "+table;
         if(k==K::CockroachDb || k==K::Snowflake || k==K::DatabricksSql)return "SHOW GRANTS ON TABLE " + table;
         if(usesPostgresCompatibleSql(k))return "SELECT grantee, privilege_type, is_grantable FROM information_schema.role_table_grants WHERE table_schema="+literal(task.node.schema,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege_type";
@@ -519,7 +532,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         return "SELECT grantee, privilege, grantable FROM all_tab_privs WHERE table_schema="+literal(task.node.schema,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege";
     case A::BuildBI:{validName(task.dimension,k);auto q=quoteIdentifier(task.dimension,k);auto sql=QString(k==K::SQLServer?"SELECT TOP (20) ":"SELECT ")+q+" AS category, COUNT(*) AS value FROM "+table+" GROUP BY "+q+" ORDER BY value DESC";return sql+(typedTableData(k)?" FETCH FIRST 20 ROWS ONLY":k==K::SQLServer?"":" LIMIT 20");}
     case A::GenerateData:case A::ReverseModel:return {};
-    case A::Rename:{validName(task.targetName,k);auto target=task.node;target.object=task.targetName;if(mysql(k))return "RENAME TABLE "+table+" TO "+tableQualifiedName(p,target);if(k==K::SQLServer)return "EXEC sp_rename "+literal(table,k)+", "+literal(task.targetName,k)+", 'OBJECT'";return "ALTER TABLE "+table+" RENAME TO "+((k==K::Snowflake || k==K::DatabricksSql || k==K::Hive || k==K::SparkSql) ? tableQualifiedName(p,target) : quoteIdentifier(task.targetName,k));}
+    case A::Rename:{validName(task.targetName,k);auto target=task.node;target.object=task.targetName;if(mysql(k))return "RENAME TABLE "+table+" TO "+tableQualifiedName(p,target);if(k==K::SQLServer)return "EXEC sp_rename "+literal(table,k)+", "+literal(task.targetName,k)+", 'OBJECT'";return "ALTER TABLE "+table+" RENAME TO "+((k==K::Snowflake || k==K::DatabricksSql || k==K::Hive || k==K::SparkSql || k==K::Impala) ? tableQualifiedName(p,target) : quoteIdentifier(task.targetName,k));}
     case A::Drop:
         return task.cascade ? catalogObjectChangeSql(p, task.node, CatalogObjectChange::DropCascade)
                             : "DROP TABLE "+table+((isDistributedPostgres(k) || k==K::Snowflake) ? " RESTRICT" : "");
@@ -527,6 +540,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     case A::Truncate:if(k==K::Doltgres)return "TRUNCATE TABLE "+table;return k==K::SQLite?"DELETE FROM "+table:"TRUNCATE TABLE "+table+(isDistributedPostgres(k) ? " RESTRICT" : navidog::usesNativePostgres(k) ? " RESTART IDENTITY" : "");
     case A::CountRows:return QString(k==K::SQLServer?"SELECT COUNT_BIG(*) AS row_count FROM ":"SELECT COUNT(*) AS row_count FROM ")+table;
     case A::Analyze:
+        if (k==K::Impala) return "COMPUTE STATS "+table;
         if (k==K::DatabricksSql || k==K::Hive || k==K::SparkSql) return "ANALYZE TABLE "+table+" COMPUTE STATISTICS";
         if (k==K::Snowflake) return "SELECT SYSTEM$CLUSTERING_INFORMATION("+snowflakeLiteral(table)+")";
         if (k==K::CockroachDb) return "ANALYZE " + table;
@@ -535,6 +549,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
                 literal(task.node.object,k) + ")";
         return mysql(k)?"ANALYZE TABLE "+table:k==K::SQLServer?"UPDATE STATISTICS "+table:usesOracleSql(k)?"CALL DBMS_STATS.GATHER_TABLE_STATS("+literal(task.node.schema,k)+", "+literal(task.node.object,k)+")":"ANALYZE "+table;
     case A::Check:case A::Repair:{
+        if (k==K::Impala && task.action==A::Repair) return "ALTER TABLE "+table+" RECOVER PARTITIONS";
         if ((k==K::Hive || k==K::SparkSql) && task.action==A::Repair) return "MSCK REPAIR TABLE "+table;
         if (k==K::DatabricksSql && task.action==A::Repair) return "MSCK REPAIR TABLE "+table+" SYNC METADATA";
         static const QSet<QString> options={"","QUICK","FAST","MEDIUM","CHANGED","EXTENDED"};if(!options.contains(task.option))fail("维护选项无效");
@@ -546,7 +561,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         }
         return QString(task.action==A::Check?"CHECK TABLE ":"REPAIR TABLE ")+table+(task.option.isEmpty()?QString{}:" "+task.option);
     }
-    case A::Optimize:if(k==K::Hive)return "ALTER TABLE "+table+" COMPACT 'major'";if(k==K::DatabricksSql || k==K::SparkSql)return "OPTIMIZE "+table;if(usesPostgresJdbcBindings(k) || usesGaussWireCatalog(k))return "VACUUM ANALYZE "+table;return mysql(k)?"OPTIMIZE TABLE "+table:usesPostgresCompatibleSql(k)?"VACUUM (ANALYZE) "+table:k==K::SQLServer?"ALTER INDEX ALL ON "+table+" REBUILD":"VACUUM";
+    case A::Optimize:if(k==K::Hive)return "ALTER TABLE "+table+" COMPACT 'major'";if(k==K::DatabricksSql || k==K::SparkSql || k==K::Impala)return "OPTIMIZE "+table;if(usesPostgresJdbcBindings(k) || usesGaussWireCatalog(k))return "VACUUM ANALYZE "+table;return mysql(k)?"OPTIMIZE TABLE "+table:usesPostgresCompatibleSql(k)?"VACUUM (ANALYZE) "+table:k==K::SQLServer?"ALTER INDEX ALL ON "+table+" REBUILD":"VACUUM";
     case A::CopyData:case A::CopyStructure:validName(task.targetName,k);if(task.targetName==task.node.object)fail("目标表名必须不同于原表");return {}; // Must read the original structure first.
     default:return {};
     }
@@ -594,7 +609,12 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             connection.advanced.initialSql.clear();
         }
         const bool spark=p.driver==K::SparkSql;
-        const bool warehouse=spark || p.driver==K::Hive;
+        const bool impala=p.driver==K::Impala;
+        const bool warehouse=spark || impala || p.driver==K::Hive;
+        if (impala) {
+            connection.database=task.node.database;
+            connection.advanced.initialSql.clear();
+        }
         if (spark) {
             connection=scopeSparkCatalog(std::move(connection),task.node.database);
             connection.advanced.initialSql.clear();
@@ -640,6 +660,26 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         db = connectDatabase(connection);
+        if (impala && tableActionWrites(a) && !(a==A::GenerateData && task.generation.preview)) {
+            const auto table=readImpalaTable(*db,connection,task.node,cancel,false);
+            const bool kudu=table.engine=="KUDU",iceberg=table.engine=="ICEBERG";
+            if (a==A::DeleteRows && !kudu && !iceberg)
+                fail("Impala 行级删除适用于 Kudu 或支持 DELETE 的 Iceberg 表。");
+            if (a==A::Truncate && (kudu || table.node.detail=="EXTERNAL_TABLE"))
+                fail("请选择支持 TRUNCATE 的 Impala 托管表。");
+            if (a==A::Repair && (kudu || iceberg ||
+                table.node.tableProperties.value("impalaPartitionColumns").toStringList().isEmpty()))
+                fail("Impala 只恢复文件分区表的目录。");
+            if (a==A::Optimize && !iceberg) fail("Impala OPTIMIZE 适用于 Iceberg 表。");
+            if (a==A::ImportCsv || a==A::GenerateData) {
+                const auto strict=db->execute("SET ABORT_ON_ERROR=true",{},cancel);
+                if (!strict.error.isEmpty() || strict.cancelled) fail(strict.error);
+                if (kudu) {
+                    const auto option=db->execute("SET ENABLE_KUDU_TRANSACTION=true",{},cancel);
+                    if (!option.error.isEmpty() || option.cancelled) fail(option.error);
+                }
+            }
+        }
         if (spark && tableActionWrites(a) && !(a==A::GenerateData && task.generation.preview)) {
             const auto exact=readSparkTable(*db,connection,task.node,cancel,false);
             const bool partitioned=!exact.node.tableProperties.value("sparkPartitionColumns").toStringList().isEmpty();
@@ -783,11 +823,12 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             const auto target=tableQualifiedName(connection,destination);
             irreversibleStarted=true;
             if (a==A::CopyStructure) run("CREATE TABLE "+target+" LIKE "+from);
-            else out.rows=run("CREATE TABLE "+target+(spark ? " USING PARQUET" : " STORED AS ORC")+
+            else out.rows=run("CREATE TABLE "+target+(spark ? " USING PARQUET" :
+                impala ? " STORED AS PARQUET" : " STORED AS ORC")+
                 " AS SELECT * FROM "+from).affectedRows;
             out.applied=true;
             out.report=a==A::CopyStructure ? QString("已复制表结构。") :
-                QString("已将字段和数据复制到新 %1 表。").arg(spark ? "Parquet" : "ORC");
+                QString("已将字段和数据复制到新 %1 表。").arg(spark || impala ? "Parquet" : "ORC");
         } else if ((a==A::CopyStructure || a==A::CopyData) && p.driver==K::DatabricksSql) {
             const auto source=readDatabricksObject(*db,connection,task.node,cancel);
             const auto native=source.tableProperties.value("provider").toString().toUpper();
@@ -972,11 +1013,12 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (a==A::ExportSql) {
                 auto ddl=table.rawSql.trimmed();
                 if (!ddl.endsWith(';')) ddl+=';';
-                const auto space=spark ? sparkNamespaceSql(connection,table.node) : quoteIdentifier(table.node.schema,p.driver);
+                const auto space=spark ? sparkNamespaceSql(connection,table.node) :
+                    quoteIdentifier(impala ? table.node.database : table.node.schema,p.driver);
                 write(("USE "+space+";\n"+ddl+"\n").toUtf8());
             }
             if (a==A::ExportCsv || task.withData) {
-                if (!spark && a==A::ExportSql && !table.node.tableProperties.value("hivePartitionColumns").toStringList().isEmpty())
+                if (!spark && !impala && a==A::ExportSql && !table.node.tableProperties.value("hivePartitionColumns").toStringList().isEmpty())
                     fail("请使用 Hive 原生分区导出保存分区表 SQL 数据。");
                 QStringList fields;
                 QByteArray heading;
@@ -1431,6 +1473,11 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             }
             if (backgroundProgress) backgroundProgress({file.pos(), sourceBytes, TaskUnit::Bytes, "正在提交事务"});
             commit();out.applied=true;out.report=QString("已追加导入 %1 行").arg(out.rows);
+        }else if (impala && a==A::TablePrivileges && p.user.isEmpty()) {
+            const auto current=run("SELECT user()").rows.value(0).value(0).toString();
+            if (current.isEmpty()) fail("Impala 未返回当前用户。");
+            out.result=run("SHOW GRANT USER "+quoteIdentifier(current,p.driver)+" ON TABLE "+tableQualifiedName(connection,task.node));
+            out.applied=true;
         }else {
             if(a==A::DeleteRows){bool transactional=p.driver!=K::DatabricksSql && !warehouse;if(mysql(p.driver)){auto engine=run("SELECT engine FROM information_schema.tables WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver));transactional=!engine.rows.isEmpty() && engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive)==0;}if(transactional)begin();}
             if(a==A::Truncate && (p.driver==K::SQLite || usesPostgresCatalogDdl(p.driver)))begin();

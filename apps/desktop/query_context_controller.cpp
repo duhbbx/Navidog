@@ -118,7 +118,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
       schemas << n.schema;
   }
   const bool query = pane->kind == navidog::WorkspaceTabKind::Query;
-  const bool dbSelectable = query && (spark || !navidog::isManualJdbc(p.driver)) && !navidog::isFileDatabase(p.driver) && !navidog::isRedisFamily(p.driver) &&
+  const bool dbSelectable = query && (spark || p.driver==navidog::DatabaseKind::Impala || !navidog::isManualJdbc(p.driver)) && !navidog::isFileDatabase(p.driver) && !navidog::isRedisFamily(p.driver) &&
                             p.driver != navidog::DatabaseKind::RabbitMq && p.driver != navidog::DatabaseKind::Kafka && p.driver != navidog::DatabaseKind::RocketMq &&
                             p.driver != navidog::DatabaseKind::ZooKeeper && !navidog::isEtcd(p.driver) &&
                             (spark || !navidog::usesSchemaAtConnection(p.driver));

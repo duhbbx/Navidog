@@ -797,7 +797,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             fail("枚举候选值数量不足，无法满足字段唯一约束：" + field.definition->name);
     }
 
-    const bool warehouse=driver==K::Hive || driver==K::SparkSql;
+    const bool warehouse=driver==K::Hive || driver==K::SparkSql || driver==K::Impala;
     if (warehouse && (count>1000 || insertColumns.isEmpty()))
         fail("单次生成最多 1000 行，至少需要一个显式写入字段。");
     if (beginWrite && !warehouse) beginWrite();

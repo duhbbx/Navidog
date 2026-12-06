@@ -1,5 +1,6 @@
 #include "navidog/hive_catalog.hpp"
 #include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
 #include "navidog/warehouse_data_edit.hpp"
 #include <QDataStream>
 #include <QIODevice>
@@ -122,6 +123,18 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
                                             const Relation& relation, const Cancellation& cancel) {
     using K = DatabaseKind;
     const auto kind = profile.driver;
+    if (kind==K::Impala) {
+        if (relation.names.size()>2) return {};
+        CatalogNode node;
+        node.kind="table";
+        node.database=relation.names.size()==2 ? relation.names.front() :
+            database.execute("SELECT current_database()",{1,8192,1024},cancel).rows.value(0).value(0).toString();
+        node.object=relation.names.last();
+        if (node.database.isEmpty()) return {};
+        const auto table=readImpalaTable(database,profile,node,cancel,false);
+        if (!impalaWritableTable(table)) return {};
+        return QueryDataSource{node.database,{},node.object,relation.filter};
+    }
     if (kind==K::SparkSql) {
         const auto current=database.execute("SELECT current_catalog(), current_database()",{1,8192,1024},cancel);
         if (!current.error.isEmpty() || current.rows.size()!=1) return {};
@@ -261,10 +274,16 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
     return isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
-        usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql;
+        usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (driver==DatabaseKind::Impala) {
+        ConnectionProfile profile;
+        profile.driver=driver;
+        const auto table=readImpalaTable(database,profile,node,cancel,false);
+        return impalaWritableTable(table) ? table.node.key : QString{};
+    }
     if (driver==DatabaseKind::SparkSql) {
         ConnectionProfile profile;
         profile.driver=driver;
@@ -605,13 +624,14 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     QStringList columns;
     for (const auto& column : schema.columns) columns << column.name;
     if (!schema.exists || columns!=snapshot.columns) return {};
-    if (profile.driver==DatabaseKind::Hive || profile.driver==DatabaseKind::SparkSql) {
+    if (profile.driver==DatabaseKind::Hive || profile.driver==DatabaseKind::SparkSql || profile.driver==DatabaseKind::Impala) {
         const bool spark=profile.driver==DatabaseKind::SparkSql;
+        const bool impala=profile.driver==DatabaseKind::Impala;
         if (snapshot.rows.isEmpty() || snapshot.rows.size()>250 || snapshot.truncated ||
-            !(spark ? sparkWritableTable(schema) : hiveWritableTable(schema))) return {};
+            !(spark ? sparkWritableTable(schema) : impala ? impalaWritableTable(schema) : hiveWritableTable(schema))) return {};
         QStringList quoted;
         for (const auto& column:columns) quoted<<quoteIdentifier(column,profile.driver);
-        const auto statement="SELECT "+quoted.join(", ")+", "+(spark ? sparkRowIdentitySql() : hiveRowIdentitySql())+" FROM "+
+        const auto statement="SELECT "+quoted.join(", ")+", "+(spark ? sparkRowIdentitySql() : impala ? impalaRowIdentitySql() : hiveRowIdentitySql())+" FROM "+
             tableQualifiedName(profile,schema.node)+(source.filter.isEmpty() ? QString{} : " WHERE "+source.filter)+
             " LIMIT "+QString::number(snapshot.rows.size()+1);
         const auto current=db.execute(statement,{int(snapshot.rows.size())+1,12*1024*1024,65536},cancel);

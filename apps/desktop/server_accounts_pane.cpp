@@ -507,6 +507,8 @@ void ServerAccountsPane::updateScope() {
     const bool redis=engine_==E::Redis;
     const auto *p=selected();
     role_->setVisible(membership);
+    if (engine_==E::Impala && role_->lineEdit())
+        role_->lineEdit()->setPlaceholderText("输入外部组名称");
     qualifier_->setVisible(membership && (engine_==E::Mongo || engine_==E::MySql));
     schema_->setVisible(accountScopeUsesSchema(engine_,choice));
     object_->setVisible(redis || accountScopeUsesObject(choice));

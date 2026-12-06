@@ -13,6 +13,7 @@ Navidog 是使用 C++ 和 Qt Widgets 开发的原生数据库工作台。可以�
 
 [0.57.43 TiDB 对象操作和表约束](docs/release-0.57.43.md)
 
+- [0.57.79 Apache Impala 对象操作](docs/release-0.57.79.md)
 - [0.57.78 Apache Spark SQL 对象操作](docs/release-0.57.78.md)
 - [0.57.77 Apache Hive 对象操作](docs/release-0.57.77.md)
 - [0.57.76 Databricks SQL 对象操作](docs/release-0.57.76.md)

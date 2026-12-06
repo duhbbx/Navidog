@@ -8,6 +8,7 @@ namespace navidog {
 void configureSqliteCompiler(sql::compiler::LanguageOptions &);
 
 inline sql::Dialect scriptDialect(DatabaseKind kind) {
+    if (kind==DatabaseKind::Impala) return sql::Dialect::SparkSql;
     if (kind == DatabaseKind::Databend) return sql::Dialect::Databend;
     if (kind == DatabaseKind::Snowflake) return sql::Dialect::Snowflake;
     if (kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb || kind == DatabaseKind::GreatSql || kind == DatabaseKind::GoldenDb || kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard || kind == DatabaseKind::GBase8a)

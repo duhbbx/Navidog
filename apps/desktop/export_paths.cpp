@@ -156,11 +156,12 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
                                                 : ResultExportFormat::Csv;
   QString schema=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || kind==DatabaseKind::SparkSql) ? context.schema : QString{};
   const auto database=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::SparkSql) ? context.database : QString{};
+  if (kind==DatabaseKind::Impala) schema=context.database;
   bool identityInsert = false;
   QueryResult exported = result;
   if (format == ResultExportFormat::Sql) {
     if (tableDefinition) {
-      schema = tableDefinition->node.schema;
+      schema = kind==DatabaseKind::Impala ? tableDefinition->node.database : tableDefinition->node.schema;
       auto complete = projectTableInsert(result, *tableDefinition, kind);
       exported = std::move(complete.result);
       identityInsert = complete.identityInsert;

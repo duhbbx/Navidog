@@ -7,6 +7,7 @@
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
 #include "dolt_catalog.hpp"
 #include "jdbc_catalog.hpp"
 #include "navidog/tdsql_table.hpp"
@@ -37,7 +38,7 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
     args << value;
     if (k == K::ClickHouse)
         return QString("{ndg_b%1:String}").arg(args.size());
-    if (k == K::SQLServer || k == K::Trino || k==K::Hive || k==K::SparkSql || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
+    if (k == K::SQLServer || k == K::Trino || k==K::Hive || k==K::SparkSql || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
         return "?";
     return ((usesNativePostgres(k) || k == K::DuckDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
@@ -670,7 +671,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
         const QString type = isMySqlFamily(kind) ? "CHAR" : usesOracleSql(kind) ? "VARCHAR2(4000)"
             : kind == K::SQLServer ? "NVARCHAR(MAX)" : kind == K::Firebird ? "VARCHAR(8191)"
             : kind == K::Db2 ? "VARCHAR(32672)" : kind == K::Dameng ? "VARCHAR(4000)"
-            : (kind==K::DatabricksSql || kind==K::Hive || kind==K::SparkSql) ? "STRING" : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
+            : (kind==K::DatabricksSql || kind==K::Hive || kind==K::SparkSql || kind==K::Impala) ? "STRING" : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
         return "CAST(" + column + " AS " + type + ") LIKE " + bind(args, pattern, kind) + " ESCAPE '!'";
     }
     default: fail("筛选方式无效");
@@ -894,7 +895,7 @@ QString dataWhereExpression(DatabaseKind kind, const QString& input) {
 }
 
 bool supportsDataEditing(DatabaseKind kind) {
-    return kind == K::SQLite || kind == K::DuckDb || kind==K::Hive || kind==K::SparkSql || usesNativePostgres(kind) ||
+    return kind == K::SQLite || kind == K::DuckDb || kind==K::Hive || kind==K::SparkSql || kind==K::Impala || usesNativePostgres(kind) ||
         isMySqlFamily(kind) || kind == K::Oracle || kind == K::SQLServer || usesDriverEditTransaction(kind);
 }
 bool supportsDataBrowsing(DatabaseKind kind) {
@@ -1070,6 +1071,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 node.database != p.database && node.database != definition.node.database)
                 fail("该表不在当前 DuckDB Catalog 中");
             QString restriction;
+            if (k==K::Impala && node.kind=="table" && !impalaWritableTable(definition))
+                restriction="Impala 数据页编辑需要支持行位置与原子 MERGE 的 Iceberg V2 表。";
             if (k==K::SparkSql && node.kind=="table" && !sparkWritableTable(definition))
                 restriction="Spark 表数据编辑需要启用行跟踪的 Delta 表。";
             if (k==K::Hive && node.kind=="table" && !hiveWritableTable(definition))
@@ -1151,10 +1154,12 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         const bool versioned=usesNativePostgres(k) && k!=K::Doltgres && !usesGaussCatalog(k) && !isDistributedPostgres(k) && !usesPostgresCoordinator(k) && request.node.kind=="table";
         const bool hiveVersioned=k==K::Hive && hiveWritableTable(out.schema) && !p.readOnly;
         const bool sparkVersioned=k==K::SparkSql && sparkWritableTable(out.schema) && !p.readOnly;
-        const bool warehouseVersioned=hiveVersioned || sparkVersioned;
+        const bool impalaVersioned=k==K::Impala && impalaWritableTable(out.schema) && !p.readOnly;
+        const bool warehouseVersioned=hiveVersioned || sparkVersioned || impalaVersioned;
         auto select=columns;if(versioned)select<<"xmin::text";
         if (hiveVersioned) select<<hiveRowIdentitySql();
         if (sparkVersioned) select<<sparkRowIdentitySql();
+        if (impalaVersioned) select<<impalaRowIdentitySql();
         if (request.filters.size() > maxDataFilterTerms)
             fail("筛选条件数量超出上限");
         if (!request.filterExpression.isEmpty()) {
@@ -1215,6 +1220,13 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 term += " NULLS LAST";
             order << term;
         }
+        if (k==K::Impala && order.isEmpty()) {
+            if (impalaVersioned) order<<impalaRowIdentitySql();
+            else {
+                for (const auto& field:out.schema.columns)
+                    if (!field.type.contains('<')) order<<quoteIdentifier(field.name,k);
+            }
+        }
         auto from = " FROM " + (analytical ? analyticalDataName(out.schema.node, k)
                                            : tableQualifiedName(p, out.schema.node));
         if (!predicates.isEmpty())
@@ -1258,7 +1270,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             else sql="SELECT * FROM ("+sql+") WHERE ROWNUM <= "+upper;
         } else if (k==K::Hive) {
             sql+=QString(" LIMIT %1,%2").arg(request.offset).arg(request.pageSize+1);
-        } else if (k==K::Snowflake || k==K::DatabricksSql) {
+        } else if (k==K::Snowflake || k==K::DatabricksSql || k==K::Impala) {
+            if (k==K::Impala && request.offset && order.isEmpty()) fail("请选择可排序字段以继续翻页。");
             sql+=QString(" LIMIT %1").arg(request.pageSize+1);
             if (!out.keyset && request.offset) sql+=QString(" OFFSET %1").arg(request.offset);
         } else {
@@ -1297,6 +1310,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
 DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinition& schema,const QVector<DataRowChange>& changes,const Cancellation& cancel) {
     if (p.driver==K::Hive) return commitHiveDataChanges(p,schema,changes,cancel);
     if (p.driver==K::SparkSql) return commitSparkDataChanges(p,schema,changes,cancel);
+    if (p.driver==K::Impala) return commitImpalaDataChanges(p,schema,changes,cancel);
     if (isCqlFamily(p.driver)) {
         if (changes.size() == 1 && changes.front().state == DataRowState::Inserted)
             return insertCqlDataRow(p, schema, changes.front(), cancel);

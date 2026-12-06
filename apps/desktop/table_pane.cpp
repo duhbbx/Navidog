@@ -571,6 +571,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         const int tab = sections->addTab(page, quickActionIcon(icon, false),
             p.driver==K::Hive && type==O::Index ? QString("唯一约束") : navidog::tableObjectKindName(type));
         if (p.driver==K::Hive && type==O::Trigger) sections->setTabVisible(tab,false);
+        if (p.driver==K::Impala) sections->setTabVisible(tab,false);
         if (p.driver==K::SparkSql) {
             if (type!=O::Check) sections->setTabVisible(tab,false);
             else view->setColumnHidden(2,true);
@@ -698,20 +699,21 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
                 emit draftChanged();
             });
         }
-    } else if (p.driver==K::Hive || p.driver==K::SparkSql) {
+    } else if (p.driver==K::Hive || p.driver==K::SparkSql || p.driver==K::Impala) {
         const bool spark=p.driver==K::SparkSql;
-        auto* form=formStyle::section(settingsColumn,spark ? "Spark 存储提供方" : "Hive 表存储","database");
+        const bool impala=p.driver==K::Impala;
+        auto* form=formStyle::section(settingsColumn,spark ? "Spark 存储提供方" : impala ? "Impala 表存储" : "Hive 表存储","database");
         storageProvider_=new navidog::ui::ContextSelect;
-        storageProvider_->setObjectName(spark ? "sparkStorageProvider" : "hiveTableStorage");
+        storageProvider_->setObjectName(spark ? "sparkStorageProvider" : impala ? "impalaTableStorage" : "hiveTableStorage");
         storageProvider_->addItems(spark ? QStringList{"PARQUET","ORC","CSV","JSON","AVRO","DELTA","ICEBERG"} :
-            QStringList{"ORC","PARQUET","TEXTFILE","AVRO"});
-        storageWriteMode_=new navidog::ui::CheckBox(spark ? "启用 Delta 行跟踪" : "完整 ACID 事务");
+            impala ? QStringList{"PARQUET","ORC","TEXTFILE","AVRO","KUDU","ICEBERG"} : QStringList{"ORC","PARQUET","TEXTFILE","AVRO"});
+        storageWriteMode_=new navidog::ui::CheckBox(spark ? "启用 Delta 行跟踪" : impala ? "Iceberg 格式版本 2" : "完整 ACID 事务");
         storageWriteMode_->setToolTip(spark ? "Delta 3.2 或以上版本可以跟踪行标识和提交版本，用于数据页编辑。" :
-            "托管 ORC 表支持在数据页一次提交多行修改。");
+            impala ? "Iceberg V2 表支持原生原子 MERGE。" : "托管 ORC 表支持在数据页一次提交多行修改。");
         form->addRow("存储格式",storageProvider_);
         form->addRow(storageWriteMode_);
-        connect(storageProvider_,&QComboBox::currentTextChanged,this,[this,spark] {
-            const bool writable=storageProvider_->currentText()==(spark ? "DELTA" : "ORC");
+        connect(storageProvider_,&QComboBox::currentTextChanged,this,[this,spark,impala] {
+            const bool writable=storageProvider_->currentText()==(spark ? "DELTA" : impala ? "ICEBERG" : "ORC");
             if (!writable) storageWriteMode_->setChecked(false);
             storageWriteMode_->setEnabled(writable && !baseline.exists && !profile.readOnly);
             setBusy(workspaceBusy_);
@@ -848,7 +850,8 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
 navidog::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
     if (storageProvider_ && !d.exists) {
         d.engine=storageProvider_->currentText();
-        d.node.tableProperties[profile.driver==K::SparkSql ? "sparkDeltaRowTracking" : "hiveCreateTransactional"]=storageWriteMode_->isChecked();
+        d.node.tableProperties[profile.driver==K::SparkSql ? "sparkDeltaRowTracking" :
+            profile.driver==K::Impala ? "impalaIcebergV2" : "hiveCreateTransactional"]=storageWriteMode_->isChecked();
     }
     if (databricksCatalogCommits_ && !d.exists)
         d.node.tableProperties["databricksCatalogCommits"]=databricksCatalogCommits_->isChecked();
@@ -1016,7 +1019,10 @@ void TablePane::setBusy(bool busy) {
     if (storageProvider_) {
         storageProvider_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
         const bool spark=profile.driver==K::SparkSql;
-        storageWriteMode_->setEnabled(storageProvider_->isEnabled() && storageProvider_->currentText()==(spark ? "DELTA" : "ORC"));
+        const bool impala=profile.driver==K::Impala;
+        storageWriteMode_->setEnabled(storageProvider_->isEnabled() &&
+            storageProvider_->currentText()==(spark ? "DELTA" : impala ? "ICEBERG" : "ORC"));
+        if (impala) fields->setColumnHidden(3,(baseline.exists ? baseline.engine : storageProvider_->currentText())!="KUDU");
         if (spark) {
             for (int i=0;i<sections->count();++i) {
                 const auto value=sections->widget(i)->property("objectKind");
@@ -1089,8 +1095,10 @@ void TablePane::acceptDefinition(const navidog::TableDefinition& d){baseline=d;i
         const QSignalBlocker transactionalBlock(storageWriteMode_);
         if (!d.engine.isEmpty() && storageProvider_->findText(d.engine)<0) storageProvider_->addItem(d.engine);
         const bool spark=profile.driver==K::SparkSql;
-        storageProvider_->setCurrentText(d.engine.isEmpty() ? QString(spark ? "PARQUET" : "ORC") : d.engine);
-        storageWriteMode_->setChecked(spark ? d.node.tableProperties.value("sparkDeltaRowTracking").toBool() : d.exists ? d.node.tableProperties.value("transactional").toString().toLower()=="true" :
+        const bool impala=profile.driver==K::Impala;
+        storageProvider_->setCurrentText(d.engine.isEmpty() ? QString(spark || impala ? "PARQUET" : "ORC") : d.engine);
+        storageWriteMode_->setChecked(impala ? d.node.tableProperties.value("impalaIcebergV2").toBool() :
+            spark ? d.node.tableProperties.value("sparkDeltaRowTracking").toBool() : d.exists ? d.node.tableProperties.value("transactional").toString().toLower()=="true" :
             d.node.tableProperties.value("hiveCreateTransactional").toBool());
     }
     if (databricksCatalogCommits_) {

@@ -40,6 +40,7 @@
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/hive_catalog.hpp"
 #include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/server_accounts.hpp"
 #include "navidog/metadata_cache.hpp"
@@ -1169,6 +1170,108 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(filterCachedDocuments(result,R"({"status":{"$regex":".*"}})",cancel),std::runtime_error);
     }
 
+    void impalaFunctionReadsExactNativeOverloadAndDropsBySignature() {
+        struct ImpalaCatalog final : Database {
+            QString serverVersion() override { return "4.5.0"; }
+            QStringList tables() override { return {}; }
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                if (sql=="SHOW DATABASES") return mockRows({{"sales","business data"}});
+                if (sql=="SHOW FUNCTIONS IN `sales`")
+                    return mockRows({{"BIGINT","amount(BIGINT)","NATIVE",true},
+                                     {"INT","amount(INT)","NATIVE",true}});
+                if (sql=="SHOW CREATE FUNCTION `sales`.`amount`")
+                    return mockRows({{"CREATE FUNCTION sales.amount(INT) RETURNS INT LOCATION '/a.so' SYMBOL='intImpl'"},
+                        {"CREATE FUNCTION sales.amount(BIGINT) RETURNS BIGINT LOCATION '/b.so' SYMBOL='longImpl'"}});
+                return {};
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Impala;
+        profile.database="sales";
+        const auto cancel=cancellation();
+        QCOMPARE(loadCatalog(db,profile,{},cancel).nodes.first().database,QString("sales"));
+        CatalogNode folder;
+        folder.kind="functions";
+        folder.database="sales";
+        const auto directory=loadCatalog(db,profile,folder,cancel);
+        QCOMPARE(directory.nodes.size(),2);
+        const auto source=readImpalaSource(db,profile,directory.nodes.first(),cancel);
+        QVERIFY(source.sql.contains("longImpl"));
+        QVERIFY(!source.sql.contains("intImpl"));
+        QCOMPARE(sourceDropSql(profile,source.node),QString("DROP FUNCTION `sales`.`amount`(BIGINT)"));
+        auto staged=source.node;
+        staged.object="stage_amount";
+        staged=impalaFunctionIdentity(staged,rewriteSourceTarget(source.sql,profile,staged));
+        QCOMPARE(sourceDropSql(profile,staged),QString("DROP FUNCTION `sales`.`stage_amount`(BIGINT)"));
+    }
+
+    void impalaIcebergEditsVerifyAllVersionsInOneMerge() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Impala;
+        TableDefinition table;
+        table.node.kind="table";
+        table.node.database="warehouse";
+        table.node.object="amounts";
+        table.node.key="table-identity";
+        table.node.tableProperties["impalaIcebergV2"]=true;
+        table.engine="ICEBERG";
+        TableColumn field;
+        field.name="amount";
+        field.type="DECIMAL(16,2)";
+        table.columns={field};
+        QVERIFY(impalaWritableTable(table));
+        DataRowChange original;
+        original.state=DataRowState::Modified;
+        original.original={QString("100.15")};
+        original.values={QString("100.20")};
+        original.version="686466733A2F2F61/45";
+        original.touched={0};
+        auto deleted=original;
+        deleted.state=DataRowState::Deleted;
+        deleted.version="686466733A2F2F61/46";
+        const auto sql=impalaMergeEditsSql(profile,table,{original,deleted});
+        QVERIFY(sql.startsWith("MERGE INTO `warehouse`.`amounts`"));
+        QVERIFY(sql.contains("INPUT__FILE__NAME"));
+        QVERIFY(sql.contains("FILE__POSITION"));
+        QVERIFY(sql.contains("CASE WHEN v.matched = 2"));
+        QVERIFY(sql.contains("DECIMAL(38,0)"));
+        QVERIFY(sql.contains("WHEN NOT MATCHED AND s.op = 'I' THEN INSERT VALUES"));
+        QVERIFY_EXCEPTION_THROWN(impalaMergeEditsSql(profile,table,{original,original}),std::runtime_error);
+        table.node.tableProperties["write.merge.isolation-level"]="snapshot";
+        QVERIFY(!impalaWritableTable(table));
+    }
+
+    void impalaKuduAndRangerUseNativeGrammar() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Impala;
+        TableDefinition draft;
+        draft.node.kind="table";
+        draft.node.database="analytics";
+        draft.node.object="orders";
+        draft.engine="KUDU";
+        TableColumn field;
+        field.name="id";
+        field.type="BIGINT";
+        field.primaryKey=1;
+        field.nullable=false;
+        draft.columns={field};
+        const auto statements=tableChangeSql(profile,{},draft);
+        QCOMPARE(statements.size(),1);
+        QVERIFY(statements.front().contains("PRIMARY KEY (`id`)"));
+        QVERIFY(statements.front().contains("PARTITION BY HASH (`id`) PARTITIONS 8"));
+        QVERIFY(statements.front().endsWith("STORED AS KUDU"));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,"analytics",true),
+            QString("DROP DATABASE `analytics` CASCADE;"));
+        ServerAccountChange change;
+        change.action=AccountAction::Grant;
+        change.scope=AccountScope::Membership;
+        change.principal.name="analyst";
+        change.principal.kind=PrincipalKind::Role;
+        change.object="data-team";
+        QCOMPARE(previewServerAccountChange(profile,change),
+            QString("GRANT ROLE `analyst` TO GROUP `data-team`"));
+    }
+
     void sparkCatalogPreservesScopeAndFiltersTemporaryViews() {
         struct SparkCatalog final : Database {
             QString serverVersion() override { return "Spark SQL 3.5.8"; }
@@ -1204,6 +1307,13 @@ private slots:
         QCOMPARE(visible.nodes.size(),1);
         QCOMPARE(visible.nodes.front().object,QString("orders"));
         QCOMPARE(sparkQualifiedName(profile,visible.nodes.front()),QString("`spark_catalog`.`sales.with.dot`.`orders`"));
+        CatalogNode view;
+        view.kind="view";
+        view.database="spark_catalog";
+        view.schema="sales.with.dot";
+        view.object="summary";
+        QCOMPARE(rewriteSourceTarget("CREATE VIEW `spark_catalog`.`sales.with.dot`.`old_view` AS SELECT 1",profile,view),
+            QString("CREATE VIEW `spark_catalog`.`sales.with.dot`.`summary` AS SELECT 1"));
         const auto scoped=scopeSparkCatalog(profile,"iceberg");
         QCOMPARE(scoped.database,QString("iceberg"));
         QCOMPARE(scoped.sparkJdbcSchema,QString("default"));

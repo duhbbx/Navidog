@@ -1,4 +1,5 @@
 #include "navidog/hive_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
 #include "navidog/snowflake_catalog.hpp"
@@ -406,6 +407,25 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
     case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
+    case E::Impala: {
+        readSection(out.notice,cancel,"当前 Impala 用户",[&] {
+            const auto user=firstColumn(read(db,"SELECT user()",cancel)).value(0);
+            if (!user.isEmpty()) out.principals<<ServerPrincipal{user,{},P::User,"USER",false};
+        });
+        QSet<QString> roles;
+        readSection(out.notice,cancel,"Impala 角色",[&] {
+            for (const auto& name:firstColumn(read(db,"SHOW ROLES",cancel)))
+                if (!name.isEmpty()) roles.insert(name);
+        });
+        if (roles.isEmpty()) readSection(out.notice,cancel,"当前 Impala 角色",[&] {
+            for (const auto& name:firstColumn(read(db,"SHOW CURRENT ROLES",cancel)))
+                if (!name.isEmpty()) roles.insert(name);
+        });
+        auto sorted=QStringList(roles.values());
+        sorted.sort(Qt::CaseInsensitive);
+        for (const auto& role:sorted) out.principals<<ServerPrincipal{role,{},P::Role,"ROLE",false};
+        break;
+    }
     case E::Hive: {
         const auto current=firstColumn(read(db,"SELECT current_user()",cancel)).value(0);
         QSet<QString> roles,users;
@@ -563,6 +583,14 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     ServerAccountDetails details;
     switch (engine) {
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
+    case E::Impala: {
+        const auto principalType=principal.kind==P::Role ? "ROLE " : "USER ";
+        const auto identifier=quoteIdentifier(principal.name,p.driver);
+        readSection(details.notice,cancel,"Impala Ranger 授权",[&] {
+            appendRows(details,read(db,QString("SHOW GRANT ")+principalType+identifier,cancel),"授权");
+        });
+        break;
+    }
     case E::Hive: {
         const bool role=principal.kind==P::Role;
         const auto name=quoteIdentifier(principal.name,p.driver);
@@ -706,7 +734,7 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
 
 QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
-    case E::Hive: return firstColumn(read(db,"SHOW DATABASES",cancel));
+    case E::Hive: case E::Impala: return firstColumn(read(db,"SHOW DATABASES",cancel));
     case E::Databricks: case E::Snowflake: {
         CatalogNode root;
         root.kind="database";
@@ -741,6 +769,22 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::Impala) {
+        if (schema.isEmpty()) return {};
+        QStringList names;
+        for (const auto& item:QStringList{"tables","views"}) {
+            CatalogNode folder;
+            folder.kind=item;
+            folder.database=schema;
+            const auto result=loadImpalaCatalog(db,p,folder,cancel);
+            if (!result.error.isEmpty() || result.truncated || result.cancelled)
+                fail("Impala 没有返回完整关系目录。"+result.error);
+            for (const auto& node:result.nodes)
+                if (!isSystemCatalogNode(p.driver,node)) names<<node.object;
+        }
+        names.removeDuplicates();
+        return names;
+    }
     if (engine==E::Hive) {
         if (schema.isEmpty()) return {};
         QStringList names;

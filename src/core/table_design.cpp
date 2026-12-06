@@ -6,6 +6,7 @@
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/hive_catalog.hpp"
 #include "navidog/spark_catalog.hpp"
+#include "navidog/impala_catalog.hpp"
 #include "navidog/query_context.hpp"
 #include "jdbc_catalog.hpp"
 #include "postgres_catalog_names.hpp"
@@ -30,7 +31,7 @@ bool mysql(K k) { return navidog::isMySqlFamily(k); }
 QString literal(QString s,K kind) {
     if (kind==K::Snowflake) return snowflakeLiteral(s);
     if (kind==K::DatabricksSql) return databricksLiteral(s);
-    if (kind==K::Hive || kind==K::SparkSql) return hiveSqlLiteral(s);
+    if (kind==K::Hive || kind==K::SparkSql || kind==K::Impala) return hiveSqlLiteral(s);
     if(mysql(kind)) return s.isEmpty() ? "''" : "CONVERT(0x"+QString::fromLatin1(s.toUtf8().toHex())+" USING utf8mb4)";
     if(usesPostgresCompatibleSql(kind)) s.replace("\\","\\\\");
     s.replace("'","''"); return (usesPostgresCompatibleSql(kind) ? "E'" : kind==K::SQLServer ? "N'" : "'")+s+"'";
@@ -39,7 +40,7 @@ void validate(const TableColumn& c,K k) {
     if(c.name.trimmed().isEmpty() || c.name.contains(QChar::Null))fail("字段名不能为空或包含空字符");
     const auto typeTokens=design::tokens(c.type,k);if(typeTokens.isEmpty())fail("请填写字段类型");int typeDepth=0;const auto first=typeTokens.first().text.toUpper();
     const QStringList forbidden{"DEFAULT","NOT","NULL","PRIMARY","UNIQUE","REFERENCES","CHECK","CONSTRAINT","COMMENT","COLLATE","AUTO_INCREMENT","GENERATED","IDENTITY","DROP","CREATE","ALTER","SELECT","INSERT","UPDATE","DELETE"};
-    if (k==K::DatabricksSql || k==K::Hive || k==K::SparkSql) {
+    if (k==K::DatabricksSql || k==K::Hive || k==K::SparkSql || k==K::Impala) {
         int angles=0;
         for (const auto& token:typeTokens) {
             if (token.kind==sql::TokenKind::Comment || token.kind==sql::TokenKind::String)
@@ -78,7 +79,7 @@ void validate(const TableColumn& c,K k) {
 }
 QString columnSql(const TableColumn& c,K k,bool attributes=true) {
     auto out=quoteIdentifier(c.name,k)+" "+c.type.trimmed();
-    if((k==K::Hive || k==K::SparkSql) && (c.autoIncrement || !c.generatedExpression.isEmpty() || !c.collation.isEmpty()))
+    if((k==K::Hive || k==K::SparkSql || k==K::Impala) && (c.autoIncrement || !c.generatedExpression.isEmpty() || !c.collation.isEmpty()))
         fail("此存储引擎的通用表设计不支持标识、生成列或列排序规则。");
     if(k==K::SQLite && c.autoIncrement){if(c.type.compare("INTEGER",Qt::CaseInsensitive)!=0 || !c.primaryKey)fail("SQLite 自增字段必须为 INTEGER 主键");out+=" PRIMARY KEY AUTOINCREMENT";}
     if(!c.collation.isEmpty())out+=" COLLATE "+quoteIdentifier(c.collation,k);
@@ -102,10 +103,10 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true) {
     }
     if(!c.nullable || c.primaryKey || ((k==K::Dameng || k==K::Firebird) && c.autoIncrement))
         out+=k==K::Hive ? " NOT NULL ENABLE" : " NOT NULL";
-    else if(k!=K::Hive && k!=K::SparkSql && k!=K::SQLite && k!=K::Firebird && k!=K::Db2 && k!=K::DatabricksSql && c.generatedExpression.isEmpty())out+=" NULL";
+    else if(k!=K::Hive && k!=K::SparkSql && k!=K::Impala && k!=K::SQLite && k!=K::Firebird && k!=K::Db2 && k!=K::DatabricksSql && c.generatedExpression.isEmpty())out+=" NULL";
     if(attributes && !c.attributes.isEmpty())out+=" "+c.attributes;
     if(mysql(k) && !c.comment.isEmpty())out+=" COMMENT "+design::ddlLiteral(c.comment,k);
-    if ((k==K::Snowflake || k==K::DatabricksSql || k==K::Hive || k==K::SparkSql) && !c.comment.isEmpty()) out+=" COMMENT "+literal(c.comment,k);
+    if ((k==K::Snowflake || k==K::DatabricksSql || k==K::Hive || k==K::SparkSql || k==K::Impala) && !c.comment.isEmpty()) out+=" COMMENT "+literal(c.comment,k);
     return out;
 }
 QString mariaDefault(QString text,bool noBackslash,QString& protectedReason){
@@ -171,6 +172,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     if (p.driver==K::Snowflake) return snowflakeQualifiedName(p,n);
     if (p.driver==K::DatabricksSql) return databricksQualifiedName(p,n);
     if (p.driver==K::SparkSql) return sparkQualifiedName(p,n);
+    if (p.driver==K::Impala) return impalaQualifiedName(p,n);
     if(n.kind=="view" || n.kind=="materializedView")return viewQualifiedName(p,n);
     QStringList parts;
     if(mysql(p.driver) && !n.database.isEmpty())parts<<n.database;
@@ -185,6 +187,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     if (p.driver==K::DatabricksSql) return readDatabricksTable(db,p,node,cancel,details);
     if (p.driver==K::Hive) return readHiveTable(db,p,node,cancel,details);
     if (p.driver==K::SparkSql) return readSparkTable(db,p,node,cancel,details);
+    if (p.driver==K::Impala) return readImpalaTable(db,p,node,cancel,details);
     if (usesOracleSql(p.driver) && node.schema.isEmpty()) {
         auto target = node;
         target.schema = checked(db, "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual", cancel)
@@ -400,6 +403,16 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         if(!c.originalName.isEmpty() && old==before.columns.end())fail("字段来源不在原始表结构中，请重新读取");
         if(old==before.columns.end() || old->name!=c.name || !sameProperties(*old,c))validate(c,k);
     }
+    if (k==K::Impala) {
+        const bool kudu=after.engine=="KUDU";
+        if (!after.objects.isEmpty()) fail("此 Impala 表设计仅支持 Kudu 主键和存储属性。");
+        if (kudu==primary(after).isEmpty()) fail(kudu ? "请为 Kudu 表选择主键字段。" : "Impala 此存储格式不支持主键。");
+        if (!kudu) {
+            for (const auto& column:after.columns)
+                if (!column.defaultExpression.isEmpty() || (!column.nullable && after.engine!="ICEBERG"))
+                    fail("Impala 的字段默认值适用于 Kudu 表。NOT NULL 需要受支持的存储格式。");
+        }
+    }
     if (k==K::SparkSql) {
         if (!primary(after).isEmpty()) fail("Spark 的当前表设计不支持声明关系主键。");
         const auto format=after.engine.isEmpty() ? QString("PARQUET") : after.engine;
@@ -420,6 +433,47 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     if(k==K::SQLite && requiresSqliteRebuild(before,after))return sqliteRebuildSql(p,before,after);
     statements=tableObjectDrops(p,before,after);
     if(before.node.object!=after.node.object || before.node.schema!=after.node.schema || before.node.database!=after.node.database)fail("修改页的表与数据库不可更改");
+    if (k==K::Impala) {
+        const bool kudu=before.engine=="KUDU";
+        const auto alter="ALTER TABLE "+table;
+        if (before.engine!=after.engine || primary(before)!=primary(after))
+            fail("Impala 不支持在现有表上更换存储提供方或 Kudu 主键。");
+        if (design::existingColumnOrder(before,after)!=design::columnOrder(after))
+            fail("请使用 Impala 的原生迁移 SQL 调整列顺序。");
+        const auto partitions=before.node.tableProperties.value("impalaPartitionColumns").toStringList();
+        for (const auto& old:before.columns) {
+            const auto found=std::find_if(after.columns.cbegin(),after.columns.cend(),[&](const auto& field) {
+                return field.originalName==old.name;
+            });
+            const auto identifier=quoteIdentifier(old.name,k);
+            if (found==after.columns.cend()) {
+                if (old.primaryKey || partitions.contains(old.name,Qt::CaseInsensitive))
+                    fail("Impala 主键和分区字段需要使用原生迁移。");
+                statements<<alter+" DROP COLUMN "+identifier;
+                continue;
+            }
+            if (found->name==old.name && sameProperties(*found,old)) continue;
+            if (partitions.contains(old.name,Qt::CaseInsensitive)) fail("Impala 分区字段需要使用原生迁移。");
+            if (kudu && (found->type.compare(old.type,Qt::CaseInsensitive)!=0 || found->nullable!=old.nullable))
+                fail("Kudu 现有字段不能改变类型或可空性。");
+            if (found->name!=old.name && std::any_of(before.columns.cbegin(),before.columns.cend(),[&](const auto& other){
+                return other.name.compare(found->name,Qt::CaseInsensitive)==0 && other.name!=old.name;
+            })) fail("Impala 目标字段名已经存在。");
+            const auto current=quoteIdentifier(found->name,k);
+            if (found->name!=old.name || found->type.compare(old.type,Qt::CaseInsensitive)!=0 ||
+                found->comment!=old.comment || found->nullable!=old.nullable) {
+                auto structural=*found;
+                structural.defaultExpression=old.defaultExpression;
+                statements<<alter+" CHANGE "+identifier+' '+columnSql(structural,k);
+            }
+            if (kudu && found->defaultExpression!=old.defaultExpression)
+                statements<<alter+" ALTER COLUMN "+current+(found->defaultExpression.isEmpty()
+                    ? " DROP DEFAULT" : " SET DEFAULT "+found->defaultExpression);
+        }
+        for (const auto& field:after.columns)
+            if (field.originalName.isEmpty()) statements<<alter+" ADD COLUMNS ("+columnSql(field,k)+")";
+        return statements+tablePropertySql(p,before,after);
+    }
     if (k==K::SparkSql) {
         const auto alter="ALTER TABLE "+table;
         const auto desired=design::columnOrder(after);
@@ -881,7 +935,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             }
         }
         if ((p.driver == K::Dolt || p.driver==K::Doltgres || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
-             hasGaussDatabaseNode(p.driver) || p.driver==K::Snowflake || p.driver==K::DatabricksSql || p.driver==K::Hive || p.driver==K::SparkSql) && isSystemCatalogNode(p.driver,after.node))
+             hasGaussDatabaseNode(p.driver) || p.driver==K::Snowflake || p.driver==K::DatabricksSql || p.driver==K::Hive || p.driver==K::SparkSql || p.driver==K::Impala) && isSystemCatalogNode(p.driver,after.node))
             fail("系统表仅供查看。");
         if (p.driver == K::TimescaleDb) {
             if (isSystemCatalogNode(p.driver,after.node)) fail("系统分块和目录仅供查看。");
@@ -896,6 +950,10 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if(cancel->load()) {result.cancelled=true;return result;}
         if (!db) {
             auto connection = p;
+            if (p.driver==K::Impala) {
+                if (!after.node.database.isEmpty()) connection.database=after.node.database;
+                connection.advanced.initialSql.clear();
+            }
             if (p.driver==K::SparkSql) {
                 connection=scopeSparkCatalog(std::move(connection),after.node.database);
                 connection.advanced.initialSql.clear();

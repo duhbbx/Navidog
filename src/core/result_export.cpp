@@ -340,13 +340,13 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         write((headers.join(',') + "\r\n").toUtf8());
     } else {
         if (tableName.trimmed().isEmpty()) fail("SQL 导出需要目标表名");
-        if ((isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || kind==DatabaseKind::SparkSql ||
+        if ((isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || kind==DatabaseKind::SparkSql || kind==DatabaseKind::Impala ||
              usesPostgresResultValues(kind)) && result.cellTruncated)
             fail("请重新读取完整字段。含有截断单元格的缓存无法生成 SQL。");
         QStringList columns;
         QSet<QString> columnNames;
         for (const auto& name : result.columns) {
-            if (isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || kind==DatabaseKind::SparkSql ||
+            if (isMySqlFamily(kind) || kind == DatabaseKind::SQLServer || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive || kind==DatabaseKind::SparkSql || kind==DatabaseKind::Impala ||
                 usesPostgresResultValues(kind)) {
                 const auto folded = usesPostgresResultValues(kind) || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
@@ -366,7 +366,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             ? quoteIdentifier(database,kind)+'.' : QString{};
         const auto table = catalog+(schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') + quoteIdentifier(tableName, kind);
         prefix = "INSERT INTO " + table + " (" + columns.join(", ") + ")" +
-            (kind==DatabaseKind::Snowflake || kind==DatabaseKind::Hive || kind==DatabaseKind::SparkSql ? " SELECT " : postgresIdentity ? " OVERRIDING SYSTEM VALUE VALUES (" : " VALUES (");
+            (kind==DatabaseKind::Snowflake || kind==DatabaseKind::Hive || kind==DatabaseKind::SparkSql || kind==DatabaseKind::Impala ? " SELECT " : postgresIdentity ? " OVERRIDING SYSTEM VALUE VALUES (" : " VALUES (");
         if (header && usesPostgresResultValues(kind) && !result.postgresOutputSettings.isEmpty()) {
             postgresSettings = true;
             write("BEGIN;\n");
@@ -413,7 +413,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                 else if (kind==DatabaseKind::DatabricksSql ||
                          (kind==DatabaseKind::SparkSql && result.columnTypes.value(column).contains('<')))
                     fields<<databricksInsertValue(value,result.columnTypes.value(column));
-                else if (kind==DatabaseKind::Hive || kind==DatabaseKind::SparkSql) {
+                else if (kind==DatabaseKind::Hive || kind==DatabaseKind::SparkSql || kind==DatabaseKind::Impala) {
                     TableColumn field;
                     field.name=result.columns[column];
                     field.type=result.columnTypes.value(column);
@@ -425,7 +425,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields << literal(value, kind);
             }
             if (format == ResultExportFormat::Csv) write((fields.join(',') + "\r\n").toUtf8());
-            else write((prefix + fields.join(", ") + (kind==DatabaseKind::Snowflake || kind==DatabaseKind::Hive || kind==DatabaseKind::SparkSql ? ";\n" : ");\n")).toUtf8());
+            else write((prefix + fields.join(", ") + (kind==DatabaseKind::Snowflake || kind==DatabaseKind::Hive || kind==DatabaseKind::SparkSql || kind==DatabaseKind::Impala ? ";\n" : ");\n")).toUtf8());
         }
         ++done;
         if (context.report && (done % 64 == 0 || done == result.rows.size()))
