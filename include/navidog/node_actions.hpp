@@ -90,12 +90,12 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(kind=="connection") {
         QVector<A> a={opened?A::Disconnect:A::Connect,A::Separator,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::Separator};
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
-        if(usesOracleSql(driver) || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss ||
+        if(usesOracleSql(driver) || driver==DatabaseKind::Hive || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss ||
            supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver))a<<A::NewSchema;
         a<<A::NewQuery;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
-        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) && !isTrinoFamily(driver) && !isHiveThrift(driver) && !isCqlFamily(driver) && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Access && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
+        if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) && !isTrinoFamily(driver) && (!isHiveThrift(driver) || driver==DatabaseKind::Hive) && !isCqlFamily(driver) && driver != DatabaseKind::IoTDb && driver != DatabaseKind::Databend && driver!=DatabaseKind::CnosDb && driver!=DatabaseKind::Access && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
         return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
     }
     if(driver==DatabaseKind::SQLite && kind=="builtin")return {A::ObjectProperties,A::Separator,A::Refresh,A::CopyName};
@@ -167,7 +167,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind == "indexes") return {A::NewCqlIndex, A::Refresh, A::CopyName};
         if (kind == "index") return {A::ObjectProperties, A::DropCqlIndex, A::Refresh, A::CopyName};
     }
-    if(isTrinoFamily(driver) || isHiveThrift(driver) || isCqlFamily(driver) || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Databend || driver==DatabaseKind::CnosDb || driver==DatabaseKind::Tdengine) {
+    if(isTrinoFamily(driver) || (isHiveThrift(driver) && driver!=DatabaseKind::Hive) || isCqlFamily(driver) || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Databend || driver==DatabaseKind::CnosDb || driver==DatabaseKind::Tdengine) {
         if(kind=="database" || kind=="schema")
             return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::Refresh,A::CopyName};
         if(kind=="table" || kind=="view" || kind=="iotdbDevice")return {A::Preview,A::Definition,A::NewQuery,A::Refresh,A::CopyName};
@@ -562,6 +562,14 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
             for (auto action:{NodeAction::EditTableChild,NodeAction::DeleteTableChild,NodeAction::NewTableChild})
                 actions.removeAll(action);
         }
+    }
+    if (driver==DatabaseKind::Hive) {
+        if (n.kind=="schema" && n.schema.compare("default",Qt::CaseInsensitive)==0) {
+            actions.removeAll(NodeAction::DropNamespace);
+            actions.removeAll(NodeAction::DropCascade);
+        }
+        if (n.kind=="hivePartitions") return {NodeAction::Refresh,NodeAction::CopyName};
+        if (n.kind=="hivePartition") return {NodeAction::Preview,NodeAction::CopyName};
     }
     if (n.kind == "schema" && protectedSchema(driver, n.schema)) {
         actions.removeAll(NodeAction::EditDatabase);

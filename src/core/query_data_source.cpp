@@ -1,3 +1,7 @@
+#include "navidog/hive_catalog.hpp"
+#include "navidog/hive_data_edit.hpp"
+#include <QDataStream>
+#include <QIODevice>
 #include "navidog/view_design.hpp"
 #include "navidog/query_data_source.hpp"
 #include "navidog/data_edit.hpp"
@@ -117,6 +121,18 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
                                             const Relation& relation, const Cancellation& cancel) {
     using K = DatabaseKind;
     const auto kind = profile.driver;
+    if (kind==K::Hive) {
+        const auto schema=relation.names.size()==2 ? relation.names.front() :
+            database.execute("SELECT current_database()",{1,8192,1024},cancel).rows.value(0).value(0).toString();
+        if (schema.isEmpty()) return {};
+        CatalogNode node;
+        node.kind="table";
+        node.schema=schema;
+        node.object=relation.names.last();
+        const auto table=readHiveTable(database,profile,node,cancel,false);
+        if (!hiveWritableTable(table)) return {};
+        return QueryDataSource{profile.database,table.node.schema,table.node.object,relation.filter};
+    }
     if (kind==K::Snowflake || kind==K::DatabricksSql) {
         const bool databricks=kind==K::DatabricksSql;
         const auto assigned=database.execute(databricks ? "SELECT current_catalog(),current_schema()" :
@@ -230,10 +246,17 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
     return isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
-        usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql;
+        usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (driver==DatabaseKind::Hive) {
+        ConnectionProfile profile;
+        profile.driver=driver;
+        profile.database=node.schema;
+        const auto table=readHiveTable(database,profile,node,cancel,false);
+        return hiveWritableTable(table) ? table.node.key : QString{};
+    }
     if (driver==DatabaseKind::DatabricksSql) {
         ConnectionProfile profile;
         profile.driver=driver;
@@ -560,14 +583,47 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
         return {};
     QStringList columns;
     for (const auto& column : schema.columns) columns << column.name;
+    if (!schema.exists || columns!=snapshot.columns) return {};
+    if (profile.driver==DatabaseKind::Hive) {
+        if (snapshot.rows.isEmpty() || snapshot.rows.size()>250 || snapshot.truncated || !hiveWritableTable(schema)) return {};
+        QStringList quoted;
+        for (const auto& column:columns) quoted<<quoteIdentifier(column,profile.driver);
+        const auto statement="SELECT "+quoted.join(", ")+", "+hiveRowIdentitySql()+" FROM "+
+            tableQualifiedName(profile,schema.node)+(source.filter.isEmpty() ? QString{} : " WHERE "+source.filter)+
+            " LIMIT "+QString::number(snapshot.rows.size()+1);
+        const auto current=db.execute(statement,{int(snapshot.rows.size())+1,12*1024*1024,65536},cancel);
+        if (!current.error.isEmpty() || current.cancelled || current.truncated || current.cellTruncated ||
+            current.rows.size()!=snapshot.rows.size() || current.columns.mid(0,columns.size())!=columns) return {};
+        const auto key=[](const QVector<QVariant>& values) {
+            QByteArray bytes;
+            QDataStream stream(&bytes,QIODevice::WriteOnly);
+            stream<<values;
+            return bytes;
+        };
+        QHash<QByteArray,QString> versionsByValue;
+        for (auto row:current.rows) {
+            if (row.size()!=columns.size()+1) return {};
+            const auto version=row.takeLast().toString();
+            const auto values=key(row);
+            if (version.isEmpty() || versionsByValue.contains(values)) return {};
+            versionsByValue.insert(values,version);
+        }
+        QVector<QString> versions;
+        for (const auto& row:snapshot.rows) {
+            const auto version=versionsByValue.take(key(row));
+            if (version.isEmpty()) return {};
+            versions<<version;
+        }
+        return std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(schema),std::move(versions)});
+    }
     const auto keys = primaryKeyColumns(schema);
-    if (!schema.exists || columns != snapshot.columns || keys.isEmpty()) return {};
+    if (keys.isEmpty()) return {};
     for (const auto& row : snapshot.rows) {
         if (row.size() != columns.size()) return {};
         for (const auto key : keys)
             if (!row[key].isValid() || row[key].isNull()) return {};
     }
-    return std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(schema)});
+    return std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(schema),{}});
 }
 
 std::optional<QueryDataSource> queryDataSource(Database& database, const ConnectionProfile& profile,

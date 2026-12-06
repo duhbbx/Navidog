@@ -1,3 +1,4 @@
+#include <QUrl>
 #include "navidog/cql_indexes.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/package_members.hpp"
@@ -7,6 +8,7 @@
 #include "navidog/trigger_design.hpp"
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
+#include "navidog/hive_catalog.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/goldendb.hpp"
@@ -886,6 +888,22 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (isRedisFamily(p.driver))
     return "TYPE " + quoteRedisArgument(QByteArray::fromBase64(node.key.toLatin1()));
   auto name = qualified(p, node);
+  if (p.driver==DatabaseKind::Hive && node.kind=="hivePartition") {
+    QStringList predicates;
+    QSet<QString> names;
+    for (const auto& component:node.name.split('/')) {
+      const auto equal=component.indexOf('=');
+      if (equal<=0) return {};
+      const auto field=QUrl::fromPercentEncoding(component.left(equal).toUtf8());
+      const auto value=QUrl::fromPercentEncoding(component.mid(equal+1).toUtf8());
+      if (field.isEmpty() || field.contains(QChar(0)) || value.contains(QChar(0)) || names.contains(field)) return {};
+      names.insert(field);
+      const auto column=quoteIdentifier(field,p.driver);
+      if (value=="__HIVE_DEFAULT_PARTITION__") predicates<<column+" IS NULL";
+      else predicates<<"CAST("+column+" AS STRING)="+hiveSqlLiteral(value);
+    }
+    return predicates.isEmpty() ? QString{} : "SELECT * FROM "+name+" WHERE "+predicates.join(" AND ")+" LIMIT 100";
+  }
   if (p.driver == DatabaseKind::Ignite2 || isCqlFamily(p.driver) || isHiveThrift(p.driver))
     return "SELECT * FROM " + name + " LIMIT 100";
   if (isSpanner(p.driver)) return "SELECT * FROM " + name + " LIMIT 100";
@@ -1237,6 +1255,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::Neo4j) return loadNeo4jCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);
   if (isCqlFamily(p.driver)) return loadCassandraCatalog(db,p.driver,n,cancel);
+  if (p.driver==DatabaseKind::Hive) return loadHiveObjectCatalog(db,p,n,cancel);
   if (isHiveThrift(p.driver)) return loadHiveCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::Ignite3) return loadIgniteCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::Tdengine) return loadTdengineCatalog(db,p,n,cancel);

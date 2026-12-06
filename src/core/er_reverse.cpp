@@ -387,6 +387,7 @@ QString resolveSchema(Database& db,const ConnectionProfile& profile,const Import
     if (!options.schema.isEmpty()) return options.schema;
     const auto sql = usesOracleSql(kind) ? "SELECT SYS_CONTEXT('USERENV','CURRENT_SCHEMA') FROM dual"
                   : kind == K::SQLServer ? "SELECT SCHEMA_NAME()"
+                  : kind == K::Hive ? "SELECT current_database()"
                   : "SELECT current_schema()";
     const auto rows = read(db,sql,cancel,2);
     return rows.value(0).value(0).toString();
@@ -413,11 +414,11 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     project.schema = schema;
     project.title = schema + " · ER 图";
     if (isMySqlFamily(kind)) project.database = schema;
-    if (kind==K::Snowflake || kind==K::DatabricksSql) {
-        if (project.database.isEmpty())
+    if (kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive) {
+        if (project.database.isEmpty() && kind!=K::Hive)
             project.database=read(db,kind==K::DatabricksSql ? "SELECT current_catalog()" : "SELECT CURRENT_DATABASE()",
                 cancel,2).value(0).value(0).toString();
-        if (project.database.isEmpty()) design::fail("请选择数据库或 Catalog 与 Schema。");
+        if (project.database.isEmpty() && kind!=K::Hive) design::fail("请选择数据库或 Catalog 与 Schema。");
         const QSet<QString> filter(options.exactNames.cbegin(),options.exactNames.cend());
         const auto folders=options.includeViews ? QStringList{"tables","views","materializedViews"} : QStringList{"tables"};
         for (const auto& folder:folders) {

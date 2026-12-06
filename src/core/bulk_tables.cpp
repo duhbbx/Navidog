@@ -1,3 +1,4 @@
+#include "navidog/hive_catalog.hpp"
 #include "navidog/bulk_tables.hpp"
 #include "dolt_catalog.hpp"
 #include "navidog/tdsql_table.hpp"
@@ -23,12 +24,12 @@ bool oracle(K k) { return usesOracleSql(k) || k == K::Dameng; }
 bool jdbc(K k) { return usesJdbcCatalog(k) || isManualJdbc(k) || k == K::Access; }
 bool noForeignKeys(K k) {
     return isCqlFamily(k) || k == K::ClickHouse || k == K::Ignite3 || k == K::Tdengine ||
-           k == K::Databend || k == K::CnosDb || k == K::BigQuery || isHiveThrift(k) || k == K::Redis || k == K::Valkey || isMongoFamily(k);
+           k == K::Databend || k == K::CnosDb || k == K::BigQuery || (isHiveThrift(k) && k!=K::Hive) || k == K::Redis || k == K::Valkey || isMongoFamily(k);
 }
 bool sqlTableEngine(K k) {
     return k == K::SQLite || mysql(k) || usesPostgresCompatibleSql(k) || oracle(k) || jdbc(k) ||
            k == K::SQLServer || k == K::DuckDb || k == K::Firebird || k == K::Rqlite ||
-           k == K::CloudflareD1 || k == K::Turso || noForeignKeys(k);
+           k == K::CloudflareD1 || k == K::Turso || k==K::Hive || noForeignKeys(k);
 }
 QString label(const CatalogNode& node) {
     const auto scope = node.schema.isEmpty() ? node.database : node.schema;
@@ -51,6 +52,7 @@ bool systemScope(const QString& scope, K driver) {
 }
 ConnectionProfile targetProfile(const ConnectionProfile& profile, const CatalogNode& scope) {
     auto target = scopeDatabase(profile,scope);
+    if (profile.driver==K::Hive) target.database=scope.schema.isEmpty() ? profile.database : scope.schema;
     if (profile.driver==K::BigQuery || isTrinoFamily(profile.driver)) target.database=profile.database;
     if (isFileDatabase(profile.driver) || usesSchemaAtConnection(profile.driver) ||
         profile.driver==K::Rqlite || profile.driver==K::CloudflareD1 || profile.driver==K::Turso) target.database=profile.database;
@@ -216,7 +218,28 @@ QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const 
     QVector<BulkReference> out;
     if (noForeignKeys(k) || k == K::TdSql || targets.isEmpty()) return out;
     const auto sql=foreignKeySql(k);
-    if (!sql.isEmpty()) {
+    if (k==K::Hive) {
+        QSet<QString> selectedSchemas,keys;
+        for (const auto& node:targets) {
+            keys.insert(tableKey(node,k));
+            selectedSchemas.insert(node.schema);
+        }
+        for (const auto& name:selectedSchemas) {
+            CatalogNode folder;
+            folder.kind="tables";
+            folder.schema=name;
+            for (const auto& child:inventory(db,p,folder,cancel)) {
+                const auto structure=readHiveTable(db,p,child,cancel,true);
+                for (const auto& constraint:structure.objects) {
+                    if (constraint.kind!=TableObjectKind::ForeignKey) continue;
+                    if (!constraint.protectedReason.isEmpty()) design::fail(constraint.protectedReason);
+                    auto parent=table(constraint.referenceSchema,constraint.referenceTable,k);
+                    if (keys.contains(tableKey(parent,k)))
+                        out<<BulkReference{child,parent,constraint.name,{},false,false,false};
+                }
+            }
+        }
+    } else if (!sql.isEmpty()) {
         QSet<QString> names;
         for (const auto& node:targets) names.insert(tableKey(node,k));
         for (const auto& row:run(db,sql,cancel).rows) {
@@ -262,6 +285,9 @@ QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const 
 BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const CatalogNode& scope,const Cancellation& cancel) {
     BulkTableInventory out;
     out.tables=inventory(db,profile,scope,cancel);
+    if (profile.driver==K::Hive) {
+        for (auto& node:out.tables) node=readHiveTable(db,profile,node,cancel,false).node;
+    }
     out.references=references(db,profile,out.tables,cancel);
     if (pg(profile.driver) && !out.tables.isEmpty()) {
         QSet<QString> targets;
@@ -403,6 +429,16 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         out.blockers<<"Dolt 批量操作需要直连或 SSH 会话。";
     if (k==K::DuckDb && !internal.isEmpty())
         out.notes<<"按依赖顺序逐表提交，以便 DuckDB 在处理父表时识别子表已清空。";
+    if (k==K::Hive && action!=A::Drop) {
+        for (const auto& node:in.tables) {
+            const auto& options=node.tableProperties;
+            const bool acid=truth(options.value("transactional")) &&
+                options.value("transactional_properties","default").toString()=="default";
+            if (node.detail!="MANAGED_TABLE" || (action==A::DeleteRows && !acid))
+                out.blockers<<label(node)+(action==A::DeleteRows ?
+                    " 需要 Hive 托管完整 ACID 表才能使用 DELETE。" : " 需要 Hive 托管表才能使用 TRUNCATE。");
+        }
+    }
     if (out.transaction.isEmpty() && count>1)
         out.notes<<"数据库可能逐条提交，失败时将报告已执行的操作。";
 

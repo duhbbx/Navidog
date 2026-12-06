@@ -95,7 +95,7 @@ NamespaceDialog::NamespaceDialog(const navidog::ConnectionProfile &p,
   charset_ = select("namespaceCharset", "默认 · 输入以筛选字符集");
   collation_ = select("namespaceCollation", "默认 · 输入以筛选排序规则");
   const bool owner =
-      (schema && !oracle && !cql && p.driver != navidog::DatabaseKind::DuckDb && p.driver!=navidog::DatabaseKind::Snowflake && p.driver!=navidog::DatabaseKind::DatabricksSql) ||
+      (schema && !oracle && !cql && p.driver != navidog::DatabaseKind::DuckDb && p.driver!=navidog::DatabaseKind::Snowflake && p.driver!=navidog::DatabaseKind::DatabricksSql && p.driver!=navidog::DatabaseKind::Hive) ||
       (!schema && (navidog::usesNativePostgres(p.driver) || navidog::usesPostgresDatabaseCatalogJdbc(p.driver)));
   const bool mysql = navidog::isMySqlFamily(p.driver);
   if (owner)

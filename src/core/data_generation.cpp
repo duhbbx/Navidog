@@ -1,3 +1,4 @@
+#include "navidog/hive_data_edit.hpp"
 #include "data_generation_internal.hpp"
 #include "generation_rules.hpp"
 #include "navidog/data_edit.hpp"
@@ -796,7 +797,10 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             fail("枚举候选值数量不足，无法满足字段唯一约束：" + field.definition->name);
     }
 
-    if (beginWrite) beginWrite();
+    const bool hive=driver==K::Hive;
+    if (hive && (count>1000 || insertColumns.isEmpty()))
+        fail("Hive 单次原子生成最多 1000 行，至少需要一个显式写入字段。");
+    if (beginWrite && !hive) beginWrite();
     Random random(task.generation.seed);
     for (auto& pool : pools) {
         if (pool.unique && count > pool.rows.size()) fail("自动外键的可用唯一键数量不足：" + pool.name);
@@ -807,7 +811,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         fail("此引擎至少需要一列显式值才能使用本工具写入");
     const bool snowflake=driver==K::Snowflake;
     const auto header = prefix + " (" + insertColumns.join(", ") + (snowflake ? ") SELECT " : ") VALUES ");
-    const int batchSize = usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || snowflake || insertIndices.isEmpty() ? 1 :
+    const int batchSize = hive ? 1000 : usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || snowflake || insertIndices.isEmpty() ? 1 :
         std::max(1, std::min(250, 900 / int(insertIndices.size())));
     QVector<QVariant> arguments;
     QStringList tuples;
@@ -816,7 +820,10 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     elapsed.start();
     const auto flush = [&] {
         if (tuples.isEmpty()) return;
-        if (insertIndices.isEmpty() && (driver == K::TdSql || driver==K::DatabricksSql || snowflake)) {
+        if (hive) {
+            if (beginWrite) beginWrite();
+            execute(db,prefix+" ("+insertColumns.join(", ")+") "+tuples.join(" UNION ALL "),cancel);
+        } else if (insertIndices.isEmpty() && (driver == K::TdSql || driver==K::DatabricksSql || snowflake)) {
             const auto column = std::find_if(table.columns.cbegin(),table.columns.cend(),[](const auto& candidate) {
                 return candidate.generatedExpression.isEmpty() && candidate.generation.isEmpty();
             });
@@ -845,11 +852,16 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                       value.toString().size() * 2) + 24;
         }
         if (bytes > batchBytesLimit) fail("生成的单行数据超过写入内存上限");
-        if (tuples.size() >= batchSize || batchBytes + bytes > batchBytesLimit) flush();
+        if (tuples.size() >= batchSize || batchBytes + bytes > batchBytesLimit) {
+            if (hive) fail("Hive 生成数据超出单条原子写入上限。");
+            flush();
+        }
         QStringList markers;
         for (const int index : insertIndices) {
             auto value = std::move(values[index]);
-            if (driver == K::SQLServer) {
+            if (hive) {
+                markers << hiveValueSql(value,*fields[index].definition);
+            } else if (driver == K::SQLServer) {
                 markers << literal(value, driver);
             } else if (snowflake || (driver == K::OceanBaseOracle && fields[index].type.family == Family::Decimal) ||
                        (usesSchemaOnlyJdbc(driver) && fields[index].type.family != Family::Date &&
@@ -861,7 +873,11 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             }
         }
         batchBytes += bytes;
-        tuples << (snowflake ? markers.join(",") : "("+markers.join(",")+")");
+        tuples << (hive ? "SELECT "+markers.join(", ") : snowflake ? markers.join(",") : "("+markers.join(",")+")");
+        if (hive) {
+            batchBytes+=tuples.back().toUtf8().size()-bytes;
+            if (batchBytes>8*1024*1024) fail("Hive 生成数据超出单条原子写入上限。");
+        }
     }
     flush();
 }

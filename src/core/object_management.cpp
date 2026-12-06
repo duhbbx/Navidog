@@ -32,6 +32,7 @@
 #include "navidog/view_design.hpp"
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
+#include "navidog/hive_catalog.hpp"
 #include "dolt_catalog.hpp"
 #include "navidog/source_design.hpp"
 #include "navidog/table_design.hpp"
@@ -58,7 +59,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    return kind == K::SQLite || kind == K::SQLServer || kind==K::Snowflake || kind==K::DatabricksSql || usesOracleSql(kind) ||
+    return kind == K::SQLite || kind == K::SQLServer || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
 
@@ -776,6 +777,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
+    if (driver==K::Hive) return kind=="schema";
     if (driver==K::Snowflake || driver==K::DatabricksSql) return kind=="database" || kind=="schema" || kind=="table";
     if (driver==K::Doltgres) return kind=="sequence" && supportsSequenceCascade(driver);
     if(routine(kind))driver=routineSqlKind(driver);
@@ -816,6 +818,7 @@ bool supportsObjectRename(K driver, const CatalogNode& node) {
 }
 
 QVector<CatalogObjectChange> materializedViewSettings(K driver, const CatalogNode& node) {
+    if (driver==K::Hive) return {Change::SetMaterializedViewRewrite};
     if (driver == K::TimescaleDb && node.tableProperties.value("timescaleContinuous").toBool())
         return {Change::SetContinuousAggregateMode,Change::SetMaterializedViewOwner,Change::SetMaterializedViewComment};
     if (driver == K::CockroachDb)
@@ -899,6 +902,8 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
     auto profile=original;if(routine(node.kind))profile.driver=routineSqlKind(profile.driver);if(node.kind=="view")profile.driver=viewSqlKind(profile.driver);
+    if (profile.driver==K::Hive && change==Change::DropCascade && node.kind=="schema")
+        return dropNamespaceSql(profile,NamespaceKind::Schema,node.schema,true);
     if (profile.driver==K::DatabricksSql && change==Change::DropCascade) {
         if (node.kind=="database" || node.kind=="schema") {
             auto scoped=profile;
@@ -1014,6 +1019,9 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         }
         if (change == Change::SetMaterializedViewRefreshMode && QStringList{"COMMIT", "DEMAND"}.contains(value))
             return prefix + " REFRESH ON " + value;
+        if (change==Change::SetMaterializedViewRewrite && kind==K::Hive &&
+            QStringList{"Y","N","ENABLE","DISABLE"}.contains(value))
+            return prefix+(value=="Y" || value=="ENABLE" ? " ENABLE REWRITE" : " DISABLE REWRITE");
         if (change == Change::SetMaterializedViewRewrite && (value == "Y" || value == "N"))
             return prefix + (value == "Y" ? " ENABLE QUERY REWRITE" : " DISABLE QUERY REWRITE");
         if (change == Change::SetMaterializedViewLogging) {
@@ -1127,6 +1135,22 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     if (tableChild(node.kind)) add(props, "所属表", node.kind=="trigger" && supportsSourceDesign(profile.driver,"trigger")?node.key:node.object);
     if (routine(node.kind) && usesNativePostgres(profile.driver)) add(props, "参数签名", "(" + node.detail + ")");
     try {
+        if (profile.driver==K::Hive && node.kind=="schema") {
+            const auto rows=read(db,"DESCRIBE DATABASE EXTENDED "+quoteIdentifier(node.schema,profile.driver),cancel,2);
+            if (rows.rows.size()!=1) fail("Hive 未返回唯一的 Schema 属性。");
+            for (int i=0;i<rows.columns.size();++i) add(props,rows.columns[i],rows.rows.front().value(i).toString());
+            return details;
+        }
+        if (profile.driver==K::Hive && QStringList{"table","view","materializedView"}.contains(node.kind)) {
+            const auto table=readHiveTable(db,profile,node,cancel,true);
+            for (auto property=table.node.tableProperties.cbegin();property!=table.node.tableProperties.cend();++property)
+                if (property.value().userType()!=QMetaType::QStringList) add(props,property.key(),property.value().toString());
+            details.sql=table.rawSql;
+            if (node.kind=="materializedView")
+                details.settings["rewrite"]=QStringList{"YES","TRUE"}.contains(
+                    table.node.tableProperties.value("rewrite enabled").toString().toUpper()) ? "Y" : "N";
+            return details;
+        }
         if (profile.driver==K::DatabricksSql &&
             QStringList{"database","schema","table","view","materializedView"}.contains(node.kind)) {
             const auto exact=readDatabricksObject(db,profile,node,cancel);

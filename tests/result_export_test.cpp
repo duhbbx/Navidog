@@ -38,6 +38,9 @@
 #include "navidog/view_design.hpp"
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
+#include "navidog/hive_catalog.hpp"
+#include "navidog/hive_data_edit.hpp"
+#include "navidog/server_accounts.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/source_design.hpp"
 #include <QBuffer>
@@ -1163,6 +1166,118 @@ private slots:
         QCOMPARE(filterCachedDocuments(result,R"({"_id":{"$oid":"507f1f77bcf86cd799439011"}})",cancel),QVector<int>{0});
         QCOMPARE(filterCachedDocuments(result,R"({"_id":{"$exists":false}})",cancel),QVector<int>({1,2}));
         QVERIFY_EXCEPTION_THROWN(filterCachedDocuments(result,R"({"status":{"$regex":".*"}})",cancel),std::runtime_error);
+    }
+
+    void hiveNativeCatalogUsesSchemaAndParsesAcidAttributes() {
+        struct HiveCatalog final : Database {
+            QString serverVersion() override { return "4.0.1"; }
+            QStringList tables() override { return {}; }
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                if (sql=="SHOW DATABASES") return mockRows({{"default"},{"sales"}});
+                if (sql=="DESCRIBE FORMATTED `sales`.`orders`")
+                    return mockRows({{"# col_name","data_type","comment"},{"id","bigint","identifier"},
+                        {"amount","decimal(18,2)","total"},{"# Detailed Table Information"},
+                        {"CreateTime:","2026-12-06 12:00:01"},{"Table Type:","MANAGED_TABLE"},
+                        {"InputFormat:","org.apache.hadoop.hive.ql.io.orc.OrcInputFormat"},{"Bucket Columns:","[id]"},
+                        {"# Primary Key"},{"Constraint Name:","orders_pk"},{"Column Name:","id"},
+                        {"# Foreign Keys"},{"Constraint Name:","orders_ref"},
+                        {"Parent Column Name:sales.products.id","Column Name:id","Key Sequence:1"},
+                        {"# Unique Constraints"},{"Constraint Name:","orders_amount_key"},
+                        {"Column Name:amount","Key Sequence:1"},
+                        {"# Not Null Constraints"},{"Constraint Name:","orders_nn"},{"Column Name:","id"},
+                        {"# Default Constraints"},{"Constraint Name:","orders_amount_def"},
+                        {"Column Name:amount","Default Value:0"}});
+                if (sql=="SHOW TBLPROPERTIES `sales`.`orders`") return mockRows({{"transactional","true"}});
+                if (sql=="SHOW CREATE TABLE `sales`.`orders`")
+                    return mockRows({{"CREATE TABLE `orders` ("},{"`id` BIGINT, `amount` DECIMAL(18,2))"},{"STORED AS ORC"}});
+                return {};
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Hive;
+        profile.database="default";
+        const auto token=cancellation();
+        QCOMPARE(loadCatalog(db,profile,{},token).nodes.last().schema,QString("sales"));
+        CatalogNode node;
+        node.kind="table";
+        node.object=node.name="orders";
+        node.schema="sales";
+        const auto table=readHiveTable(db,profile,node,token,true);
+        QCOMPARE(table.columns.size(),2);
+        QCOMPARE(table.columns[0].primaryKey,1);
+        QVERIFY(!table.columns[0].nullable);
+        QCOMPARE(table.columns[1].defaultExpression,QString("0"));
+        QCOMPARE(table.objects.size(),2);
+        QCOMPARE(table.node.tableProperties.value("hiveBucketColumns").toStringList(),QStringList{"id"});
+        QVERIFY(hiveWritableTable(table));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Schema,"sales",true),
+            QString("DROP DATABASE `sales` CASCADE;"));
+        QVERIFY(supportsBulkTables(profile.driver,"schema"));
+    }
+
+    void hiveMergeGuardsOriginalRowsAndUsesOneNativeStatement() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Hive;
+        TableDefinition table;
+        table.node.kind="table";
+        table.node.schema="sales";
+        table.node.object="orders";
+        table.node.detail="MANAGED_TABLE";
+        table.node.key="2026-12-06 12:00:01";
+        table.node.tableProperties={{"transactional","true"},{"hiveBucketColumns",QStringList{"id"}}};
+        table.engine="ORC";
+        TableColumn id,amount;
+        id.name="id";
+        id.type="BIGINT";
+        amount.name="amount";
+        amount.type="DECIMAL(18,2)";
+        amount.defaultExpression="0";
+        table.columns={id,amount};
+        DataRowChange row;
+        row.state=DataRowState::Modified;
+        row.original={qint64(4294967296),QString("1234567890123.45")};
+        row.values={row.original[0],QVariant{}};
+        row.touched={1};
+        row.defaulted={1};
+        row.version="123/456/7";
+        const auto sql=hiveMergeEditsSql(profile,table,{row});
+        QVERIFY(sql.startsWith("MERGE INTO `sales`.`orders`"));
+        QVERIFY(sql.contains("t.ROW__ID.writeid"));
+        QVERIFY(sql.contains("t.`amount` <=> s.before_1"));
+        QVERIFY(sql.contains("0 AS after_1"));
+        QVERIFY(sql.contains("THEN UPDATE SET `amount`"));
+        QVERIFY(sql.contains("assert_true(s.op = 'I')"));
+        QVERIFY(!sql.contains("UPDATE SET `id`"));
+        QVERIFY_EXCEPTION_THROWN(hiveMergeEditsSql(profile,table,{row,row}),std::runtime_error);
+        row.touched.insert(0);
+        QVERIFY_EXCEPTION_THROWN(hiveMergeEditsSql(profile,table,{row}),std::runtime_error);
+    }
+
+    void hiveExportsAndGrantsUseNativeGrammar() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Hive;
+        profile.database="sales";
+        QueryResult rows;
+        rows.columns={"id","payload"};
+        rows.columnTypes={"BIGINT","BINARY"};
+        rows.rows={{qint64(12345678901234567LL),QByteArray::fromHex("0080ff")}};
+        const auto sql=exportResult(rows,ResultExportFormat::Sql,profile.driver,"orders");
+        QVERIFY(sql.contains("INSERT INTO `orders` (`id`, `payload`) SELECT"));
+        QVERIFY(sql.contains("12345678901234567"));
+        QVERIFY(sql.contains("UNHEX('0080ff')"));
+        ServerAccountChange change;
+        change.action=AccountAction::Grant;
+        change.scope=AccountScope::Relation;
+        change.principal.name="reader";
+        change.principal.kind=PrincipalKind::Role;
+        change.schema="sales";
+        change.object="orders";
+        change.privilege="SELECT";
+        change.option=true;
+        QCOMPARE(previewServerAccountChange(profile,change),
+            QString("GRANT SELECT ON TABLE `sales`.`orders` TO ROLE `reader` WITH GRANT OPTION"));
+        change.privilege="REFERENCES";
+        QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(profile,change),std::runtime_error);
     }
 
     void databricksUnityCatalogSeparatesTablesViewsAndNativeScopes() {

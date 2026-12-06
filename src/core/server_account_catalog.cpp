@@ -1,3 +1,4 @@
+#include "navidog/hive_catalog.hpp"
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
 #include "navidog/snowflake_catalog.hpp"
@@ -405,6 +406,37 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
     case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
+    case E::Hive: {
+        const auto current=firstColumn(read(db,"SELECT current_user()",cancel)).value(0);
+        QSet<QString> roles,users;
+        if (!current.isEmpty()) users.insert(current);
+        readSection(out.notice,cancel,"当前 Hive 角色",[&] {
+            for (const auto& role:firstColumn(read(db,"SHOW CURRENT ROLES",cancel)))
+                if (!role.isEmpty()) roles.insert(role);
+        });
+        readSection(out.notice,cancel,"Hive 角色目录",[&] {
+            for (const auto& role:firstColumn(read(db,"SHOW ROLES",cancel)))
+                if (!role.isEmpty()) roles.insert(role);
+        });
+        for (const auto& role:roles) {
+            if (role.compare("public",Qt::CaseInsensitive)==0) continue;
+            readSection(out.notice,cancel,"Hive 角色成员",[&] {
+                const auto members=read(db,"SHOW PRINCIPALS "+quoteIdentifier(role,p.driver),cancel);
+                for (const auto& row:members.rows) {
+                    if (row.value(1).toString().compare("USER",Qt::CaseInsensitive)!=0) continue;
+                    const auto user=row.value(0).toString();
+                    if (!user.isEmpty()) users.insert(user);
+                }
+            });
+        }
+        auto roleNames=QStringList(roles.values()),userNames=QStringList(users.values());
+        roleNames.sort(Qt::CaseInsensitive);
+        userNames.sort(Qt::CaseInsensitive);
+        for (const auto& user:userNames) out.principals<<ServerPrincipal{user,{},P::User,"USER",false};
+        for (const auto& role:roleNames)
+            out.principals<<ServerPrincipal{role,{},P::Role,"ROLE",QStringList{"public","admin"}.contains(role.toLower())};
+        break;
+    }
     case E::Databricks:
         for (const auto type:{P::User,P::Role}) {
             const bool role=type==P::Role;
@@ -531,6 +563,21 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     ServerAccountDetails details;
     switch (engine) {
     case E::Postgres: case E::Cockroach: detailsPg(db,p,principal,cancel,details); break;
+    case E::Hive: {
+        const bool role=principal.kind==P::Role;
+        const auto name=quoteIdentifier(principal.name,p.driver);
+        const auto specification=QString(role ? "ROLE " : "USER ")+name;
+        readSection(details.notice,cancel,"所属 Hive 角色",[&] {
+            appendRows(details,read(db,"SHOW ROLE GRANT "+specification,cancel),"角色");
+        });
+        readSection(details.notice,cancel,"Hive 表授权",[&] {
+            appendRows(details,read(db,"SHOW GRANT "+specification+" ON ALL",cancel),"表授权");
+        });
+        if (role) readSection(details.notice,cancel,"Hive 角色成员",[&] {
+            appendRows(details,read(db,"SHOW PRINCIPALS "+name,cancel),"成员");
+        });
+        break;
+    }
     case E::Databricks: {
         const auto grantee=quoteIdentifier(principal.name,p.driver);
         readSection(details.notice,cancel,"所属组",[&] {
@@ -659,6 +706,7 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
 
 QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
+    case E::Hive: return firstColumn(read(db,"SHOW DATABASES",cancel));
     case E::Databricks: case E::Snowflake: {
         CatalogNode root;
         root.kind="database";
@@ -693,6 +741,22 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::Hive) {
+        if (schema.isEmpty()) return {};
+        QStringList names;
+        for (const auto& kind:QStringList{"tables","views","materializedViews"}) {
+            CatalogNode folder;
+            folder.kind=kind;
+            folder.schema=schema;
+            const auto result=loadHiveObjectCatalog(db,p,folder,cancel);
+            if (!result.error.isEmpty() || result.truncated || result.cancelled)
+                fail("Hive 关系目录未完整读取。"+result.error);
+            for (const auto& node:result.nodes)
+                if (!isSystemCatalogNode(p.driver,node)) names<<node.name;
+        }
+        names.removeDuplicates();
+        return names;
+    }
     if (engine==E::Databricks) {
         CatalogNode folder;
         folder.kind="tables";

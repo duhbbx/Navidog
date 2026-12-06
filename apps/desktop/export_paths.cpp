@@ -154,7 +154,7 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
   const auto format = filter.startsWith("JSON") ? ResultExportFormat::Json
                     : filter.startsWith("SQL") ? ResultExportFormat::Sql
                                                 : ResultExportFormat::Csv;
-  QString schema=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql) ? context.schema : QString{};
+  QString schema=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::Hive) ? context.schema : QString{};
   const auto database=(kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql) ? context.database : QString{};
   bool identityInsert = false;
   QueryResult exported = result;

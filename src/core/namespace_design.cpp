@@ -194,7 +194,7 @@ static QString firebirdDatabaseCharset(QString input) {
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
     if (driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) return true;
-    if(kind==NamespaceKind::Schema)return usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
+    if(kind==NamespaceKind::Schema)return driver==DatabaseKind::Hive || usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
         usesPostgresDatabaseCatalogJdbc(driver) ||
         driver==DatabaseKind::DuckDb || driver==DatabaseKind::SQLServer || usesOracleSql(driver) ||
         supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver);
@@ -229,6 +229,10 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         return "DROP KEYSPACE " + quoteIdentifier(name, profile.driver) + ";";
     }
     identifier(name,profile.driver);
+    if (profile.driver==DatabaseKind::Hive) {
+        require(name.compare("default",Qt::CaseInsensitive)!=0,"默认 Schema 由 Hive 管理。");
+        return "DROP DATABASE "+quoteIdentifier(name,profile.driver)+(cascade ? " CASCADE;" : " RESTRICT;");
+    }
     if (profile.driver==DatabaseKind::DatabricksSql) {
         const bool catalog=kind==NamespaceKind::Database;
         CatalogNode node{catalog ? "database" : "schema",name,
@@ -366,6 +370,10 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 #endif
         }
         auto administration=profile;
+        if (profile.driver==DatabaseKind::Hive) {
+            administration.database="default";
+            administration.advanced.initialSql.clear();
+        }
         if (profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql) administration.advanced.initialSql.clear();
         if (profile.driver==DatabaseKind::DatabricksSql && kind==NamespaceKind::Database) administration.database.clear();
         if (profile.driver == DatabaseKind::SQLServer && kind == NamespaceKind::Schema && cascade) {
@@ -511,6 +519,10 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     }
     identifier(d.name,p.driver);if(!d.owner.isEmpty())identifier(d.owner,p.driver);
     auto q=[&](const QString& name){return quoteIdentifier(name,p.driver);};
+    if (p.driver==DatabaseKind::Hive) {
+        require(d.owner.isEmpty(),"创建者将成为 Hive Schema 的初始所有者。");
+        return "CREATE DATABASE "+q(d.name)+";";
+    }
     if (p.driver==DatabaseKind::DatabricksSql) {
         const bool catalog=d.kind==NamespaceKind::Database;
         const CatalogNode node{catalog ? "database" : "schema",d.name,
@@ -565,7 +577,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
 }
 NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind kind,const Cancellation& cancel, const QString& keyspace) {
     NamespaceOptions options;
-    if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql || isMongoFamily(p.driver))return options;
+    if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::Hive || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql || isMongoFamily(p.driver))return options;
     try {
         require(supportsNamespace(p.driver,kind),"此驱动不支持该操作。");
         auto administration = p;

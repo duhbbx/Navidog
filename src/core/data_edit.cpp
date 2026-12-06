@@ -5,6 +5,7 @@
 #include "navidog/query_data_source.hpp"
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
+#include "navidog/hive_data_edit.hpp"
 #include "dolt_catalog.hpp"
 #include "jdbc_catalog.hpp"
 #include "navidog/tdsql_table.hpp"
@@ -35,7 +36,7 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
     args << value;
     if (k == K::ClickHouse)
         return QString("{ndg_b%1:String}").arg(args.size());
-    if (k == K::SQLServer || k == K::Trino || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
+    if (k == K::SQLServer || k == K::Trino || k==K::Hive || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
         return "?";
     return ((usesNativePostgres(k) || k == K::DuckDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
@@ -668,7 +669,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
         const QString type = isMySqlFamily(kind) ? "CHAR" : usesOracleSql(kind) ? "VARCHAR2(4000)"
             : kind == K::SQLServer ? "NVARCHAR(MAX)" : kind == K::Firebird ? "VARCHAR(8191)"
             : kind == K::Db2 ? "VARCHAR(32672)" : kind == K::Dameng ? "VARCHAR(4000)"
-            : kind==K::DatabricksSql ? "STRING" : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
+            : (kind==K::DatabricksSql || kind==K::Hive) ? "STRING" : kind == K::H2 || kind == K::Trino ? "VARCHAR" : "TEXT";
         return "CAST(" + column + " AS " + type + ") LIKE " + bind(args, pattern, kind) + " ESCAPE '!'";
     }
     default: fail("筛选方式无效");
@@ -892,11 +893,11 @@ QString dataWhereExpression(DatabaseKind kind, const QString& input) {
 }
 
 bool supportsDataEditing(DatabaseKind kind) {
-    return kind == K::SQLite || kind == K::DuckDb || usesNativePostgres(kind) ||
+    return kind == K::SQLite || kind == K::DuckDb || kind==K::Hive || usesNativePostgres(kind) ||
         isMySqlFamily(kind) || kind == K::Oracle || kind == K::SQLServer || usesDriverEditTransaction(kind);
 }
 bool supportsDataBrowsing(DatabaseKind kind) {
-    return supportsDataEditing(kind) || kind == K::ClickHouse || kind == K::Trino || isCqlFamily(kind);
+    return supportsDataEditing(kind) || kind==K::Hive || kind == K::ClickHouse || kind == K::Trino || isCqlFamily(kind);
 }
 QString bindDataColumn(QVector<QVariant>& bindings, const QVariant& value, DatabaseKind driver, const TableColumn& column) {
     return bindColumn(bindings, value, driver, column);
@@ -1068,6 +1069,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 node.database != p.database && node.database != definition.node.database)
                 fail("该表不在当前 DuckDB Catalog 中");
             QString restriction;
+            if (k==K::Hive && node.kind=="table" && !hiveWritableTable(definition))
+                restriction="Hive 编辑适用于未分区的托管 ORC 完整 ACID 表。";
             if (isMySqlFamily(k) && node.kind == "table") {
                 restriction = mysqlEditRestriction(*db, p, definition.node, cancel);
                 if (k == K::Dolt && restriction.isEmpty()) {
@@ -1143,7 +1146,9 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         QVector<QVariant> args;
         QStringList predicates;
         const bool versioned=usesNativePostgres(k) && k!=K::Doltgres && !usesGaussCatalog(k) && !isDistributedPostgres(k) && !usesPostgresCoordinator(k) && request.node.kind=="table";
+        const bool hiveVersioned=k==K::Hive && hiveWritableTable(out.schema) && !p.readOnly;
         auto select=columns;if(versioned)select<<"xmin::text";
+        if (hiveVersioned) select<<hiveRowIdentitySql();
         if (request.filters.size() > maxDataFilterTerms)
             fail("筛选条件数量超出上限");
         if (!request.filterExpression.isEmpty()) {
@@ -1164,7 +1169,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                                           request.filter, request.filterValue, args, k);
         }
         const auto sort = resolveOrder(out.schema, request, keys);
-        out.keyset = k!=K::DatabricksSql && !keys.isEmpty() && !request.afterKey.isEmpty();
+        out.keyset = k!=K::DatabricksSql && k!=K::Hive && !keys.isEmpty() && !request.afterKey.isEmpty();
         if (out.keyset) {
             if (request.afterKey.size() != sort.size())
                 fail("分页游标无效");
@@ -1245,6 +1250,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 oracleOffset = true;
             }
             else sql="SELECT * FROM ("+sql+") WHERE ROWNUM <= "+upper;
+        } else if (k==K::Hive) {
+            sql+=QString(" LIMIT %1,%2").arg(request.offset).arg(request.pageSize+1);
         } else if (k==K::Snowflake || k==K::DatabricksSql) {
             sql+=QString(" LIMIT %1").arg(request.pageSize+1);
             if (!out.keyset && request.offset) sql+=QString(" OFFSET %1").arg(request.offset);
@@ -1256,19 +1263,23 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         QueryLimits limits;limits.maxRows=request.pageSize+1;out.result=check(*db,sql,args,cancel,limits);if(oracleOffset){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows)row.removeLast();}
         out.hasMore=out.result.rows.size()>request.pageSize || out.result.truncated;
         if(out.result.rows.size()>request.pageSize)out.result.rows.removeLast();
-        if(versioned){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows){out.versions<<row.takeLast().toString();}}
+        if(versioned || hiveVersioned){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows){out.versions<<row.takeLast().toString();}}
         else out.versions.resize(out.result.rows.size());
         const bool editing = supportsDataEditing(k);
         out.editable = editing && out.readOnlyReason.isEmpty() && cached.editRestriction.isEmpty() && !p.http.enabled && !p.readOnly &&
-            request.node.kind == "table" && !keys.isEmpty() && !out.result.cellTruncated && !out.result.truncated;
+            request.node.kind == "table" && (hiveVersioned || !keys.isEmpty()) && !out.result.cellTruncated && !out.result.truncated;
         if (!editing) out.readOnlyReason = "此数据库的数据页仅供查看";
         else if (!cached.editRestriction.isEmpty()) out.readOnlyReason = cached.editRestriction;
         else if (p.http.enabled) out.readOnlyReason = "HTTP 隧道仅支持读取；数据编辑请使用直连或 SSH";
         else if (p.readOnly) out.readOnlyReason = "只读连接";
         else if (request.node.kind != "table") out.readOnlyReason = "视图仅供查看";
-        else if (keys.isEmpty()) out.readOnlyReason = "未找到主键，数据只读";
+        else if (keys.isEmpty() && !hiveVersioned) out.readOnlyReason = "未找到主键，数据只读";
         else if (out.result.cellTruncated || out.result.truncated)
             out.readOnlyReason = "结果有截断，数据只读；请缩小每页行数";
+        if (hiveVersioned && std::any_of(out.versions.cbegin(),out.versions.cend(),[](const auto& id){return id.isEmpty();})) {
+            out.editable=false;
+            out.readOnlyReason="Hive 未返回完整行标识。";
+        }
         for(const auto& row:out.result.rows)for(int key:keys)if(isNull(row[key])){out.editable=false;out.readOnlyReason="主键含 NULL，当前页只读";}
     }catch(const std::exception& e){
         cache_->schemaAge.invalidate();
@@ -1278,6 +1289,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
     return out;
 }
 DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinition& schema,const QVector<DataRowChange>& changes,const Cancellation& cancel) {
+    if (p.driver==K::Hive) return commitHiveDataChanges(p,schema,changes,cancel);
     if (isCqlFamily(p.driver)) {
         if (changes.size() == 1 && changes.front().state == DataRowState::Inserted)
             return insertCqlDataRow(p, schema, changes.front(), cancel);

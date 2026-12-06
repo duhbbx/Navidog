@@ -52,7 +52,7 @@ bool supportsViewDesign(DatabaseKind driver) {
     const auto k=viewSqlKind(driver);
     return k==K::SQLite || isMySqlFamily(k) || usesPostgresCompatibleSql(k) || usesOracleSql(k) ||
         k==K::SQLServer || k==K::H2 || k==K::DuckDb || k==K::Db2 || usesSchemaOnlyJdbc(k) || k==K::Firebird ||
-        k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend || k==K::Snowflake || k==K::DatabricksSql;
+        k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend || k==K::Snowflake || k==K::DatabricksSql || k==K::Hive;
 }
 QString viewQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     if (p.driver==K::Snowflake) return snowflakeQualifiedName(p,n);
@@ -241,7 +241,7 @@ bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel
 }
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
-    if (k==K::DatabricksSql) return true;
+    if (k==K::DatabricksSql || k==K::Hive) return true;
     return (usesNativePostgres(k) && k!=K::Doltgres) || usesOracleSql(k) ||
         k==K::Trino || k==K::OpenGauss || k==K::GaussDb || usesRenamedPostgresCatalog(k) || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
         k==K::PolarDbMySql || k==K::PolarDbX || k==K::GoldenDb;
@@ -333,6 +333,7 @@ QString materializedViewRefreshSql(const ConnectionProfile& p,const CatalogNode&
     if (isSystemCatalogNode(p.driver, n)) fail("此菜单只操作用户对象");
     const auto name=viewQualifiedName(p,n);
     if (mysql) return "SELECT COUNT(*) FROM " + name;
+    if (p.driver==K::Hive) return "ALTER MATERIALIZED VIEW "+name+" REBUILD";
     if (polar || p.driver==K::DatabricksSql) return "REFRESH MATERIALIZED VIEW " + name;
     if (golden) {
         const auto owner = n.database.isEmpty() ? p.database : n.database;

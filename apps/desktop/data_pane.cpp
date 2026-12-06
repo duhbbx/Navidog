@@ -422,7 +422,7 @@ class CachedQueryRowsDialog final : public navidog::ui::Dialog {
 public:
     CachedQueryRowsDialog(QWidget* parent, navidog::QueryService& service,
                           const navidog::ConnectionProfile& target, const navidog::TableDefinition& table,
-                          const navidog::QueryResult& original)
+                          const navidog::QueryResult& original,const QVector<QString>& versions)
         : Dialog(parent), service_(service), target_(target) {
         namespace ui = navidog::ui;
         using Icon = ui::QuickActionIcon;
@@ -442,6 +442,7 @@ public:
         navidog::DataPageResult page;
         page.schema = table;
         page.result = original;
+        page.versions=versions;
         page.editable = true;
         model_->setPage(page);
         grid_->setModel(model_);
@@ -506,8 +507,8 @@ public:
 
 bool editCachedQueryRows(QWidget* parent, navidog::QueryService& service,
                          const navidog::ConnectionProfile& profile, const navidog::TableDefinition& table,
-                         const navidog::QueryResult& original) {
-    CachedQueryRowsDialog editor(parent, service, profile, table, original);
+                         const navidog::QueryResult& original,const QVector<QString>& versions) {
+    CachedQueryRowsDialog editor(parent, service, profile, table, original,versions);
     editor.exec();
     return editor.stale();
 }
@@ -617,7 +618,8 @@ void DataGridModel::restoreCell(const QModelIndex& i){if(!i.isValid() || i.row()
 bool DataGridModel::canUseDefault(const QModelIndex& index) const {
     if (!index.isValid() || index.row()>=rows.size() || !(flags(index)&Qt::ItemIsEditable)) return false;
     return rows[index.row()].state==navidog::DataRowState::Inserted ||
-        (schema.node.tableProperties.value("databricksCatalogCommits").toBool() &&
+        ((schema.node.tableProperties.value("databricksCatalogCommits").toBool() ||
+          schema.node.tableProperties.contains("hivePartitionColumns")) &&
          !schema.columns[index.column()].defaultExpression.isEmpty());
 }
 
@@ -635,7 +637,7 @@ void DataGridModel::useDefault(const QModelIndex& index) {
     emit headerDataChanged(Qt::Vertical,index.row(),index.row());
     emit pendingChanged();
 }
-void DataGridModel::discard(){beginResetModel();for(int i=rows.size()-1;i>=0;--i){if(rows[i].state==navidog::DataRowState::Inserted)rows.removeAt(i);else{rows[i].values=rows[i].original;rows[i].state=navidog::DataRowState::Clean;rows[i].touched.clear();}}endResetModel();emit pendingChanged();}
+void DataGridModel::discard(){beginResetModel();for(int i=rows.size()-1;i>=0;--i){if(rows[i].state==navidog::DataRowState::Inserted)rows.removeAt(i);else{rows[i].values=rows[i].original;rows[i].state=navidog::DataRowState::Clean;rows[i].touched.clear();rows[i].defaulted.clear();}}endResetModel();emit pendingChanged();}
 int DataGridModel::pendingCount()const{int n=0;for(const auto& row:rows)if(row.state!=navidog::DataRowState::Clean)++n;return n;}
 QVector<navidog::DataRowChange> DataGridModel::changes()const{QVector<navidog::DataRowChange> out;for(auto row:rows)if(row.state!=navidog::DataRowState::Clean)out<<row;return out;}
 navidog::QueryResult DataGridModel::exportResult()const{navidog::QueryResult result;for(auto c:schema.columns){result.columns<<c.name;result.columnTypes<<c.type;}for(auto row:rows)if(row.state!=navidog::DataRowState::Deleted)result.rows<<row.values;return result;}
@@ -1266,7 +1268,7 @@ void DataPane::updateSortIndicator() {
 
 void DataPane::exportData() {
     const bool hasAuthoritativeCache = navidog::isMySqlFamily(driver_) || driver_ == navidog::DatabaseKind::SQLServer ||
-        driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || navidog::usesTypedPgwireValues(driver_);
+        driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || driver_==navidog::DatabaseKind::Hive || navidog::usesTypedPgwireValues(driver_);
     auto result = hasAuthoritativeCache ? page.result : cachedRows();
     if (hasAuthoritativeCache)
         result.truncated |= page.hasMore || page.request.offset > 0 || !history_.isEmpty();
@@ -1277,7 +1279,7 @@ void DataPane::exportData() {
     try {
         const auto path = navidog::ui::exportCachedResult(
             this, result, exportContext_, "表数据-" + node.object, driver_, node.object,
-            (driver_ == navidog::DatabaseKind::SQLServer || driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql ||
+            (driver_ == navidog::DatabaseKind::SQLServer || driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || driver_==navidog::DatabaseKind::Hive ||
              navidog::usesTypedPgwireValues(driver_)) && node.kind == "table" ? &page.schema : nullptr);
         if (!path.isEmpty())
             emit statusChanged("已提交导出任务：" + path);

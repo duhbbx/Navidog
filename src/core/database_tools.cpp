@@ -4,6 +4,7 @@
 #include "navidog/operation_timing.hpp"
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
+#include "navidog/hive_catalog.hpp"
 #include "table_design_internal.hpp"
 #include "database_search_internal.hpp"
 
@@ -40,6 +41,7 @@ QueryResult read(Database& db, const QString& sql, const Cancellation& cancel, i
 QStringList databaseSchemas(Database& db, const ConnectionProfile& profile, QString schema,
                             const Cancellation& cancel) {
     if (!schema.isEmpty()) return {schema};
+    if (profile.driver==K::Hive) return {profile.database.isEmpty() ? QString("default") : profile.database};
     if (profile.driver==K::Snowflake || profile.driver==K::DatabricksSql) {
         CatalogNode scope;
         scope.kind="database";
@@ -105,14 +107,14 @@ QString dataPredicate(const TableColumn& column, K driver, const DatabaseSearchR
     const auto name = quoteIdentifier(column.name, driver);
     const auto type = driver == K::SQLServer ? "NVARCHAR(MAX)" :
                       isMySqlFamily(driver) ? "CHAR CHARACTER SET utf8mb4" :
-                      (isAnalyticalMySql(driver) || driver==K::DatabricksSql) ? "STRING" : driver == K::ClickHouse ? "String" :
+                      (isAnalyticalMySql(driver) || driver==K::DatabricksSql || driver==K::Hive) ? "STRING" : driver == K::ClickHouse ? "String" :
                       usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) ? "VARCHAR2(4000)" :
                       driver == K::Db2 ? "VARCHAR(32672)" : driver == K::H2 ? "VARCHAR" : "TEXT";
     const bool lob = usesOracleSql(driver) &&
         (column.type.compare("CLOB", Qt::CaseInsensitive) == 0 ||
          column.type.compare("NCLOB", Qt::CaseInsensitive) == 0);
     const auto value = lob ? "LOWER(" + name + ")" : "LOWER(CAST(" + name + " AS " + type + "))";
-    const auto needle = "LOWER(" + (driver==K::DatabricksSql ? databricksLiteral(request.text) : driver==K::Snowflake ? snowflakeLiteral(request.text) :
+    const auto needle = "LOWER(" + (driver==K::Hive ? hiveSqlLiteral(request.text) : driver==K::DatabricksSql ? databricksLiteral(request.text) : driver==K::Snowflake ? snowflakeLiteral(request.text) :
         search_detail::literal(request.text, driver)) + ")";
     QString predicate;
     if (request.mode == DatabaseSearchMode::Exact) {
@@ -170,7 +172,7 @@ bool isSystemSchema(K driver, const QString& schema) {
     }
     const auto name = schema.toCaseFolded();
     if (driver == K::SQLServer) return name == "sys" || name == "information_schema";
-    if (driver==K::Snowflake || driver==K::DatabricksSql) return name=="information_schema";
+    if (driver==K::Snowflake || driver==K::DatabricksSql || driver==K::Hive) return name=="information_schema";
     if (driver == K::YashanDb) return name == "sys" || name == "sysauditor" || name == "syssso";
     if (driver == K::Dameng) return name == "sys" || name == "sysdba" || name == "sysauditor" || name == "syssso";
     if (driver == K::Db2) {
@@ -315,6 +317,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
     if (kind==K::Snowflake || kind==K::DatabricksSql) return !withData;
+    if (kind==K::Hive) return schema && !withData;
     if (isMongoFamily(kind)) return !schema && withData;
     if (usesPostgresDatabaseCatalogJdbc(kind)) return true;
     if (usesGaussJdbc(kind)) return schema;
@@ -483,6 +486,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     target.advanced.initialSql.clear();
     target.advanced.connectTimeout = qBound(1, target.advanced.connectTimeout, 5);
     const bool ownerCatalog = usesOracleSql(profile.driver) || profile.driver == K::YashanDb;
+    const bool hiveSchema=profile.driver==K::Hive;
+    const bool scopedCatalog=ownerCatalog || hiveSchema;
     const bool sqlite = isFileDatabase(profile.driver);
     const bool service = usesSchemaAtConnection(profile.driver);
     const auto schemaFilter = isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) || profile.driver == K::SQLite ? QString{} : request.schema;
@@ -496,25 +501,25 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     using Scope = QPair<QString, QString>;
     QMap<Scope, QStringList> candidates;
     const auto addScope = [&](const QString& db, const QString& schema) {
-        auto& variants = candidates[{db, ownerCatalog ? schema : QString{}}];
+        auto& variants = candidates[{db, scopedCatalog ? schema : QString{}}];
         if (!variants.contains(schema)) variants << schema;
     };
     if (cache) try {
         for (const auto& scope : cache->searchScopes(profile)) {
             if ((service || sqlite) && scope.first != profile.database) continue;
             if (!service && !sqlite && !database.isEmpty() && scope.first != database) continue;
-            if (ownerCatalog && !schemaFilter.isEmpty() && scope.second != schemaFilter) continue;
+            if (scopedCatalog && !schemaFilter.isEmpty() && scope.second != schemaFilter) continue;
             // The default Oracle snapshot represents one implicit owner, not the whole service.
             addScope(scope.first, ownerCatalog && scope.second.isEmpty() ? profile.user.toUpper() : scope.second);
             if (ownerCatalog && scope.second.isEmpty()) candidates[{scope.first, profile.user.toUpper()}] << QString{};
         }
     } catch (const std::exception&) { warn("无法读取本地对象索引"); }
-    const bool wholeConnection = ownerCatalog ? schemaFilter.isEmpty() : !service && !sqlite && database.isEmpty();
+    const bool wholeConnection = scopedCatalog ? schemaFilter.isEmpty() : !service && !sqlite && database.isEmpty();
     std::unique_ptr<Database> discovery;
     if (!wholeConnection) {
         const auto db = service || sqlite ? profile.database : database;
-        auto& variants = candidates[{db, ownerCatalog ? schemaFilter : QString{}}];
-        if (variants.isEmpty()) variants << (ownerCatalog ? schemaFilter : QString{});
+        auto& variants = candidates[{db, scopedCatalog ? schemaFilter : QString{}}];
+        if (variants.isEmpty()) variants << (scopedCatalog ? schemaFilter : QString{});
     } else if (canRefresh && !cancel->load()) {
         try {
             discovery = connectDatabase(target);
@@ -531,6 +536,10 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 require(namespaces.error.isEmpty(), namespaces.error);
                 if (namespaces.truncated) warn("连接目录已达到读取上限");
                 for (const auto& node : namespaces.nodes) {
+                    if (hiveSchema && node.kind=="schema") {
+                        addScope(profile.database,node.schema);
+                        continue;
+                    }
                     if (node.kind != "database") continue;
                     if (!candidates.contains({node.database, {}})) addScope(node.database, {});
                 }
@@ -574,7 +583,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         if (request.excludeSystemObjects &&
             (search_detail::isSystemDatabase(profile.driver, scope.first) || isSystemSchema(profile.driver, scope.second)))
             continue;
-        const auto name = ownerCatalog ? scope.second : sqlite ? profile.name : scope.first;
+        const auto name = scopedCatalog && !scope.second.isEmpty() ? scope.second : sqlite ? profile.name : scope.first;
         MetadataSnapshotPtr snapshot;
         MetadataSnapshotPtr namesOnlySnapshot;
         target.database = scope.first;
@@ -639,7 +648,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             if (object.kind == "database" && object.name != scope.first) continue;
             const auto owner = object.kind == "schema" ? object.name : object.schema;
             if (!schemaFilter.isEmpty() && owner != schemaFilter) continue;
-            if (ownerCatalog && owner != scope.second) continue;
+            if (scopedCatalog && !scope.second.isEmpty() && owner != scope.second) continue;
             if (profile.driver == K::SQLite && routine) continue; // Built-in SQLite functions have no database object identity.
             if (request.excludeSystemObjects && (isSystemSchema(profile.driver, owner) ||
                 (profile.driver == K::SQLite && object.name.startsWith("sqlite_", Qt::CaseInsensitive)))) continue;

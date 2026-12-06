@@ -40,6 +40,7 @@ struct TableDefinition {
 };
 struct EditableQuerySnapshot {
     TableDefinition table;
+    QVector<QString> versions;
 };
 bool sameTableStructure(const TableDefinition&,const TableDefinition&);
 void readTableDetails(Database&,const ConnectionProfile&,TableDefinition&,const Cancellation&);

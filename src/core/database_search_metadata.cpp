@@ -2,6 +2,7 @@
 #include "navidog/package_design.hpp"
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
+#include "navidog/hive_catalog.hpp"
 #include "database_search_internal.hpp"
 #include "table_design_internal.hpp"
 #include <QHash>
@@ -18,6 +19,7 @@ QString lit(const QString& value, K kind) {
 }
 MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString& schema,
                          const Cancellation& cancel, bool includeSystemObjects) {
+    if (p.driver==K::Hive) return collectHiveMetadata(db,p,schema,cancel,true);
     if (p.driver==K::DatabricksSql) return collectDatabricksMetadata(db,p,schema,cancel,true);
     if (p.driver==K::Snowflake) return collectSnowflakeMetadata(db,p,schema,cancel,true);
     MetadataSnapshot out;

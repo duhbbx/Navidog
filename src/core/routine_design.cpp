@@ -39,6 +39,7 @@ bool hasSpecializedRoutineDesign(DatabaseKind k) {
 }
 bool supportsRoutineDesign(DatabaseKind driver, const QString& kind) {
     if (!isRoutineObject(kind)) return false;
+    if (driver==DatabaseKind::Hive) return kind=="function";
     // TDSQL distributed MySQL has no routine support; Dolt implements procedures only.
     if(driver==DatabaseKind::TdSql || (driver==DatabaseKind::Dolt && kind=="function"))return false;
     using K = DatabaseKind;

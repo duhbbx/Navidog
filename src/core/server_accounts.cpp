@@ -32,6 +32,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::Cassandra: case K::ScyllaDb: return E::Cassandra;
     case K::Snowflake: return E::Snowflake;
     case K::DatabricksSql: return E::Databricks;
+    case K::Hive: return E::Hive;
     case K::Nats: case K::Ssh: return E::None;
     case K::SQLite: case K::DuckDb: return E::File;
     default: return E::None;
@@ -56,6 +57,8 @@ QString accountEngineDescription(E engine) {
         return "Db2 用户由操作系统或目录服务管理。这里管理数据库角色及其授权。";
     case E::Cassandra:
         return "CQL 使用角色管理登录和继承权限。表单支持配置登录、密码、所属角色及键空间和表权限。";
+    case E::Hive:
+        return "管理 Hive 角色、成员及表授权。用户身份由 HiveServer2 的认证系统管理。";
     case E::Databricks:
         return "管理 Unity Catalog 授权和工作区本地组。账号身份由 Databricks 账号或身份提供方管理。";
     case E::Snowflake:
@@ -104,7 +107,7 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
         return false;
     if (engine == E::None || engine == E::File)
         return false;
-    if (engine==E::Databricks)
+    if (engine==E::Databricks || engine==E::Hive)
         return !principal.fixed && (action==A::Grant || action==A::Revoke ||
             (principal.kind==P::Role && (action==A::Create || action==A::Drop)));
     if (action == A::Grant || action == A::Revoke || action == A::Deny)
@@ -152,6 +155,7 @@ QVector<S> accountScopes(E engine, P kind) {
         return kind == P::Role ? QVector<S>{S::Membership, S::Database, S::Relation}
                                : QVector<S>{S::Membership};
     case E::Databricks: return {S::Membership,S::Database,S::Schema,S::Relation};
+    case E::Hive: return {S::Membership,S::Relation};
     case E::Snowflake:
         return kind==P::Role ? QVector<S>{S::Membership,S::Database,S::Schema,S::Relation,S::Sequence}
                              : QVector<S>{S::Membership};
@@ -163,6 +167,7 @@ QVector<S> accountScopes(E engine, P kind) {
 QStringList accountPrivileges(E engine, S scope) {
     if (scope == S::Membership)
         return {};
+    if (engine==E::Hive) return {"SELECT","INSERT","UPDATE","DELETE","ALL"};
     if (engine==E::Databricks) {
         if (scope==S::Database) return {"USE CATALOG","CREATE SCHEMA","BROWSE","MANAGE"};
         if (scope==S::Schema) return {"USE SCHEMA","CREATE TABLE","CREATE FUNCTION","MANAGE"};

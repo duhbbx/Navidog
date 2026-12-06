@@ -486,6 +486,17 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             view->setColumnHidden(7, true);
             view->setColumnHidden(8, true);
         }
+        if (p.driver==K::Hive) {
+            if (type==O::ForeignKey) {
+                for (int column:{5,6,7,8,9}) view->setColumnHidden(column,true);
+                auto* hint=new QLabel("Hive 使用外键描述引用关系。行数据由服务器的原生规则处理。",page);
+                hint->setWordWrap(true);
+                hint->setContentsMargins(12,6,12,6);
+                pageLayout->insertWidget(0,hint);
+            }
+            if (type==O::Index)
+                for (int column:{2,3,4,5,6,7,8}) view->setColumnHidden(column,true);
+        }
         if (p.driver==K::DatabricksSql) {
             if (type==O::ForeignKey) {
                 for (int column:{5,6,7,8,9}) view->setColumnHidden(column,true);
@@ -556,7 +567,9 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         }
         const auto icon = type == O::Index ? Icon::Key : type == O::ForeignKey ? Icon::Link
                           : type == O::Trigger ? Icon::Automation : Icon::Protection;
-        const int tab = sections->addTab(page, quickActionIcon(icon, false), navidog::tableObjectKindName(type));
+        const int tab = sections->addTab(page, quickActionIcon(icon, false),
+            p.driver==K::Hive && type==O::Index ? QString("唯一约束") : navidog::tableObjectKindName(type));
+        if (p.driver==K::Hive && type==O::Trigger) sections->setTabVisible(tab,false);
         if (p.driver==K::DatabricksSql && (type==O::Index || type==O::Trigger ||
             (n.database=="hive_metastore" && type==O::ForeignKey))) sections->setTabVisible(tab,false);
         if ((p.driver == K::DuckDb || p.driver==K::Snowflake || navidog::hasJdbcTableObjects(p.driver) || navidog::isDistributedPostgres(p.driver)) && type == O::Trigger) sections->setTabVisible(tab, false);
@@ -680,6 +693,26 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
                 emit draftChanged();
             });
         }
+    } else if (p.driver==K::Hive) {
+        auto* form=formStyle::section(settingsColumn,"Hive 表存储","database");
+        hiveStorage_=new navidog::ui::ContextSelect;
+        hiveStorage_->setObjectName("hiveTableStorage");
+        hiveStorage_->addItems({"ORC","PARQUET","TEXTFILE","AVRO"});
+        hiveTransactional_=new navidog::ui::CheckBox("完整 ACID 事务");
+        hiveTransactional_->setToolTip("托管 ORC 表支持在数据页一次提交多行修改。");
+        form->addRow("存储格式",hiveStorage_);
+        form->addRow(hiveTransactional_);
+        connect(hiveStorage_,&QComboBox::currentTextChanged,this,[this] {
+            const bool orc=hiveStorage_->currentText()=="ORC";
+            if (!orc) hiveTransactional_->setChecked(false);
+            hiveTransactional_->setEnabled(orc && !baseline.exists && !profile.readOnly);
+            updateSql();
+            emit draftChanged();
+        });
+        connect(hiveTransactional_,&QCheckBox::toggled,this,[this] {
+            updateSql();
+            emit draftChanged();
+        });
     } else if (p.driver==K::DatabricksSql && n.database!="hive_metastore") {
         auto* form=formStyle::section(settingsColumn,"Delta 表事务","database");
         databricksCatalogCommits_=new QCheckBox("启用 Catalog commits");
@@ -804,6 +837,10 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     if(!existing){navidog::TableColumn c;c.name="id";c.type=navidog::usesOracleSql(p.driver)?"NUMBER":"INTEGER";c.primaryKey=1;c.nullable=false;model->resetColumns({c});fields->setCurrentIndex(model->index(0,0));loaded=true;baseline.detailsLoaded=true;}updateTools();updateSql();
 }
 navidog::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
+    if (hiveStorage_ && !d.exists) {
+        d.engine=hiveStorage_->currentText();
+        d.node.tableProperties["hiveCreateTransactional"]=hiveTransactional_->isChecked();
+    }
     if (databricksCatalogCommits_ && !d.exists)
         d.node.tableProperties["databricksCatalogCommits"]=databricksCatalogCommits_->isChecked();
     if (snowflakeTableType_ && !d.exists) {
@@ -967,6 +1004,10 @@ void TablePane::setBusy(bool busy) {
     sections->setEnabled(interactive && loaded);
     name->setEnabled(interactive);
     if (createSchema_) createSchema_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
+    if (hiveStorage_) {
+        hiveStorage_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
+        hiveTransactional_->setEnabled(hiveStorage_->isEnabled() && hiveStorage_->currentText()=="ORC");
+    }
     if (databricksCatalogCommits_) databricksCatalogCommits_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
     if (snowflakeTableType_) snowflakeTableType_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
     if (timescaleTimeColumn_) {
@@ -1026,6 +1067,14 @@ QString TablePane::applyDesignResult(const navidog::TableDesignResult &result, b
     return detail;
 }
 void TablePane::acceptDefinition(const navidog::TableDefinition& d){baseline=d;if(createSchema_){const QSignalBlocker blocker(createSchema_);createSchema_->setEditText(d.node.schema);createSchema_->refreshDisplay();}loaded=true;needsReload=d.exists && !d.detailsLoaded;kind=navidog::WorkspaceTabKind::AlterTable;name->setText(d.node.object);name->setReadOnly(true);model->resetColumns(d.columns);if(model->rowCount())fields->setCurrentIndex(model->index(0,0));for(auto* m:objectModels)m->resetObjects(d.objects);{QSignalBlocker block(comment);comment->setPlainText(d.comment);}auto values=QMap<QString,QString>{{"engine",d.engine},{"charset",d.charset},{"collation",d.collation},{"rowFormat",d.rowFormat},{"tablespace",d.tablespace}};for(auto key:options.keys()){QSignalBlocker block(options[key]);options[key]->setText(values[key]);}{QSignalBlocker block(withoutRowid);withoutRowid->setChecked(d.withoutRowid);}{QSignalBlocker block(strict);strict->setChecked(d.strict);}
+    if (hiveStorage_) {
+        const QSignalBlocker storageBlock(hiveStorage_);
+        const QSignalBlocker transactionalBlock(hiveTransactional_);
+        if (!d.engine.isEmpty() && hiveStorage_->findText(d.engine)<0) hiveStorage_->addItem(d.engine);
+        hiveStorage_->setCurrentText(d.engine.isEmpty() ? QString("ORC") : d.engine);
+        hiveTransactional_->setChecked(d.exists ? d.node.tableProperties.value("transactional").toString().toLower()=="true" :
+            d.node.tableProperties.value("hiveCreateTransactional").toBool());
+    }
     if (databricksCatalogCommits_) {
         const QSignalBlocker blocker(databricksCatalogCommits_);
         databricksCatalogCommits_->setChecked(d.node.tableProperties.value("databricksCatalogCommits").toBool());
@@ -1096,6 +1145,7 @@ void TablePane::addItem(bool insertAtCurrent){
     if (!add->isEnabled()) return;
     if(sections->currentWidget()==fieldPage_){int r=insertAtCurrent?qMax(0,fields->currentIndex().row()):model->rowCount();model->insertColumn(r,profile.driver);fields->setCurrentIndex(model->index(r,0));fields->edit(model->index(r,0));return;}auto v=sections->currentWidget()->property("objectKind");if(!v.isValid())return;auto type=O(v.toInt());auto* m=objectModels[int(type)];navidog::TableObject o;o.kind=type;auto base=navidog::tableObjectKindKey(type)+"_";int n=m->rowCount()+1;do{o.name=base+QString::number(n++);}while(std::any_of(m->objects.begin(),m->objects.end(),[&](auto a){return a.name==o.name;}));if (type == O::ForeignKey && profile.driver != K::SQLite)
     o.referenceSchema = navidog::isMySqlFamily(profile.driver) ? baseline.node.database : baseline.node.schema;
+    if (type==O::Index && profile.driver==K::Hive) { o.constraint=true; o.unique=true; }
     if(type==O::Trigger){auto d=definition();if(profile.driver==K::Dameng && !baseline.exists)d.node.schema.clear();auto table=navidog::tableQualifiedName(profile,d.node);auto trigger=d.node;trigger.object=o.name;auto id=navidog::tableQualifiedName(profile,trigger);if(profile.driver==K::SQLite)o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+navidog::quoteIdentifier(d.node.object,profile.driver)+" BEGIN\n    SELECT 1;\nEND";else if(navidog::usesNativePostgres(profile.driver))o.sql="CREATE TRIGGER "+navidog::quoteIdentifier(o.name,profile.driver)+" AFTER INSERT ON "+table+" FOR EACH ROW EXECUTE FUNCTION "+navidog::quoteIdentifier(d.node.schema,profile.driver)+".trigger_function()";else if(profile.driver==K::SQLServer)o.sql="CREATE TRIGGER "+id+" ON "+table+" AFTER INSERT AS\nBEGIN\n    SET NOCOUNT ON;\nEND";else if(profile.driver==K::Firebird)o.sql="CREATE TRIGGER "+id+" FOR "+table+" ACTIVE AFTER INSERT POSITION 0 AS\nBEGIN\nEND";else if(navidog::usesOracleSql(profile.driver) || navidog::usesSchemaOnlyJdbc(profile.driver))o.sql="CREATE OR REPLACE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    NULL;\nEND;";else o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    SET @navidog_trigger_seen = 1;\nEND";}
     m->append(o);auto* view=objectViews[int(type)];view->setCurrentIndex(m->index(m->rowCount()-1,0));view->edit(view->currentIndex());}
 void TablePane::removeItem(){

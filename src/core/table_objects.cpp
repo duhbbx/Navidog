@@ -2,6 +2,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
+#include "navidog/hive_catalog.hpp"
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QSet>
@@ -41,7 +42,7 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
             if (table.tableProperties.value("snowflakeHybrid").toBool() && n.database!=table.database)
                 fail("混合表外键必须引用同一数据库的表。");
         }
-        if (n.schema.isEmpty() && (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::OceanBaseOracle || k==K::Snowflake || k==K::DatabricksSql))
+        if (n.schema.isEmpty() && (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::OceanBaseOracle || k==K::Snowflake || k==K::DatabricksSql || k==K::Hive))
             n.schema=table.schema;
         if (k==K::DuckDb) {
             if (!n.schema.isEmpty() && n.schema.compare(table.schema, Qt::CaseInsensitive)!=0)
@@ -49,6 +50,11 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
             n.schema=table.schema;
         }out+="FOREIGN KEY ("+formatIdentifierList(o.columns,k)+") REFERENCES "+tableQualifiedName(p,n)+" ("+formatIdentifierList(o.referenceColumns,k)+")";
         auto del=action(o.onDelete),upd=action(o.onUpdate);
+        if (k==K::Hive) {
+            if (del!="NO ACTION" || upd!="NO ACTION" || o.deferrable)
+                fail("Hive 外键为信息约束，删除和更新规则固定为 NO ACTION。");
+            return out+" DISABLE NOVALIDATE";
+        }
         if (k==K::DatabricksSql) {
             if (del!="NO ACTION" || upd!="NO ACTION" || !o.enabled || o.deferrable)
                 fail("Databricks 外键是信息约束，删除和更新规则固定为 NO ACTION。");
@@ -60,8 +66,8 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
             fail("Db2 的更新规则支持 NO ACTION / RESTRICT，删除规则支持 NO ACTION / RESTRICT / CASCADE / SET NULL");
         if(k==K::Firebird && (del=="RESTRICT" || upd=="RESTRICT"))fail("Firebird 请使用 NO ACTION 代替 RESTRICT");
         if(k==K::SQLServer && (del=="RESTRICT" || upd=="RESTRICT"))fail("SQL Server 请使用 NO ACTION 代替 RESTRICT");out+=" ON DELETE "+del+" ON UPDATE "+upd;}
-    }else if(o.kind==TableObjectKind::Check){if(o.expression.trimmed().isEmpty())fail("请填写检查表达式");expression(o.expression,k);out+="CHECK ("+o.expression+")";
-    }else if(o.kind==TableObjectKind::Index && o.constraint){if(o.expression.isEmpty())fail("唯一约束需要字段");expression("("+o.expression+")",k);out+="UNIQUE ("+o.expression+")";}else fail("无效的约束类型");
+    }else if(o.kind==TableObjectKind::Check){if(o.expression.trimmed().isEmpty())fail("请填写检查表达式");expression(o.expression,k);out+="CHECK ("+o.expression+")";if(k==K::Hive)out+=o.enabled ? " ENABLE NOVALIDATE" : " DISABLE NOVALIDATE";
+    }else if(o.kind==TableObjectKind::Index && o.constraint){if(o.expression.isEmpty())fail("唯一约束需要字段");expression("("+o.expression+")",k);out+="UNIQUE ("+o.expression+")";if(k==K::Hive)out+=" DISABLE NOVALIDATE";}else fail("无效的约束类型");
     if ((k==K::Firebird || k==K::Db2 || k==K::Snowflake || usesPostgresTableDesignJdbc(k)) && !o.enabled)
         fail("请通过 SQL 管理该数据库约束的验证或启用状态");
     if (k==K::H2 && !o.enabled) fail("H2 通过表级引用完整性开关控制外键状态");
@@ -147,6 +153,7 @@ QString snowflakeIndexSql(const ConnectionProfile& p,const TableDefinition& d,co
         (o.referenceColumns.isEmpty() ? QString{} : " INCLUDE ("+formatIdentifierList(o.referenceColumns,kind)+")");
 }
 QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const TableObject& o){auto k=p.driver;name(o.name);
+    if (k==K::Hive) fail("Hive 3 及以上没有独立关系索引。");
     if (k==K::DatabricksSql) fail("Databricks 通过液态聚簇或 ZORDER 组织表数据。");
     if (k==K::Snowflake) return snowflakeIndexSql(p,d,o);
     if(!o.sql.trimmed().isEmpty()){
@@ -486,6 +493,16 @@ QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QSt
     if(mysql(p.driver)){if(!d.engine.isEmpty())out+=" ENGINE="+ident(d.engine);if(!d.charset.isEmpty())out+=" DEFAULT CHARACTER SET="+ident(d.charset);if(!d.collation.isEmpty())out+=" COLLATE="+ident(d.collation);if(!d.rowFormat.isEmpty())out+=" ROW_FORMAT="+ident(d.rowFormat);if(!d.comment.isEmpty())out+=" COMMENT="+ddlLiteral(d.comment,p.driver);}
     if(p.driver==K::SQLite){if(d.withoutRowid)out+=" WITHOUT ROWID";if(d.strict)out+=d.withoutRowid?", STRICT":" STRICT";}
     if (p.driver==K::Snowflake && !d.comment.isEmpty()) out+=" COMMENT="+snowflakeLiteral(d.comment);
+    if (p.driver==K::Hive) {
+        const auto format=d.engine.isEmpty() ? QString("ORC") : d.engine.trimmed().toUpper();
+        if (!QStringList{"ORC","PARQUET","TEXTFILE","AVRO"}.contains(format)) fail("请选择 Hive 支持的存储格式。");
+        if (!d.comment.isEmpty()) out+=" COMMENT "+hiveSqlLiteral(d.comment);
+        out+=" STORED AS "+format;
+        if (d.node.tableProperties.value("hiveCreateTransactional").toBool()) {
+            if (format!="ORC") fail("完整 ACID 表使用 ORC 存储。");
+            out+=" TBLPROPERTIES ('transactional'='true')";
+        }
+    }
     if (p.driver==K::DatabricksSql) {
         out+=" USING DELTA";
         if (!d.comment.isEmpty()) out+=" COMMENT "+databricksLiteral(d.comment);
@@ -527,6 +544,8 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
         if (after.comment.isEmpty() && before.comment != after.comment) options += " COMMENT=''";
         if (!options.isEmpty()) out << "ALTER TABLE " + table + options;
     }
+    if (k==K::Hive && before.exists && before.comment!=after.comment)
+        out<<"ALTER TABLE "+table+" SET TBLPROPERTIES ('comment'="+hiveSqlLiteral(after.comment)+")";
     if (k==K::DatabricksSql && before.exists && before.comment!=after.comment)
         out<<"COMMENT ON TABLE "+table+" IS "+databricksLiteral(after.comment);
     if (k==K::Snowflake && before.exists && before.comment!=after.comment) out<<"COMMENT ON TABLE "+table+" IS "+snowflakeLiteral(after.comment);

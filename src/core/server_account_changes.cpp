@@ -245,6 +245,33 @@ QString sqlChange(const ConnectionProfile &p, const ServerAccountChange &change,
     return statement;
 }
 
+QString hiveChange(const ConnectionProfile& profile,const ServerAccountChange& change) {
+    const auto kind=profile.driver;
+    const bool role=change.principal.kind==P::Role;
+    const auto principal=identifier(change.principal.name,kind);
+    const bool protectedRole=role && QStringList{"public","admin"}.contains(change.principal.name.toLower());
+    if (protectedRole) fail("Hive 内置角色由服务器管理。");
+    if (change.action==A::Create) return "CREATE ROLE "+principal;
+    if (change.action==A::Drop) return "DROP ROLE "+principal;
+    const bool grant=change.action==A::Grant;
+    const auto grantee=QString(grant?" TO ":" FROM ")+(role?"ROLE ":"USER ")+principal;
+    const auto command=QString(grant?"GRANT ":"REVOKE ");
+    if (change.scope==S::Membership) {
+        if (role && change.object.compare(change.principal.name,Qt::CaseInsensitive)==0)
+            fail("Hive 角色不能包含自身。");
+        if (QStringList{"public","admin"}.contains(change.object.toLower()))
+            fail("Hive 内置角色成员由服务器配置管理。");
+        return command+identifier(change.object,kind)+grantee+(change.option ? " WITH ADMIN OPTION" : "");
+    }
+    CatalogNode node;
+    node.kind="table";
+    node.schema=change.schema;
+    node.object=change.object;
+    if (isSystemCatalogNode(kind,node)) fail("系统关系由 Hive 管理。");
+    return command+change.privilege+" ON TABLE "+identifier(node.schema,kind)+"."+identifier(node.object,kind)+
+        grantee+(change.option ? " WITH GRANT OPTION" : "");
+}
+
 QString databricksChange(const ConnectionProfile& profile,const ServerAccountChange& change) {
     const auto driver=profile.driver;
     const auto principal=identifier(change.principal.name,driver);
@@ -338,6 +365,7 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
     const auto engine=accountEngine(p.driver,change.realm);
     if (engine==E::Snowflake) return snowflakeChange(p,change,preview);
     if (engine==E::Databricks) return databricksChange(p,change);
+    if (engine==E::Hive) return hiveChange(p,change);
     return engine==E::Redis || engine==E::Mongo ? commandChange(p,change,preview) :
                                                  sqlChange(p,change,preview,mysqlLiteral);
 }

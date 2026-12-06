@@ -874,7 +874,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                         return;
                     const auto& table = source.editableSnapshot->table;
                     const auto target = navidog::scopeDatabase(std::move(*authenticated), table.node);
-                    if (editCachedQueryRows(pane, service_, target, table, pane->primaryCachedResult()))
+                    if (editCachedQueryRows(pane, service_, target, table, pane->primaryCachedResult(),source.editableSnapshot->versions))
                         pane->invalidateResultEditing();
                     return;
                 }
