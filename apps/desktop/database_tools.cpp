@@ -756,6 +756,7 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
 
 QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (isRedisFamily(driver)) return {"redisKey"};
+    if (driver==K::MongoDb) return {"mongoCollection","index"};
     if (isMongoFamily(driver)) return {"mongoCollection"};
     if (isCommandDatabase(driver) || driver == K::Unknown || driver == K::Ssh) return {};
     QStringList kinds{"table", "view", "column"};
@@ -1228,6 +1229,7 @@ private:
         for (const auto& kind : supported) types.append({kind, searchObjectKind(kind)});
         auto defaultKinds = supported;
         defaultKinds.removeAll("column");
+        if (driver==K::MongoDb) defaultKinds.removeAll("index");
         kinds_->setChoices(types, defaultKinds);
         if (isRedisFamily(driver)) {
             scope_->setChoices({{"names", "名称"}, {"data", "数据"}}, {"names"});

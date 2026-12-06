@@ -42,8 +42,9 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
     const bool comments = request.scope.testFlag(DatabaseSearchScope::Comments);
     const bool inferFields = names && request.inferDocumentFields;
     const bool redis = isRedisFamily(profile.driver);
-    if (!request.objectKinds.isEmpty() &&
-        !request.objectKinds.contains(redis ? "redisKey" : "mongoCollection"))
+    const bool collections=!redis && (request.objectKinds.isEmpty() || request.objectKinds.contains("mongoCollection"));
+    const bool indexes=profile.driver==DatabaseKind::MongoDb && request.objectKinds.contains("index") && names;
+    if (!(redis ? request.objectKinds.isEmpty() || request.objectKinds.contains("redisKey") : collections || indexes))
         return out;
     if (!names && !data && (redis || !comments)) {
         if (redis) out.warnings << "Redis 没有 SQL 对象定义或注释，可搜索键名称和数据";
@@ -141,6 +142,32 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
                     const auto info=QJsonDocument::fromJson(row.value(0).toString().toUtf8()).object();
                     const auto name=info["name"].toString();if(name.isEmpty())continue;
                     if (request.excludeSystemObjects && name.startsWith("system.")) continue;
+                    CatalogNode node;node.kind="mongoCollection";node.database=database;node.name=node.object=name;
+                    node.detail=info.value("type").toString();
+                    if (indexes && node.detail!="view") {
+                        try {
+                            for (const auto& indexRow:query(*db,mongoCatalogCommand("listIndexes",name),1000).rows) {
+                                if (cancel->load()) break;
+                                const auto spec=QJsonDocument::fromJson(indexRow.value(0).toString().toUtf8()).object();
+                                const auto index=mongoIndexNode(node,spec);
+                                if (index.name.isEmpty()) continue;
+                                ++out.scanned;
+                                const auto highlights=matcher.ranges(index.name);
+                                if (highlights.isEmpty()) continue;
+                                const auto command=mongoCatalogCommand("listIndexes",name);
+                                bytes+=2LL*(index.name.size()+name.size()+command.size());
+                                if (out.hits.size()>=2000 || bytes>8*1024*1024) {
+                                    warn("搜索结果达到显示上限");
+                                    return out;
+                                }
+                                out.hits.push_back({index,1,command,{},"索引名称",{},{},highlights,{}});
+                                if (onHit) onHit(out.hits.back());
+                            }
+                        } catch (const std::exception& error) {
+                            if (!cancel->load()) warn(database+"."+name+" · "+QString::fromUtf8(error.what()));
+                        }
+                    }
+                    if (!collections) continue;
                     ++out.scanned;
                     qint64 count=0;QStringList matched;
                     const auto nameHighlights = names ? matcher.ranges(name) : SearchHighlightRanges{};
@@ -180,7 +207,6 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
                         }
                     }
                     if(!count)continue;
-                    CatalogNode node;node.kind="mongoCollection";node.database=database;node.name=node.object=name;
                     const auto preview=ids.isEmpty()?QString{}:"{\"find\":"+jsonString(name)+",\"filter\":"+
                         json(QJsonObject{{"_id",QJsonObject{{"$in",ids}}}})+",\"limit\":100}";
                     bytes+=2LL*(source.size()+preview.size()+name.size()+matchPreview.text.size()) +

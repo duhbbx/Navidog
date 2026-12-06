@@ -2,6 +2,7 @@
 #include <QJsonObject>
 #include <QStringList>
 namespace navidog {
+struct CatalogNode;
 struct DocumentCommand {
     QString name, error;
     QJsonObject options;
@@ -12,7 +13,8 @@ bool isSystemMongoDatabase(const QString& name);
 QString mongoDatabaseLookupCommand(const QString& name);
 QStringList mongoCommandNames();
 QStringList mongoCommandOptions(const QString& command);
+CatalogNode mongoIndexNode(const CatalogNode& collection, const QJsonObject& definition);
 QString mongoCatalogCommand(const QString& command, const QString& collection = {});
 QString mongoCommandDraft(const QString& command, const QString& collection,
-                          const QString& index = {});
+                          const QString& index = {}, const QJsonObject& indexOptions = {});
 }

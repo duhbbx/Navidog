@@ -134,7 +134,7 @@ public:
                 outcome.executedStatements=1;
                 const auto command = mongo ? parseDocumentCommand(script).name : QString{};
                 const bool mongoCatalog = mongo &&
-                    QStringList{"create","drop","dropDatabase","renameCollection","createIndexes","dropIndexes"}.contains(command);
+                    QStringList{"create","drop","dropDatabase","renameCollection","createIndexes","dropIndexes","collMod"}.contains(command);
                 const bool neo4jCatalog = profile.driver == DatabaseKind::Neo4j && outcome.result.affectedRows > 0;
                 outcome.catalogChanged = (mongoCatalog || neo4jCatalog) && outcome.result.error.isEmpty() && !outcome.result.cancelled;
                 if(outcome.catalogChanged && structureChanged)structureChanged();

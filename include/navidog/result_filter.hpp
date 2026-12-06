@@ -3,5 +3,6 @@
 
 namespace navidog {
 bool supportsCachedSqlWhere(DatabaseKind);
+QVector<int> filterCachedDocuments(const QueryResult&, const QString& filter, const Cancellation&);
 QVector<int> filterCachedResult(const QueryResult&, DatabaseKind, const QString& where, const Cancellation&);
 }

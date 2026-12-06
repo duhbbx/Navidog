@@ -21,7 +21,7 @@
 #include "db2_materialized_query.hpp"
 #include <QUuid>
 namespace navidog {
-enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace, EditMaterializedViewSettings, NewCqlIndex, DropCqlIndex, SetDatabaseTablespace, NewCqlView, EditCqlView, MoveDb2Table, NewSqlServerIndexedView, BuildSqlServerIndexedView, NewDb2Mqt, EditDb2Mqt, RefreshDb2Mqt, DropDb2Mqt, NewCqlTable, EditCqlTableOptions, AddCqlColumn, DropCqlColumn, RenameCqlKeyColumn, InnoDbTablespaceTransport };
+enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoEditIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace, EditMaterializedViewSettings, NewCqlIndex, DropCqlIndex, SetDatabaseTablespace, NewCqlView, EditCqlView, MoveDb2Table, NewSqlServerIndexedView, BuildSqlServerIndexedView, NewDb2Mqt, EditDb2Mqt, RefreshDb2Mqt, DropDb2Mqt, NewCqlTable, EditCqlTableOptions, AddCqlColumn, DropCqlColumn, RenameCqlKeyColumn, InnoDbTablespaceTransport };
 inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     using A=NodeAction;
     const auto details = [&](QVector<A> actions) {
@@ -273,10 +273,10 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(driver==DatabaseKind::MongoDb) {
         if(kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,
                                     A::MongoCreateCollection,A::NamespaceProperties,A::DropNamespace,
-                                    A::SearchDatabase,A::Separator,A::Refresh,A::CopyName};
+                                    A::SearchDatabase,A::DumpDatabaseSql,A::Separator,A::Refresh,A::CopyName};
         if(kind=="mongoCollection") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::Separator,
             A::MongoInsertDocument,A::MongoCreateIndex,A::MongoDropCollection,A::Separator,A::Refresh,A::CopyName};
-        if(kind=="index") return {A::Definition,A::ObjectProperties,A::MongoDropIndex,A::Separator,A::CopyName};
+        if(kind=="index") return {A::Definition,A::ObjectProperties,A::MongoEditIndex,A::MongoDropIndex,A::Separator,A::CopyName};
         return {A::CopyName};
     }
     if((usesExtendedCatalog(driver) && !isDistributedPostgres(driver)) || driver==DatabaseKind::OpenGauss) {
@@ -529,8 +529,21 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
             actions.removeAll(NodeAction::NewCqlView);
         }
     }
-    if (driver == DatabaseKind::MongoDb && n.kind == "database" && isSystemMongoDatabase(n.database))
-        actions.removeAll(NodeAction::DropNamespace);
+    if (driver==DatabaseKind::MongoDb) {
+        const bool system=isSystemMongoDatabase(n.database) || n.object.startsWith("system.");
+        if (system) {
+            actions.removeAll(NodeAction::DropNamespace);
+            actions.removeAll(NodeAction::DumpDatabaseSql);
+            actions.removeAll(NodeAction::MongoCreateCollection);
+            actions.removeAll(NodeAction::MongoInsertDocument);
+            actions.removeAll(NodeAction::MongoCreateIndex);
+            actions.removeAll(NodeAction::MongoDropCollection);
+        }
+        if (system || n.name=="_id_" || n.tableProperties.value("mongoPrimaryIndex").toBool()) {
+            actions.removeAll(NodeAction::MongoEditIndex);
+            actions.removeAll(NodeAction::MongoDropIndex);
+        }
+    }
     if (n.kind == "schema" && protectedSchema(driver, n.schema)) {
         actions.removeAll(NodeAction::EditDatabase);
         actions.removeAll(NodeAction::DropNamespace);

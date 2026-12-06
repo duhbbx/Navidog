@@ -324,7 +324,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             if (node == "connection") add("database", name);
             else if (node == "database") add("mongoCollection", name, doc.value("type").toString(),
                                               doc.value("type").toString() != "view");
-            else add("index", name, {}, false);
+            else if (!name.isEmpty()) result.nodes<<mongoIndexNode(parent,doc);
         }
         return result;
     }

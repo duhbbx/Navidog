@@ -552,14 +552,16 @@ void QueryPane::editResultFilter(QTableView& grid) {
     dialog.setWindowTitle("筛选查询结果");
     dialog.setMinimumWidth(430);
     auto* layout = new QVBoxLayout(&dialog);
-    auto* mode = navidog::supportsCachedSqlWhere(resultExportDriver) ? new navidog::ui::Select(&dialog) : nullptr;
+    const bool documentFilter=navidog::isMongoFamily(resultExportDriver);
+    auto* mode = (documentFilter || navidog::supportsCachedSqlWhere(resultExportDriver)) ? new navidog::ui::Select(&dialog) : nullptr;
     auto* where = mode ? new navidog::ui::MultiLineInput(&dialog) : nullptr;
     if (mode) {
         mode->setObjectName("queryResultFilterMode");
-        mode->addItems({"按字段筛选", "WHERE 条件"});
+        mode->addItems({"按字段筛选", documentFilter ? "文档条件" : "WHERE 条件"});
         layout->addWidget(mode);
         where->setObjectName("queryResultWhereCondition");
-        where->setPlaceholderText("例如 AMOUNT >= 100 AND STATUS IS NOT NULL");
+        where->setPlaceholderText(documentFilter ? R"(例如 {"status":"active","total":{"$gte":100}})"
+                                                : "例如 AMOUNT >= 100 AND STATUS IS NOT NULL");
         where->setMaximumHeight(110);
         layout->addWidget(where);
     }
@@ -649,10 +651,13 @@ void QueryPane::editResultFilter(QTableView& grid) {
         const auto driver = resultExportDriver;
         const QPointer<QueryPane> pane(this);
         emit statusRequested("正在筛选已缓存结果…");
-        QThreadPool::globalInstance()->start([pane, source, snapshot = std::move(snapshot), expression, driver, token] {
+        QThreadPool::globalInstance()->start([pane, source, snapshot = std::move(snapshot), expression, driver, token, documentFilter] {
             QVector<int> rows;
             QString error;
-            try { rows = navidog::filterCachedResult(snapshot, driver, expression, token); }
+            try {
+                rows = documentFilter ? navidog::filterCachedDocuments(snapshot,expression,token)
+                                      : navidog::filterCachedResult(snapshot,driver,expression,token);
+            }
             catch (const std::exception& failure) { error = QString::fromUtf8(failure.what()); }
             QMetaObject::invokeMethod(QCoreApplication::instance(),
                 [pane, source, snapshot, expression, token, rows = std::move(rows), error] {

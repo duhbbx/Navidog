@@ -67,6 +67,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::EditCqlView:
   case A::EditMaterializedViewSettings:
   case A::EditSequence:
+  case A::MongoEditIndex:
   case A::EditSource:
   case A::EditPackageSplit:
   case A::EditSnippet: return Icon::Edit;
@@ -485,7 +486,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     }
     case A::DumpDatabaseSql: {
       const bool cql = navidog::isCqlFamily(driver);
-      auto *dump = menu.addMenu(cql ? "转储 CQL 文件" : "转储 SQL 文件");
+      auto *dump = menu.addMenu(driver==navidog::DatabaseKind::MongoDb ? "导出 BSON 归档"
+                                : cql ? "转储 CQL 文件" : "转储 SQL 文件");
       dump->setObjectName("contextDumpDatabaseSql");
       const bool db2 = driver == navidog::DatabaseKind::Db2;
       dump->setEnabled(quickBackup_.isEmpty() && (!db2 || !readOnly));
@@ -775,22 +777,31 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::MongoCreateCollection:
     case A::MongoInsertDocument:
     case A::MongoCreateIndex:
+    case A::MongoEditIndex:
     case A::MongoDropIndex:
     case A::MongoDropCollection: {
       const bool create = action == A::MongoCreateCollection;
       const bool insert = action == A::MongoInsertDocument;
       const bool index = action == A::MongoCreateIndex;
+      const bool editIndex = action == A::MongoEditIndex;
       const bool dropIndex = action == A::MongoDropIndex;
-      if ((dropIndex && node.name == "_id_") ||
+      if (((editIndex || dropIndex) && (node.name=="_id_" || node.tableProperties.value("mongoPrimaryIndex").toBool())) ||
           ((insert || index) && node.detail == "view")) break;
       const auto text = create ? "新建集合命令" : insert ? "插入文档命令" :
-          index ? "新建索引命令" : dropIndex ? "删除索引命令" : "删除集合命令";
+          index ? "新建索引命令" : editIndex ? "编辑索引选项…" : dropIndex ? "删除索引命令" : "删除集合命令";
       const auto command = create ? "create" : insert ? "insert" :
-          index ? "createIndexes" : dropIndex ? "dropIndexes" : "drop";
-      const auto draft = navidog::mongoCommandDraft(command, create ? QString("new_collection") : node.object, node.name);
-      auto *entry = menu.addAction(text, this, [this, draft, id, node] {
+          index ? "createIndexes" : editIndex ? "collMod" : dropIndex ? "dropIndexes" : "drop";
+      QJsonObject options;
+      if (editIndex) {
+        const auto ttl=node.tableProperties.value("mongoIndexTtl");
+        if (ttl.isValid()) options["expireAfterSeconds"]=QJsonValue::fromVariant(ttl);
+        if (node.tableProperties.value("mongoIndexHidden").toBool()) options["hidden"]=true;
+      }
+      const auto draft = navidog::mongoCommandDraft(command, create ? QString("new_collection") : node.object, node.name, options);
+      auto *entry = menu.addAction(text, this, [this, draft, id, node, editIndex] {
         newQuery(draft, id, node.database);
-        status_->setText("已打开 MongoDB 命令草稿，可编辑后执行");
+        status_->setText(editIndex ? "可在 index 中修改 hidden 或 expireAfterSeconds，支持范围取决于服务端版本"
+                                  : "已打开 MongoDB 命令草稿，可编辑后执行");
       });
       entry->setEnabled(idle && !readOnly);
       break;

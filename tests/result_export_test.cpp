@@ -16,6 +16,7 @@
 #include "navidog/server_accounts.hpp"
 #include "navidog/table_actions.hpp"
 #include "navidog/database_tools.hpp"
+#include "navidog/document_commands.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/result_filter.hpp"
@@ -1144,6 +1145,46 @@ private slots:
         QCOMPARE(routine.parameters.size(),2);
         QVERIFY(catalog.statements.join('\n').contains("p.oid=CAST($1 AS oid)"));
         QVERIFY(catalog.statements.join('\n').contains("p.propackageid=0"));
+    }
+
+    void mongoDocumentsSupportOfflineFieldConditions() {
+        QueryResult result;
+        result.columns={"文档"};
+        result.rows={{R"({"status":"active","detail":{"total":125},"_id":{"$oid":"507f1f77bcf86cd799439011"}})"},
+                     {R"({"status":"active","detail":{"total":12}})"},
+                     {R"({"status":"archived","detail":{"total":500}})"}};
+        auto cancel=cancellation();
+        QCOMPARE(filterCachedDocuments(result,R"({"status":"active","detail.total":{"$gte":100}})",cancel),QVector<int>{0});
+        QCOMPARE(filterCachedDocuments(result,R"({"_id":{"$oid":"507f1f77bcf86cd799439011"}})",cancel),QVector<int>{0});
+        QCOMPARE(filterCachedDocuments(result,R"({"_id":{"$exists":false}})",cancel),QVector<int>({1,2}));
+        QVERIFY_EXCEPTION_THROWN(filterCachedDocuments(result,R"({"status":{"$regex":".*"}})",cancel),std::runtime_error);
+    }
+
+    void mongoIndexCommandsProtectPrimaryKeys() {
+        const auto kind=DatabaseKind::MongoDb;
+        CatalogNode collection;
+        collection.kind="mongoCollection";
+        collection.database="sample";
+        collection.name=collection.object="a.b";
+        const auto clustered=mongoIndexNode(collection,{{"name","clustered_pk"},{"key",QJsonObject{{"_id",1}}},{"clustered",true}});
+        QCOMPARE(clustered.object,collection.object);
+        QVERIFY(clustered.tableProperties.value("mongoPrimaryIndex").toBool());
+        QVERIFY(!clustered.expandable);
+        QVERIFY(!nodeActions(clustered,true,kind).contains(NodeAction::MongoEditIndex));
+        QVERIFY(!nodeActions(clustered,true,kind).contains(NodeAction::MongoDropIndex));
+        const auto secondary=mongoIndexNode(collection,{{"name","hash_id"},{"key",QJsonObject{{"_id","hashed"}}}});
+        QVERIFY(nodeActions(secondary,true,kind).contains(NodeAction::MongoDropIndex));
+        const auto index=mongoIndexNode(collection,{{"name","by_customer"},{"key",QJsonObject{{"customer",1}}}});
+        QVERIFY(nodeActions(index,true,kind).contains(NodeAction::MongoEditIndex));
+        QVERIFY(nodeActions(index,true,kind).contains(NodeAction::MongoDropIndex));
+        const auto draft=parseDocumentCommand(mongoCommandDraft("collMod",index.object,index.name,{{"hidden",true}}));
+        QVERIFY(draft.error.isEmpty());
+        QCOMPARE(draft.name,QString("collMod"));
+        QCOMPARE(draft.options.value("collMod").toString(),collection.object);
+        QCOMPARE(draft.options.value("index").toObject().value("name").toString(),index.name);
+        QVERIFY(draft.options.value("index").toObject().value("hidden").toBool());
+        QVERIFY(supportsDatabaseSqlDump(kind,false,true));
+        QVERIFY(!supportsDatabaseSqlDump(kind,false,false));
     }
 
     void customPostgresUsesStandardCatalogOperations() {

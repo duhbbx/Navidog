@@ -1,3 +1,6 @@
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <limits>
 #include "navidog/result_filter.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/sql.hpp"
@@ -151,6 +154,86 @@ QString localPredicate(const QString& expression, const QHash<QString,QString>& 
     }
     return QString::fromUtf8(bytes);
 }
+}
+
+QVector<int> filterCachedDocuments(const QueryResult& result, const QString& filter,
+                                  const Cancellation& cancel) {
+    if (result.columns.size()!=1 || result.cellTruncated || result.rows.size()>50000)
+        fail("请读取完整的 MongoDB 文档结果后筛选。");
+    if (filter.toUtf8().size()>8192) fail("文档筛选条件超过 8 KiB。");
+    QJsonParseError error;
+    const auto query=QJsonDocument::fromJson(filter.toUtf8(),&error);
+    if (error.error!=QJsonParseError::NoError || !query.isObject())
+        fail("请输入 JSON 对象作为文档筛选条件。");
+    const auto criteria=query.object();
+    if (criteria.size()>24) fail("文档筛选最多支持 24 个路径。");
+    struct Condition {
+        QStringList path;
+        QString operation;
+        QJsonValue value;
+    };
+    QVector<Condition> conditions;
+    static const QStringList operators{"$eq","$ne","$exists","$gt","$gte","$lt","$lte"};
+    for (auto it=criteria.begin();it!=criteria.end();++it) {
+        const auto path=it.key().split('.');
+        if (path.size()>20 || std::any_of(path.cbegin(),path.cend(),[](const QString& field) {
+                return field.isEmpty() || field.startsWith('$') || field.contains(QChar::Null);
+            })) fail("请输入点分隔的文档字段路径。");
+        const auto ops=it.value().toObject();
+        const auto keys=ops.keys();
+        const bool usesOperator=std::any_of(keys.cbegin(),keys.cend(),[&](const QString& key) {
+            return operators.contains(key);
+        });
+        if (!usesOperator) {
+            static const QStringList extendedJson{"$oid","$date","$numberInt","$numberLong","$numberDouble",
+                "$numberDecimal","$binary","$timestamp","$regularExpression","$minKey","$maxKey"};
+            if (std::any_of(keys.cbegin(),keys.cend(),[&](const QString& key) {
+                    return key.startsWith('$') && !extendedJson.contains(key);
+                })) fail("文档筛选支持 eq、ne、exists 和数值或文本比较。");
+            conditions<<Condition{path,"$eq",it.value()};
+            continue;
+        }
+        for (auto entry=ops.begin();entry!=ops.end();++entry) {
+            if (!operators.contains(entry.key()) || (entry.key()=="$exists" && !entry.value().isBool()))
+                fail("文档筛选支持 eq、ne、exists 和数值或文本比较。");
+            conditions<<Condition{path,entry.key(),entry.value()};
+        }
+    }
+    const auto matches=[](const Condition& condition,const QJsonObject& document) {
+        QJsonValue value(document);
+        for (const auto& field:condition.path) value=value.toObject().value(field);
+        const auto& expected=condition.value;
+        const auto& operation=condition.operation;
+        if (operation=="$exists") return (!value.isUndefined())==expected.toBool();
+        const bool equal=value==expected || (value.isUndefined() && expected.isNull());
+        if (operation=="$eq") return equal;
+        if (operation=="$ne") return !equal;
+        int comparison=0;
+        if (value.isString() && expected.isString())
+            comparison=value.toString().compare(expected.toString());
+        else if (value.isDouble() && expected.isDouble()) {
+            const auto fallback=std::numeric_limits<qint64>::min();
+            const auto actualInteger=value.toInteger(fallback), expectedInteger=expected.toInteger(fallback);
+            if (actualInteger!=fallback && expectedInteger!=fallback)
+                comparison=int(actualInteger>expectedInteger)-int(actualInteger<expectedInteger);
+            else comparison=int(value.toDouble()>expected.toDouble())-int(value.toDouble()<expected.toDouble());
+        } else return false;
+        if (operation=="$gt") return comparison>0;
+        if (operation=="$gte") return comparison>=0;
+        if (operation=="$lt") return comparison<0;
+        return comparison<=0;
+    };
+    QVector<int> rows;
+    for (int i=0;i<result.rows.size() && !cancel->load();++i) {
+        const auto document=QJsonDocument::fromJson(result.rows[i].value(0).toString().toUtf8(),&error);
+        if (error.error!=QJsonParseError::NoError || !document.isObject())
+            fail("缓存结果含不完整的 Extended JSON 文档。");
+        const auto object=document.object();
+        if (std::all_of(conditions.cbegin(),conditions.cend(),[&](const auto& condition) {
+                return matches(condition,object);
+            })) rows<<i;
+    }
+    return rows;
 }
 
 bool supportsCachedSqlWhere(DatabaseKind driver) {

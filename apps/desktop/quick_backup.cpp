@@ -6,6 +6,7 @@
 #include "components.hpp"
 #include "navidog/database.hpp"
 #include "navidog/database_tools.hpp"
+#include "navidog/document_commands.hpp"
 #include "navidog/local_store.hpp"
 #include "navidog/sqlserver_schema_export.hpp"
 #include "navidog/oracle_schema_export.hpp"
@@ -24,6 +25,9 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QJsonDocument>
+#include <QHostAddress>
+#include <QRegularExpression>
+#include <QUrl>
 #include "message_dialog.hpp"
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -125,6 +129,60 @@ QString runBackupClient(const QString& executable, const QStringList& arguments,
     if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0)
         return diagnostics.isEmpty() ? QString("客户端退出代码 %1").arg(process.exitCode())
                                      : QString::fromUtf8(diagnostics).trimmed();
+    return {};
+}
+
+QString exportMongoArchive(const navidog::ConnectionProfile& profile, const QString& destination,
+                           const navidog::TaskContext& task) {
+    if (task.cancel->load()) return "任务已停止";
+    if (profile.database.isEmpty() || navidog::isSystemMongoDatabase(profile.database) || QFileInfo::exists(destination))
+        return "请选择用户数据库及尚未存在的归档文件。";
+    if (profile.ssh.enabled || profile.http.enabled || !profile.ssl.serverName.isEmpty() ||
+        !profile.ssl.certificateFile.isEmpty() || !profile.ssl.keyFile.isEmpty())
+        return "BSON 转储需要 mongodump 能使用的直接连接。";
+    auto host=profile.host;
+    if (host.startsWith('[') && host.endsWith(']')) host=host.mid(1,host.size()-2);
+    if (QHostAddress(host).protocol()==QAbstractSocket::IPv6Protocol && !host.contains('%'))
+        host='['+host+']';
+    else if (!QRegularExpression(R"(\A[A-Za-z0-9_.-]+\z)").match(host).hasMatch())
+        return "MongoDB 主机名或地址无效。";
+
+    const auto program=backupClient("mongodump");
+    if (program.isEmpty()) return "未找到 MongoDB Database Tools 的 mongodump。";
+    const auto encode=[](const QString& text) { return QString::fromLatin1(QUrl::toPercentEncoding(text)); };
+    auto uri=QString("mongodb://");
+    if (!profile.user.isEmpty())
+        uri+=encode(profile.user)+':'+encode(profile.password)+'@';
+    uri+=host+':'+QString::number(profile.port)+"/?tls="+(profile.tls?"true":"false");
+    if (!profile.user.isEmpty())
+        uri+="&authSource="+encode(profile.mongoAuthDatabase.isEmpty()?"admin":profile.mongoAuthDatabase);
+
+    QTemporaryFile secrets(QDir::tempPath()+"/navidog-mongodump-XXXXXX");
+    if (!secrets.open() || !secrets.setPermissions(QFileDevice::ReadOwner|QFileDevice::WriteOwner))
+        return "无法为 mongodump 创建私有配置。";
+    const auto config=QJsonDocument(QJsonObject{{"uri",uri}}).toJson(QJsonDocument::Compact);
+    if (secrets.write(config)!=config.size() || !secrets.flush())
+        return "无法写入 mongodump 的私有配置。";
+    secrets.close();
+
+    QTemporaryFile output(QFileInfo(destination).absolutePath()+"/.navidog-bson-export-XXXXXX");
+    if (!output.open()) return output.errorString();
+    QStringList args{"--config="+secrets.fileName(),"--db="+profile.database,"--archive","--gzip"};
+    if (profile.tls && !profile.ssl.caFile.isEmpty()) args<<"--sslCAFile="+profile.ssl.caFile;
+    auto error=runBackupClient(program,args,QProcessEnvironment::systemEnvironment(),&output,task);
+    if (!error.isEmpty()) {
+        error.replace(uri,"mongodb://[已隐藏]");
+        if (!profile.password.isEmpty()) {
+            error.replace(encode(profile.password),"[已隐藏]");
+            error.replace(profile.password,"[已隐藏]");
+        }
+        return error;
+    }
+    if (task.cancel->load()) return "任务已停止";
+    if (output.pos()<2 || !output.flush()) return "MongoDB 归档为空或无法写入。";
+    output.close();
+    if (!output.rename(destination)) return output.errorString();
+    output.setAutoRemove(false);
     return {};
 }
 
@@ -265,6 +323,17 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
     if (!quickBackup_.isEmpty()) { status_->setText("已有一项备份或转储正在运行"); return; }
     auto target = databaseToolProfile(id, node);
     if (!target || !navidog::supportsDatabaseSqlDump(target->driver, node.kind == "schema", withData)) return;
+    if (target->driver==DatabaseKind::MongoDb) {
+        if (navidog::isSystemMongoDatabase(target->database)) return;
+        const auto destination=navidog::ui::chooseExportFile(this,"导出 MongoDB BSON 归档",
+            navidog::ui::exportContext(*target,node.database), "MongoDB 归档",
+            "MongoDB BSON 归档 (*.archive.gz)",nullptr,QFileDialog::DontConfirmOverwrite);
+        if (!destination.isEmpty())
+            startBackupOperation([profile=*target,destination](const navidog::TaskContext& task) {
+                return exportMongoArchive(profile,destination,task);
+            },"导出 MongoDB BSON 归档",destination,false,target->id+"/"+target->database);
+        return;
+    }
     const bool cql = navidog::isCqlFamily(target->driver);
     if (target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::TimescaleDb ||
         target->driver == DatabaseKind::CockroachDb || target->driver==DatabaseKind::YugabyteDb ||
