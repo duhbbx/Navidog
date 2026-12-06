@@ -1,4 +1,5 @@
 #include "navidog/spanner.hpp"
+#include "navidog/neo4j.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/result_export.hpp"
 #include "navidog/cql_indexes.hpp"
@@ -1042,6 +1043,26 @@ private slots:
         database.linked=true;
         const auto linked=queryDataSource(database,profile,"SELECT * FROM [Order Items]",cancel,&cache);
         QVERIFY(linked && !linked->editableSnapshot);
+    }
+
+    void neo4jDatabaseAndSchemaCommandsKeepScope() {
+        using Action=Neo4jSchemaAction;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Neo4j;
+        NamespaceDraft draft;
+        draft.name="orders-test";
+        QCOMPARE(namespaceSql(profile,draft),QString("CREATE DATABASE `orders-test` WAIT 30 SECONDS"));
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Database,draft.name,true),
+                 QString("DROP DATABASE `orders-test` CASCADE ALIASES DESTROY DATA WAIT 30 SECONDS"));
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Database,"system",false),std::runtime_error);
+        QCOMPARE(neo4jSchemaDdl(Action::Unique,true,"PAID","order_total",{"order","total"}),
+                 QString("CREATE CONSTRAINT `order_total` FOR ()-[item:`PAID`]-() REQUIRE (item.`order`, item.`total`) IS UNIQUE"));
+        QVERIFY_EXCEPTION_THROWN(neo4jSchemaDdl(Action::RangeIndex,false,"Order","name",{"a","a"}),std::runtime_error);
+        QueryResult cache;
+        cache.columns={"amount","label"};
+        cache.columnTypes={"INTEGER","STRING"};
+        cache.rows={{10,""},{20,"filled"},{30,QVariant{}}};
+        QCOMPARE(filterCachedResult(cache,profile.driver,"amount > 5 AND label = ''",cancellation()),QVector<int>{0});
     }
 
     void spannerNativeDdlScopeAndBoundTypes() {

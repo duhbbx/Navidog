@@ -1,4 +1,5 @@
 #include "navidog/bigquery.hpp"
+#include "navidog/neo4j.hpp"
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/kylin_catalog.hpp"
 #include "navidog/kyuubi_backend.hpp"
@@ -31,6 +32,7 @@
 #include "navidog/source_design.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/timescale_design.hpp"
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
@@ -128,7 +130,7 @@ CatalogNode child(const CatalogNode &parent, QString kind, QString name,
     node.schema = name;
     node.object.clear();
   } else if (kind == "table" || kind == "materializedView" || kind == "view" || kind == "function" ||
-             kind == "procedure" || kind == "sequence" || kind == "iotdbDevice" || kind == "neoLabel" || kind == "neoType" ||
+             kind == "procedure" || kind == "sequence" || kind == "iotdbDevice" || kind == "neoLabel" || kind == "neoType" || kind == "neoIndex" || kind == "neoConstraint" ||
              kind == "timescaleHypertable" || kind == "timescaleAggregate")
     node.object = name;
   return node;
@@ -215,12 +217,13 @@ CatalogResult loadNeo4jCatalog(Database &db,const CatalogNode &parent,const Canc
   if (cancel->load()) { out.cancelled = true; return out; }
   if (parent.kind == "database") {
     if (parent.database != "system")
-      out.nodes << child(parent,"neoLabels","节点标签") << child(parent,"neoTypes","关系类型");
+      out.nodes << child(parent,"neoLabels","节点标签") << child(parent,"neoTypes","关系类型")
+                << child(parent,"neoIndexes","索引") << child(parent,"neoConstraints","约束");
     return out;
   }
   QString statement,kind;
   if (parent.kind == "connection") {
-    statement = "SHOW DATABASES YIELD name, access RETURN name, access ORDER BY name";
+    statement = "SHOW DATABASES YIELD name, access, type, databaseID, currentStatus ORDER BY name";
     kind = "database";
   } else if (parent.kind == "neoLabels") {
     statement = "CALL db.labels() YIELD label RETURN label ORDER BY label";
@@ -228,6 +231,12 @@ CatalogResult loadNeo4jCatalog(Database &db,const CatalogNode &parent,const Canc
   } else if (parent.kind == "neoTypes") {
     statement = "CALL db.relationshipTypes() YIELD relationshipType RETURN relationshipType ORDER BY relationshipType";
     kind = "neoType";
+  } else if (parent.kind == "neoIndexes") {
+    statement = "SHOW INDEXES YIELD name, type, owningConstraint ORDER BY name";
+    kind = "neoIndex";
+  } else if (parent.kind == "neoConstraints") {
+    statement = "SHOW CONSTRAINTS YIELD name, type ORDER BY name";
+    kind = "neoConstraint";
   } else {
     return out;
   }
@@ -236,9 +245,20 @@ CatalogResult loadNeo4jCatalog(Database &db,const CatalogNode &parent,const Canc
   out.cancelled = rows.cancelled;
   out.truncated = rows.truncated || rows.cellTruncated;
   if (out.cancelled || !out.error.isEmpty()) return out;
-  for (const auto &row : rows.rows)
-    if (!row.value(0).toString().isEmpty())
-      out.nodes << child(parent,kind,row.value(0).toString(),kind=="database",row.value(1).toString());
+  QSet<QString> known;
+  for (const auto &row : rows.rows) {
+    const auto name=row.value(0).toString();
+    if (name.isEmpty() || known.contains(name)) continue;
+    known.insert(name);
+    auto node=child(parent,kind,name,kind=="database",row.value(1).toString());
+    if (kind=="database") {
+      node.key=row.value(3).toString();
+      node.tableProperties["neoType"]=row.value(2);
+      node.tableProperties["neoStatus"]=row.value(4);
+    }
+    if (kind=="neoIndex") node.tableProperties["neoOwner"]=row.value(2);
+    out.nodes<<node;
+  }
   return out;
 }
 
@@ -966,6 +986,15 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (p.driver==DatabaseKind::Neo4j) {
+    if (n.kind=="database") return "SHOW DATABASE "+neo4jIdentifier(n.database)+" YIELD *";
+    if (n.kind=="neoIndex" || n.kind=="neoConstraint") {
+      const auto encoded=QJsonDocument(QJsonArray{n.object}).toJson(QJsonDocument::Compact);
+      return QString(n.kind=="neoIndex"?"SHOW INDEXES":"SHOW CONSTRAINTS")+
+        " YIELD name,createStatement WHERE name="+QString::fromUtf8(encoded.mid(1,encoded.size()-2))+
+        " RETURN createStatement";
+    }
+  }
   if (p.driver==DatabaseKind::BigQuery) {
     if (QStringList{"table","view","materializedView"}.contains(n.kind))
       return "SELECT ddl FROM "+bigQueryInfo(p,n,"TABLES")+" WHERE table_name = "+bigQueryString(n.object);

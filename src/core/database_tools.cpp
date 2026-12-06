@@ -354,6 +354,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
+    if (kind==K::Neo4j) return !schema && !withData;
     if (kind==K::BigQuery || kind==K::Spanner) return schema && !withData;
     if (kind==K::Snowflake || kind==K::DatabricksSql) return !withData;
     if (kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind)) return schema && !withData;

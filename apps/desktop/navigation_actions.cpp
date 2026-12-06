@@ -6,6 +6,7 @@
 #include "connection_controller.hpp"
 #include "navigation_pane.hpp"
 #include "navidog/node_actions.hpp"
+#include "navidog/neo4j.hpp"
 #include "navidog/document_commands.hpp"
 #include "navidog/jdbc_routine_call.hpp"
 #include "query_pane.hpp"
@@ -21,6 +22,12 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMenu>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QPushButton>
 #include <QMimeData>
 #include <QTabWidget>
 #include <QTimer>
@@ -72,6 +79,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::EditSequence:
   case A::MongoEditIndex:
   case A::EditSource:
+  case A::DesignGraphObject:
   case A::EditPackageSplit:
   case A::EditSnippet: return Icon::Edit;
   case A::DropNamespace:
@@ -607,6 +615,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       }
       const bool cql = navidog::isCqlFamily(driver);
       auto *dump = menu.addMenu(navidog::isMongoFamily(driver) ? "导出 BSON 归档"
+                                : driver==navidog::DatabaseKind::Neo4j ? "导出 Cypher 文件"
                                 : cql ? "转储 CQL 文件" : "转储 SQL 文件");
       dump->setObjectName("contextDumpDatabaseSql");
       const bool db2 = driver == navidog::DatabaseKind::Db2;
@@ -797,7 +806,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     case A::DropCascade:
       added = menu.addAction(kind=="database" && driver==navidog::DatabaseKind::CustomPostgres
-        ? QString("强制删除数据库") : "级联删除" + navidog::catalogObjectTypeName(kind), this,
+        ? QString("强制删除数据库") : kind=="database" && driver==navidog::DatabaseKind::Neo4j
+        ? QString("删除数据库及其别名") : "级联删除" + navidog::catalogObjectTypeName(kind), this,
         [this, item, id, node, kind] {
           if (kind == "table") tableTaskDialog(item, navidog::TableAction::Drop, {}, true, true);
           else if (kind == "schema" || kind == "database") dropNamespaceDialog(item, true);
@@ -807,6 +817,88 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setEnabled(idle && sourceWritable);
       added = nullptr;
       break;
+    case A::DesignGraphObject: {
+      using D = navidog::Neo4jSchemaAction;
+      auto *design=addIconMenu(menu,Icon::Edit,"图对象操作");
+      design->setEnabled(idle && !readOnly && node.database!="system");
+      if (kind=="neoIndex" || kind=="neoConstraint") {
+        const bool index=kind=="neoIndex";
+        auto *drop=addIconAction(*design,Icon::Remove,index?"生成删除索引语句":"生成删除约束语句",this,[this,id,node,index] {
+          try {
+            newQuery(navidog::neo4jSchemaDdl(index?D::DropIndex:D::DropConstraint,false,{},node.object,{}),id,node.database);
+          } catch (const std::exception& error) {
+            showError("无法生成 Cypher",QString::fromUtf8(error.what()));
+          }
+        });
+        drop->setEnabled(!index || node.tableProperties.value("neoOwner").toString().isEmpty());
+        break;
+      }
+      const bool isToken=kind=="neoLabel" || kind=="neoType";
+      const bool relationship=kind=="neoType" || kind=="neoTypes";
+      if (isToken) {
+        addIconAction(*design,Icon::Query,relationship?"生成新建关系语句":"生成新建节点语句",this,[this,id,node,relationship] {
+          try {
+            const auto label=navidog::neo4jIdentifier(node.object);
+            const auto query=relationship ?
+              "MATCH (source), (target)\nWHERE elementId(source) = 'source-id' AND elementId(target) = 'target-id'\n"
+              "CREATE (source)-[item:"+label+"]->(target)\nRETURN item" :
+              "CREATE (item:"+label+" {})\nRETURN item";
+            newQuery(query,id,node.database);
+          } catch (const std::exception& error) { showError("无法生成 Cypher",QString::fromUtf8(error.what())); }
+        });
+      }
+      addIconAction(*design,Icon::Edit,"设计索引或约束",this,[this,id,node,isToken,relationship] {
+        navidog::ui::Dialog dialog(this);
+        dialog.setWindowTitle("Neo4j 图结构设计");
+        dialog.resize(570,350);
+        auto *layout=new QFormLayout(&dialog);
+        auto *type=new QComboBox(&dialog);
+        type->addItem("范围索引",int(D::RangeIndex));
+        type->addItem("文本索引",int(D::TextIndex));
+        type->addItem("唯一性约束",int(D::Unique));
+        type->addItem("属性存在性约束",int(D::Exists));
+        auto *entity=new QComboBox(&dialog);
+        entity->addItems({"节点标签","关系类型"});
+        entity->setCurrentIndex(relationship?1:0);
+        entity->setEnabled(!isToken);
+        auto *token=new QLineEdit(isToken?node.object:QString{},&dialog);
+        token->setReadOnly(isToken);
+        auto *name=new QLineEdit(&dialog);
+        auto *fields=new QLineEdit(&dialog);
+        fields->setPlaceholderText("属性名，以逗号分隔");
+        auto *preview=new QPlainTextEdit(&dialog);
+        preview->setReadOnly(true);
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);
+        buttons->button(QDialogButtonBox::Ok)->setText("打开 Cypher 草稿");
+        layout->addRow("操作",type);
+        layout->addRow("对象类型",entity);
+        layout->addRow("标签或关系类型",token);
+        layout->addRow("名称",name);
+        layout->addRow("属性",fields);
+        layout->addRow("Cypher 预览",preview);
+        layout->addRow(buttons);
+        const auto update=[&] {
+          try {
+            auto properties=fields->text().split(',',Qt::SkipEmptyParts);
+            for (auto& property : properties) property=property.trimmed();
+            preview->setPlainText(navidog::neo4jSchemaDdl(D(type->currentData().toInt()),entity->currentIndex()==1,
+                token->text(),name->text().trimmed(),properties));
+            buttons->button(QDialogButtonBox::Ok)->setEnabled(true);
+          } catch (const std::exception& error) {
+            preview->setPlainText(QString::fromUtf8(error.what()));
+            buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
+          }
+        };
+        connect(type,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,update);
+        connect(entity,qOverload<int>(&QComboBox::currentIndexChanged),&dialog,update);
+        for (auto *field : {token,name,fields}) connect(field,&QLineEdit::textChanged,&dialog,update);
+        connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+        connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        update();
+        if (dialog.exec()==QDialog::Accepted) newQuery(preview->toPlainText(),id,node.database);
+      });
+      break;
+    }
     case A::EnableTrigger:
     case A::DisableTrigger: {
       const auto change = action==A::EnableTrigger ? navidog::CatalogObjectChange::EnableTrigger

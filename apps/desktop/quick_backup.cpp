@@ -1,4 +1,5 @@
 #include "navidog/spanner.hpp"
+#include "navidog/neo4j.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/pgwire_export.hpp"
 #include "navidog/cockroach_schema_export.hpp"
@@ -340,6 +341,17 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             startBackupOperation([profile=*target,destination](const navidog::TaskContext& task) {
                 return exportMongoArchive(profile,destination,task);
             },"导出 MongoDB BSON 归档",destination,false,target->id+"/"+target->database);
+        return;
+    }
+    if (target->driver==DatabaseKind::Neo4j) {
+        if (node.database=="system") return;
+        const auto destination=navidog::ui::chooseExportFile(this,"导出 Neo4j 图结构",
+            navidog::ui::exportContext(*target,node.database),"Cypher 文件 (*.cypher)",
+            "Cypher 文件 (*.cypher)",nullptr,QFileDialog::DontConfirmOverwrite);
+        if (!destination.isEmpty())
+            startBackupOperation([profile=*target,node,destination](const navidog::TaskContext& task) {
+                return navidog::exportNeo4jStructure(profile,node,destination,task);
+            },"导出 Neo4j 图结构",destination,false,target->id+"/"+target->database);
         return;
     }
     const bool cql = navidog::isCqlFamily(target->driver);

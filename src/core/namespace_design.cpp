@@ -1,4 +1,5 @@
 #include "navidog/spanner.hpp"
+#include "navidog/neo4j.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/kyuubi_backend.hpp"
 #include "navidog/spark_catalog.hpp"
@@ -198,6 +199,7 @@ static QString firebirdDatabaseCharset(QString input) {
 }
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
+    if (driver==DatabaseKind::Neo4j) return kind==NamespaceKind::Database;
     if (driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner) return kind==NamespaceKind::Schema;
     if (driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) return true;
     if(kind==NamespaceKind::Schema)return usesTranswarpWarehouse(driver) || driver==DatabaseKind::Hive || usesSparkObjectDialect(driver) || usesNativePostgres(driver) || driver==DatabaseKind::OpenGauss ||
@@ -218,6 +220,7 @@ bool supportsNamespaceDrop(DatabaseKind driver,NamespaceKind kind) {
 QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,bool cascade) {
     require(!profile.readOnly,"只读连接不能删除数据库或 Schema。");
     require(supportsNamespaceDrop(profile.driver,kind),"此驱动不支持删除该类型对象。");
+    if (profile.driver==DatabaseKind::Neo4j) return neo4jDatabaseDdl(name,true,cascade);
     if (profile.driver==DatabaseKind::Spanner) {
         require(!cascade,"Spanner 删除 Schema 前需要移除其中的对象。");
         CatalogNode node;
@@ -387,6 +390,17 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
         profile.driver==DatabaseKind::Oracle?"USER":"SCHEMA";
     return QString("DROP %1 %2%3;").arg(object,quoteIdentifier(name,profile.driver),cascade?" CASCADE":"");
 }
+static QString neo4jWaitError(const QueryResult& result) {
+    if (!result.error.isEmpty() || result.cancelled) return result.error;
+    const auto success=result.columns.indexOf("success");
+    if (success<0 || result.rows.isEmpty() || result.truncated || result.cellTruncated)
+        return "Neo4j 没有返回完整的数据库操作状态，请刷新后核对。";
+    const auto message=result.columns.indexOf("message");
+    for (const auto& row : result.rows)
+        if (!row.value(success).toBool())
+            return "Neo4j 数据库操作未在所有服务器完成。"+row.value(message).toString();
+    return {};
+}
 NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,
                               const Cancellation& cancel,bool cascade,const QString& expectedIdentity) {
     NamespaceResult result;
@@ -401,6 +415,10 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 #endif
         }
         auto administration=profile;
+        if (profile.driver==DatabaseKind::Neo4j) {
+            administration.database="system";
+            administration.advanced.initialSql.clear();
+        }
         if (profile.driver==DatabaseKind::BigQuery) {
             administration.database=profile.database.section('.',0,0)+"."+name;
             administration.advanced.initialSql.clear();
@@ -523,6 +541,17 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
                 QJsonDocument::fromJson(listed.rows.front().value(0).toString().toUtf8()).object().value("name").toString() == name,
                 "无法确认目标数据库，请刷新目录后重试。");
         }
+        if (profile.driver==DatabaseKind::Neo4j) {
+            const auto selected=db->execute("SHOW DATABASE "+neo4jIdentifier(name)+" YIELD name,type,databaseID",
+                                            {64,65536,2048},cancel);
+            require(selected.error.isEmpty(),selected.error);
+            if (selected.cancelled || cancel->load()) { result.cancelled=true;return result; }
+            require(!selected.rows.isEmpty() && !selected.truncated && !selected.cellTruncated &&
+                std::all_of(selected.rows.cbegin(),selected.rows.cend(),[&](const auto& row) {
+                    return row.value(0).toString()==name && row.value(1).toString()=="standard" &&
+                        (expectedIdentity.isEmpty() || row.value(2).toString()==expectedIdentity);
+                }),"数据库已变化或不是标准用户库，请刷新后重新确认删除。");
+        }
         if (profile.driver == DatabaseKind::Dameng && kind == NamespaceKind::Schema) {
             const auto owner = db->executeBound("SELECT USERNAME FROM SYS.ALL_USERS WHERE USERNAME=?", {name},
                 {2, 8192, 512}, cancel);
@@ -532,7 +561,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
                 "与数据库用户同名的默认 Schema 需要通过用户管理处理。");
         }
         const auto executed=db->execute(sql,{},cancel);
-        result.error=executed.error;
+        result.error=profile.driver==DatabaseKind::Neo4j ? neo4jWaitError(executed) : executed.error;
         result.cancelled=executed.cancelled;
         result.applied=result.error.isEmpty() && !result.cancelled;
     } catch(const std::exception& e){result.error=QString::fromUtf8(e.what());}
@@ -541,6 +570,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     require(!p.readOnly,"只读连接不能创建数据库或 Schema。");
     require(supportsNamespace(p.driver,d.kind),"此驱动不支持直接创建该类型对象。");
+    if (p.driver==DatabaseKind::Neo4j) return neo4jDatabaseDdl(d.name.trimmed(),false);
     if (p.driver==DatabaseKind::Spanner) {
         require(d.owner.isEmpty(),"Spanner 使用数据库角色管理 Schema 权限。");
         CatalogNode node;
@@ -638,6 +668,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
 }
 NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind kind,const Cancellation& cancel, const QString& keyspace) {
     NamespaceOptions options;
+    if (p.driver==DatabaseKind::Neo4j) return options;
     if(p.driver==DatabaseKind::SQLite || p.driver==DatabaseKind::BigQuery || p.driver==DatabaseKind::Spanner || p.driver==DatabaseKind::Hive || usesTranswarpWarehouse(p.driver) || usesSparkObjectDialect(p.driver) || p.driver==DatabaseKind::Impala || p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql || isMongoFamily(p.driver))return options;
     try {
         require(supportsNamespace(p.driver,kind),"此驱动不支持该操作。");
@@ -715,6 +746,10 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
             result.applied=true;
         }else {
             auto administration = p;
+            if (p.driver==DatabaseKind::Neo4j) {
+                administration.database="system";
+                administration.advanced.initialSql.clear();
+            }
             if (p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql) administration.advanced.initialSql.clear();
             if (p.driver==DatabaseKind::DatabricksSql && d.kind==NamespaceKind::Database) administration.database.clear();
             if (isCqlFamily(p.driver)) administration.database.clear();
@@ -757,7 +792,10 @@ NamespaceResult createNamespace(const ConnectionProfile& p,const NamespaceDraft&
                 }
                 result.partial=false;result.applied=true;
             }else {
-                const auto executed=db->execute(sql,{},cancel);result.error=executed.error;result.cancelled=executed.cancelled;result.applied=result.error.isEmpty() && !result.cancelled;
+                const auto executed=db->execute(sql,{},cancel);
+                result.error=p.driver==DatabaseKind::Neo4j ? neo4jWaitError(executed) : executed.error;
+                result.cancelled=executed.cancelled;
+                result.applied=result.error.isEmpty() && !result.cancelled;
             }
         }
     }catch(const std::exception& e){result.error=QString::fromUtf8(e.what());if(result.partial)result.error="用户已创建，后续操作未完成。请刷新核对，不要重复创建。\n"+result.error;}

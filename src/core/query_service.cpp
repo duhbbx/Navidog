@@ -937,6 +937,10 @@ bool QueryService::objectDetails(const ConnectionProfile& profile, const Catalog
         try {
             auto connection = profile.driver==DatabaseKind::Kylin ? scopeKylinProject(profile,node.database) : profile;
             if (indexTablespace) connection.advanced.initialSql.clear();
+            if (profile.driver==DatabaseKind::Neo4j && node.kind=="database") {
+                connection.database="system";
+                connection.advanced.initialSql.clear();
+            }
             auto db = connectDatabase(connection);
             result = indexTablespace ? readIndexTablespaceSettings(*db, profile, node, token)
                                     : readCatalogObjectDetails(*db, connection, node, token);

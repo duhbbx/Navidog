@@ -779,6 +779,7 @@ QString catalogObjectTypeName(const QString& kind) {
     return names.value(kind, kind);
 }
 bool supportsObjectProperties(K driver, const QString& kind) {
+    if (driver==K::Neo4j) return kind=="database";
     if (driver==K::Access)
         return QStringList{"table","view","accessSavedQuery","column","index","primaryKey","foreignKey","check"}.contains(kind);
     if (driver==K::ManticoreSearch)
@@ -799,6 +800,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
+    if (driver==K::Neo4j) return kind=="database";
     if (driver==K::BigQuery) return kind=="schema";
     if (driver==K::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver)) return kind=="schema";
     if (driver==K::Impala) return kind=="database";
