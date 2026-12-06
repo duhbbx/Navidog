@@ -70,6 +70,12 @@ struct ScriptContext::Impl {
   using UndoLog = std::vector<std::pair<typename Map::key_type,
                                        std::optional<typename Map::mapped_type>>>;
   Relations relations;
+  using SpannerViews = std::map<Key, const TableDefinition *>;
+  Key spannerViewKey(Key) const;
+  SpannerViews spannerKnownViews() const;
+  std::optional<Diagnostic> checkSpannerViewDependencies(const ModelStatement &, const Key &,
+      const TableDefinition *before = nullptr, const TableDefinition *after = nullptr,
+      const std::string *column = nullptr, SourceRange origin = {}) const;
   std::map<Key, Key> db2iSystemRelations;
   using PinotVariants = std::array<State, 2>;
   std::map<Key, PinotVariants> pinotTables;
@@ -499,6 +505,12 @@ struct ScriptContext::Impl {
         charge += sizeof(column) + column.size() + sizeof(sources);
         for (const auto &source : sources) charge += sizeof(source) + source.size();
       }
+    if (relation.table.spannerViewReferences)
+      for (const auto &ref : *relation.table.spannerViewReferences) {
+        charge += sizeof(ref) + ref.database.size() + ref.schema.size() + ref.relation.size();
+        for (const auto &column : ref.columns) charge += sizeof(column) + column.size();
+        for (const auto &column : ref.projectedColumns) charge += sizeof(column) + column.size();
+      }
     for (const auto &name : relation.table.primaryKey) charge += sizeof(name) + name.size();
     if (relation.table.spannerKeyDescending) charge += (relation.table.spannerKeyDescending->size() + 7) / 8;
     if (relation.table.postgresTemporalKeys)
@@ -814,7 +826,9 @@ struct ScriptContext::Impl {
         if (name.empty())
           out.complete = false;
         auto type = program.types.get(e.sqlType);
-        if (!e.sqlType && (isEmbeddedJavaSql(dialect) || program.sourceExtension == SqlExtension::EdbAdvancedServer) &&
+        const bool spanner = program.sourceExtension == SqlExtension::Spanner ||
+                             program.sourceExtension == SqlExtension::SpannerPostgres;
+        if (!e.sqlType && (isEmbeddedJavaSql(dialect) || program.sourceExtension == SqlExtension::EdbAdvancedServer || spanner) &&
             e.kind == ExprKind::Name && e.binding &&
             e.binding->scope == id && e.binding->table < q.tables.size()) {
           // The next statement binds before batch-wide type inference. Preserve
@@ -825,12 +839,113 @@ struct ScriptContext::Impl {
             type.nullability = Nullability::Unknown;
           }
         }
-        out.columns.push_back({std::move(name), e.type, std::make_shared<const SqlType>(std::move(type))});
+        if (spanner && type.family == TypeFamily::Unknown) {
+          if (e.castType) type = resolveDeclaredType(*e.castType, program.sourceProfile(q), TypeUse::Cast).type;
+          else type = categoryType(e.type);
+        }
+        const auto category = spanner ? valueCategory(type) : e.type;
+        out.columns.push_back({std::move(name), category, std::make_shared<const SqlType>(std::move(type))});
       }
     }
     return out;
   }
 };
+
+Key ScriptContext::Impl::spannerViewKey(Key identity) const {
+  if (dialect == Dialect::GoogleSql) {
+    identity.database = asciiUpper(identity.database);
+    identity.schema = asciiUpper(identity.schema);
+    identity.name = asciiUpper(identity.name);
+  }
+  return identity;
+}
+
+ScriptContext::Impl::SpannerViews ScriptContext::Impl::spannerKnownViews() const {
+  SpannerViews result;
+  std::set<Key> visited;
+  for (auto scope = this; scope;) {
+    for (const auto &[name, relation] : scope->relations) {
+      const auto identity = spannerViewKey(name);
+      if (!visited.insert(identity).second) continue;
+      if (relation.state == State::Present && relation.table.spannerViewReferences)
+        result.emplace(identity, &relation.table);
+    }
+    const auto *parent = scope->baseCurrent() ? dynamic_cast<const ScriptContext *>(scope->base) : nullptr;
+    scope = parent && parent->d->dialect == dialect ? parent->d.get() : nullptr;
+  }
+  return result;
+}
+
+std::optional<Diagnostic> ScriptContext::Impl::checkSpannerViewDependencies(const ModelStatement &query,
+    const Key &target, const TableDefinition *before, const TableDefinition *after,
+    const std::string *column, SourceRange origin) const {
+  const auto identity = spannerViewKey(target);
+  const auto refKey = [&](const SpannerViewReference &reference) {
+    return spannerViewKey({reference.database, reference.schema, reference.relation});
+  };
+  const auto equalKey = [](const Key &left, const Key &right) { return !(left < right) && !(right < left); };
+  const auto equalName = [&](std::string_view a, std::string_view b) {
+    return dialect == Dialect::GoogleSql ? asciiUpper(a) == asciiUpper(b) : a == b;
+  };
+  const auto &views = spannerKnownViews();
+  if (after && after->spannerViewReferences) {
+    std::vector<const std::vector<SpannerViewReference> *> pending{after->spannerViewReferences.get()};
+    std::set<Key> visited;
+    while (!pending.empty()) {
+      const auto *references = pending.back();
+      pending.pop_back();
+      for (const auto &reference : *references) {
+        const auto dependency = refKey(reference);
+        if (equalKey(dependency, identity))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, query.origin,
+                            "Spanner view replacement would create a recursive dependency"};
+        if (!visited.insert(dependency).second) continue;
+        if (const auto entry = views.find(dependency); entry != views.end())
+          pending.push_back(entry->second->spannerViewReferences.get());
+      }
+    }
+  }
+  const auto find = [&](const TableDefinition &definition, const std::string &name) {
+    const auto entry = std::find_if(definition.columns.begin(), definition.columns.end(),
+                                   [&](const auto &candidate) { return equalName(name, candidate.name); });
+    return entry == definition.columns.end() ? static_cast<const ColumnDefinition *>(nullptr) : &*entry;
+  };
+  const auto normalizedFamily = [](const SqlType &type) {
+    return type.family == TypeFamily::Character || type.family == TypeFamily::VarCharacter
+        ? TypeFamily::String : type.family;
+  };
+  if (origin.begin == origin.end) origin = query.origin;
+  for (const auto &[name, view] : views) {
+    if (equalKey(name, identity)) continue;
+    for (const auto &dependency : *view->spannerViewReferences) {
+      if (!equalKey(refKey(dependency), identity)) continue;
+      if (!after) {
+        if (column && std::none_of(dependency.columns.begin(), dependency.columns.end(),
+                                  [&](const auto &field) { return equalName(*column, field); })) continue;
+        return Diagnostic{DiagnosticCode::InvalidQueryShape, origin,
+                          "Spanner relation change is blocked by dependent view " + view->name};
+      }
+      if (after->complete)
+        for (const auto &field : dependency.columns)
+          if (!find(*after, field))
+            return Diagnostic{DiagnosticCode::InvalidQueryShape, origin,
+                              "Spanner view " + view->name + " depends on retained column " + field};
+      if (!before) continue;
+      for (const auto &field : dependency.projectedColumns) {
+        const auto *oldColumn = find(*before, field);
+        const auto *newColumn = find(*after, field);
+        if (!oldColumn || !newColumn || !oldColumn->sqlType || !newColumn->sqlType) continue;
+        const auto &oldType = *oldColumn->sqlType;
+        const auto &newType = *newColumn->sqlType;
+        if (oldType.family != TypeFamily::Unknown && newType.family != TypeFamily::Unknown &&
+            (normalizedFamily(oldType) != normalizedFamily(newType) || oldType.arrayDimensions != newType.arrayDimensions))
+          return Diagnostic{DiagnosticCode::InvalidQueryShape, origin,
+                            "Spanner view " + view->name + " depends on the output type of column " + field};
+      }
+    }
+  }
+  return {};
+}
 
 ScriptContext::Impl::ObjectKey ScriptContext::Impl::spannerStreamKey(
     const NameResolutionContext &context, const std::vector<std::string> &name) const {
@@ -5043,6 +5158,27 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       if (const auto target = findTable(q.context, ddl.name)) key.schema = target->schema;
     }
   }
+  const bool spannerViewRules = program.sourceExtension == SqlExtension::Spanner ||
+                                program.sourceExtension == SqlExtension::SpannerPostgres;
+  if (spannerViewRules) {
+    if (q.kind == StatementKind::Drop) {
+      const auto &drops = ddl.names.empty() ? std::vector<std::vector<std::string>>{ddl.name} : ddl.names;
+      for (const auto &name : drops)
+        if (const auto error = d->checkSpannerViewDependencies(q, targetKey(name))) return error;
+    }
+    if (q.kind == StatementKind::Rename)
+      for (const auto &rename : ddl.renames)
+        if (const auto error = d->checkSpannerViewDependencies(q, targetKey(rename.first))) return error;
+    if (q.kind == StatementKind::Alter)
+      for (const auto &action : ddl.actions) {
+        const bool relation = action.kind == AlterKind::RenameTable;
+        const bool column = action.name && (action.kind == AlterKind::DropColumn || action.kind == AlterKind::RenameColumn);
+        if (relation || column)
+          if (const auto error = d->checkSpannerViewDependencies(q, key, nullptr, nullptr,
+                                                               column ? &*action.name : nullptr, action.origin))
+            return error;
+      }
+  }
   const bool tracksIndexes = ddl.object == ObjectKind::Table &&
       hasFeatureGrammar(program.sourceProfile(), SqlFeature::MySqlAlterIndex);
   const auto putTable = [&](Key identity, TableDefinition table, bool keepIndexes,
@@ -5440,6 +5576,12 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     table.schema = key.schema;
     table.name = ddl.name.back();
     table.kind = ddl.object;
+    if (q.spannerViewReferences) {
+      table.spannerViewReferences = q.spannerViewReferences;
+      const auto priorView = ddl.orReplace ? findTable(q.context, ddl.name) : std::optional<TableDefinition>{};
+      if (const auto error = d->checkSpannerViewDependencies(q, key, priorView ? &*priorView : nullptr, &table))
+        return error;
+    }
     if (d->dialect == Dialect::Db2 && program.sourceExtension == SqlExtension::None &&
         ddl.object == ObjectKind::Table) {
       table.db2BusinessPeriodKnown = true;
@@ -5867,6 +6009,10 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if (auto error = applyTableAlterations(table, ddl, program.sourceProfile(q),
           [this](auto left, auto right) { return columnNameEquals(left, right); }))
       return error;
+    if (spannerViewRules && std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
+          return action.kind == AlterKind::AlterType || action.kind == AlterKind::ModifyColumn;
+        }))
+      if (const auto error = d->checkSpannerViewDependencies(q, key, &*found, &table)) return error;
     if (program.sourceExtension == SqlExtension::MySqlNdb && !ddl.engine.empty())
       table.mysqlNdbEngine = mysqlNdbEngine(ddl.engine);
     if (isFireboltFamily(program.sourceExtension) && !ddl.actions.empty())

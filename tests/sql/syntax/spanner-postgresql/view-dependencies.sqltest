@@ -1,0 +1,133 @@
+case table-drop-blocked-by-referencing-view semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS SELECT e.id, e.kind FROM events e;
+DROP TABLE events;
+SQL
+case view-drop-blocked-by-referencing-view semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS SELECT e.id, e.kind FROM events e;
+CREATE VIEW summary AS SELECT r.id FROM report r;
+DROP VIEW report;
+SQL
+case view-drop-allowed-in-dependency-order valid <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS SELECT e.id, e.kind FROM events e;
+CREATE VIEW summary AS SELECT r.id FROM report r;
+DROP VIEW summary;
+DROP VIEW report;
+DROP TABLE events;
+SQL
+case column-drop-blocked-when-projected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS SELECT e.id, e.kind FROM events e;
+ALTER TABLE events DROP COLUMN kind;
+SQL
+case column-drop-allowed-if-unused valid <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS SELECT e.id, e.kind FROM events e;
+ALTER TABLE events DROP COLUMN payload;
+SQL
+case column-drop-blocked-when-used-in-nested-filter semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW filtered AS SELECT r.id FROM (SELECT e.id FROM events e WHERE e.kind IS NOT NULL) r;
+ALTER TABLE events DROP COLUMN kind;
+SQL
+case relation-only-dependency-blocks-drop semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW found AS SELECT 1 AS has_row FROM events;
+DROP TABLE events;
+SQL
+case relation-only-dependency-allows-drop-unused-column valid <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW found AS SELECT 1 AS has_row FROM events;
+ALTER TABLE events DROP COLUMN kind;
+SQL
+case cardinality-does-not-add-column-dependencies valid <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW event_count AS SELECT COUNT(*) AS total FROM events;
+ALTER TABLE events DROP COLUMN payload;
+SQL
+case rename-used-table-blocked semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS SELECT e.id, e.kind FROM events e;
+ALTER TABLE events RENAME TO events_next;
+SQL
+case replacement-may-remove-an-unused-output valid <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS SELECT e.id, e.kind FROM events e;
+CREATE VIEW summary AS SELECT r.id FROM report r;
+CREATE OR REPLACE VIEW report AS SELECT e.id FROM events e;
+SQL
+case replacement-must-retain-dependent-output semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS SELECT e.id, e.kind FROM events e;
+CREATE VIEW summary AS SELECT r.id FROM report r;
+CREATE OR REPLACE VIEW report AS SELECT e.id AS new_id FROM events e;
+SQL
+case replacement-must-retain-direct-output-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS SELECT e.id, e.kind FROM events e;
+CREATE VIEW summary AS SELECT r.id FROM report r;
+CREATE OR REPLACE VIEW report AS SELECT CAST(e.id AS text) AS id FROM events e;
+SQL
+case replacement-may-change-type-when-absent-dependent valid <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS SELECT e.id, e.kind FROM events e;
+CREATE OR REPLACE VIEW report AS SELECT CAST(e.id AS text) AS id FROM events e;
+SQL
+case replacement-may-change-cast-input-type valid <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS SELECT e.id, e.kind FROM events e;
+CREATE VIEW summary AS SELECT CAST(r.id AS text) AS id FROM report r;
+CREATE OR REPLACE VIEW report AS SELECT CAST(e.id AS text) AS id FROM events e;
+SQL
+case replacement-may-not-introduce-cycle semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS SELECT e.id, e.kind FROM events e;
+CREATE VIEW summary AS SELECT r.id FROM report r;
+CREATE OR REPLACE VIEW report AS SELECT r.id FROM summary r;
+SQL
+case replacement-may-not-introduce-self-cycle semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS SELECT e.id, e.kind FROM events e;
+CREATE OR REPLACE VIEW report AS SELECT r.id FROM report r;
+SQL
+case replacement-can-remove-table-dependency valid <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS SELECT e.id, e.kind FROM events e;
+CREATE OR REPLACE VIEW report AS SELECT 1 AS id;
+DROP TABLE events;
+SQL
+case case-mode-in-drop-is-profile-specific valid <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS SELECT e.id, e.kind FROM events e;
+DROP TABLE "EVENTS";
+SQL
+case separate-schemas-do-not-share-dependencies valid <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE SCHEMA audit;
+CREATE TABLE audit.events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS SELECT e.id, e.kind FROM events e;
+DROP TABLE audit.events;
+SQL
+case referenced-schema-qualified-table-is-checked semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE SCHEMA audit;
+CREATE VIEW audit.report AS SELECT e.id FROM events e;
+DROP TABLE events;
+SQL
+case wildcard-views-depend-on-visible-columns semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS SELECT e.* FROM events e;
+ALTER TABLE events DROP COLUMN payload;
+SQL
+case cte-shadowing-does-not-create-physical-dependency valid <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS WITH events AS (SELECT 1 AS id) SELECT e.id FROM events e;
+DROP TABLE events;
+SQL
+case cte-body-keeps-physical-dependency semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id bigint PRIMARY KEY, kind text, payload text);
+CREATE VIEW report AS WITH staged AS (SELECT e.id FROM events e) SELECT s.id FROM staged s;
+DROP TABLE events;
+SQL

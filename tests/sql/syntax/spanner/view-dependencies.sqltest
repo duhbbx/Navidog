@@ -1,0 +1,128 @@
+case table-drop-blocked-by-referencing-view semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+DROP TABLE events;
+SQL
+case view-drop-blocked-by-referencing-view semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+CREATE VIEW summary SQL SECURITY INVOKER AS SELECT r.id FROM report r;
+DROP VIEW report;
+SQL
+case view-drop-allowed-in-dependency-order valid <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+CREATE VIEW summary SQL SECURITY INVOKER AS SELECT r.id FROM report r;
+DROP VIEW summary;
+DROP VIEW report;
+DROP TABLE events;
+SQL
+case column-drop-blocked-when-projected semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+ALTER TABLE events DROP COLUMN kind;
+SQL
+case column-drop-allowed-if-unused valid <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+ALTER TABLE events DROP COLUMN payload;
+SQL
+case column-drop-blocked-when-used-in-nested-filter semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW filtered SQL SECURITY INVOKER AS SELECT r.id FROM (SELECT e.id FROM events e WHERE e.kind IS NOT NULL) r;
+ALTER TABLE events DROP COLUMN kind;
+SQL
+case relation-only-dependency-blocks-drop semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW found SQL SECURITY INVOKER AS SELECT 1 AS has_row FROM events;
+DROP TABLE events;
+SQL
+case relation-only-dependency-allows-drop-unused-column valid <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW found SQL SECURITY INVOKER AS SELECT 1 AS has_row FROM events;
+ALTER TABLE events DROP COLUMN kind;
+SQL
+case cardinality-does-not-add-column-dependencies valid <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW event_count SQL SECURITY INVOKER AS SELECT COUNT(*) AS total FROM events;
+ALTER TABLE events DROP COLUMN payload;
+SQL
+case rename-used-table-blocked semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+ALTER TABLE events RENAME TO events_next;
+SQL
+case replacement-may-remove-an-unused-output valid <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+CREATE VIEW summary SQL SECURITY INVOKER AS SELECT r.id FROM report r;
+CREATE OR REPLACE VIEW report SQL SECURITY INVOKER AS SELECT e.id FROM events e;
+SQL
+case replacement-must-retain-dependent-output semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+CREATE VIEW summary SQL SECURITY INVOKER AS SELECT r.id FROM report r;
+CREATE OR REPLACE VIEW report SQL SECURITY INVOKER AS SELECT e.id AS new_id FROM events e;
+SQL
+case replacement-must-retain-direct-output-type semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+CREATE VIEW summary SQL SECURITY INVOKER AS SELECT r.id FROM report r;
+CREATE OR REPLACE VIEW report SQL SECURITY INVOKER AS SELECT CAST(e.id AS STRING) AS id FROM events e;
+SQL
+case replacement-may-change-type-when-absent-dependent valid <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+CREATE OR REPLACE VIEW report SQL SECURITY INVOKER AS SELECT CAST(e.id AS STRING) AS id FROM events e;
+SQL
+case replacement-may-change-cast-input-type valid <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+CREATE VIEW summary SQL SECURITY INVOKER AS SELECT CAST(r.id AS STRING) AS id FROM report r;
+CREATE OR REPLACE VIEW report SQL SECURITY INVOKER AS SELECT CAST(e.id AS STRING) AS id FROM events e;
+SQL
+case replacement-may-not-introduce-cycle semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+CREATE VIEW summary SQL SECURITY INVOKER AS SELECT r.id FROM report r;
+CREATE OR REPLACE VIEW report SQL SECURITY INVOKER AS SELECT r.id FROM summary r;
+SQL
+case replacement-may-not-introduce-self-cycle semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+CREATE OR REPLACE VIEW report SQL SECURITY INVOKER AS SELECT r.id FROM report r;
+SQL
+case replacement-can-remove-table-dependency valid <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+CREATE OR REPLACE VIEW report SQL SECURITY INVOKER AS SELECT 1 AS id;
+DROP TABLE events;
+SQL
+case case-mode-in-drop-is-profile-specific semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+DROP TABLE EVENTS;
+SQL
+case separate-schemas-do-not-share-dependencies valid <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE SCHEMA audit;
+CREATE TABLE audit.events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+DROP TABLE audit.events;
+SQL
+case referenced-schema-qualified-table-is-checked semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE SCHEMA audit;
+CREATE VIEW audit.report SQL SECURITY INVOKER AS SELECT e.id FROM events e;
+DROP TABLE events;
+SQL
+case type-change-in-projected-table-column semantic-error InvalidQueryShape <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+ALTER TABLE events ALTER COLUMN kind BYTES(MAX);
+SQL
+case length-change-in-projected-column-keeps-output-type valid <<SQL
+CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), payload STRING(MAX)) PRIMARY KEY (id);
+CREATE VIEW report SQL SECURITY INVOKER AS SELECT e.id, e.kind FROM events e;
+ALTER TABLE events ALTER COLUMN kind STRING(32);
+SQL

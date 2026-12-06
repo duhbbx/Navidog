@@ -106,7 +106,7 @@ void validateMonetDbDdl(Compilation &, const ModelStatement &, const TableDefini
 void validateYdbTable(Compilation &, const ModelStatement &, const TableDefinition *);
 void validateYdbNumericLiterals(Compilation &);
 void validateSpannerDdl(Compilation &, ModelStatement &, const TableDefinition *, const CatalogSnapshot *);
-void validateSpannerViewQuery(Compilation &, const ModelStatement &);
+void validateSpannerViewQuery(Compilation &, ModelStatement &);
 void validateSpannerGoogleTable(Compilation &, const ModelDdl &, const DdlSyntax &);
 std::optional<TableDefinition> findSpannerGoogleRelation(const CatalogSnapshot &,
     const NameResolutionContext &, const std::vector<std::string> &, const std::function<void()> &check);

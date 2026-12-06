@@ -5756,6 +5756,23 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     iotDbTreeJson(out, m.iotDbRead, m.iotDbAlignedWrite, m.iotDbCommand,
                   [&](const auto &path) { strings(out, path); });
     rowLocksJson(out, m.rowLocks, [&](const auto &target) { strings(out, target); });
+    if (m.spannerViewReferences) {
+      out << ",\"spannerViewReferences\":[";
+      bool comma = false;
+      for (const auto &ref : *m.spannerViewReferences) {
+        if (comma) out << ',';
+        comma = true;
+        out << "{\"database\":" << json(ref.database) << ",\"schema\":" << json(ref.schema)
+            << ",\"relation\":" << json(ref.relation) << ",\"columns\":";
+        strings(out, ref.columns);
+        out << ",\"projectedColumns\":";
+        strings(out, ref.projectedColumns);
+        out << ",\"range\":";
+        range(out, ref.origin);
+        out << '}';
+      }
+      out << ']';
+    }
     db2ReadJson(out, m.db2Read);
     db2BusinessPortionJson(out, m.db2BusinessPortion);
     derbyCursorJson(out, m.derbyCursor, [&](const auto &columns) { strings(out, columns); });

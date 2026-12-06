@@ -1008,11 +1008,80 @@ ModelSpannerStream lowerSpannerChangeStream(Compilation &c, const SpannerStreamS
   return result;
 }
 
-void validateSpannerViewQuery(Compilation &c, const ModelStatement &view) {
+void validateSpannerViewQuery(Compilation &c, ModelStatement &view) {
   const bool google = c.options.extension == SqlExtension::Spanner;
+  using RelationKey = std::tuple<std::string, std::string, std::string>;
+  struct Reference {
+    SpannerViewReference relation;
+    std::set<std::string> used, projected;
+  };
+  std::map<RelationKey, Reference> references;
+  const auto fold = [&](const std::string &part) { return google ? asciiUpper(part) : part; };
+  const auto reference = [&](const ModelStatement &query, std::size_t index) -> Reference * {
+    if (index >= query.tables.size()) return nullptr;
+    const auto &table = query.tables[index];
+    if (table.query || table.pseudo || table.name.empty()) return nullptr;
+    const auto &definition = table.definition;
+    const auto database = definition && !definition->database.empty() ? definition->database :
+        table.name.size() > 2 ? table.name.front() : query.context.database;
+    const auto schema = definition && !definition->schema.empty() ? definition->schema :
+        table.name.size() > 1 ? table.name[table.name.size() - 2] : query.context.schema;
+    const auto name = definition && !definition->name.empty() ? definition->name : table.name.back();
+    auto [entry, inserted] = references.try_emplace({fold(database), fold(schema), fold(name)});
+    if (inserted) entry->second.relation = {database, schema, name, {}, {}, table.sourceNameOrigin};
+    return &entry->second;
+  };
+  const auto bindColumn = [&](const ModelStatement &query, const ColumnBinding &binding, bool projected) {
+    const auto &owner = binding.scope ? c.model.at(binding.scope - 1) : query;
+    auto *entry = reference(owner, binding.table);
+    if (!entry) return;
+    const auto &definition = owner.tables[binding.table].definition;
+    if (!definition || binding.column >= definition->columns.size()) return;
+    const auto &name = definition->columns[binding.column].name;
+    entry->used.insert(name);
+    if (projected) entry->projected.insert(name);
+  };
+  const auto allColumns = [&](const ModelStatement &query, std::size_t table, bool projected) {
+    auto *entry = reference(query, table);
+    if (!entry || !query.tables[table].definition) return;
+    for (const auto &column : query.tables[table].definition->columns) {
+      checkStop(c);
+      if (column.hidden) continue;
+      entry->used.insert(column.name);
+      if (projected) entry->projected.insert(column.name);
+    }
+  };
   for (auto index = static_cast<std::size_t>(view.source - 1); index < c.model.queries.size(); ++index) {
     checkStop(c);
     const auto &query = c.model.queries.at(index);
+    for (std::size_t table = 0; table < query.tables.size(); ++table) reference(query, table);
+    const bool root = query.id == view.source;
+    for (const auto &projection : query.projections) {
+      const auto &expression = query.expressions.at(projection.expression);
+      if (root && expression.kind == ExprKind::Name && expression.binding)
+        bindColumn(query, *expression.binding, true);
+      if (expression.kind == ExprKind::Star && !google) {
+        for (std::size_t i = 0; i < query.tables.size(); ++i) {
+          const auto &table = query.tables[i];
+          if (expression.name.size() <= 1 ||
+              (!table.alias.empty() && expression.name[expression.name.size() - 2] == table.alias) ||
+              (table.alias.empty() && !table.name.empty() && expression.name[expression.name.size() - 2] == table.name.back()))
+            allColumns(query, i, root);
+        }
+      }
+    }
+    for (const auto &relation : query.relations) {
+      if (relation.usingColumns.empty()) continue;
+      for (const auto child : {relation.left, relation.right})
+        for (const auto index : relationLeaves(query, child, [&] { checkStop(c); })) {
+          auto *entry = reference(query, index);
+          const auto &definition = query.tables[index].definition;
+          if (!entry || !definition) continue;
+          for (const auto &column : definition->columns)
+            if (std::find(relation.usingColumns.begin(), relation.usingColumns.end(), column.name) != relation.usingColumns.end())
+              entry->used.insert(column.name);
+        }
+    }
     if (google && !query.ctes.empty())
       c.report(DiagnosticCode::InvalidQueryShape, c.model.at(query.ctes.front().query - 1).origin,
                "Spanner GoogleSQL views do not support common table expressions");
@@ -1030,6 +1099,12 @@ void validateSpannerViewQuery(Compilation &c, const ModelStatement &view) {
     }
     for (const auto &expression : query.expressions) {
       checkStop(c);
+      if (expression.binding) bindColumn(query, *expression.binding, false);
+      for (const auto &binding : expression.coalescedBindings) bindColumn(query, binding, false);
+      if (expression.rowBinding) {
+        const auto &owner = expression.rowBinding->scope ? c.model.at(expression.rowBinding->scope - 1) : query;
+        allColumns(owner, expression.rowBinding->table, false);
+      }
       if (expression.kind == ExprKind::Parameter) {
         c.report(DiagnosticCode::InvalidQueryShape, expression.origin, "Spanner views cannot contain query parameters");
       } else if (google && expression.kind == ExprKind::Name && expression.name.size() == 1 &&
@@ -1045,6 +1120,15 @@ void validateSpannerViewQuery(Compilation &c, const ModelStatement &view) {
       }
     }
   }
+
+  auto collected = std::make_shared<std::vector<SpannerViewReference>>();
+  for (auto &[key, entry] : references) {
+    (void)key;
+    entry.relation.columns.assign(entry.used.begin(), entry.used.end());
+    entry.relation.projectedColumns.assign(entry.projected.begin(), entry.projected.end());
+    collected->push_back(std::move(entry.relation));
+  }
+  view.spannerViewReferences = std::move(collected);
 
   auto *output = &c.model.queries.at(view.source - 1);
   while (output->setOperation) output = &c.model.queries.at(output->setOperation->left - 1);

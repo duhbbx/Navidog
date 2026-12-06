@@ -4151,6 +4151,11 @@ template<class Name, class Qualified> struct BasicSpannerStream {
 };
 using SpannerStreamSyntax = BasicSpannerStream<NamePart, QualifiedName>;
 using ModelSpannerStream = BasicSpannerStream<std::string, std::vector<std::string>>;
+struct SpannerViewReference {
+  std::string database, schema, relation;
+  std::vector<std::string> columns, projectedColumns;
+  SourceRange origin;
+};
 enum class SpannerViewSecurityMode { Invoker, Definer };
 struct SpannerViewSecurity {
   SpannerViewSecurityMode mode = SpannerViewSecurityMode::Invoker;
@@ -5733,6 +5738,7 @@ struct TableDefinition {
   // Bound source columns for Spanner PostgreSQL generated columns defined in the script.
   using SpannerGeneratedDependencies = std::map<std::string, std::vector<std::string>, std::less<>>;
   std::shared_ptr<const SpannerGeneratedDependencies> spannerGeneratedDependencies = {};
+  std::shared_ptr<const std::vector<SpannerViewReference>> spannerViewReferences;
   std::optional<OraclePartitionMethod> oraclePartitionMethod = {}, oracleSubpartitionMethod = {};
   std::size_t oraclePartitionArity = 0, oracleSubpartitionArity = 0;
   bool oracleRangeHasUnboundedEnd = false;
@@ -6341,6 +6347,7 @@ struct ModelStatement {
   StatementKind kind = StatementKind::Select;
   std::optional<ModelDdl> ddl;
   std::shared_ptr<const TableDefinition> derivedTableDefinition;
+  std::shared_ptr<const std::vector<SpannerViewReference>> spannerViewReferences;
   std::optional<ModelInspection> inspection;
   std::shared_ptr<const BasicIoTDbTreeCommand<std::string>> iotDbCommand;
   std::shared_ptr<const std::vector<BasicManticoreQueryOption<std::string>>> manticoreOptions;

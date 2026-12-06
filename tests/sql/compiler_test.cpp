@@ -168,6 +168,31 @@ void spannerViewSecurityModel() {
   success(*compile(Dialect::GoogleSql, formatted.sql, options));
 }
 
+void spannerViewDependencyModel() {
+  constexpr auto dialect = Dialect::GoogleSql;
+  LanguageOptions options;
+  options.extension = SqlExtension::Spanner;
+  const NameResolutionContext names{"fixture", "", dialect};
+  const auto compiled = compile(dialect, "CREATE TABLE events (id INT64 NOT NULL, kind STRING(MAX), extra STRING(MAX)) "
+      "PRIMARY KEY (id); CREATE VIEW report SQL SECURITY INVOKER AS "
+      "SELECT e.id FROM events e WHERE e.kind IS NOT NULL;", options, nullptr, names);
+  success(*compiled);
+  const auto &report = compiled->model.at(1);
+  CHECK(report.spannerViewReferences && report.spannerViewReferences->size() == 1);
+  const auto &reference = report.spannerViewReferences->front();
+  CHECK(reference.relation == "events");
+  CHECK(reference.columns == (std::vector<std::string>{"id", "kind"}));
+  CHECK(reference.projectedColumns == std::vector<std::string>{"id"});
+  CHECK(compiled->source.slice(reference.origin) == "events");
+  CHECK(dumpModel(*compiled).find("\"spannerViewReferences\"") != std::string::npos);
+  ScriptContext outer(dialect, nullptr, names);
+  for (const auto root : compiled->model.roots) CHECK(!outer.observe(compiled->model, root));
+  const auto blocked = compile(dialect, "ALTER TABLE events DROP COLUMN kind;", options, &outer, names);
+  CHECK(has(*blocked, DiagnosticCode::InvalidQueryShape));
+  const auto released = compile(dialect, "DROP VIEW report; ALTER TABLE events DROP COLUMN kind;", options, &outer, names);
+  success(*released);
+}
+
 void redshiftSuperRowSourceModel() {
   constexpr auto dialect = Dialect::PostgreSQL;
   LanguageOptions options;
@@ -13275,6 +13300,7 @@ int main() {
       {"DuckDB wildcard modifiers preserve expansion and binding order",duckDbWildcardModifiers},
       {"formatting configuration",formattingConfiguration},
       {"Spanner views preserve declared security modes and source ranges", spannerViewSecurityModel},
+      {"Spanner views retain binding-based dependencies across catalog layers", spannerViewDependencyModel},
       {"formatting keeps column length and precision with their type", formattingTypeModifiers},
       {"Redshift SUPER row sources retain correlation and typed outputs", redshiftSuperRowSourceModel},
       {"Redshift SUPER settings preserve attribute spelling and transaction scope", redshiftSuperSessionSettings},
