@@ -13,6 +13,7 @@ Navidog is a native database workbench built with C++ and Qt Widgets. Manage con
 
 [0.57.43 TiDB object operations and table constraints](docs/release-0.57.43.md)
 
+- [0.58.15 KWDB object operations](docs/release-0.58.15.md)
 - [0.58.14 CnosDB object operations](docs/release-0.58.14.md)
 - [0.58.13 Apache IoTDB object operations](docs/release-0.58.13.md)
 - [0.58.12 TDengine object operations](docs/release-0.58.12.md)

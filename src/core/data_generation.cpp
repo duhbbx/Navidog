@@ -2,6 +2,7 @@
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
 #include "navidog/cnosdb.hpp"
+#include "navidog/kwdb.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "clickhouse_table.hpp"
@@ -660,6 +661,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     const bool iotdb=driver==K::IoTDb;
     const bool cnos=driver==K::CnosDb;
     const auto table = readTableDefinition(db, profile, task.node, cancel);
+    const bool kwdbSeries=driver==K::KwDb && kwdbTimeSeries(table.node);
     if (cnos && !task.generation.preview && !cnosDbCanWrite(profile,table)) fail("请选择可写的 CnosDB 时序表");
     if (iotdb && !task.generation.preview && !iotdbCanWrite(profile,table))
         fail("请选择可写的 IoTDB 表或设备");
@@ -902,7 +904,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         if (progress) progress(outcome.rows,count);
         return;
     }
-    if (cql || tdengine || iotdb || cnos) {
+    if (cql || tdengine || iotdb || cnos || kwdbSeries) {
+        if (kwdbSeries && count>1000) fail("KWDB 时序表单次生成最多 1000 行。");
         if (cnos && count>1000) fail("CnosDB 单次生成最多 1000 行");
         if (iotdb && count>1000) fail("IoTDB 单次生成最多 1000 行");
         qint64 ticksPerMillisecond=0;
@@ -948,7 +951,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 if (outcome.cancelled) break;
                 const auto inserted=cql?appendCqlRows(db,profile,table,pending,cancel):
                     iotdb?writeIoTDbRows(db,profile,table,pending,cancel):
-                    cnos?writeCnosDbRows(db,profile,table,pending,cancel):writeTdengineRows(db,profile,table,pending,cancel);
+                    cnos?writeCnosDbRows(db,profile,table,pending,cancel):
+                    kwdbSeries?appendKwDbTimeSeries(db,profile,table,pending,cancel):writeTdengineRows(db,profile,table,pending,cancel);
                 outcome.rows+=inserted.inserted;
                 outcome.cancelled=inserted.cancelled;
                 outcome.commitUnknown=inserted.commitUnknown;
@@ -1041,7 +1045,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 if (value.userType()==QMetaType::QByteArray || fields[index].definition->type=="BINARY")
                     fail("QuestDB 的 PGWire 不能生成二进制字段");
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
-            } else if (driver==K::Access || driver==K::Spanner || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a) {
+            } else if (driver==K::KwDb || driver==K::Access || driver==K::Spanner || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a) {
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
             } else if (driver == K::SQLServer) {
                 markers << literal(value, driver);

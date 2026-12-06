@@ -1,3 +1,4 @@
+#include "navidog/kwdb.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
@@ -103,6 +104,7 @@ QString qualified(const CatalogNode& node, K driver) {
     if (driver==K::ManticoreSearch) return manticoreTableName(node);
     if (driver==K::Tdengine) return tdengineName(node);
     if (driver==K::CnosDb) return cnosDbName(node);
+    if (driver==K::KwDb) return kwdbQualifiedName(node);
     if (driver==K::Access) return accessTableName(node);
     if (driver==K::BigQuery) {
         ConnectionProfile profile;
@@ -186,6 +188,7 @@ bool isOceanBaseSystemNamespace(const QString& name) {
 bool isSystemSchema(K driver, const QString& schema) {
     if (driver == K::OceanBaseOracle && isOceanBaseSystemNamespace(schema))
         return true;
+    if (driver==K::KwDb) return schema=="pg_catalog" || schema=="information_schema" || schema=="kwdb_internal" || schema.startsWith("pg_temp");
     if (isCqlFamily(driver)) return schema=="system" || schema.startsWith("system_");
     if (driver==K::UxDb) {
         const auto name=schema.toLower();
@@ -264,6 +267,7 @@ bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
 namespace search_detail {
 bool isSystemDatabase(K driver, const QString& database) {
     const auto name = (driver == K::Dolt ? database.section('/',0,0) : database).toCaseFolded();
+    if (driver==K::KwDb) return name=="system" || name=="postgres" || name=="template0" || name=="template1";
     if (driver==K::CnosDb) return name=="information_schema" || name=="cluster_schema" || name=="usage_schema";
     if (driver==K::IoTDb) return name=="information_schema" || name=="root.__system" || name.startsWith("root.__system.");
     if (driver==K::Tdengine) return name=="information_schema" || name=="performance_schema" || name=="log";
@@ -556,6 +560,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool tdengine=profile.driver==K::Tdengine;
     const bool iotdb=profile.driver==K::IoTDb;
     const bool cnos=profile.driver==K::CnosDb;
+    const bool kwdb=profile.driver==K::KwDb;
     QSet<QString> globalObjects;
     const bool flatServer=manticore || quest;
     const bool access=profile.driver==K::Access;
@@ -596,6 +601,9 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool hiveSchema=profile.driver==K::Hive || usesTranswarpWarehouse(profile.driver);
     const bool cql=isCqlFamily(profile.driver);
     const bool cnosFields=cnos && (fieldsSearch || dataSearch || (!request.separateFields && namesSearch));
+    const bool kwdbFields=kwdb && (fieldsSearch || dataSearch || (!request.separateFields && namesSearch));
+    const auto kwdbSuffix=QString("-kwdb-search")+(kwdbFields?"-fields":"")+
+        (codeSearch?"-code":"")+(request.excludeSystemObjects?"":"-system");
     const auto cnosSuffix=QString("-cnosdb")+(cnosFields?"-fields":"");
     const bool iotdbFields=iotdb && (fieldsSearch || dataSearch || (!request.separateFields && (namesSearch || commentsSearch)));
     const auto iotdbSuffix=QString(profile.iotdbTable?"-iotdb-table":"-iotdb-tree")+(iotdbFields?"-fields":"");
@@ -765,6 +773,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 if (tdengine) keys=QStringList{key+tdengineSuffix};
                 if (iotdb) keys=QStringList{key+iotdbSuffix};
                 if (cnos) keys=QStringList{key+cnosSuffix};
+                if (kwdb) keys=QStringList{key+kwdbSuffix};
                 if (manticore) {
                     keys= QStringList{key+manticoreSearchSuffix};
                     if (!manticoreIndexes && !codeSearch && !dataSearch) keys<<key;
@@ -774,7 +783,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     const auto now = QDateTime::currentMSecsSinceEpoch();
                     if (!read || ((!access || codeSearch) && !read->definitionsRead) || read->invalidated || read->refreshedMs > now ||
                         now - read->refreshedMs >= MetadataSnapshot::ttlMs) continue;
-                    if (!flatServer && !tdengine && !iotdb && !cnos && !access && !bigquery && !spanner && needsSeparateComments && !candidate.endsWith("-fields")) {
+                    if (!flatServer && !tdengine && !iotdb && !cnos && !kwdb && !access && !bigquery && !spanner && needsSeparateComments && !candidate.endsWith("-fields")) {
                         if (namesSearch && (!namesOnlySnapshot || read->refreshedMs > namesOnlySnapshot->refreshedMs))
                             namesOnlySnapshot = std::move(read);
                         continue;
@@ -789,7 +798,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             try {
                 const auto generation = cache ? cache->generation(profile.id) : -1;
                 auto db = connectDatabase(target);
-                auto fresh = spark ? collectSparkMetadata(*db,target,scope.first,scope.second,cancel,true) :
+                auto fresh = kwdb ? search_detail::collectKwDb(*db,target,cancel,kwdbFields,codeSearch,!request.excludeSystemObjects) : spark ? collectSparkMetadata(*db,target,scope.first,scope.second,cancel,true) :
                     manticore ? search_detail::collectManticore(*db,target,cancel,manticoreFields,manticoreIndexes,codeSearch,dataSearch) :
                     cnos ? search_detail::collectCnosDb(*db,target,cancel,cnosFields) :
                     iotdb ? search_detail::collectIoTDb(*db,target,cancel,iotdbFields) :
@@ -804,6 +813,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 else if (tdengine) fresh.key += tdengineSuffix;
                 else if (iotdb) fresh.key += iotdbSuffix;
                 else if (cnos) fresh.key += cnosSuffix;
+                else if (kwdb) fresh.key += kwdbSuffix;
                 else if (access) fresh.key += accessSuffix;
                 else if (bigquery) fresh.key += bigQuerySuffix;
                 else if (spanner) fresh.key += spannerSuffix;
@@ -832,7 +842,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         bool dataUnavailable = !canRefresh;
         for (const auto& object : snapshot->objects) {
             if (cancel->load()) break;
-            if ((tdengine || iotdb) && (object.kind=="function" || object.kind=="trigger")) {
+            if (((tdengine || iotdb) && (object.kind=="function" || object.kind=="trigger")) || (kwdb && object.kind=="function")) {
                 const auto identity=object.kind+':'+object.name;
                 if (globalObjects.contains(identity)) continue;
                 globalObjects.insert(identity);
@@ -861,6 +871,13 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             node.name = node.object = object.name;
             node.database = (sqlite || service) && !bigquery ? QString{} : object.database;
             if (cnos) node.detail=object.type;
+            if (kwdb) {
+                node.detail=object.type;
+                if (object.kind=="trigger") node.tableProperties["triggerTable"]=object.packageName;
+                if (object.kind=="index") node.object=object.type;
+                if (object.type.contains("TIME SERIES") || object.type=="TEMPLATE TABLE")
+                    node.tableProperties["kwdbEngine"]="TIME SERIES";
+            }
             if (iotdb) {
                 node.tableProperties["iotdbTable"]=profile.iotdbTable;
                 node.tableProperties["iotdbAligned"]=object.type=="ALIGNED";

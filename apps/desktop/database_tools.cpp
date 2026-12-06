@@ -661,7 +661,7 @@ SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
     if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird || kind == K::ManticoreSearch || kind == K::QuestDb ||
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
-    if (kind==K::Kylin) return {true,true};
+    if (kind==K::Kylin || kind==K::KwDb) return {true,true};
     if (kind==K::Spanner) return {false,true};
     if (usesTranswarpWarehouse(kind)) return {false,true};
     if (kind==K::Impala || kind==K::IoTDb) return {true,false};
@@ -755,6 +755,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (driver==K::ManticoreSearch) return {"table","column","index","function","materializedView"};
     if (driver==K::QuestDb) return {"table","view","materializedView","column","index"};
     if (driver==K::Tdengine) return {"table","view","column","database","function","tdStream","tdRsma"};
+    if (driver==K::KwDb) return {"table","view","materializedView","column","index","trigger","procedure","function","schema","database"};
     if (driver==K::CnosDb) return {"table","cnosStream","column","database"};
     if (driver==K::IoTDb) return {"table","iotdbDevice","view","column","database","function","trigger"};
     if (driver==K::Access) return {"table","view","accessSavedQuery","column","index"};

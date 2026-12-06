@@ -24,6 +24,7 @@
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
 #include "navidog/cnosdb.hpp"
+#include "navidog/kwdb.hpp"
 #include "databend_table.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/server_accounts.hpp"
@@ -775,6 +776,12 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
              "FROM timescaledb_information.chunks WHERE hypertable_schema = " +
              sqlLiteral(node.schema, p) + " AND hypertable_name = " + sqlLiteral(node.object, p) + " ORDER BY chunk_name";
   }
+  if (p.driver==DatabaseKind::KwDb) {
+    if (node.kind=="table" || node.kind=="view" || node.kind=="materializedView")
+      return "SELECT * FROM " + kwdbQualifiedName(node) + " LIMIT 100";
+    if (node.kind=="connection") return "SHOW DATABASES";
+    return kwdbDefinitionSql(node);
+  }
   if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && !isAnalyticalMySql(p.driver)) {
     return p.driver==DatabaseKind::QuestDb ? "SELECT build()" : "SELECT version()";
   }
@@ -996,6 +1003,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(n);
   if (p.driver == DatabaseKind::IoTDb)
     return iotdbDefinitionSql(p,n);
+  if (p.driver==DatabaseKind::KwDb) return kwdbDefinitionSql(n);
   if (p.driver==DatabaseKind::CnosDb) return cnosDbDefinitionSql(n);
   if (p.driver==DatabaseKind::Tdengine) return tdengineDefinitionSql(n);
   if (isCqlFamily(p.driver))
@@ -1326,6 +1334,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     return out;
   }
   if (p.driver == DatabaseKind::QuestDb) return loadQuestDbCatalog(db, p, n, cancel);
+  if (p.driver == DatabaseKind::KwDb) return loadKwDbCatalog(db,p,n,cancel);
   if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && !isAnalyticalMySql(p.driver)) {
     CatalogResult result;
     result.cancelled = cancel->load();
@@ -2109,7 +2118,7 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
     if (accounts != AccountEngine::None && accounts != AccountEngine::File)
       result.nodes << child(n, "serverAccounts", "用户与权限", false);
   }
-  const bool routineScope=(n.kind=="schema" || (n.kind=="database" &&
+  const bool routineScope=p.driver!=DatabaseKind::KwDb && (n.kind=="schema" || (n.kind=="database" &&
       (isMySqlFamily(p.driver) || routineSqlKind(p.driver)==DatabaseKind::MySQL || p.driver==DatabaseKind::Firebird || p.driver==DatabaseKind::Teradata)));
   if (n.kind == "connection" && tablespaceFamily(p.driver) != TablespaceFamily::Unsupported &&
       (p.driver != DatabaseKind::GoldenDb || goldenDbTablespacesAvailable(db,cancel))) {
@@ -2130,10 +2139,10 @@ static CatalogResult loadCatalogNodes(Database& db, const ConnectionProfile& p,
     if(supportsSourceDesign(p.driver,"trigger"))appendFolder("triggers","触发器");
   }
   if(supportsViewDesign(p.driver) && (n.kind=="schema" || (n.kind=="database" && (isMySqlFamily(viewSqlKind(p.driver)) || isAnalyticalMySql(viewSqlKind(p.driver))))))appendFolder("views","视图");
-  if(n.kind=="table" && supportsSourceDesign(p.driver,"trigger"))appendFolder("triggers","触发器");
+  if(p.driver!=DatabaseKind::KwDb && n.kind=="table" && supportsSourceDesign(p.driver,"trigger"))appendFolder("triggers","触发器");
   // Protocol presets formerly exposed only service information. Add namespaces
   // for sequence browsing without pretending every preset supports PG tables.
-  if (p.driver != DatabaseKind::QuestDb && nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && !isAnalyticalMySql(p.driver) && n.kind == "connection" &&
+  if (p.driver != DatabaseKind::KwDb && p.driver != DatabaseKind::QuestDb && nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && !isAnalyticalMySql(p.driver) && n.kind == "connection" &&
       (supportsPackages(p.driver) || supportsSequences(p.driver) || supportsSourceDesign(p.driver,"function") || supportsSourceDesign(p.driver,"procedure") || supportsSourceDesign(p.driver,"view"))) {
     const auto protocol=nativeWireProfile(p.driver)->protocol;
     const bool mysql=protocol==DatabaseKind::MySQL;

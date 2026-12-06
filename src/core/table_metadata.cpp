@@ -1,3 +1,4 @@
+#include "navidog/kwdb.hpp"
 #include "table_design_internal.hpp"
 #include "postgres_catalog_names.hpp"
 #include "navidog/goldendb.hpp"
@@ -578,6 +579,61 @@ static void readMySqlFamilyTableStorage(Database& db, const ConnectionProfile& p
                 d.tablespace = design::unquote(space.text);
         }
     }
+}
+
+void readKwDbRelationalDetails(Database& db,TableDefinition& table,const Cancellation& cancel) {
+    const auto kind = K::KwDb;
+    const auto schema = lit(table.node.schema,kind);
+    const auto name = lit(table.node.object,kind);
+    const auto catalog = quoteIdentifier(table.node.database,kind) + ".pg_catalog.";
+    const auto constraints = read(db,"SELECT c.conname,c.contype,c.condef,c.convalidated "
+        "FROM "+catalog+"pg_constraint c JOIN "+catalog+"pg_class t ON t.oid=c.conrelid "
+        "JOIN "+catalog+"pg_namespace n ON n.oid=t.relnamespace "
+        "WHERE n.nspname="+schema+" AND t.relname="+name+" ORDER BY c.conname",cancel);
+    QSet<QString> constraintIndexes;
+    for (const auto& row : constraints.rows) {
+        const auto type = row.value(1).toString();
+        const auto definition = row.value(2).toString();
+        TableObject object;
+        object.name = object.originalName = row.value(0).toString();
+        object.enabled = row.value(3).toBool();
+        if (type=="p" || type=="u") constraintIndexes.insert(object.name);
+        if (type=="u") {
+            object.constraint = object.unique = true;
+            object.expression = paren(definition,0,kind);
+        } else if (type=="f") {
+            object.kind = TableObjectKind::ForeignKey;
+            object.columns = parseIdentifierList(paren(definition,0,kind),kind);
+            foreignRule(object,definition,kind);
+            if (object.referenceSchema.isEmpty()) object.referenceSchema = table.node.schema;
+            if (object.referenceColumns.size()!=object.columns.size() || object.columns.isEmpty() ||
+                definition.contains(" MATCH ",Qt::CaseInsensitive))
+                object.protectedReason = "此 KWDB 外键包含复杂属性，请通过 SQL 调整。";
+        } else if (type=="c") {
+            object.kind = TableObjectKind::Check;
+            object.expression = paren(definition,0,kind);
+        } else continue;
+        if (!object.enabled || (object.kind!=TableObjectKind::ForeignKey && object.expression.isEmpty()))
+            object.protectedReason = "缺少可编辑的 KWDB 约束定义。";
+        table.objects << object;
+    }
+    const auto indexes = read(db,"SELECT indexname,indexdef FROM "+catalog+
+        "pg_indexes WHERE schemaname="+schema+" AND tablename="+name+" ORDER BY indexname",cancel);
+    for (const auto& row : indexes.rows) {
+        const auto indexName = row.value(0).toString();
+        if (constraintIndexes.contains(indexName)) continue;
+        const auto definition = row.value(1).toString();
+        TableObject object;
+        object.name = object.originalName = indexName;
+        object.unique = definition.startsWith("CREATE UNIQUE ",Qt::CaseInsensitive);
+        parseIndex(object,definition,kind);
+        if (object.expression.isEmpty() || !object.sql.isEmpty())
+            object.protectedReason = "此 KWDB 索引包含复杂属性，请通过 SQL 调整。";
+        table.objects << object;
+    }
+    const auto tables = read(db,"SHOW TABLES FROM "+kwdbSchemaName(table.node)+" WITH COMMENT",cancel);
+    for (const auto& row : tables.rows)
+        if (row.value(0).toString()==table.node.object) table.comment = row.value(2).toString();
 }
 
 void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d,const Cancellation& cancel){auto k=p.driver;auto q=[&](const QString& s){return read(db,s,cancel);};auto l=[&](QString s){return lit(s,k);};auto table=tableQualifiedName(p,d.node);auto filter=" WHERE table_schema="+l(mysql(k)?d.node.database:d.node.schema)+" AND table_name="+l(d.node.object);

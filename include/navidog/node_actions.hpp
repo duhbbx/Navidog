@@ -102,7 +102,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
            supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana)a<<A::NewSchema;
         if (driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::NewDatabase;
         a<<A::NewQuery;
-        if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access || driver==DatabaseKind::QuestDb || driver==DatabaseKind::Tdengine || driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
+        if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access || driver==DatabaseKind::QuestDb || driver==DatabaseKind::KwDb || driver==DatabaseKind::Tdengine || driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::NebulaGraph) a<<A::DesignGraphObject;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
@@ -514,7 +514,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="views" || kind=="materializedViews") return {A::NewSource,A::Refresh};
         if (kind=="view" || kind=="materializedView") {
             QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::EditSource,A::DropSource};
-            if (kind=="materializedView") actions<<A::RefreshMaterializedView;
+            if (kind=="materializedView") actions<<A::RefreshMaterializedView<<A::EditSource;
             return actions<<A::Refresh<<A::CopyName;
         }
         if (kind=="columns" || kind=="foreignKeys" || kind=="indexes") return {A::NewTableChild,A::Refresh};
@@ -677,6 +677,47 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
 }
 
 inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown){
+    if (driver==DatabaseKind::KwDb) {
+        using A=NodeAction;
+        const auto& kind=n.kind;
+        const bool system=isSystemCatalogNode(driver,n);
+        const bool series=n.tableProperties.value("kwdbEngine")=="TIME SERIES";
+        if (kind=="database" || kind=="schema") {
+            QVector<A> actions{opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::DatabaseConsole,
+                A::RunDatabaseSqlFile,A::SearchDatabase,A::NamespaceProperties,A::Refresh,A::CopyName};
+            if (!system) actions<<A::NewTable<<A::ClearAllTables<<A::DropAllTables;
+            return actions;
+        }
+        if (kind=="tables") return system?QVector<A>{A::Refresh}:QVector<A>{A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh};
+        if (kind=="table") {
+            QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::ExportTable,A::Refresh,A::CopyName};
+            if (!system) actions<<A::AlterTable<<A::RenameTable<<A::DropTable<<A::DeleteRows<<A::ImportTable<<A::DumpTable<<
+                A::GenerateSql<<A::MaintainTable<<A::Dictionary<<A::CopyTable<<A::TablePermissions<<A::GenerateTableData<<A::TableModel;
+            return actions;
+        }
+        if (kind=="views" || kind=="materializedViews" || kind=="functions" || kind=="procedures" || kind=="triggers") {
+            if (system || (kind=="triggers" && n.object.isEmpty())) return {A::Refresh};
+            return {A::NewSource,A::Refresh};
+        }
+        if (kind=="view" || kind=="materializedView") {
+            QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
+            if (!system) {
+                actions<<A::DropSource<<A::RenameObject;
+                if (kind=="materializedView") actions<<A::RefreshMaterializedView;
+                else if (!series) actions<<A::EditSource;
+            }
+            return actions;
+        }
+        if (kind=="function" || kind=="procedure")
+            return system?QVector<A>{A::Definition,A::CopyName}:QVector<A>{A::Definition,A::EditSource,A::DropSource,A::CallSource,A::Refresh,A::CopyName};
+        if (kind=="trigger")
+            return system?QVector<A>{A::Definition,A::CopyName}:QVector<A>{A::Definition,A::EditSource,A::RenameObject,A::DropSource,A::Refresh,A::CopyName};
+        if (kind=="columns" || kind=="indexes" || kind=="foreignKeys" || kind=="checks")
+            return system || series?QVector<A>{A::Refresh}:QVector<A>{A::NewTableChild,A::Refresh};
+        if (kind=="column" || kind=="index" || kind=="foreignKey" || kind=="check")
+            return system || series?QVector<A>{A::ObjectProperties,A::CopyName}:
+                QVector<A>{A::ObjectProperties,A::EditTableChild,A::DeleteTableChild,A::CopyName};
+    }
     if (driver==DatabaseKind::CnosDb) {
         using A=NodeAction;
         const auto& kind=n.kind;

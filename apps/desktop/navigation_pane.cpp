@@ -2441,7 +2441,7 @@ QVector<navidog::CatalogNode> cachedObjectPath(const navidog::ConnectionProfile 
                               driver == DatabaseKind::IvorySql) && !navidog::hasGaussDatabaseNode(driver) &&
                               driver!=DatabaseKind::Snowflake && driver!=DatabaseKind::DatabricksSql;
     const bool hasDatabase = !schemaAtRoot && driver != DatabaseKind::Access;
-    const bool hasSchema = schemaAtRoot || driver==DatabaseKind::Kylin || sparkCatalog || navidog::usesNativePostgres(driver) ||
+    const bool hasSchema = schemaAtRoot || driver==DatabaseKind::KwDb || driver==DatabaseKind::Kylin || sparkCatalog || navidog::usesNativePostgres(driver) ||
                            navidog::isTrinoFamily(driver) || driver == DatabaseKind::SQLServer ||
                            navidog::hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver) ||
                            driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql;

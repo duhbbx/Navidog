@@ -1238,7 +1238,7 @@ void MainWindow::openTableDesigner(const QString &id, navidog::CatalogNode n, bo
         n.kind = "table";
         n.object.clear();
         n.name.clear();
-        if (navidog::usesUpstreamPostgres(it->driver) && n.schema.isEmpty())
+        if ((navidog::usesUpstreamPostgres(it->driver) || it->driver==navidog::DatabaseKind::KwDb) && n.schema.isEmpty())
             n.schema = "public";
         if (it->driver == navidog::DatabaseKind::SQLServer &&
             n.schema.isEmpty())

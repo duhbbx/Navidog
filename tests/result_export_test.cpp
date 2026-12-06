@@ -1,3 +1,4 @@
+#include "navidog/kwdb.hpp"
 #include "navidog/http_documents.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
@@ -1101,9 +1102,124 @@ public:
     }
 };
 
+class OfflineKwDb final : public Database {
+public:
+    bool series = false;
+    QStringList operations;
+    QVector<QVariant> lastValues;
+    QStringList tables() override { return {"sensors"}; }
+    QString serverVersion() override { return "3.0.0"; }
+    QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+        const auto rows=[](QStringList columns,QVector<QVector<QVariant>> data) {
+            QueryResult result;
+            result.columns=std::move(columns);
+            result.rows=std::move(data);
+            return result;
+        };
+        if (sql.startsWith("SHOW DATABASES")) return rows({"database_name","engine_type"},{{"lab",series?"TIME SERIES":"RELATIONAL"}});
+        if (sql.startsWith("SHOW SCHEMAS")) return rows({"schema_name"},{{"public"}});
+        if (sql.startsWith("SHOW TABLES")) return rows({"table_name","table_type","comment"},{{"sensors",series?"TIME SERIES TABLE":"BASE TABLE","Measurements"}});
+        if (sql.startsWith("SHOW COLUMNS")) {
+            const QStringList names{"column_name","data_type","is_nullable","column_default","generation_expression","indices","is_hidden","is_tag","comment"};
+            if (series) return rows(names,{{"ts","TIMESTAMPTZ",false,{},{},{},false,false,{}},
+                {"reading","FLOAT8",true,{},{},{},false,false,{}},{"site","INT4",false,{},{},{},false,true,{}}});
+            return rows(names,{{"id","INT4",false,{},{},{},false,false,{}},{"value","STRING",true,{},{},{},false,false,{}}});
+        }
+        if (sql.startsWith("SELECT descriptor_id, create_statement"))
+            return rows({"descriptor_id","create_statement","descriptor_type"},{{77,series?
+                "CREATE TABLE sensors (ts TIMESTAMPTZ NOT NULL, reading FLOAT8) TAGS (site INT4 NOT NULL) PRIMARY TAGS (site)":
+                "CREATE TABLE sensors (id INT4 NOT NULL PRIMARY KEY, value STRING)","table"}});
+        if (sql.startsWith("SHOW CONSTRAINTS"))
+            return rows({"table_name","constraint_name","constraint_type","details","validated"},
+                {{"sensors","primary","PRIMARY KEY","PRIMARY KEY (id ASC)",true}});
+        if (sql.startsWith("SHOW INDEXES"))
+            return rows({"table_name","index_name","non_unique","seq_in_index","column_name","direction","storing","implicit"},
+                {{"sensors","primary",false,1,"id","ASC",false,false},{"sensors","primary",false,2,"value","N/A",true,false}});
+        if (sql.contains("kwdb_internal.kwdb_attributes")) return rows({"tag_name","is_primary"},{{"site",true}});
+        if (sql.startsWith("SELECT c.conname") || sql.startsWith("SELECT indexname,indexdef")) return {};
+        if (sql=="SELECT current_schema()") return rows({"current_schema"},{{"public"}});
+        throw std::runtime_error("Unexpected offline KWDB SQL: "+sql.toStdString());
+    }
+    QueryResult executeBound(const QString& sql,const QVector<QVariant>& values,QueryLimits,const Cancellation&) override {
+        operations << sql;
+        lastValues=values;
+        QueryResult result;
+        result.affectedRows=1;
+        return result;
+    }
+};
+
 class ResultExportTest : public QObject {
     Q_OBJECT
 private slots:
+    void kwdbRelationCatalogAndResultIdentity() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::KwDb;
+        profile.database="lab";
+        OfflineKwDb db;
+        const auto cancel=cancellation();
+        CatalogNode node;
+        node.kind="tables";
+        node.database="lab";
+        node.schema="public";
+        node.tableProperties["kwdbEngine"]="RELATIONAL";
+        const auto catalog=loadCatalog(db,profile,node,cancel);
+        QVERIFY2(catalog.error.isEmpty(),qPrintable(catalog.error));
+        QCOMPARE(catalog.nodes.size(),1);
+        const auto table=readKwDbTable(db,profile,catalog.nodes.front(),cancel,true);
+        QCOMPARE(table.node.key,QString("77"));
+        QCOMPARE(table.columns.front().primaryKey,1);
+        QCOMPARE(table.columns.back().primaryKey,0);
+        QCOMPARE(table.comment,QString("Measurements"));
+        auto destination=table.node;
+        destination.object="copy";
+        QVERIFY(kwdbCopyTableSql(table,destination).startsWith("CREATE TABLE \"lab\".\"public\".\"copy\""));
+        QueryResult snapshot;
+        snapshot.columns={"id","value"};
+        snapshot.rows={{1,"sample"}};
+        const auto source=queryDataSource(db,profile,"SELECT * FROM \"lab\".\"public\".sensors",cancel,&snapshot);
+        QVERIFY(source.has_value());
+        QVERIFY(source->editableSnapshot);
+        QCOMPARE(source->editableSnapshot->table.node.key,QString("77"));
+    }
+
+    void kwdbSeriesAppendAndDefinitionGuards() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::KwDb;
+        profile.database="lab";
+        OfflineKwDb db;
+        db.series=true;
+        const auto cancel=cancellation();
+        CatalogNode node;
+        node.kind="table";
+        node.name=node.object="sensors";
+        node.database="lab";
+        node.schema="public";
+        const auto table=readKwDbTable(db,profile,node,cancel,true);
+        QVERIFY(kwdbTimeSeries(table.node));
+        QCOMPARE(table.node.tableProperties.value("kwdbPrimaryTags").toStringList(),QStringList{"site"});
+        const auto ddl=kwdbTimeSeriesTableSql({},table);
+        QVERIFY(ddl.front().contains("PRIMARY TAGS (\"site\")"));
+        DataRowChange row;
+        row.state=DataRowState::Inserted;
+        row.values={"2026-12-06 10:00:00+00",42.25,1};
+        row.touched={0,1};
+        QVERIFY(!appendKwDbTimeSeries(db,profile,table,{row},cancel).error.isEmpty());
+        QVERIFY(db.operations.isEmpty());
+        row.touched.insert(2);
+        const auto written=appendKwDbTimeSeries(db,profile,table,{row},cancel);
+        QVERIFY2(written.error.isEmpty(),qPrintable(written.error));
+        QCOMPARE(written.inserted,1);
+        QVERIFY(db.operations.front().contains("VALUES ($1, $2, $3)"));
+        QCOMPARE(db.lastValues.at(0),row.values.at(0));
+        auto trigger=node;
+        trigger.kind="trigger";
+        trigger.object="audit";
+        trigger.tableProperties["triggerTable"]="sensors";
+        const auto rewritten=kwdbRewriteSource(trigger,"CREATE TRIGGER draft AFTER UPDATE ON wrong FOR EACH ROW $$BEGIN SELECT 1; END$$;");
+        QVERIFY(rewritten.contains("TRIGGER \"audit\" AFTER UPDATE ON \"lab\".\"public\".\"sensors\""));
+        QVERIFY_EXCEPTION_THROWN(kwdbRewriteSource(trigger,rewritten+" DROP TABLE sensors;"),std::runtime_error);
+    }
     void influxFluxTransportAndCachedWhere() {
         using namespace navidog::native;
         const QString script = R"(from(bucket: "sensors") |> range(start: -1h))";

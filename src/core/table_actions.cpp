@@ -1,3 +1,4 @@
+#include "navidog/kwdb.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
@@ -635,6 +636,7 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if(k==K::KwDb) return a!=A::Check && a!=A::Repair && a!=A::Optimize && a!=A::BuildBI && a!=A::Truncate;
     if (k==K::CnosDb) return a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::Dictionary ||
         a==A::ImportCsv || a==A::ExportCsv || a==A::ExportSql || a==A::CopyStructure || a==A::CopyData ||
         a==A::GenerateData;
@@ -1187,7 +1189,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
                 (task.revoke?" FROM ":" TO ")+principal;
         }
         return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+
-            (usesPostgresCompatibleSql(k) || k==K::Snowflake ?" ON TABLE ":" ON ")+table+
+            (usesPostgresCompatibleSql(k) || k==K::Snowflake || k==K::KwDb ?" ON TABLE ":" ON ")+table+
             (task.revoke?" FROM ":" TO ")+(k==K::Snowflake ? "ROLE " : "")+principal;
     }
     case A::TablePrivileges:
@@ -1200,6 +1202,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             "SHOW GRANT USER "+quoteIdentifier(p.user,k)+" ON TABLE "+table;
         if (usesHiveFieldDdl(k)) return "SHOW GRANT ON TABLE "+table;
         if(k==K::CockroachDb || k==K::Snowflake || k==K::DatabricksSql)return "SHOW GRANTS ON TABLE " + table;
+        if (k==K::KwDb) return "SHOW GRANTS ON TABLE "+table;
         if(usesPostgresCompatibleSql(k))return "SELECT grantee, privilege_type, is_grantable FROM information_schema.role_table_grants WHERE table_schema="+literal(task.node.schema,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege_type";
         if(mysql(k))return "SELECT grantee, privilege_type, is_grantable FROM information_schema.table_privileges WHERE table_schema="+literal(task.node.database,k)+" AND table_name="+literal(task.node.object,k)+" ORDER BY grantee,privilege_type";
         if(k==K::SQLServer)return "SELECT USER_NAME(grantee_principal_id) AS grantee,permission_name,state_desc FROM sys.database_permissions WHERE class=1 AND major_id=OBJECT_ID("+literal(table,k)+") ORDER BY grantee,permission_name";
@@ -1222,6 +1225,10 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     case A::CountRows:return QString(k==K::SQLServer?"SELECT COUNT_BIG(*) AS row_count FROM ":"SELECT COUNT(*) AS row_count FROM ")+table+
         (k==K::ScyllaDb ? " BYPASS CACHE" : "");
     case A::Analyze:
+        if (k==K::KwDb) {
+            if (kwdbTimeSeries(task.node)) fail("KWDB 时序表的统计信息通过服务器维护。");
+            return "CREATE STATISTICS navidog_statistics FROM "+table;
+        }
         if (k==K::Db2) return "CALL SYSPROC.ADMIN_CMD("+literal("RUNSTATS ON TABLE "+table+" AND INDEXES ALL",k)+")";
         if (k==K::Impala) return "COMPUTE STATS "+table;
         if (k==K::DatabricksSql || usesHiveFieldDdl(k) || usesSparkObjectDialect(k)) return "ANALYZE TABLE "+table+" COMPUTE STATISTICS";
@@ -1311,8 +1318,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         if (a == A::ExportSql && navidog::usesNativePostgres(p.driver)) return postgresDump(p,task,cancel,backgroundProgress);
-        auto connection = (p.driver==K::Db2 || p.driver==K::CnosDb) ? scopeDatabase(p,task.node) : p;
-        if (p.driver==K::CnosDb) connection.advanced.initialSql.clear();
+        auto connection = (p.driver==K::Db2 || p.driver==K::CnosDb || p.driver==K::KwDb) ? scopeDatabase(p,task.node) : p;
+        if (p.driver==K::CnosDb || p.driver==K::KwDb) connection.advanced.initialSql.clear();
         if (hasAnalyticalJdbcWorkbench(p.driver) || p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::ClickHouse || p.driver==K::Databend || hasOlapWorkbench(p.driver)) connection.advanced.initialSql.clear();
         if (p.driver==K::BigQuery) {
             connection=scopeDatabase(p,task.node);
@@ -2332,6 +2339,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     refs<<QJsonObject{{"table",(scope.isEmpty()?QString{}:scope+".")+relation.referenceTable},{"detail",relation.name}};
                 }
             } else if(p.driver==K::SQLite)refSql="SELECT [table],[from]||' → '||[to] AS detail FROM pragma_foreign_key_list("+literal(task.node.object,p.driver)+", "+literal(task.node.schema.isEmpty()?"main":task.node.schema,p.driver)+")";
+            else if (p.driver==K::KwDb) refSql="SELECT n.nspname||'.'||t.relname,c.condef FROM pg_constraint c "
+                "JOIN pg_class t ON t.oid=c.confrelid JOIN pg_namespace n ON n.oid=t.relnamespace "
+                "WHERE c.contype='f' AND c.conrelid=(SELECT descriptor_id FROM kwdb_internal.create_statements WHERE schema_name="+
+                literal(task.node.schema,p.driver)+" AND descriptor_name="+literal(task.node.object,p.driver)+")";
             else if(navidog::usesNativePostgres(p.driver))refSql="SELECT n.nspname||'.'||t.relname,pg_get_constraintdef(c.oid) FROM pg_constraint c JOIN pg_class t ON t.oid=c.confrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE c.contype='f' AND c.conrelid="+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(task.node) : tableQualifiedName(p,task.node),p.driver)+"::regclass";
             else if(mysql(p.driver))refSql="SELECT CONCAT(referenced_table_schema,'.',referenced_table_name),CONCAT(column_name,' → ',referenced_column_name) FROM information_schema.key_column_usage WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver)+" AND referenced_table_name IS NOT NULL";
             else if(p.driver==K::SQLServer)refSql="SELECT OBJECT_SCHEMA_NAME(referenced_object_id)+'.'+OBJECT_NAME(referenced_object_id),name FROM sys.foreign_keys WHERE parent_object_id=OBJECT_ID("+literal(tableQualifiedName(p,task.node),p.driver)+")";
@@ -2345,6 +2356,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             auto folder=task.node;folder.kind="indexes";auto catalog=loadCatalog(*db,p,folder,cancel);if(!catalog.error.isEmpty() || catalog.truncated)fail("索引元数据未完整读取："+catalog.error);for(auto n:catalog.nodes)indexes<<n.name;
             out.document={{"table",tableQualifiedName(p,task.node)},{"columns",columns},{"references",refs},{"indexes",indexes}};out.applied=true;out.report="已读取表结构、索引及外键关系。";
         } else if (a == A::GenerateData) {
+            const bool kwdbSeries=p.driver==K::KwDb && kwdbTimeSeries(readKwDbTable(*db,connection,task.node,cancel,false).node);
             QString gbaseIdentity;
             QString phoenixIdentity;
             if (p.driver==K::Phoenix && !task.generation.preview) {
@@ -2358,7 +2370,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     fail("生成测试数据需要开启标准事务的 GBase 8a EXPRESS 表。");
             }
             if (!task.generation.preview && p.driver!=K::DatabricksSql && p.driver!=K::CnosDb && p.driver!=K::IoTDb && p.driver!=K::Tdengine &&
-                !singleRequestTransport && !warehouse && !cql) {
+                !singleRequestTransport && !warehouse && !cql && !kwdbSeries) {
                 if (p.driver == K::SQLite) {
                     run("BEGIN IMMEDIATE");
                     transaction = true;
@@ -2399,7 +2411,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                                         done == total && p.driver!=K::IoTDb && p.driver!=K::Tdengine ? "正在提交事务" : "正在生成并写入"});
             }, literal, p.driver==K::DatabricksSql ? std::function<void()>(begin) :
                 warehouse || singleRequestTransport ? std::function<void()>([&] { irreversibleStarted=true; }) : std::function<void()>{});
-            if (cql || p.driver==K::Tdengine || p.driver==K::IoTDb || p.driver==K::CnosDb) return out;
+            if (cql || p.driver==K::Tdengine || p.driver==K::IoTDb || p.driver==K::CnosDb ||
+                kwdbSeries) return out;
             if (!task.generation.preview) {
                 if (cancel->load()) fail("操作已停止");
                 commit();
@@ -2428,6 +2441,27 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     columns+" FROM "+spannerObjectName(p,task.node)).affectedRows;
                 commit();
             }
+            out.applied=true;
+            out.report="已复制为 "+task.targetName+QString("，复制 %1 行。").arg(out.rows);
+        } else if (p.driver==K::KwDb && (a==A::CopyStructure || a==A::CopyData)) {
+            const auto source=readKwDbTable(*db,connection,task.node,cancel,true);
+            if (!source.exists || isSystemCatalogNode(p.driver,source.node))
+                fail("请选择可复制的 KWDB 用户表。");
+            const auto target=kwdbQualifiedName(destination);
+            const bool timeSeries=kwdbTimeSeries(source.node);
+            if (timeSeries) irreversibleStarted=true;
+            else begin();
+            run(kwdbCopyTableSql(source,destination));
+            created = timeSeries;
+            if (a==A::CopyData) {
+                QStringList fields;
+                for (const auto& column:source.columns)
+                    if (column.generatedExpression.isEmpty()) fields<<quoteIdentifier(column.name,p.driver);
+                if (fields.isEmpty()) fail("没有可复制的普通字段。");
+                out.rows=run("INSERT INTO "+target+" ("+fields.join(", ")+") SELECT "+
+                    fields.join(", ")+" FROM "+kwdbQualifiedName(source.node)).affectedRows;
+            }
+            if (!timeSeries) commit();
             out.applied=true;
             out.report="已复制为 "+task.targetName+QString("，复制 %1 行。").arg(out.rows);
         } else if (p.driver==K::QuestDb && (a==A::CopyStructure || a==A::CopyData)) {
@@ -2937,7 +2971,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                             continue;
                         }
                     }
-                    if (a == A::ExportSql && (p.driver==K::QuestDb || copiesCatalogTable(p.driver) || exactMySqlFiles)) {
+                    if (a == A::ExportSql && (p.driver==K::QuestDb || p.driver==K::KwDb || copiesCatalogTable(p.driver) || exactMySqlFiles)) {
                         QueryResult inserts;
                         inserts.rows.resize(page.rows.size());
                         for (int col = 0; col < page.columns.size(); ++col) {
@@ -3037,6 +3071,20 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.rows=selections.size();
             out.applied=true;
             out.report=QString("已导入 %1 行。").arg(out.rows);
+        }else if(a==A::ImportCsv && p.driver==K::KwDb && kwdbTimeSeries(
+            readKwDbTable(*db,connection,task.node,cancel,false).node)) {
+            const auto schema=readKwDbTable(*db,connection,task.node,cancel,false);
+            auto input=task;
+            input.maxRows=qMin(input.maxRows,1000);
+            const auto rows=readKeyedCsv(input,schema,cancel);
+            const auto imported=appendKwDbTimeSeries(*db,connection,schema,rows,cancel);
+            out.rows=imported.inserted;
+            out.error=imported.error;
+            out.cancelled=imported.cancelled;
+            out.commitUnknown=imported.commitUnknown;
+            out.applied=!out.cancelled && out.error.isEmpty();
+            out.partial=!out.applied && (out.rows>0 || out.commitUnknown);
+            out.report=QString("已确认导入 %1 行。").arg(out.rows);
         }else if(a==A::ImportCsv && (cql || p.driver==K::Tdengine || p.driver==K::IoTDb || p.driver==K::CnosDb)) {
             const auto schema=cql ? readCqlDataSchema(*db,connection,task.node,cancel) :
                                     p.driver==K::IoTDb ? readIoTDbTable(*db,connection,task.node,cancel,false) :
@@ -3063,7 +3111,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (backgroundProgress) backgroundProgress({0, sourceBytes, TaskUnit::Bytes, "正在读取 CSV"});
             if(file.peek(3)==QByteArray::fromHex("efbbbf"))file.read(3);QVector<CsvField> row;if(!csvRow(file,row,cancel))fail("CSV 文件为空");
             const bool sqlServerImport = p.driver == K::SQLServer;
-            const bool typedPgwireImport=(p.driver==K::PolarDbPostgres || p.driver==K::IvorySql);
+            const bool typedPgwireImport=(p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::KwDb);
             const bool snowflakeImport=p.driver==K::Snowflake;
             const bool databricksImport=p.driver==K::DatabricksSql;
             const bool typed = p.driver==K::QuestDb || hasAnalyticalJdbcWorkbench(p.driver) || typedTableData(p.driver) || p.driver==K::Access || p.driver==K::Spanner || p.driver==K::SapHana || sqlServerImport || typedPgwireImport ||

@@ -118,7 +118,7 @@ void validateObjectSql(const ConnectionProfile& p,const TableDefinition& d,const
     }
     auto identity=[&](int i){QStringList parts;if(i+2<ts.size() && ts[i].text.compare("IF",Qt::CaseInsensitive)==0)i+=3;if(i<ts.size() && ts[i].text.compare("ONLY",Qt::CaseInsensitive)==0)++i;while(i<ts.size()){if(ts[i].kind!=sql::TokenKind::Word && ts[i].kind!=sql::TokenKind::Identifier)break;parts<<unquote(ts[i++].text);if(i>=ts.size() || ts[i].text!=".")break;++i;}return parts;};auto name=identity(start),table=identity(on);if(name.isEmpty() || name.last()!=o.name)fail("完整定义中的对象名称必须与名称列一致："+o.name);if(table.isEmpty() || table.last()!=d.node.object)fail("完整定义的 ON 目标必须是当前表："+d.node.object);auto schema=mysql(p.driver)?d.node.database:d.node.schema;if(table.size()>1 && !schema.isEmpty() && table[table.size()-2]!=schema)fail("完整定义的数据库 / Schema 与当前表不一致");if((usesGaussJdbc(p.driver) || usesPostgresTableDesignJdbc(p.driver) || p.driver==K::OceanBaseOracle || p.driver==K::Db2) && !schema.isEmpty() && table.size()!=2)
         fail("完整定义中的目标表名需要带 Schema");
-    if (isDistributedPostgres(p.driver) && table.size()>2) {
+    if ((isDistributedPostgres(p.driver) || p.driver==K::KwDb) && table.size()>2) {
         const auto database=d.node.database.isEmpty() ? p.database : d.node.database;
         if (table.size()!=3 || database.isEmpty() || table.front()!=database)
             fail("完整定义的数据库与当前表不一致");
@@ -334,9 +334,9 @@ QString dropObject(const ConnectionProfile& p,const TableDefinition& d,const Tab
         }
         if (k == K::Dameng && o.method == "FULLTEXT")
             return "DROP CONTEXT INDEX " + qualifiedObject(p,d.node,o.name) + " ON " + table;
-        if(k==K::CockroachDb)return "DROP INDEX "+table+"@"+n;
+        if(k==K::CockroachDb || k==K::KwDb)return "DROP INDEX "+table+"@"+n;
         if(mysql(k) || k==K::SQLServer)return "DROP INDEX "+n+" ON "+table;return "DROP INDEX "+qualifiedObject(p,d.node,o.name);}
-    if(k==K::CockroachDb && o.kind==TableObjectKind::Index && o.constraint)
+    if((k==K::CockroachDb || k==K::KwDb) && o.kind==TableObjectKind::Index && o.constraint)
         return "DROP INDEX "+table+"@"+n+" CASCADE";
     if(o.kind==TableObjectKind::Trigger){if(navidog::usesNativePostgres(k))return "DROP TRIGGER "+n+" ON "+table;return "DROP TRIGGER "+qualifiedObject(p,d.node,o.name);}
     return "ALTER TABLE "+table+" DROP "+QString(mysql(k)?o.kind==TableObjectKind::ForeignKey?"FOREIGN KEY ":o.kind==TableObjectKind::Check?(k==K::MariaDB || k==K::TiDB?"CONSTRAINT ":"CHECK "):"INDEX ":"CONSTRAINT ")+n+

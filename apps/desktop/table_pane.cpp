@@ -1,3 +1,4 @@
+#include "navidog/kwdb.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/analytical_jdbc.hpp"
@@ -635,6 +636,12 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         fields->setColumnHidden(4,false);
         properties->hide();
     }
+    if (p.driver==K::KwDb && navidog::kwdbTimeSeries(n)) {
+        for (const auto column:{3,6,7,8,9,10}) fields->setColumnHidden(column,true);
+        fields->setColumnHidden(5,false);
+        fields->setColumnWidth(5,140);
+        properties->hide();
+    }
     if (p.driver==K::CnosDb) {
         for (const auto column:{2,3,4,6,7,8,10,11,12}) fields->setColumnHidden(column,true);
         fields->setColumnHidden(5,false);
@@ -899,6 +906,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         if (p.driver==K::Impala || (p.driver==K::BigQuery && (type==O::Check || type==O::Trigger)) ||
             ((p.driver==K::Spanner || p.driver==K::SapHana) && type==O::Trigger))
             sections->setTabVisible(tab,false);
+        if (p.driver==K::KwDb && (type==O::Trigger || navidog::kwdbTimeSeries(n))) sections->setTabVisible(tab,false);
         if (p.driver==K::IoTDb || p.driver==K::CnosDb || (p.driver==K::Tdengine && (type!=O::Index || n.tableProperties.value("tdengineTableKind")!="SUPER_TABLE")) ||
             (p.driver==K::QuestDb && type!=O::Index)) sections->setTabVisible(tab,false);
         if (p.driver==K::QuestDb && type==O::Index)
@@ -1005,7 +1013,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     withoutRowid->setObjectName("tableWithoutRowid");
     strict = new navidog::ui::CheckBox("STRICT 类型检查", this);
     strict->setObjectName("tableStrict");
-    if (p.driver==K::Tdengine || p.driver==K::IoTDb || p.driver==K::CnosDb) {
+    if (p.driver==K::Tdengine || p.driver==K::IoTDb || p.driver==K::CnosDb || p.driver==K::KwDb) {
         // These engines have no generic engine, character set, or row-format options.
     } else if (p.driver==K::QuestDb) {
         auto* storage = formStyle::section(settingsColumn, "存储", "server");
@@ -1288,6 +1296,22 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             navidog::setQuestDbColumnStorage(c,true,false);
         }
         QVector<navidog::TableColumn> initial{c};
+        if (p.driver==K::KwDb && navidog::kwdbTimeSeries(n)) {
+            initial[0].name="ts";
+            initial[0].type="TIMESTAMPTZ";
+            initial[0].nullable=false;
+            initial[0].primaryKey=0;
+            navidog::TableColumn reading;
+            reading.name="reading";
+            reading.type="DOUBLE PRECISION";
+            initial << reading;
+            navidog::TableColumn device;
+            device.name="device";
+            device.type="INT";
+            device.nullable=false;
+            device.attributes="PRIMARY TAG";
+            initial << device;
+        }
         if (p.driver==K::CnosDb) {
             initial[0].name="time";
             initial[0].type="TIMESTAMP";

@@ -16,7 +16,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::PostgreSQL: case K::CustomPostgres: case K::PolarDbPostgres: case K::IvorySql: case K::YugabyteDb: case K::TimescaleDb:
     case K::HighGo: case K::Vastbase: case K::GBase8c: case K::Doltgres: case K::OpenTenBase: case K::Cloudberry: case K::Kingbase: case K::UxDb: case K::OpenGauss: case K::GaussDb: case K::MogDb:
         return E::Postgres;
-    case K::CockroachDb: return E::Cockroach;
+    case K::CockroachDb: case K::KwDb: return E::Cockroach;
     case K::SQLServer: return realm==AccountRealm::Instance ? E::SqlServerInstance : E::SqlServer;
     case K::Oracle: case K::OceanBaseOracle: case K::Dameng: case K::YashanDb: return E::Oracle;
     case K::MySQL: case K::CustomMySql: case K::MariaDB: case K::OceanBase: case K::TiDB:
@@ -55,7 +55,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
 QString accountEngineDescription(E engine) {
     switch (engine) {
     case E::Cockroach:
-        return "用户和角色在实例级定义。CockroachDB 将账号名转换为小写。对象权限使用当前数据库。";
+        return "用户和角色在实例级定义。账号名统一为小写。对象权限使用当前数据库。";
     case E::Postgres:
         return "登录用户和组角色在实例级定义。对象权限显示当前数据库中的直接授权。";
     case E::SqlServer:

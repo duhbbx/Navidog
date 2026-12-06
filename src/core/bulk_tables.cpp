@@ -2,6 +2,7 @@
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
 #include "navidog/cnosdb.hpp"
+#include "navidog/kwdb.hpp"
 #include "navidog/bigquery.hpp"
 #include "navidog/manticore.hpp"
 #include "navidog/access.hpp"
@@ -130,6 +131,32 @@ bool truth(const QVariant& value) {
 QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, CatalogNode scope, const Cancellation& cancel) {
     QVector<CatalogNode> out;
     const auto k=p.driver;
+    if (k==K::KwDb) {
+        if (isSystemCatalogNode(k,scope)) design::fail("请选择 KWDB 用户数据库。");
+        QVector<CatalogNode> schemas;
+        if (scope.kind=="database") {
+            const auto listed=loadKwDbCatalog(db,p,scope,cancel);
+            if (listed.cancelled || listed.truncated || !listed.error.isEmpty()) design::fail("KWDB Schema 目录未完整读取。");
+            schemas=listed.nodes;
+        } else schemas << scope;
+        for (auto schema:schemas) {
+            if (isSystemCatalogNode(k,schema) || schema.schema.isEmpty()) continue;
+            schema.kind="tables";
+            const auto listed=loadKwDbCatalog(db,p,schema,cancel);
+            if (listed.cancelled || listed.truncated || !listed.error.isEmpty()) design::fail("KWDB 用户表目录未完整读取。");
+            for (const auto& table:listed.nodes) {
+                if (scope.kind=="table" && table.object!=scope.object) continue;
+                const auto definition=readKwDbTable(db,p,table,cancel,true);
+                if (definition.node.key.isEmpty() || definition.rawSql.isEmpty())
+                    design::fail("KWDB 表目录标识或定义不可见。");
+                auto node=definition.node;
+                node.tableProperties["kwdbBulkDefinition"]=definition.rawSql;
+                out << node;
+                if (out.size()>2000) design::fail("KWDB 表目录超过批量维护上限。");
+            }
+        }
+        return out;
+    }
     if (k==K::CnosDb) {
         if (isSystemCatalogNode(k,scope)) design::fail("请选择 CnosDB 用户库");
         scope.kind="tables";
@@ -292,6 +319,9 @@ QString foreignKeySql(K k) {
                "JOIN pragma_foreign_key_list(s.name,'main') f WHERE s.type='table' GROUP BY s.name,f.id,f.[table]";
     if (mysql(k)) return "SELECT DISTINCT table_schema,table_name,referenced_table_schema,referenced_table_name,"
         "constraint_name,'',0 FROM information_schema.key_column_usage WHERE referenced_table_name IS NOT NULL";
+    if (k==K::KwDb) return "SELECT nc.nspname,c.relname,np.nspname,p.relname,f.conname,f.condef,0 "
+        "FROM pg_constraint f JOIN pg_class c ON c.oid=f.conrelid JOIN pg_class p ON p.oid=f.confrelid "
+        "JOIN pg_namespace nc ON nc.oid=c.relnamespace JOIN pg_namespace np ON np.oid=p.relnamespace WHERE f.contype='f'";
     if (usesPostgresCompatibleSql(k)) return "SELECT nc.nspname,c.relname,np.nspname,p.relname,f.conname,"
         "pg_get_constraintdef(f.oid),CASE WHEN f.condeferrable THEN 1 ELSE 0 END "
         "FROM pg_constraint f JOIN pg_class c ON c.oid=f.conrelid JOIN pg_class p ON p.oid=f.confrelid "
@@ -389,7 +419,7 @@ QVector<BulkReference> references(Database& db,const ConnectionProfile& p,const 
 BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const CatalogNode& scope,const Cancellation& cancel) {
     BulkTableInventory out;
     out.tables=inventory(db,profile,scope,cancel);
-    if (profile.driver==K::Tdengine) return out;
+    if (profile.driver==K::Tdengine || (profile.driver==K::KwDb && std::any_of(out.tables.cbegin(),out.tables.cend(),kwdbTimeSeries))) return out;
     if (profile.driver==K::QuestDb) {
         for (auto& node:out.tables) node=readQuestDbTable(db,node,cancel,false).node;
         return out;
@@ -441,6 +471,7 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
 }
 
 bool supportsBulkTables(DatabaseKind k,const QString& node) {
+    if (k==K::KwDb) return node=="database" || node=="schema" || node=="tables" || node=="table";
     if (k==K::IoTDb || k==K::CnosDb) return node=="database" || node=="tables";
     if (k==K::Tdengine) return node=="database" || node=="tables" || node=="tdChildren";
     if (k==K::ManticoreSearch || k==K::Access || k==K::QuestDb) return node=="tables" || node=="table";
@@ -505,6 +536,25 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         return out;
     }
 
+    if (k==K::KwDb) {
+        const bool timeSeries=std::any_of(in.tables.cbegin(),in.tables.cend(),kwdbTimeSeries);
+        if (!timeSeries) out.transaction="BEGIN ISOLATION LEVEL SERIALIZABLE";
+        else {
+            for (int index=0;index<in.tables.size();++index) {
+                const auto& node=in.tables.at(index);
+                if (!kwdbTimeSeries(node) || node.key.isEmpty() || isSystemCatalogNode(k,node)) {
+                    out.blockers<<label(node)+" 缺少可核对的 KWDB 时序表标识";
+                    continue;
+                }
+                out.dependencyProof<<QStringList{node.database,node.schema,node.object,node.key,node.tableProperties.value("kwdbBulkDefinition").toString()};
+                add(QString(action==A::Drop?"DROP TABLE ":"DELETE FROM ")+kwdbQualifiedName(node),{out.tables.at(index)});
+            }
+            out.notes<<"KWDB 时序表逐表提交，清空数据会保留标签。";
+            return out;
+        }
+        for (const auto& node:in.tables)
+            out.dependencyProof<<QStringList{node.database,node.schema,node.object,node.key,node.tableProperties.value("kwdbBulkDefinition").toString()};
+    }
     if (k==K::CnosDb) {
         for (int index=0;index<in.tables.size();++index) {
             const auto& node=in.tables[index];

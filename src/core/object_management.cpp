@@ -1,4 +1,5 @@
 #include "navidog/cnosdb.hpp"
+#include "navidog/kwdb.hpp"
 #include "navidog/iotdb.hpp"
 #include "teradata_source.hpp"
 #include "navidog/analytical_jdbc.hpp"
@@ -73,6 +74,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
+    if (kind==K::KwDb) return true;
     return kind==K::QuestDb || kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
 }
@@ -373,6 +375,8 @@ struct ObjectRename {
 
 ObjectRename objectRename(K driver, const QString& kind) {
     using M = RenameMethod;
+    if (driver==K::KwDb && (kind=="view" || kind=="materializedView" || kind=="trigger"))
+        return {driver,M::AlterObject};
     if (driver==K::Exasol && (kind=="view" || kind=="function")) return {driver,M::QualifiedObject};
     if (driver==K::Doltgres && (kind=="view" || kind=="index" || kind=="trigger"))
         return {driver,M::Unsupported};
@@ -968,6 +972,20 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 }
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
+    if (original.driver==K::KwDb && change==Change::Rename &&
+        (node.kind=="view" || node.kind=="materializedView" || node.kind=="trigger")) {
+        if (original.readOnly || isSystemCatalogNode(original.driver,node) || newName.trimmed().isEmpty() ||
+            newName.contains(QChar::Null)) fail("请选择可写 KWDB 用户对象并填写新名称。");
+        const auto target=quoteIdentifier(newName,original.driver);
+        if (node.kind=="trigger") {
+            auto table=node;
+            table.object=node.tableProperties.value("triggerTable").toString();
+            if (table.object.isEmpty()) fail("请选择带所属表的 KWDB 触发器。");
+            return "ALTER TRIGGER "+quoteIdentifier(node.object,original.driver)+" ON "+kwdbQualifiedName(table)+" RENAME TO "+target;
+        }
+        return QString(node.kind=="materializedView" ? "ALTER MATERIALIZED VIEW " : "ALTER VIEW ")+
+            kwdbQualifiedName(node)+" RENAME TO "+target;
+    }
     if (original.driver==K::IoTDb) {
         if (original.readOnly || isSystemCatalogNode(original.driver,node)) fail("此 IoTDB 对象仅供查看");
         if (node.kind=="database" && change==Change::DropCascade)
@@ -2304,6 +2322,10 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             if (!node.database.isEmpty()) targetProfile.database = node.database;
         }
         if (profile.driver==K::Exasol) targetProfile.advanced.initialSql.clear();
+        if (profile.driver==K::KwDb) {
+            if (!node.database.isEmpty()) targetProfile.database=node.database;
+            targetProfile.advanced.initialSql.clear();
+        }
         auto db = connectDatabase(targetProfile);
         if (profile.driver==K::Exasol && node.kind=="function" && change==Change::Drop) {
             const auto baseline=readSourceDefinition(*db,targetProfile,node,cancel);

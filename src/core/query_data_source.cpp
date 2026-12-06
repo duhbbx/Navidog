@@ -2,6 +2,7 @@
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
 #include "navidog/cnosdb.hpp"
+#include "navidog/kwdb.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/hana.hpp"
 #include "navidog/analytical_jdbc.hpp"
@@ -108,7 +109,7 @@ std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind, boo
             name.replace(QString(2, close), QString(close));
         }
         if (name.isEmpty() || (!ivoryDelimited && part.contains('\\')) || name.startsWith('#') ||
-            relation.names.size() == (kind==DatabaseKind::IoTDb && !iotdbTable ? 128 : (kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::BigQuery || kind==DatabaseKind::DuckDb) ? 3 : 2))
+            relation.names.size() == (kind==DatabaseKind::IoTDb && !iotdbTable ? 128 : (kind==DatabaseKind::KwDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::BigQuery || kind==DatabaseKind::DuckDb) ? 3 : 2))
             return {};
         relation.names << name;
         relation.identifiers << identifier;
@@ -337,7 +338,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
+    return driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Phoenix ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
@@ -832,6 +833,29 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         const auto relation = simpleSelect(text, kind,profile.iotdbTable);
         if (!relation)
             return {};
+        if (kind==K::KwDb) {
+            CatalogNode node;
+            node.kind="table";
+            node.database=relation->names.size()==3?relation->names.front():profile.database;
+            node.object=node.name=relation->names.back();
+            if (relation->names.size()>=2) node.schema=relation->names.at(relation->names.size()-2);
+            else {
+                const auto current=database.execute("SELECT current_schema()",{1,8192,1024},cancel);
+                if (!current.error.isEmpty() || current.cancelled || current.rows.size()!=1) return {};
+                node.schema=current.rows.front().value(0).toString();
+            }
+            if (node.database.isEmpty() || node.schema.isEmpty() || isSystemCatalogNode(kind,node)) return {};
+            const auto table=readKwDbTable(database,profile,node,cancel,false);
+            QueryDataSource source{table.node.database,table.node.schema,node.object,relation->filter};
+            if (!snapshot || profile.http.enabled || kwdbTimeSeries(table.node) || table.node.key.isEmpty() ||
+                snapshot->truncated || snapshot->cellTruncated || snapshot->cancelled || !snapshot->error.isEmpty() ||
+                primaryKeyColumns(table).isEmpty()) return source;
+            QStringList fields;
+            for (const auto& field:table.columns) fields<<field.name;
+            if (snapshot->columns!=fields) return source;
+            source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{table,{}});
+            return source;
+        }
         if (kind==K::CnosDb) {
             CatalogNode node;
             node.kind="table";

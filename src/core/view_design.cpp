@@ -1,3 +1,4 @@
+#include "navidog/kwdb.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/olap_workbench.hpp"
@@ -64,6 +65,7 @@ bool supportsViewDesign(DatabaseKind driver) {
         k==K::BigQuery || k==K::Spanner || k==K::SapHana || k==K::ClickHouse || k==K::Doris || k==K::StarRocks || isTrinoFamily(k) || k==K::Databend || k==K::Snowflake || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k) || usesSparkObjectDialect(k) || k==K::Impala;
 }
 QString viewQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
+    if (p.driver==K::KwDb) return kwdbQualifiedName(n);
     if (p.driver==K::QuestDb) return questDbName(n);
     if (hasAnalyticalJdbcWorkbench(p.driver)) return analyticalJdbcName(p,n);
     if (p.driver==K::BigQuery) return bigQueryRelationName(p,n);
@@ -257,6 +259,7 @@ bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel
 }
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
+    if (k==K::KwDb) return true;
     if (k==K::QuestDb) return true;
     if (hasOlapWorkbench(k) || k==K::BigQuery || k==K::Databend || k==K::DatabricksSql || k==K::Hive || usesTranswarpWarehouse(k)) return true;
     return (usesNativePostgres(k) && k!=K::Doltgres) || usesOracleSql(k) ||

@@ -2,6 +2,7 @@
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
 #include "navidog/cnosdb.hpp"
+#include "navidog/kwdb.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "clickhouse_table.hpp"
@@ -261,6 +262,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     if (p.driver==K::QuestDb) return questDbName(n);
     if (p.driver==K::Tdengine) return tdengineName(n);
     if (p.driver==K::IoTDb) return iotdbObjectName(p,n);
+    if (p.driver==K::KwDb) return kwdbQualifiedName(n);
     if (p.driver==K::CnosDb) return cnosDbName(n);
     if (hasAnalyticalJdbcWorkbench(p.driver)) return analyticalJdbcName(p,n);
     if (hasOlapWorkbench(p.driver)) return olapName(p,n);
@@ -289,6 +291,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     if (p.driver==K::QuestDb) return readQuestDbTable(db,node,cancel,details);
     if (p.driver==K::Tdengine) return readTdengineTable(db,node,cancel,details);
     if (p.driver==K::IoTDb) return readIoTDbTable(db,p,node,cancel,details);
+    if (p.driver==K::KwDb) return readKwDbTable(db,p,node,cancel,details);
     if (p.driver==K::CnosDb) return readCnosDbTable(db,p,node,cancel,details);
     if (hasAnalyticalJdbcWorkbench(p.driver)) return readAnalyticalJdbcTable(db,p,node,cancel,details);
     if (hasOlapWorkbench(p.driver)) return readOlapTable(db,p,node,cancel,details);
@@ -478,6 +481,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     return out;
 }
 QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) {
+    if (p.driver==K::KwDb && kwdbTimeSeries(after.node)) return kwdbTimeSeriesTableSql({},after).value(0);
     if (p.driver==K::QuestDb) return questDbTableChanges({},after).value(0);
     if (p.driver==K::Tdengine) return tdengineTableChanges({},after).value(0);
     if (p.driver==K::IoTDb && p.iotdbTable) return iotdbTableChanges({},after).value(0);
@@ -525,6 +529,8 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
         accessMethod+tableOptionsSql(p,after)+suffix;
 }
 QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& input) {
+    if (p.driver==K::KwDb && (kwdbTimeSeries(before.node) || kwdbTimeSeries(input.node)))
+        return kwdbTimeSeriesTableSql(before,input);
     if (p.driver==K::QuestDb) return questDbTableChanges(before,input);
     if (p.driver==K::Tdengine) return tdengineTableChanges(before,input);
     if (p.driver==K::IoTDb && p.iotdbTable) return iotdbTableChanges(before,input);
@@ -812,7 +818,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
                 fail("达梦不支持原地删除或替换聚集主键");
         }
     }
-    const bool cockroachImplicitKey=k==K::CockroachDb && keyChanged && requestedPrimary.isEmpty();
+    const bool cockroachImplicitKey=(k==K::CockroachDb || k==K::KwDb) && keyChanged && requestedPrimary.isEmpty();
     if (cockroachImplicitKey) {
         if (before.primaryKeyName.isEmpty()) fail("请重新读取现有主键。");
         if (before.columns.size()!=after.columns.size() || before.objects!=after.objects)
@@ -885,7 +891,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             }
         }
     }
-    if(keyChanged && !existingPrimary.isEmpty() && k!=K::CockroachDb && !oceanBaseReplaceKey){
+    if(keyChanged && !existingPrimary.isEmpty() && k!=K::CockroachDb && k!=K::KwDb && !oceanBaseReplaceKey){
         if(k==K::DuckDb)fail("DuckDB 支持添加主键。替换或删除已有主键需要重建表。");
         if (tiDbReplacePrimary) afterPrimaryChange << "ALTER TABLE " + table + " DROP PRIMARY KEY";
         else if (mysql(k) || k == K::OceanBaseOracle || k==K::DatabricksSql)
@@ -990,7 +996,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             if(old.defaultExpression!=now->defaultExpression)
                 statements<<prefix+(now->defaultExpression.isEmpty()?" DROP DEFAULT":" SET DEFAULT "+now->defaultExpression);
             if(old.nullable!=now->nullable)statements<<prefix+(now->nullable?" DROP NOT NULL":" SET NOT NULL");
-        } else if(usesNativePostgres(k)) {
+        } else if(usesNativePostgres(k) || k==K::KwDb) {
             if(old.autoIncrement!=now->autoIncrement)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+(now->autoIncrement?" ADD GENERATED "+QString(now->generation=="ALWAYS"?"ALWAYS":"BY DEFAULT")+" AS IDENTITY":" DROP IDENTITY");
             else if(old.autoIncrement && old.generation!=now->generation)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+" SET GENERATED "+QString(now->generation=="ALWAYS"?"ALWAYS":"BY DEFAULT");
             if(old.type!=now->type)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+column+" TYPE "+now->type;
@@ -1093,7 +1099,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     if (keyChanged && !requestedPrimary.isEmpty()) {
         auto keys = requestedPrimary;
         for (auto& key : keys) key = quoteIdentifier(key, k);
-        if (k==K::CockroachDb) {
+        if (k==K::CockroachDb || k==K::KwDb) {
             const auto action=existingPrimary.isEmpty() ? " ADD CONSTRAINT " +
                 quoteIdentifier(before.primaryKeyName.isEmpty() ? "primary" : before.primaryKeyName,k) + " PRIMARY KEY ("
                 : QString(" ALTER PRIMARY KEY USING COLUMNS (");
@@ -1218,6 +1224,24 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             db=connectDatabase(scoped);
             if (!before.exists && after.node.tableProperties.value("timescaleHypertableDraft").toBool())
                 after.node.tableProperties["timescaleExtensionSchema"]=timescaleExtensionSchema(*db,cancel);
+        }
+        if (p.driver==K::KwDb) {
+            if (isSystemCatalogNode(p.driver,after.node)) fail("KWDB 系统对象仅供查看。");
+            auto scoped = p;
+            if (!after.node.database.isEmpty()) scoped.database = after.node.database;
+            if (scoped.database.isEmpty()) fail("请选择 KWDB 数据库。");
+            scoped.advanced.initialSql.clear();
+            db = connectDatabase(scoped);
+            after.node.database = scoped.database;
+            const auto mode = kwdbDatabaseMode(*db,scoped.database,cancel);
+            if (before.exists && before.node.tableProperties.value("kwdbEngine")!=mode)
+                fail("KWDB 数据库模式发生变化，请重新加载。");
+            after.node.tableProperties["kwdbEngine"] = mode;
+            if (before.exists) {
+                const auto current=readKwDbTable(*db,scoped,before.node,cancel,true);
+                if (current.node.key!=before.node.key || current.rawSql!=before.rawSql)
+                    fail("KWDB 结构已变化，请重新加载。");
+            }
         }
         auto statements=tableChangeSql(p,before,after);if(statements.isEmpty()){result.definition=after;return result;}
         if(cancel->load()) {result.cancelled=true;return result;}

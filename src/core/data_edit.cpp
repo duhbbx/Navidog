@@ -2,6 +2,7 @@
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
 #include "navidog/cnosdb.hpp"
+#include "navidog/kwdb.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
@@ -55,7 +56,7 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
         return QString("{ndg_b%1:String}").arg(args.size());
     if (k == K::SQLServer || k==K::Access || k==K::BigQuery || k == K::Trino || usesTranswarpWarehouse(k) || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
         return "?";
-    return ((usesNativePostgres(k) || k == K::DuckDb || k == K::QuestDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
+    return ((usesNativePostgres(k) || k == K::DuckDb || k == K::QuestDb || k==K::KwDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
 QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const TableColumn& column){
     if (k==K::Phoenix) return phoenixScalarSql(value,column.type);
@@ -1065,7 +1066,7 @@ QString dataWhereExpression(DatabaseKind kind, const QString& input, bool iotdbT
 }
 
 bool supportsDataEditing(DatabaseKind kind) {
-    return kind == K::SQLite || kind == K::DuckDb || kind==K::Access || kind==K::ManticoreSearch || kind==K::BigQuery || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala || usesNativePostgres(kind) ||
+    return kind == K::KwDb || kind == K::SQLite || kind == K::DuckDb || kind==K::Access || kind==K::ManticoreSearch || kind==K::BigQuery || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala || usesNativePostgres(kind) ||
         isMySqlFamily(kind) || kind == K::Oracle || kind == K::SQLServer || usesDriverEditTransaction(kind);
 }
 
@@ -2071,6 +2072,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     order<<quoteIdentifier(column.name,k);
             }
         }
+        if (k==K::KwDb && kwdbTimeSeries(out.schema.node) && order.isEmpty()) order << columns.front() + " ASC";
         auto from = " FROM " + (analytical ? analyticalDataName(out.schema.node, k)
                                            : tableQualifiedName(p, out.schema.node));
         if (!predicates.isEmpty())
@@ -2154,6 +2156,15 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                 "逐条提交。新增按时间戳和组合键写入，已存在的键会提示重新加载。" : "此对象仅供查看。";
             return out;
         }
+        if (k==K::KwDb && kwdbTimeSeries(out.schema.node)) {
+            out.editable = false;
+            out.canInsertSingleRow = !p.readOnly && !p.http.enabled && request.node.kind=="table" &&
+                !out.schema.node.tableProperties.value("kwdbPrimaryTags").toStringList().isEmpty();
+            out.readOnlyReason = out.canInsertSingleRow ?
+                "时序表可新增记录。相同时间戳与主标签可能对应多条记录，已有记录请使用明确的 SQL 条件处理。" :
+                "此 KWDB 时序对象仅供查看。";
+            return out;
+        }
         if (k==K::QuestDb) {
             out.canInsertSingleRow = canInsertQuestDbRows(p,out.schema);
             out.canUpdateSingleRow = out.canInsertSingleRow && !out.result.truncated && !out.result.cellTruncated &&
@@ -2169,7 +2180,11 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         else if (p.http.enabled) out.readOnlyReason = "HTTP 隧道仅支持读取；数据编辑请使用直连或 SSH";
         else if (p.readOnly) out.readOnlyReason = "只读连接";
         else if (request.node.kind != "table") out.readOnlyReason = "视图仅供查看";
-        else if (keys.isEmpty() && !warehouseVersioned) out.readOnlyReason = "未找到主键，数据只读";
+        else if (keys.isEmpty() && !warehouseVersioned) {
+            out.canInsertSingleRow = k==K::KwDb && !out.schema.node.key.isEmpty();
+            out.readOnlyReason = out.canInsertSingleRow ? "可以新增记录。修改或删除已有记录需要可见主键。" :
+                "未找到主键，数据只读";
+        }
         else if (out.result.cellTruncated || out.result.truncated)
             out.readOnlyReason = "结果有截断，数据只读；请缩小每页行数";
         if (warehouseVersioned && std::any_of(out.versions.cbegin(),out.versions.cend(),[](const auto& id){return id.isEmpty();})) {
@@ -2261,6 +2276,20 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             return result;
         }
     }
+    if (p.driver==K::KwDb && kwdbTimeSeries(schema.node)) {
+        try {
+            auto target = p;
+            target.database = schema.node.database;
+            target.advanced.initialSql.clear();
+            auto db=connectDatabase(target);
+            return appendKwDbTimeSeries(*db,target,schema,changes,cancel);
+        } catch (const std::exception& error) {
+            DataCommitResult result;
+            result.cancelled=cancel->load();
+            if (!result.cancelled) result.error=QString::fromUtf8(error.what());
+            return result;
+        }
+    }
     if (p.driver==K::QuestDb) {
         DataCommitResult result;
         try {
@@ -2287,7 +2316,10 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
     DataCommitResult out;std::unique_ptr<Database> db;bool transaction=false,committing=false;
     try {
         if(p.http.enabled)fail("HTTP 隧道不支持跨请求事务，请使用直连或 SSH 提交编辑");
-        if(p.readOnly || !supportsDataEditing(p.driver) || schema.node.kind!="table" || primaryKeyColumns(schema).isEmpty())fail("当前表不允许数据写入");
+        const bool kwdbNewRows=p.driver==K::KwDb && !schema.node.key.isEmpty() &&
+            std::all_of(changes.cbegin(),changes.cend(),[](const auto& change) { return change.state==DataRowState::Inserted; });
+        if(p.readOnly || !supportsDataEditing(p.driver) || schema.node.kind!="table" ||
+           (primaryKeyColumns(schema).isEmpty() && !kwdbNewRows)) fail("当前表不允许数据写入");
         if(changes.size()>1000)fail("每次最多提交 1000 行");if(changes.isEmpty())return out;
         auto connection = p;
         if (usesTranswarpWarehouse(p.driver)) {
@@ -2298,7 +2330,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         }
         const auto queryEditIdentity = schema.node.tableProperties.value("queryEditIdentity").toString();
         const bool postgresCached = usesPostgresCatalogDdl(p.driver) && !queryEditIdentity.isEmpty();
-        if (p.driver == K::SQLServer || isDistributedPostgres(p.driver) || postgresCached ||
+        if (p.driver == K::SQLServer || p.driver==K::KwDb || isDistributedPostgres(p.driver) || postgresCached ||
             hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) ||
             usesGaussWireCatalog(p.driver) || usesPostgresCoordinator(p.driver) || p.driver==K::Snowflake || p.driver==K::DatabricksSql) {
             if (!schema.node.database.isEmpty()) connection.database=schema.node.database;
@@ -2436,7 +2468,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     : p.driver == K::TiDB ? "BEGIN PESSIMISTIC"
                     : p.driver == K::TdSql ? "BEGIN"
                     : isMySqlFamily(p.driver) ? "START TRANSACTION"
-                    : isDistributedPostgres(p.driver) ? "BEGIN ISOLATION LEVEL SERIALIZABLE"
+                    : (isDistributedPostgres(p.driver) || p.driver==K::KwDb) ? "BEGIN ISOLATION LEVEL SERIALIZABLE"
                     : (p.driver == K::DuckDb || p.driver==K::Doltgres) ? "BEGIN"
                     : "BEGIN ISOLATION LEVEL READ COMMITTED";
                 check(*db, begin, {}, cancel);
@@ -2463,6 +2495,9 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         auto scopedNode = schema.node;
         if (p.driver == K::Dolt) scopedNode.database = connection.database;
         const auto currentSchema = databricks ? *databricksStructure : readTableDefinition(*db, p, scopedNode, cancel, false);
+        if (p.driver==K::KwDb && (kwdbTimeSeries(currentSchema.node) || currentSchema.primaryKeyName.isEmpty() ||
+            schema.node.key.isEmpty() || currentSchema.node.key!=schema.node.key))
+            fail("KWDB 表已改变或缺少可用主键，请重新加载。");
         if (currentSchema.columns != schema.columns ||
             (p.driver==K::Phoenix && (currentSchema.node.key.isEmpty() || currentSchema.node.key!=schema.node.key)) ||
             (usesTranswarpWarehouse(p.driver) && (transwarpTransactionType(p.driver,currentSchema)!=transwarpTransactionType(p.driver,schema) || currentSchema.node.key!=schema.node.key)) ||
@@ -2489,7 +2524,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 })) fail("通过表数据页修改 Holodesk Rowkey 可能覆盖其他行。请先迁移键值。");
             const bool transwarp=usesTranswarpWarehouse(p.driver);
             for (const auto index:change.defaulted)
-                if ((!databricks && !transwarp && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol && p.driver!=K::GBase8a && p.driver!=K::Phoenix) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
+                if ((!databricks && !transwarp && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol && p.driver!=K::GBase8a && p.driver!=K::Phoenix && p.driver!=K::KwDb) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
                     schema.columns.value(index).defaultExpression.isEmpty())
                     fail("待提交行的默认值选项无效。");
             if (databricks)
@@ -2505,7 +2540,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     : (p.driver==K::Cloudberry || p.driver==K::Doltgres) ? "" :
                     (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || usesPostgresJdbcBindings(p.driver))
                     ? " FOR UPDATE NOWAIT" : p.driver == K::Firebird ? " WITH LOCK" : p.driver == K::Db2 ? " WITH RS USE AND KEEP UPDATE LOCKS"
-                    : (usesNativePostgres(p.driver) || (isMySqlFamily(p.driver) && p.driver != K::Dolt) ||
+                    : (usesNativePostgres(p.driver) || p.driver==K::KwDb || (isMySqlFamily(p.driver) && p.driver != K::Dolt) ||
                         p.driver == K::H2) ? " FOR UPDATE" : "";
                 auto sql = "SELECT " + cols.join(", ") + " FROM " + table + lock + " WHERE " + where + rowLock;
                 QueryLimits limit;limit.maxRows=2;auto current=check(*db,sql,args,cancel,limit);

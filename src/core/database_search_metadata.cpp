@@ -1,3 +1,4 @@
+#include "navidog/kwdb.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
@@ -88,6 +89,87 @@ MetadataSnapshot collectQuestDb(Database& db, const ConnectionProfile& profile, 
         }
     }
     return snapshot;
+}
+
+MetadataSnapshot collectKwDb(Database& db,const ConnectionProfile& profile,const Cancellation& cancel,
+                             bool fields,bool code,bool system) {
+    MetadataSnapshot out;
+    out.driver=profile.driver;
+    out.profileId=profile.id;
+    out.database=profile.database;
+    out.identity=metadataIdentity(profile);
+    out.key=metadataKey(profile,profile.database,{});
+    out.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+    out.serverVersion=db.serverVersion();
+    out.verified=true;
+    out.tablesComplete=out.routinesComplete=out.columnsComplete=true;
+    out.definitionsRead=out.definitionsComplete=out.commentsRead=out.commentsComplete=true;
+    CatalogNode database;
+    database.kind="database";
+    database.name=database.database=profile.database;
+    const auto mode=kwdbDatabaseMode(db,profile.database,cancel);
+    database.tableProperties["kwdbEngine"]=mode;
+    const auto append = [&](const CatalogNode& node) {
+        MetadataObject record;
+        record.key=node.key;
+        record.kind=node.kind;
+        record.database=node.database;
+        record.schema=node.schema;
+        record.name=node.name;
+        record.type=node.detail;
+        record.comments=node.comment;
+        if (node.kind=="trigger") record.packageName=node.tableProperties.value("triggerTable").toString();
+        if (fields && (node.kind=="table" || isSourceRelation(node.kind))) try {
+            const auto relation=readKwDbTable(db,profile,node,cancel,false);
+            for (const auto& field:relation.columns) {
+                MetadataColumn column;
+                column.name=field.name;
+                column.type=field.type;
+                column.comments=field.comment;
+                column.ordinal=record.columns.size();
+                record.columns << column;
+            }
+        } catch (const std::exception&) {
+            out.columnsComplete=false;
+        }
+        if (code && (isRoutineObject(node.kind) || node.kind=="trigger")) try {
+            record.definition=readKwDbSource(db,profile,node,cancel).sql;
+        } catch (const std::exception&) {
+            out.definitionsComplete=false;
+        }
+        out.objects << std::move(record);
+    };
+    const auto catalog = [&](const CatalogNode& parent) {
+        const auto listed = loadKwDbCatalog(db,profile,parent,cancel);
+        if (listed.cancelled || cancel->load()) throw std::runtime_error("KWDB 搜索已停止。");
+        if (!listed.error.isEmpty() || listed.truncated) {
+            out.objectWarning=listed.error.left(512);
+            if (parent.kind=="procedures" || parent.kind=="triggers" || parent.kind=="functions") out.routinesComplete=false;
+            else out.tablesComplete=false;
+        }
+        return listed.nodes;
+    };
+    append(database);
+    for (const auto& schema:catalog(database)) {
+        if (schema.kind!="schema" || (!system && isSystemCatalogNode(profile.driver,schema))) continue;
+        append(schema);
+        for (const auto& folder:catalog(schema))
+            for (const auto& node:catalog(folder)) {
+                append(node);
+                if (node.kind!="table") continue;
+                auto indexes=node;
+                indexes.kind="indexes";
+                for (const auto& index:catalog(indexes)) {
+                    auto scoped=index;
+                    scoped.detail=node.object;
+                    append(scoped);
+                }
+            }
+    }
+    auto functions=database;
+    functions.kind="functions";
+    for (const auto& routine:catalog(functions)) append(routine);
+    return out;
 }
 
 MetadataSnapshot collectCnosDb(Database& db,const ConnectionProfile& profile,const Cancellation& cancel,bool fields) {
