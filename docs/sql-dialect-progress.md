@@ -1,6 +1,6 @@
 # SQL 方言接入进度
 
-2026-12-06 · 0.57.70 新增 77 条方言用例，涵盖 Spanner PostgreSQL 变更流和 Derby 可更新游标。当前累计 13,008 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
+2026-12-06 · 0.57.71 新增 84 条方言用例，涵盖两种 Spanner 方言的视图，以及 Redshift SUPER 行源。当前累计 13,092 条。下表统计 `tests/sql/syntax` 的回归用例。C++ 专项测试与服务端对照另行记录。各版本的连接与执行验证见 [驱动验收记录](native-driver-validation.md)。
 
 ## 下次从这里开始
 
@@ -15,8 +15,8 @@
 | 3 | MySQL、PostgreSQL、Oracle、SQL Server 的过程语言验收 | Oracle 21c 扩展迭代器、多层集合与记录读写、静态和动态 FORALL、批量返回、`SELECT` 和 `FETCH BULK COLLECT`、状态读取及 23ai 行版本返回，关联数组可从集合、静态和动态 SQL、显式游标与 REF CURSOR 构造。PostgreSQL PL/pgSQL 过程及会话级名称绑定，MySQL `DO`、存储函数结果集限制、`SELECT … INTO`、用户变量表达式赋值、复合触发器和复合查询锁定，MariaDB 复合触发器、多事件触发和更新列过滤，SQL Server `EXEC … WITH RESULT SETS`、`sp_executesql`、表类型目录、表值参数、内联索引、内存优化表类型和动态分支、循环与异常处理的结果描述已接入。 | 后续补 MySQL 外层排序与嵌套 WITH 的版本化绑定、Oracle 复杂锚定类型，以及 T-SQL 运行时调用和影响结果描述的会话状态。 |
 | 4 | Firebird、Trino 与 PrestoSQL 的方言前端 | 已验收 Firebird 有序分页到 PostgreSQL、跨版本数值类型、`DECFLOAT` 和时区会话设置，以及时区表达式，以及 Trino / PrestoSQL 的一维布尔、有符号整数、二进制数组及由这些字面量组成的 `ROW` 数组 `UNNEST` 到 PostgreSQL。 | Firebird 后续补科学计数法的类型提升和时区系统目录。Trino / PrestoSQL 待补目录限定名、数组字段的实际维数证明、嵌套复合字段及字符类型。 |
 | 5 | KingbaseES、GaussDB、UXDB、PolarDB | PolarDB PostgreSQL 17.12.1.0 已实测分区挂载、会话开关、`ALTER SYSTEM` 的集群与重载选项。其他产品继续使用现有兼容前端。 | 补 PolarDB 15 的实库回归和多节点配置传播验证。其他产品按各自版本和兼容模式验证语法差异。 |
-| 6 | GoogleSQL 与 Spark SQL 家族 | BigQuery、Spanner GoogleSQL、Hive、Spark SQL 和 Databricks SQL 已接入本地 Lexer、Parser、目录绑定及 IR。GoogleSQL 字面量、显式数组、结构体元素类型及有符号 INT64 边界已对照两个模拟器。 | GoogleSQL 已覆盖显式和同一 FROM 作用域内的隐式 `UNNEST WITH OFFSET` 以及 `IN UNNEST`。值表投影已覆盖 `AS STRUCT` 与 `AS VALUE`，继续补多层结构体字段路径及集合修饰。Spanner 已覆盖表级主键、交错表和行删除策略，继续补列选项、索引和依赖的目录校验。Spark、Hive、Databricks 已覆盖 `LATERAL VIEW` 的 `EXPLODE`、`POSEXPLODE` 与 `INLINE`。已接入 `STACK`、`JSON_TUPLE` 和 Hive 的 `PARSE_URL_TUPLE`，Spark 与 Databricks 已覆盖 FROM 表值函数、显式 LATERAL 与版本边界。继续补命名窗口、分区写入和数据源 DDL。 |
-| 7 | Spanner PostgreSQL、Redshift、Snowflake | Spanner PostgreSQL 支持交错表和索引、TTL、UPSERT、生成列、变更流和跨 ALTER 的依赖检查。Redshift 支持分布和排序键、窗口过滤、SUPER 路径和 JSON 函数。Snowflake 支持标识符大小写、半结构化路径和函数、窗口过滤、动态表、显式事务、FLATTEN 和链式 LATERAL。 | Spanner PostgreSQL 补服务器目录中的 TTL、生成列与变更流元数据，以及读取变更流的系统函数。Redshift 补列级编码、SUPER 会话设置、UNNEST 和 UNPIVOT。Snowflake 补结构化 ARRAY／MAP 的类型、对象通配符过滤、Time Travel、Stage、脚本语言和动态表增量定义。三种方言仍需云端对照。 |
+| 6 | GoogleSQL 与 Spark SQL 家族 | BigQuery、Spanner GoogleSQL、Hive、Spark SQL 和 Databricks SQL 已接入本地 Lexer、Parser、目录绑定及 IR。GoogleSQL 字面量、显式数组、结构体元素类型及有符号 INT64 边界已对照两个模拟器。 | GoogleSQL 已覆盖显式和同一 FROM 作用域内的隐式 `UNNEST WITH OFFSET` 以及 `IN UNNEST`。值表投影已覆盖 `AS STRUCT` 与 `AS VALUE`，继续补多层结构体字段路径及集合修饰。Spanner 已覆盖表级主键、交错表、行删除策略和视图安全模式，继续补列选项、索引和依赖的目录校验。Spark、Hive、Databricks 已覆盖 `LATERAL VIEW` 的 `EXPLODE`、`POSEXPLODE` 与 `INLINE`。已接入 `STACK`、`JSON_TUPLE` 和 Hive 的 `PARSE_URL_TUPLE`，Spark 与 Databricks 已覆盖 FROM 表值函数、显式 LATERAL 与版本边界。继续补命名窗口、分区写入和数据源 DDL。 |
+| 7 | Spanner PostgreSQL、Redshift、Snowflake | Spanner PostgreSQL 支持交错表和索引、TTL、UPSERT、生成列、变更流和视图安全模式。Redshift 支持分布和排序键、窗口过滤、SUPER 路径、JSON 函数和 PartiQL 行源。Snowflake 支持标识符大小写、半结构化路径和函数、窗口过滤、动态表、显式事务、FLATTEN 和链式 LATERAL。 | Spanner PostgreSQL 补服务器目录中的 TTL、生成列与变更流元数据，以及读取变更流的系统函数。Spanner 的跨视图依赖待补。Redshift 补列级编码和 SUPER 会话设置。Snowflake 补结构化 ARRAY／MAP 的类型、对象通配符过滤、Time Travel、Stage、脚本语言和动态表增量定义。三种方言仍需云端对照。 |
 | 8 | Impala、Dremio、Databend | 三个本地前端已接入。Impala 支持分区列、排序键、存储子句和 CTAS 分区顺序。Dremio 支持 Iceberg 分区变换及本地排序。Databend 支持两种聚簇策略、限定标识符、美元引号及 `QUALIFY`。 | Impala 补 Kudu、外部表和复杂行源。Dremio 补 Nessie 版本引用、`UNNEST` 及嵌套类型。Databend 补按版本与目录类型识别分区能力、半结构化取值及 Stage。 |
 | 9 | Kylin、SAP HANA、Phoenix | 三个前端已接入。Kylin 支持只读查询、分组和窗口。SAP HANA 支持行列存储表、装载粒度及 UPSERT。Phoenix 支持原子 UPSERT、预分区和无符号整型。 | Kylin 待验证 Kylin 服务端及 Kylin 特有函数。HANA 待验证 SQLScript、临时表和实际目录。Phoenix 待验证 HBase 集群的列族和原子写入。 |
 | 10 | Informix、Vertica、Teradata、Exasol | 已接入本地前端。Informix 支持前置分页与无日志临时表。Vertica 支持分区限行和表分段。Teradata 支持 QUALIFY、TOP 和主分布索引。Exasol 支持表分布和分区键。 | 补 Informix SPL 和分布式限定名、Vertica 投影对象、Teradata SAMPLE 与 CTAS、Exasol PREFERRING。四种数据库的服务端验收待做。 |
@@ -201,9 +201,9 @@
 | MonetDB | 49 | 原始字符串、转义、BLOB、列名大小写、合并表的范围及列表分区、CTAS、分区成员类型与顺序检查 |
 | Hologres | 41 | PostgreSQL 名称和参数、建表属性与版本、分布键和主键约束、存储模式、属性列和原始值、ALTER 目录校验 |
 | SingleStore | 34 | 行存和引用表、分片和排序键、列组、时序列与自动统计选项、列绑定和唯一键覆盖 |
-| Spanner GoogleSQL | 149 | 命名参数、字节文字、数组和结构体、`UNNEST WITH OFFSET`、值表投影、表级主键及排序、交错表、行删除策略、列类型与长度、派生表列绑定及 `QUALIFY` 方言边界 |
-| Spanner PostgreSQL | 157 | 参数和名称解析、UPSERT、交错表和索引、TTL 策略、生成列类型和写入、ALTER 依赖及变更流 |
-| Redshift | 39 | `QUALIFY`、`TOP`、分布和排序键、`ENCODE AUTO`、`SUPER`／`VARBYTE`、PartiQL 路径和 JSON 函数 |
+| Spanner GoogleSQL | 177 | 命名参数、字节文字、数组和结构体、`UNNEST WITH OFFSET`、值表投影、表级主键及排序、交错表、行删除策略、列类型与长度、派生表列绑定、`QUALIFY` 方言边界及视图安全作用域 |
+| Spanner PostgreSQL | 182 | 参数和名称解析、UPSERT、交错表和索引、TTL 策略、生成列类型和写入、ALTER 依赖、变更流及视图安全模式 |
+| Redshift | 70 | `QUALIFY`、`TOP`、分布和排序键、`ENCODE AUTO`、`SUPER`／`VARBYTE`、PartiQL 路径、JSON 函数及 `UNNEST`、`UNPIVOT` 行源 |
 | Snowflake | 109 | 半结构化路径和函数、动态表、窗口、显式事务和 DDL 隐式提交、FLATTEN 与链式作用域 |
 | Impala | 13 | 反引号和名称大小写、字符串列别名、复合列类型、`LIMIT … OFFSET`、分区列、文件格式、存储路径、排序键和 CTAS 分区列顺序 |
 | Dremio | 16 | 按路径绑定表、`QUALIFY` 窗口过滤、Iceberg 分区变换和参数类型、`LOCALSORT BY`、CTAS 布局字段 |
@@ -709,3 +709,8 @@ ctest --test-dir build/compiler --output-on-failure
   [Spanner PostgreSQL DDL](https://docs.cloud.google.com/spanner/docs/reference/postgresql/data-definition-language) · [变更流管理](https://docs.cloud.google.com/spanner/docs/change-streams/manage)
 - 2026-12-06 · Apache Derby 增加可更新游标、只读游标、单语句隔离级别以及定位更新和删除。校验 `FOR UPDATE OF` 的物理列名，识别哪些查询形状可更新，编辑器可补全目标列。39 条用例按 Derby 10.17.1.0 的内存库行为核对。定位更新可以引用 JDBC 创建的游标，游标是否打开由服务器判断。
   [Derby SELECT](https://db.apache.org/derby/docs/10.17/ref/rrefsqlj41360.html) · [Derby FOR UPDATE](https://db.apache.org/derby/docs/10.17/ref/rrefsqlj31783.html)
+
+- 2026-12-06 · Spanner PostgreSQL 与 GoogleSQL 新增视图安全模式和源码范围。GoogleSQL 检查查询参数、未命名输出列、通配符及无前缀的已绑定字段。PostgreSQL 保留兼容的 `security_invoker` 选项，检查重复的输出列名。53 条回归覆盖语法和脚本目录，多种接受与拒绝行为对照模拟器 1.5.59。跨视图依赖和云端权限待验收。
+  [Spanner PostgreSQL 视图 DDL](https://docs.cloud.google.com/spanner/docs/reference/postgresql/data-definition-language#view_statements) · [Spanner GoogleSQL 视图 DDL](https://docs.cloud.google.com/spanner/docs/reference/standard-sql/data-definition-language#view-statements)
+- 2026-12-06 · Redshift 新增 `UNNEST WITH OFFSET`、PartiQL 数组遍历及对象 `UNPIVOT … AT`。AST 和 IR 保留输入表达式、可见行源、输出别名与原始范围。补全包括结果字段与位置列。31 条用例按 AWS 参考本地验证，待 Redshift 实例对照。
+  [Redshift FROM 语法](https://docs.aws.amazon.com/redshift/latest/dg/r_FROM_clause30.html) · [SUPER 行源](https://docs.aws.amazon.com/redshift/latest/dg/query-super.html)
