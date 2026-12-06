@@ -3075,6 +3075,27 @@ class Inference {
           break;
         }
       }
+      if (q.h2ActiveMode == SqlExtension::H2MsSqlServer && e.value == "+" &&
+          !a.arrayDimensions && !b.arrayDimensions) {
+        const auto text = [](const SqlType &value) {
+          return value.family == TypeFamily::Character || value.family == TypeFamily::VarCharacter ||
+                 value.family == TypeFamily::String;
+        };
+        if (text(a) && text(b)) {
+          type = categoryType(ValueType::String);
+          type.nullability = combined(operands);
+          break;
+        }
+        const auto number = [](const SqlType &value) {
+          return value.family == TypeFamily::Integer || value.family == TypeFamily::Floating ||
+                 value.family == TypeFamily::Numeric || value.family == TypeFamily::Decimal;
+        };
+        if ((text(a) && number(b)) || (text(b) && number(a))) {
+          type = number(a) ? a : b;
+          type.nullability = combined(operands);
+          break;
+        }
+      }
       if(e.value=="+" || e.value=="-") {
         const auto dateTime=[](const SqlType &t){return t.family==TypeFamily::Date || t.family==TypeFamily::Time || t.family==TypeFamily::Timestamp;};
         const auto legacySqlServerDate = [](const SqlType &value) {

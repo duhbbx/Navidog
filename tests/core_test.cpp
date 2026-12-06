@@ -3087,6 +3087,7 @@ private slots:
         QCOMPARE(selected("MODE=PostgreSQL")->extension, SqlExtension::H2Postgres);
         QCOMPARE(selected("MODE=MySQL")->extension, SqlExtension::H2MySql);
         QCOMPARE(selected("MODE=MariaDB")->extension, SqlExtension::H2MariaDb);
+        QCOMPARE(selected("MODE=MSSQLServer")->extension, SqlExtension::H2MsSqlServer);
         QCOMPARE(selected("MODE=STRICT;MODE=REGULAR")->extension, SqlExtension::None);
         QCOMPARE(selected(R"(INIT=SELECT 1\;MODE=ORACLE)")->extension, SqlExtension::None);
         QCOMPARE(selected(R"(INIT=SELECT 1\;SELECT 2;MODE=STRICT)")->extension, SqlExtension::H2Strict);

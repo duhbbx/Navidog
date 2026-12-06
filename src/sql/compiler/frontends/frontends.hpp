@@ -673,6 +673,8 @@ private:
   bool nameToken() const override;
   ExprId postfix(ExprId) override;
   void selectPrefix(SelectStatement &) override;
+  void dmlTop(Statement &) override;
+  void dialectTableHints() override;
   void pagination(SelectStatement &) override;
   ExprId limitValue() override;
   void lockingRead(SelectStatement &) override;

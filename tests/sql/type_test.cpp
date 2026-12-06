@@ -51,6 +51,26 @@ void h2PostgresTypeAndCatalogModes() {
   check(type(regular, 0) == type(pg, 0) && type(regular, 1).flavor != "decfloat",
         "H2 SET MODE reinterpreted an existing field or failed to change a new cast");
 }
+void h2MsSqlServerModeTypes() {
+  const auto compilation = parse(Dialect::H2,
+      "SET MODE MSSQLServer; SELECT 'east' + 'west', '5' + 4, 0xFE00, "
+      "CAST(NULL AS SMALLMONEY), CAST(NULL AS DATETIME2), CAST(NULL AS DATETIMEOFFSET(6)), "
+      "CAST(NULL AS SMALLDATETIME), CAST(NULL AS UNIQUEIDENTIFIER);");
+  const auto &model = compilation->model;
+  const auto &query = model.at(model.roots.at(1) - 1);
+  const auto type = [&](std::size_t index) -> const SqlType & {
+    return model.types.get(query.expressions.at(query.projections.at(index).expression).sqlType);
+  };
+  check(query.h2ActiveMode == SqlExtension::H2MsSqlServer && valueCategory(type(0)) == ValueType::String &&
+        type(1).family == TypeFamily::Integer && type(2).length == 2,
+        "H2 MSSQLServer lost concatenation, numeric coercion, or hexadecimal binary width");
+  check(type(3).family == TypeFamily::Decimal && type(3).precision == 10 && type(3).scale == 4 &&
+        type(4).family == TypeFamily::Timestamp && type(4).precision == 7 &&
+        type(5).family == TypeFamily::Timestamp && type(5).timeZone == TimeZoneKind::With &&
+        type(5).precision == 6 && type(6).precision == 0,
+        "H2 MSSQLServer lost the native dimensions of a compatibility type");
+  check(type(7).opaqueName == std::vector<std::string>{"UUID"}, "H2 MSSQLServer UNIQUEIDENTIFIER did not resolve to UUID");
+}
 void h2MySqlModeTypes() {
   const auto compilation = parse(Dialect::H2,
       "SELECT 0xFF; SET MODE MySQL; "
@@ -1098,6 +1118,7 @@ void mysqlNumericArithmetic() {
 int main(){try{
   h2PostgresTypeAndCatalogModes();
   h2MySqlModeTypes();
+  h2MsSqlServerModeTypes();
   firebirdExtendedTypes();
   firebirdDecimalSessionContext();
   firebirdTimeZoneExpressions();

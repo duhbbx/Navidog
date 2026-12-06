@@ -1100,6 +1100,34 @@ std::optional<TypeResolution> h2Type(const BasicTypeSpec<std::vector<std::string
   const bool oracle = profile.extension == SqlExtension::H2Oracle;
   const bool postgres = profile.extension == SqlExtension::H2Postgres;
   const auto original = upper(syntax.name.front());
+  if (profile.extension == SqlExtension::H2MsSqlServer) {
+    auto canonical = syntax;
+    if (original == "MONEY" || original == "SMALLMONEY") {
+      if (!syntax.arguments.empty()) return TypeResolution{{}, original + " does not take type arguments in H2"};
+      canonical.name.front() = "NUMERIC";
+      canonical.arguments = {{TokenKind::Number, original == "MONEY" ? "19" : "10"}, {TokenKind::Number, "4"}};
+      return resolveDeclaredType(canonical, Dialect::H2, use);
+    }
+    if (original == "UNIQUEIDENTIFIER") {
+      if (!syntax.arguments.empty()) return TypeResolution{{}, "UNIQUEIDENTIFIER does not take type arguments"};
+      canonical.name.front() = "UUID";
+      return resolveDeclaredType(canonical, Dialect::H2, use);
+    }
+    if (original == "DATETIME" || original == "SMALLDATETIME" || original == "DATETIME2" ||
+        original == "DATETIMEOFFSET") {
+      const bool fixed = original == "DATETIME" || original == "SMALLDATETIME";
+      const int defaultScale = original == "DATETIME" ? 3 : original == "SMALLDATETIME" ? 0 : 7;
+      if (fixed && !syntax.arguments.empty()) return TypeResolution{{}, original + " does not take type arguments in H2"};
+      const auto scale = syntax.arguments.empty() ? std::optional<int>{defaultScale}
+                                                  : integer(syntax.arguments.front().value);
+      if (syntax.arguments.size() > 1 || !scale || *scale < 0 || *scale > 7)
+        return TypeResolution{{}, "H2 datetime precision must be between zero and seven"};
+      canonical.name.front() = "TIMESTAMP";
+      canonical.arguments = {{TokenKind::Number, std::to_string(*scale)}};
+      if (original == "DATETIMEOFFSET") canonical.modifiers.emplace_back("WITH TIME ZONE");
+      return resolveDeclaredType(canonical, Dialect::H2, use);
+    }
+  }
   if (h2MySqlFamilyMode(profile.extension) &&
       std::find(syntax.modifiers.begin(), syntax.modifiers.end(), "UNSIGNED") != syntax.modifiers.end()) {
     auto canonical = syntax;

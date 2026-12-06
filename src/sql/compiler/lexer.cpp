@@ -120,6 +120,22 @@ public:
     const bool monetDb = c.dialect == Dialect::MonetDb;
     const bool h2 = c.dialect == Dialect::H2;
     std::optional<bool> h2IndexedParameters;
+    auto h2Mode = c.options.extension;
+    std::size_t h2StatementStart = 0;
+    const auto updateH2LexingMode = [&] {
+      const auto count = c.tokens.size() - h2StatementStart;
+      const auto *words = c.tokens.data() + h2StatementStart;
+      if ((count == 4 || count == 5) && words[0].kind == TokenKind::Word && words[1].kind == TokenKind::Word &&
+          asciiUpper(words[0].value) == "SET" && asciiUpper(words[1].value) == "MODE") {
+        const bool assignment = count == 4 ||
+            (words[2].kind == TokenKind::Symbol && words[2].value == "=") ||
+            (words[2].kind == TokenKind::Word && asciiUpper(words[2].value) == "TO");
+        const auto &mode = words[count - 2];
+        if (assignment && (mode.kind == TokenKind::Word || mode.kind == TokenKind::Identifier))
+          if (const auto next = h2ModeExtension(mode.value)) h2Mode = *next;
+      }
+      h2StatementStart = c.tokens.size();
+    };
     const bool ydb = c.dialect == Dialect::Ydb;
     const bool crate = c.options.extension == SqlExtension::CrateDb;
     const bool firebolt = isFireboltFamily(c.options.extension);
@@ -455,6 +471,10 @@ public:
       }
       if (s[i] == '`' && (mysql || sqlite || flink || ydb || cubrid || (sqlAnywhere && !sapIq) || ksql || c.dialect == Dialect::IoTDbTree)) {
         quoted(start, '`', TokenKind::Identifier, ydb && !c.options.ydbAnsiLexer);
+        continue;
+      }
+      if (s[i] == '[' && h2 && h2Mode == SqlExtension::H2MsSqlServer) {
+        quoted(start, ']', TokenKind::Identifier, false, false);
         continue;
       }
       if (s[i] == '[' && (mssql || sqlite || cubrid || sqlAnywhere || c.dialect == Dialect::Access)) {
@@ -872,6 +892,7 @@ public:
               std::string_view::npos) {
         ++i;
         emit(TokenKind::Symbol, start);
+        if (h2 && s[start] == ';') updateH2LexingMode();
         continue;
       }
       ++i;
@@ -1443,7 +1464,7 @@ private:
     else emit(token.kind, start, std::move(*text));
   }
 
-  void quoted(std::size_t start, char close, TokenKind kind, bool escapes) {
+  void quoted(std::size_t start, char close, TokenKind kind, bool escapes, bool doubleClose = true) {
     const auto opening = i++;
     const bool databendString = c.dialect == Dialect::Databend && kind == TokenKind::String;
     const bool postgresString = pg && (usesCoreSqlGrammar(c.options.extension) || isFireboltFamily(c.options.extension) ||
@@ -1463,7 +1484,7 @@ private:
         continue;
       }
       if (ch == close) {
-        if (i < s.size() && s[i] == close && !(sqlite && close == ']')) {
+        if (i < s.size() && s[i] == close && doubleClose && !(sqlite && close == ']')) {
           if (ydb && !c.options.ydbAnsiLexer) {
             ++i;
             error(start, "YDB C++ strings and identifiers use backslash to escape a quote");

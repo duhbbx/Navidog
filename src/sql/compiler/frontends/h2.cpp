@@ -264,6 +264,7 @@ Parser::DmlGrammar H2Parser::dmlGrammar() const {
   DmlGrammar grammar;
   grammar.leadingWith = false;
   grammar.updateFrom = context_.options.extension == SqlExtension::H2Postgres;
+  grammar.deleteFromOptional = context_.options.extension == SqlExtension::H2MsSqlServer;
   grammar.qualifiedAssignment = grammar.updateFrom;
   return grammar;
 }
@@ -312,6 +313,7 @@ std::optional<SqlExtension> h2ModeExtension(std::string_view name) {
   if (mode == "POSTGRESQL") return SqlExtension::H2Postgres;
   if (mode == "MYSQL") return SqlExtension::H2MySql;
   if (mode == "MARIADB") return SqlExtension::H2MariaDb;
+  if (mode == "MSSQLSERVER") return SqlExtension::H2MsSqlServer;
   return {};
 }
 
@@ -323,6 +325,7 @@ std::string_view h2ModeName(SqlExtension extension) {
   case SqlExtension::H2Postgres: return "POSTGRESQL";
   case SqlExtension::H2MySql: return "MYSQL";
   case SqlExtension::H2MariaDb: return "MARIADB";
+  case SqlExtension::H2MsSqlServer: return "MSSQLSERVER";
   default: return {};
   }
 }
@@ -335,14 +338,13 @@ std::optional<Statement> H2Parser::dialectStatement() {
     take();
     if (!eat("=")) eat("TO");
     if (completionNameAhead()) {
-      nameCompletionProbe_->keywords = {"REGULAR", "ORACLE", "STRICT", "POSTGRESQL", "MYSQL", "MARIADB"};
+      nameCompletionProbe_->keywords = {"REGULAR", "ORACLE", "STRICT", "POSTGRESQL", "MYSQL", "MARIADB", "MSSQLServer"};
     }
     const auto name = namePart();
     const auto mode = asciiUpper(context_.ast.identifier(name.identifier));
     const auto extension = h2ModeExtension(mode);
     if (!extension) {
-      const bool known = mode == "LEGACY" || mode == "DB2" || mode == "DERBY" || mode == "HSQLDB" ||
-          mode == "MSSQLSERVER";
+      const bool known = mode == "LEGACY" || mode == "DB2" || mode == "DERBY" || mode == "HSQLDB";
       context_.report(known ? DiagnosticCode::UnsupportedSyntax : DiagnosticCode::InvalidQueryShape,
                       name.range, known ? "H2 mode is recognized but has no local profile: " + mode
                                         : "unknown H2 compatibility mode: " + mode);
@@ -374,10 +376,10 @@ ExprId H2Parser::specializedValue() {
   if (const auto &hex = current(); hex.kind == TokenKind::Number &&
       (hex.value.compare(0, 2, "0x") == 0 || hex.value.compare(0, 2, "0X") == 0)) {
     const auto bytes = std::string_view(hex.value).substr(2);
-    if (h2MySqlFamilyMode(context_.options.extension)) {
+    if (h2MySqlFamilyMode(context_.options.extension) || context_.options.extension == SqlExtension::H2MsSqlServer) {
       const auto written = context_.source.slice(hex.range);
       if (bytes.size() % 2 || written.find('_') != written.npos)
-        fail("H2 MySQL-family binary literals require pairs of hexadecimal digits without separators",
+        fail("H2 binary literals require pairs of hexadecimal digits without separators",
              DiagnosticCode::LexicalError);
       take();
       return node({ExprKind::BinaryLiteral, hex.range, asciiUpper(bytes), {}, {}});
@@ -532,6 +534,39 @@ bool H2Parser::allowsNumericTypeModifier(const BasicTypeSpec<QualifiedName> &typ
   }
 }
 
+void H2Parser::dmlTop(Statement &statement) {
+  if (context_.options.extension != SqlExtension::H2MsSqlServer || statement.kind == StatementKind::Insert ||
+      !eat("TOP")) return;
+  if (statement.kind == StatementKind::Update) {
+    expect("(");
+    statement.limit.count = limitValue();
+    expect(")");
+  } else {
+    statement.limit.count = primary();
+    requireScalar(statement.limit.count);
+  }
+  statement.limit.syntax = LimitSyntax::Top;
+}
+
+void H2Parser::dialectTableHints() {
+  if (context_.options.extension != SqlExtension::H2MsSqlServer ||
+      !at("WITH") || !at("(", 1)) return;
+  take();
+  expect("(");
+  do {
+    if (!eat("INDEX")) {
+      requireScalar(expression());
+    } else if (eat("(")) {
+      do { requireScalar(expression()); } while (eat(","));
+      expect(")");
+    } else {
+      expect("=");
+      requireScalar(expression());
+    }
+  } while (eat(","));
+  expect(")");
+}
+
 void H2Parser::selectPrefix(SelectStatement &statement) {
   distinctOnClause(statement);
   if (!at("TOP")) return;
@@ -548,7 +583,7 @@ void H2Parser::pagination(SelectStatement &statement) {
   if (statement.limit.syntax == LimitSyntax::Top)
     fail("TOP cannot be combined with another row limit");
   if (at("LIMIT")) {
-    if (restrictedH2Mode(context_.options.extension))
+    if (restrictedH2Mode(context_.options.extension) || context_.options.extension == SqlExtension::H2MsSqlServer)
       fail("LIMIT is unavailable in this H2 compatibility mode; use FETCH", DiagnosticCode::UnsupportedSyntax);
     if (at("ALL", 1)) fail("H2 LIMIT requires a row count expression");
     limitOffset(statement, true, false);

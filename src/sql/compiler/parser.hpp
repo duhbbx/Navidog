@@ -726,6 +726,7 @@ protected:
   virtual ExprId postfix(ExprId base);
   virtual ExprId dialectPredicate(ExprId, int) { return 0; }
   virtual void dmlTop(Statement &);
+  virtual void dialectTableHints() {}
   virtual bool dialectInsertValues(Statement &) { return false; }
   Statement h2MergeInto(bool replace = false);
   const TableSource *h2DuplicateKeyTarget_ = nullptr;

@@ -856,7 +856,8 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       }
       random.origin.end = previous().range.end;
     } else if (eat("AUTO_INCREMENT")) {
-      if (restrictedH2Mode(context_.options.extension) || context_.options.extension == SqlExtension::H2Postgres)
+      if (restrictedH2Mode(context_.options.extension) || context_.options.extension == SqlExtension::H2Postgres ||
+          context_.options.extension == SqlExtension::H2MsSqlServer)
         fail("AUTO_INCREMENT is unavailable in this H2 mode; use GENERATED AS IDENTITY", DiagnosticCode::UnsupportedSyntax);
       if (!ddlGrammar().mysql && !ddlGrammar().h2 && !damengIdentity)
         fail("AUTO_INCREMENT requires a dialect with automatic increment support");
@@ -864,7 +865,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
         fail("duplicate generated column or identity clause");
       col.identity = IdentityKind::AutoIncrement;
     } else if (eat("IDENTITY")) {
-      if (!ddlGrammar().sqlserver && !damengIdentity)
+      if (!ddlGrammar().sqlserver && !damengIdentity && context_.options.extension != SqlExtension::H2MsSqlServer)
         fail("IDENTITY keyword requires a dialect that supports positional identity");
       if (col.identity != IdentityKind::None || (damengIdentity && col.generated))
         fail("duplicate generated column or identity clause");

@@ -1,0 +1,97 @@
+case mssql-bracket-identifier script-valid <<SQL
+CREATE TABLE [Dataset] ([Row ID] INT, [Payload] VARBINARY(2));
+INSERT INTO [Dataset] VALUES (1, 0xFE00);
+SELECT [Row ID], [Payload] FROM [Dataset];
+SQL
+case mssql-brackets-dont-double syntax-error ExpectedToken <<SQL
+CREATE TABLE [a]]b] (id INT);
+SQL
+case mssql-hex-byte-pairs-required syntax-error LexicalError <<SQL
+SELECT 0xF;
+SQL
+case mssql-hex-underscores-unavailable syntax-error LexicalError <<SQL
+SELECT 0xFE_00;
+SQL
+case mssql-empty-binary valid <<SQL
+SELECT 0x;
+SQL
+case mssql-sqlserver-type-compatibility script-valid <<SQL
+CREATE TABLE snapshots (id UNIQUEIDENTIFIER, observed DATETIME2(5), recorded DATETIMEOFFSET(4),
+  latest SMALLDATETIME, total MONEY, discount SMALLMONEY);
+SELECT id, observed, recorded, latest, total, discount FROM snapshots;
+SQL
+case mssql-smallmoney-type-arguments-unsupported semantic-error InvalidQueryShape <<SQL
+CREATE TABLE snapshots (discount SMALLMONEY(4));
+SQL
+case mssql-identity-seed-increment script-valid <<SQL
+CREATE TABLE identity_fixture (id INTEGER IDENTITY(10, 5), value_text VARCHAR(12));
+INSERT INTO identity_fixture (value_text) VALUES ('first');
+SELECT id FROM identity_fixture;
+SQL
+case mssql-identity-with-default-options script-valid <<SQL
+CREATE TABLE identity_fixture (id INTEGER IDENTITY, value_text VARCHAR(12));
+INSERT INTO identity_fixture (value_text) VALUES ('first');
+SQL
+case mssql-delete-top-parenthesized valid <<SQL
+DELETE TOP (1) FROM target WHERE id > 0;
+SQL
+case mssql-delete-top-unparenthesized valid <<SQL
+DELETE TOP 1 FROM target WHERE id > 0;
+SQL
+case mssql-update-top valid <<SQL
+UPDATE TOP (2) target SET v = 8 WHERE id > 0;
+SQL
+case mssql-update-top-needs-parentheses syntax-error ExpectedToken <<SQL
+UPDATE TOP 2 target SET v = 8 WHERE id > 0;
+SQL
+case mssql-insert-top-unavailable syntax-error <<SQL
+INSERT TOP (2) INTO target VALUES (1, 2);
+SQL
+case mssql-select-top valid <<SQL
+SELECT TOP 1 id FROM target;
+SQL
+case mssql-delete-without-from valid <<SQL
+DELETE target WHERE id > 0;
+SQL
+case mssql-limit-fetch valid <<SQL
+SELECT id FROM target ORDER BY id FETCH FIRST 2 ROWS ONLY;
+SQL
+case mssql-minus-unavailable unsupported <<SQL
+SELECT 1 MINUS SELECT 2;
+SQL
+case mssql-in-list-needs-value syntax-error <<SQL
+SELECT 1 IN ();
+SQL
+case mssql-mode-change-lexes-next-statement script-valid <<SQL
+SET MODE REGULAR;
+SELECT ARRAY[1,2];
+SET MODE MSSQLServer;
+CREATE TABLE [Leading; Brackets] ([name] VARCHAR);
+INSERT INTO [Leading; Brackets] VALUES ('hello');
+SELECT [name] FROM [Leading; Brackets];
+SQL
+case mssql-mode-change-reverts-brackets script-error UnsupportedSyntax <<SQL
+SET MODE REGULAR;
+SELECT [name] FROM sense;
+SQL
+case mssql-concat-with-plus valid <<SQL
+SELECT 'east' + 'west';
+SQL
+case mssql-mixed-numeric-plus valid <<SQL
+SELECT '5' + 4;
+SQL
+case mssql-calculation-plus valid <<SQL
+SELECT 5 + 4;
+SQL
+case mssql-read-table-hints-ignored valid <<SQL
+SELECT id FROM target WITH (NOLOCK, INDEX(1));
+SQL
+case mssql-update-table-hints-ignored valid <<SQL
+UPDATE target WITH (ROWLOCK) SET v = 3 WHERE id = 1;
+SQL
+case mssql-native-hints-still-parse-arguments syntax-error ExpectedToken <<SQL
+SELECT id FROM target WITH (INDEX(,));
+SQL
+case mssql-code-does-not-expose-sqlserver-output unsupported <<SQL
+UPDATE target SET v = 3 OUTPUT inserted.v;
+SQL
