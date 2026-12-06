@@ -1,5 +1,6 @@
 #include "navidog/redis_commands.hpp"
 #include <QSet>
+#include <QVersionNumber>
 
 namespace navidog {
 RedisCommand parseRedisCommand(const QString& line) {
@@ -103,6 +104,10 @@ bool isRedisReadCommand(const QVector<QByteArray>& arguments) {
     if (verb == "XINFO") return subcommand == "STREAM" || subcommand == "GROUPS" ||
                                 subcommand == "CONSUMERS";
     return false;
+}
+
+bool supportsClusterLogicalDatabases(DatabaseKind kind,const QString& version) {
+    return kind==DatabaseKind::Valkey && QVersionNumber::fromString(version)>=QVersionNumber(9,0);
 }
 
 QStringList redisCommandNames() {

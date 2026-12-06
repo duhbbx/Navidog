@@ -68,6 +68,15 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
             for(const auto& row:query(*discovery,mongoCatalogCommand("listDatabases")).rows)
                 databases<<QJsonDocument::fromJson(row.value(0).toString().toUtf8()).object()["name"].toString();
         } catch(const std::exception& e) { warn(QString::fromUtf8(e.what())); }
+    } else if (profile.driver==DatabaseKind::Valkey) {
+        const auto catalog=discovery->nativeCatalog({},cancel);
+        if (!catalog.error.isEmpty()) warn(catalog.error);
+        if (catalog.truncated) warn("Valkey 逻辑库目录达到读取上限。");
+        for (const auto& node:catalog.nodes) {
+            if (node.kind!="redisDatabase") continue;
+            const auto count=node.tableProperties.value("REDIS_KEY_COUNT");
+            if (!count.isValid() || count.toLongLong()>0) databases<<node.database;
+        }
     } else {
         databases<<(profile.database.isEmpty()?QString("0"):profile.database);
         try {

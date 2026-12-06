@@ -703,7 +703,9 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
                 profile.http.password.isEmpty();
             const bool missingKeystore = profile.driver == K::Dameng && profile.tls &&
                 profile.ssl.damengKeystorePassword.isEmpty();
-            if (missingDatabase || missingSsh || missingHttp || missingKeystore ||
+            const bool missingSentinel=isRedisFamily(profile.driver) && profile.redis.mode==navidog::RedisMode::Sentinel &&
+                profile.redis.sentinelAuthentication && profile.redis.sentinelPassword.isEmpty();
+            if (missingDatabase || missingSsh || missingHttp || missingKeystore || missingSentinel ||
                 profile.credentialSource == CredentialSource::LocalDocker) {
                 result.needsCredentials = true;
                 return result;

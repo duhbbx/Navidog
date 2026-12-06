@@ -1,4 +1,5 @@
 #pragma once
+#include "navidog/database_types.hpp"
 #include <QByteArray>
 #include <QStringList>
 #include <QVector>
@@ -12,6 +13,7 @@ enum class RedisConsoleCommand { Ordinary, SwitchDatabase, FlushDatabase, FlushI
 RedisCommand parseRedisCommand(const QString&);
 RedisConsoleCommand classifyRedisConsoleCommand(const RedisCommand &);
 bool isRedisReadCommand(const QVector<QByteArray>&);
+bool supportsClusterLogicalDatabases(DatabaseKind,const QString& version);
 QStringList redisCommandNames();
 QString quoteRedisArgument(const QByteArray&);
 }

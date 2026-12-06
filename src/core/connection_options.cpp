@@ -297,9 +297,7 @@ void validateConnectionOptions(const ConnectionProfile& p){
                       !p.ssl.ciphers.isEmpty() || !p.ssl.tlsVersions.isEmpty()))
             fail(name + " TLS 使用系统或指定 CA 和服务器身份校验");
         if(!p.advanced.socketFile.isEmpty())fail(name + " 使用 TCP 主机与端口");
-        if (p.driver == DatabaseKind::Valkey && p.redis.mode != RedisMode::Standalone)
-            fail("此 Valkey 连接仍使用单机模式");
-        if (p.redis.mode == RedisMode::Cluster && index != 0)
+        if (p.driver==DatabaseKind::Redis && p.redis.mode==RedisMode::Cluster && index!=0)
             fail("Redis Cluster 仅支持 db0");
         if (p.redis.mode == RedisMode::Sentinel &&
             (p.redis.sentinelMaster.trimmed().isEmpty() || p.redis.sentinelMaster.size() > 255))

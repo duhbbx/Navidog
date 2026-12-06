@@ -717,7 +717,7 @@ ConnectionProfile catalogProfile(ConnectionProfile profile, const CatalogNode &n
         profile.database = node.database;
     if (isRedisFamily(profile.driver)) {
         profile.advanced.initialSql.clear();
-        if (node.kind == "connection") profile.database = "0";
+        if (node.kind=="connection" && profile.driver==DatabaseKind::Redis) profile.database="0";
     }
     return profile;
 }

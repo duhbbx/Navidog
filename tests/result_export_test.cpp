@@ -24,6 +24,7 @@
 #include "navidog/debugger.hpp"
 #include "navidog/bulk_tables.hpp"
 #include "navidog/redis_commands.hpp"
+#include "navidog/connection_options.hpp"
 #include "navidog/transwarp_catalog.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/tdsql_table.hpp"
@@ -1554,6 +1555,29 @@ private slots:
             QVERIFY(actions.contains(NodeAction::DumpDatabaseSql));
             QVERIFY(!actions.contains(NodeAction::DropNamespace));
         }
+    }
+
+    void valkeyClusterSupportsNumberedDatabasesOnlyOnSupportedVersions() {
+        QVERIFY(supportsClusterLogicalDatabases(DatabaseKind::Valkey,"9.0.0"));
+        QVERIFY(supportsClusterLogicalDatabases(DatabaseKind::Valkey,"9.2.1"));
+        QVERIFY(!supportsClusterLogicalDatabases(DatabaseKind::Valkey,"8.1.5"));
+        QVERIFY(!supportsClusterLogicalDatabases(DatabaseKind::Valkey,{}));
+        QVERIFY(!supportsClusterLogicalDatabases(DatabaseKind::Redis,"9.0.0"));
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Valkey;
+        profile.host="cluster.example.invalid";
+        profile.port=6379;
+        profile.database="4";
+        profile.redis.mode=RedisMode::Cluster;
+        validateConnectionOptions(profile);
+        profile.driver=DatabaseKind::Redis;
+        QVERIFY_EXCEPTION_THROWN(validateConnectionOptions(profile),std::runtime_error);
+        profile.driver=DatabaseKind::Valkey;
+        profile.redis.mode=RedisMode::Sentinel;
+        profile.redis.sentinelMaster="primary";
+        validateConnectionOptions(profile);
+        profile.redis.sentinelMaster.clear();
+        QVERIFY_EXCEPTION_THROWN(validateConnectionOptions(profile),std::runtime_error);
     }
 
     void kylinCatalogReadsOnlySupportedJdbcMetadata() {

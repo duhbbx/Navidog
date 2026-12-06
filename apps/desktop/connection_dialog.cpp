@@ -573,7 +573,7 @@ void ConnectionDialog::buildSettings() {
     redisSentinelPassword_->setObjectName("redisSentinelPassword");
     redisSentinelAuth_ = new CheckBox("Sentinel 需要认证");
     redisSentinelAuth_->setObjectName("redisSentinelAuth");
-    general_->addRow("Redis 模式", redisMode_);
+    general_->addRow("连接模式", redisMode_);
     general_->addRow("备用节点", redisSeeds_);
     general_->addRow("Sentinel 主节点名", redisMaster_);
     general_->addRow(redisSentinelAuth_);
@@ -581,7 +581,7 @@ void ConnectionDialog::buildSettings() {
     general_->addRow("Sentinel 密码", redisSentinelPassword_);
     redisSentinelPassword_->setToolTip("仅在本次会话中使用");
     const auto updateRedisMode = [this] {
-        const bool redis = kind_ == K::Redis;
+        const bool redis = navidog::isRedisFamily(kind_);
         const bool sentinel = redis && redisMode_->currentIndex() == int(navidog::RedisMode::Sentinel);
         showRow(general_, redisMode_, redis);
         showRow(general_, redisSeeds_, redis && redisMode_->currentIndex() != int(navidog::RedisMode::Standalone));
@@ -615,8 +615,9 @@ void ConnectionDialog::buildSettings() {
     endpointLayout->addWidget(redisUri_);
     connect(redisUri_, &QToolButton::clicked, this, [this] {
         bool accepted = false;
-        const auto input = QInputDialog::getText(this, "导入 Redis URI",
-            "输入 redis:// 或 rediss:// 地址。URI 可以包含凭据。",
+        const bool valkey=kind_==K::Valkey;
+        const auto input = QInputDialog::getText(this, valkey ? "导入 Valkey URI" : "导入 Redis URI",
+            valkey ? "输入 valkey:// 或 valkeys:// 地址。也支持 Redis URI。" : "输入 redis:// 或 rediss:// 地址。URI 可以包含凭据。",
             QLineEdit::Password, {}, &accepted);
         if (!accepted) return;
         const QUrl url(input.trimmed(), QUrl::StrictMode);
@@ -624,11 +625,14 @@ void ConnectionDialog::buildSettings() {
         const auto index = path.mid(1);
         bool numeric = false;
         const auto db = index.toInt(&numeric);
-        if (!url.isValid() || (url.scheme() != "redis" && url.scheme() != "rediss") ||
+        const auto scheme=url.scheme();
+        const bool acceptedScheme=scheme=="redis" || scheme=="rediss" ||
+            (valkey && (scheme=="valkey" || scheme=="valkeys"));
+        if (!url.isValid() || !acceptedScheme ||
             url.host().isEmpty() || url.port(6379) < 1 || url.port(6379) > 65535 ||
             url.hasQuery() || url.hasFragment() ||
             (!path.isEmpty() && path != "/" && (!path.startsWith('/') || !numeric || db < 0))) {
-            setResult("Redis URI 无效。请检查主机、端口和可选的数据库编号。");
+            setResult("URI 无效。请检查主机、端口和可选的数据库编号。");
             return;
         }
         host_->setText(url.host());
@@ -638,8 +642,9 @@ void ConnectionDialog::buildSettings() {
         password_->setText(url.password(QUrl::FullyDecoded));
         passwordless_->setChecked(false);
         extra_->savePassword->setChecked(false);
-        tls_->setChecked(url.scheme() == "rediss");
-        setResult(url.scheme() == "rediss" ? "已填入地址。TLS 将校验服务器身份。" : "已填入 Redis 地址。");
+        const bool tls=scheme=="rediss" || scheme=="valkeys";
+        tls_->setChecked(tls);
+        setResult(tls ? "已填入地址。TLS 将校验服务器身份。" : "已填入连接地址。");
     });
     database_ = new TextInput;
     database_->setObjectName("databasePath");
@@ -1032,7 +1037,7 @@ void ConnectionDialog::updateDriver() {
         httpService->auth != navidog::HttpServiceAuth::Influx;
     const bool hasCredentials = !local && kind_ != K::RocketMq && kind_ != K::RavenDb && !navidog::isSpanner(kind_);
     redisUri_->setVisible(navidog::isRedisFamily(kind_));
-    const bool redis = kind_ == K::Redis;
+    const bool redis = navidog::isRedisFamily(kind_);
     const bool sentinel = redis && redisMode_->currentIndex() == int(navidog::RedisMode::Sentinel);
     showRow(general_, redisMode_, redis);
     showRow(general_, redisSeeds_, redis && redisMode_->currentIndex() != int(navidog::RedisMode::Standalone));
@@ -1127,7 +1132,7 @@ navidog::ConnectionProfile ConnectionDialog::profile() const {
     }
     auto p=original_;
     p.redis = {};
-    if (kind_ == K::Redis) {
+    if (navidog::isRedisFamily(kind_)) {
         p.redis.mode = navidog::RedisMode(redisMode_->currentIndex());
         if (p.redis.mode != navidog::RedisMode::Standalone) {
             for (const auto &seed : redisSeeds_->text().split(','))
