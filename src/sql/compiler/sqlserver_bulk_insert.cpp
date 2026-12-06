@@ -14,8 +14,12 @@ enum class FabricSupport { Available, Ignored, Unsupported };
 struct OptionSpec {
   const char *name;
   Argument argument;
-  FabricSupport fabric = FabricSupport::Available;
-  int firstSqlServerVersion = 0;
+  FabricSupport fabric;
+  int firstSqlServerVersion;
+
+  constexpr OptionSpec(const char *name, Argument argument,
+                       FabricSupport fabric = FabricSupport::Available, int firstSqlServerVersion = 0)
+      : name(name), argument(argument), fabric(fabric), firstSqlServerVersion(firstSqlServerVersion) {}
 };
 constexpr auto options = std::array{
     OptionSpec{"DATA_SOURCE", Argument::Text, FabricSupport::Available, 14},

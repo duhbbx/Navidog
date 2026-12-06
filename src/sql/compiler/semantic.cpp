@@ -13,6 +13,7 @@
 #include <set>
 #include <tuple>
 #include <unordered_set>
+#include <utility>
 namespace navidog::sql::compiler {
 bool possibleMySqlFullTextColumn(ValueType category, const SqlType *type) {
   if (!type || (type->family == TypeFamily::Unknown && type->opaqueName.empty()))
