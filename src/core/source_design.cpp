@@ -18,6 +18,7 @@
 #include "navidog/view_design.hpp"
 #include "navidog/goldendb.hpp"
 #include "dolt_catalog.hpp"
+#include "navidog/database_tools.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
 #include "navidog/mysql_trigger_design.hpp"
 #include "navidog/table_design.hpp"
@@ -374,7 +375,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
-    if (object=="materializedView") return usesNativePostgres(kind) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb;
+    if (object=="materializedView") return (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb;
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -940,14 +941,14 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !postgresMaterializedView && !cockroachView && !replaceTdSqlView && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")),heatWaveView);
         }
         if(node.kind=="view" && before.exists && !remove)statement=viewAlterStatement(original,statement,before.sql);
-        if ((original.driver==K::YugabyteDb || usesPostgresDatabaseCatalogJdbc(original.driver) || hasGaussDatabaseNode(original.driver) || usesGaussWireCatalog(original.driver) || usesPostgresCoordinator(original.driver)) && before.exists &&
+        if ((original.driver==K::YugabyteDb || original.driver==K::Doltgres || usesPostgresDatabaseCatalogJdbc(original.driver) || hasGaussDatabaseNode(original.driver) || usesGaussWireCatalog(original.driver) || usesPostgresCoordinator(original.driver)) && before.exists &&
             !remove && isRoutineObject(node.kind) && pgParameterDeclarations(statement)!=pgParameterDeclarations(before.sql))
             fail("已有例程须保留参数名称、类型和模式。请新建重载后再迁移调用。");
         if (polarView || polarXView || greatSqlView || original.driver==K::CustomMySql || (greatSqlRoutine && before.exists))
             connection.advanced.initialSql.clear();
-        if (p.driver == K::Dolt || p.driver == K::TdSql || original.driver == K::GoldenDb) {
-            if (isSystemCatalogNode(p.driver,node)) fail("此菜单只操作用户对象");
-            if (!node.database.isEmpty()) connection.database = node.database;
+        if (p.driver == K::Dolt || original.driver==K::Doltgres || p.driver == K::TdSql || original.driver == K::GoldenDb) {
+            if (isSystemCatalogNode(original.driver,node)) fail("此菜单只操作用户对象");
+            connection.database = scopeDatabase(original,node).database;
             connection.advanced.initialSql.clear();
         }
         if ((original.driver==K::IvorySql || usesPostgresCoordinator(original.driver) || usesPostgresJdbcBindings(original.driver)) && !node.database.isEmpty())
@@ -971,6 +972,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             return usesGaussCatalog(p.driver) ? replaceOpenGaussMaterializedView(*db,connection,before,node,statement,cancel) :
                 replacePostgresMaterializedView(*db,original,before,node,statement,cancel);
         if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
+        if (original.driver==K::Doltgres) prepareDoltgresWrite(*db,connection.database,cancel);
         if (original.driver == K::GoldenDb && isSystemCatalogNode(original.driver,node))
             fail("此菜单只操作 GoldenDB 用户对象。");
         if (goldenMaterialized && !goldenDbMaterializedViewsAvailable(*db,cancel))

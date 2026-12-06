@@ -8,6 +8,7 @@
 #include "navidog/sql.hpp"
 #include "table_design_internal.hpp"
 #include "dolt_catalog.hpp"
+#include "navidog/database_tools.hpp"
 #include "navidog/tdsql_table.hpp"
 #include "navidog/goldendb.hpp"
 #include "navidog/database_sql.hpp"
@@ -153,7 +154,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
         if (target.schema.isEmpty()) fail("无法读取当前 Schema");
         return readTableDefinition(db, p, target, cancel, details);
     }
-    if (isDistributedPostgres(p.driver) && node.schema.isEmpty()) {
+    if ((isDistributedPostgres(p.driver) || p.driver==K::Doltgres) && node.schema.isEmpty()) {
         auto target=node;
         target.schema=checked(db,"SELECT current_schema()",cancel).rows.value(0).value(0).toString();
         if (target.schema.isEmpty()) fail("无法读取当前 Schema");
@@ -665,7 +666,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
                 node->database=catalog;
             }
         }
-        if ((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
+        if ((p.driver == K::Dolt || p.driver==K::Doltgres || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
              hasGaussDatabaseNode(p.driver)) && isSystemCatalogNode(p.driver,after.node))
             fail("系统表仅供查看。");
         if (p.driver == K::TimescaleDb) {
@@ -684,14 +685,15 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
                 connection.advanced.initialSql.clear();
-            if (p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
+            if (p.driver == K::Dolt || p.driver==K::Doltgres || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
                 (p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || usesGaussWireCatalog(p.driver) || usesPostgresCoordinator(p.driver) ||
                  hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))) {
-                if (!after.node.database.isEmpty()) connection.database = after.node.database;
+                connection.database=scopeDatabase(p,after.node).database;
                 connection.advanced.initialSql.clear();
             }
             db = connectDatabase(connection);
             if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
+            if (p.driver==K::Doltgres) prepareDoltgresWrite(*db,connection.database,cancel);
             if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) || p.driver==K::HighGo || usesGaussWireCatalog(p.driver) ||
                 usesPostgresCoordinator(p.driver)) {
                 after.node.database=requirePostgresJdbcDatabase(*db,after.node.database,cancel,p.driver);
@@ -762,7 +764,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             if (p.driver==K::IvorySql)
                 checked(*db,"SET LOCAL ivorysql.identifier_case_switch = normal",cancel);
         }
-        if(before.exists && ((usesNativePostgres(p.driver) && !isDistributedPostgres(p.driver)) ||
+        if(before.exists && ((usesNativePostgres(p.driver) && !isDistributedPostgres(p.driver) && p.driver!=K::Doltgres) ||
                              usesGaussJdbc(p.driver) || usesPostgresTableDesignJdbc(p.driver))) {
             const bool gauss = usesGaussCatalog(p.driver) || usesPostgresTableDesignJdbc(p.driver);
             if (!gauss) checked(*db,"SET LOCAL lock_timeout=5000",cancel);

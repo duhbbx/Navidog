@@ -414,7 +414,7 @@ TaskResult exportResultFile(const QString& path, const QueryResult& result, Resu
         writeResult(file, result, format, kind, tableName, context, schema);
         writeSetting("OFF");
     } else {
-        const bool postgresIdentity = identityInsert && usesTypedPgwireValues(kind);
+        const bool postgresIdentity = identityInsert && usesTypedPgwireValues(kind) && kind!=DatabaseKind::Doltgres;
         writeResult(file, result, format, kind, tableName, context, schema, true, postgresIdentity);
     }
     if (context.cancel->load()) fail("导出已停止");

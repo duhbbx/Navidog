@@ -131,7 +131,7 @@ bool isSystemSchema(K driver, const QString& schema) {
             schema.startsWith("pg_temp_") || schema.startsWith("pg_toast_temp_") ||
             (driver == K::CockroachDb && schema == "crdb_internal") ||
             (driver == K::Cloudberry && (schema=="gp_toolkit" || schema=="gp_internal" || schema.startsWith("pg_aoseg"))) ||
-            (driver == K::IvorySql && schema == "sys") ||
+            (driver == K::IvorySql && schema == "sys") || (driver==K::Doltgres && schema=="dolt") ||
             (driver == K::HighGo && QStringList{"sys","hg_catalog","hg_security","hg_audit"}.contains(schema.toLower())) ||
             (driver == K::Kingbase && (schema == "sys" || schema == "sys_catalog" ||
                 schema == "plsql_debug" || schema.startsWith("sys_temp_") || schema.startsWith("sys_toast"))) ||
@@ -165,7 +165,7 @@ bool isSystemSchema(K driver, const QString& schema) {
 bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
     if (search_detail::isSystemDatabase(driver, node.database) || isSystemSchema(driver, node.schema))
         return true;
-    if (driver == K::Dolt && node.kind != "database" &&
+    if ((driver == K::Dolt || driver==K::Doltgres) && node.kind != "database" &&
         node.object.startsWith("dolt_", Qt::CaseInsensitive))
         return true;
     if (driver == K::SQLite) {
@@ -302,6 +302,9 @@ bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
 }
 
 ConnectionProfile scopeDatabase(ConnectionProfile profile, const CatalogNode& node) {
+    if (profile.driver==K::Doltgres && profile.database.contains('/') &&
+        profile.database.section('/',0,0)==node.database)
+        return profile;
     if (profile.driver != K::SQLite && profile.driver != K::DuckDb &&
         !usesSchemaOnlyJdbc(profile.driver) && !usesOracleSql(profile.driver) && !node.database.isEmpty())
         profile.database = node.database;
@@ -326,7 +329,7 @@ DatabaseProperties loadDatabaseProperties(const ConnectionProfile& profile, cons
     if (isMySqlFamily(target.driver)) {
         properties.charset = row.value(1).toString();
         properties.collation = row.value(2).toString();
-    } else if (usesPostgresCatalogDdl(target.driver)) {
+    } else if (usesPostgresCatalogDdl(target.driver) || target.driver==K::Doltgres) {
         properties.owner = row.value(1).toString();
         properties.charset = row.value(2).toString();
         properties.collation = row.value(3).toString();

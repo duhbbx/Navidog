@@ -237,7 +237,7 @@ bool greatSqlMaterializedViewsAvailable(Database& db, const Cancellation& cancel
 }
 
 bool supportsMaterializedViewRefresh(DatabaseKind k) {
-    return usesNativePostgres(k) || usesOracleSql(k) ||
+    return (usesNativePostgres(k) && k!=K::Doltgres) || usesOracleSql(k) ||
         k==K::Trino || k==K::OpenGauss || k==K::GaussDb || usesRenamedPostgresCatalog(k) || usesSchemaOnlyJdbc(k) || k==K::ClickHouse || usesStandardMySqlDialect(k) || k==K::OceanBase ||
         k==K::PolarDbMySql || k==K::PolarDbX || k==K::GoldenDb;
 }

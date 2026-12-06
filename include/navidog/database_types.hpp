@@ -89,7 +89,7 @@ constexpr bool usesPostgresCatalogDdl(DatabaseKind kind) {
            kind == DatabaseKind::HighGo || usesGaussWireCatalog(kind) || usesPostgresCoordinator(kind);
 }
 constexpr bool usesTypedPgwireValues(DatabaseKind kind) {
-    return usesPostgresCatalogDdl(kind) || isDistributedPostgres(kind);
+    return usesPostgresCatalogDdl(kind) || isDistributedPostgres(kind) || kind == DatabaseKind::Doltgres;
 }
 constexpr bool usesGaussJdbc(DatabaseKind kind) {
     return kind == DatabaseKind::OpenGauss || kind == DatabaseKind::MogDb || kind == DatabaseKind::GaussDb;

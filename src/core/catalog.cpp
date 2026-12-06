@@ -896,6 +896,8 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
   if(n.kind=="view" && viewSqlKind(p.driver)!=p.driver){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return definitionSql(sqlProfile,n);}
   if(isPackageObject(n.kind))return packageDefinitionSql(p,n);
+  if (p.driver==DatabaseKind::Doltgres && n.kind=="table")
+    return "SHOW CREATE TABLE "+qualified(p,n);
   if (p.driver==DatabaseKind::OpenTenBase && n.kind=="table")
     return "SELECT pg_catalog.pg_get_tabledef("+sqlLiteral(qualified(p,n),p)+"::regclass) AS definition";
   if (p.driver == DatabaseKind::OceanBase && n.kind == "materializedView")
@@ -1335,7 +1337,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
             "schema_name",
             "database");
     else if (p.driver==DatabaseKind::HighGo || usesGaussWireCatalog(p.driver) ||
-             usesPostgresCoordinator(p.driver))
+             usesPostgresCoordinator(p.driver) || p.driver==DatabaseKind::Doltgres)
       query("SELECT datname, '' AS detail, oid::text FROM pg_catalog.pg_database WHERE datallowconn "
             "AND NOT datistemplate AND pg_catalog.has_database_privilege(datname,'CONNECT') ORDER BY datname", "database");
     else if (usesNativePostgres(p.driver))

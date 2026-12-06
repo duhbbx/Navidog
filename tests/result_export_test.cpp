@@ -302,6 +302,8 @@ public:
 class PostgresOperationsCatalog final : public Database {
 public:
     QStringList statements;
+    QString doltgresBranch="feature/metrics";
+    QString doltgresHash=QString(32,'a');
     QueryResult jdbcMetadata(JdbcMetadata operation,const QString&,const QString&,
                              QueryLimits,const Cancellation&) override {
         if (operation!=JdbcMetadata::Schemas) throw std::runtime_error("Unexpected JDBC catalog operation");
@@ -325,6 +327,16 @@ public:
             sql=="SELECT ux_catalog.current_database()")
             return mockRows({{"sample"}});
         if (sql=="BEGIN" || sql=="COMMIT" || sql=="ROLLBACK") return {};
+        if (sql=="SELECT pg_catalog.current_database(), active_branch()")
+            return mockRows({{"sample/feature/metrics",doltgresBranch}});
+        if (sql.startsWith("SELECT c.oid::text,dolt_hashof_db()") && args==QVector<QVariant>{"public","items"})
+            return mockRows({{"86",doltgresHash}});
+        if (sql.startsWith("SET dolt_")) return {};
+        if (sql.startsWith("SELECT n.nspname,p.proname,l.lanname,pg_catalog.pg_get_functiondef(p.oid)") &&
+            args==QVector<QVariant>{"67","public","fn","f"})
+            return mockRows({{"public","fn","sql","CREATE FUNCTION fn() RETURNS integer LANGUAGE sql AS $$ SELECT 42 $$","f"}});
+        if (sql==R"(CREATE OR REPLACE FUNCTION "public"."fn"() RETURNS integer LANGUAGE sql AS $$ SELECT 42 $$)")
+            return {};
         if (sql.startsWith("SELECT d.oid::text,n.oid::text,c.oid::text") &&
             args==QVector<QVariant>{"sample","public","items"})
             return mockRows({{"42","2200","86","110","87"}});
@@ -1132,6 +1144,53 @@ private slots:
         QCOMPARE(routine.parameters.size(),2);
         QVERIFY(catalog.statements.join('\n').contains("p.oid=CAST($1 AS oid)"));
         QVERIFY(catalog.statements.join('\n').contains("p.propackageid=0"));
+    }
+
+    void doltgresUsesRevisionGuardsAndNativeCapabilities() {
+        const auto driver=DatabaseKind::Doltgres;
+        ConnectionProfile profile;
+        profile.driver=driver;
+        profile.database="sample/feature/metrics";
+        QVERIFY(usesTypedPgwireValues(driver));
+        QVERIFY(supportsCachedQueryEditing(driver));
+        QCOMPARE(accountEngine(driver),AccountEngine::Postgres);
+        QVERIFY(!supportsMaterializedViewRefresh(driver));
+        QVERIFY(!supportsSourceDesign(driver,"materializedView"));
+        QVERIFY(!supportsObjectCascade(driver,"table"));
+        QVERIFY(!supportsTriggerState(driver));
+        QCOMPARE(tablespaceFamily(driver),TablespaceFamily::Unsupported);
+        CatalogNode root;
+        root.kind="database";
+        root.database="sample";
+        QCOMPARE(scopeDatabase(profile,root).database,profile.database);
+        QCOMPARE(pgwireDumpArguments(driver,root,false),QStringList({"--schema-only"}));
+        CatalogNode node;
+        node.kind="table";
+        node.database=profile.database;
+        node.schema="public";
+        node.name=node.object="items";
+        TableTask task;
+        task.action=TableAction::Truncate;
+        task.node=node;
+        QCOMPARE(tableTaskSql(profile,task),QString(R"(TRUNCATE TABLE "public"."items")"));
+
+        PostgresOperationsCatalog catalog;
+        const auto cancel=cancellation();
+        const auto identity=queryEditTableIdentity(catalog,node,cancel,driver);
+        QVERIFY(identity.endsWith("/86/"+QString(32,'a')));
+        catalog.doltgresHash=QString(32,'b');
+        QVERIFY(queryEditTableIdentity(catalog,node,cancel,driver)!=identity);
+        catalog.doltgresBranch.clear();
+        QVERIFY(queryEditTableIdentity(catalog,node,cancel,driver).isEmpty());
+        catalog.doltgresBranch="feature/metrics";
+        node.kind="function";
+        node.object=node.name="fn";
+        node.key="67";
+        QVERIFY(supportsObjectCompile(driver,node.kind));
+        validatePostgresRoutine(catalog,profile,node,cancel);
+        QCOMPARE(catalog.statements.last(),QString("ROLLBACK"));
+        QCOMPARE(catalog.statements.count("COMMIT"),0);
+        QVERIFY(catalog.statements.join('\n').contains(R"(CREATE OR REPLACE FUNCTION "public"."fn")"));
     }
 
     void openTenBaseEnablesCatalogWorkflowsOnLibpq() {

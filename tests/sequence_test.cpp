@@ -1,3 +1,4 @@
+#include <QJsonArray>
 #include "navidog/database_sql.hpp"
 #include "navidog/manual_jdbc_profiles.hpp"
 #include "navidog/native_wire_profiles.hpp"
@@ -51,6 +52,11 @@ class CatalogDatabase final : public Database {
         if (sql.startsWith("SELECT DATABASE()")) {
             r.columns = {"database_name"};
             r.rows = {{currentDatabase}};
+            return r;
+        }
+        if (sql.startsWith("SELECT ns.nspname,t.relname,a.attname")) {
+            if (sql.contains("LIMIT 500"))
+                r.rows={{"sales","items","id"}};
             return r;
         }
         if (sql.startsWith("SELECT sequence_name")) {
@@ -119,7 +125,7 @@ class SequenceTest final : public QObject {
                  sql::Dialect::PostgreSQL);
         QVERIFY(databaseKindKey(DatabaseKind::Doltgres) !=
                 databaseKindKey(DatabaseKind::Dolt));
-        QVERIFY(!supportsSequenceAlter(DatabaseKind::Doltgres));
+        QVERIFY(supportsSequenceAlter(DatabaseKind::Doltgres));
         QVERIFY(!supportsSequenceRename(DatabaseKind::Doltgres));
         CatalogDatabase db;
         db.sequenceMetadata.columns = {
@@ -131,6 +137,15 @@ class SequenceTest final : public QObject {
             db, profile(DatabaseKind::Doltgres), node(), cancellation());
         QVERIFY(d.sql.contains("AS SMALLINT"));
         QVERIFY(d.sql.contains("CACHE 1"));
+        const auto p=profile(DatabaseKind::Doltgres);
+        const auto params=sequenceParameterFields(p,d);
+        QCOMPARE(params.size(),1);
+        QCOMPARE(params.first().key,QString("ownedBy"));
+        QCOMPARE(params.first().choices,QStringList({"NONE",R"("sales"."items"."id")"}));
+        QCOMPARE(sequenceParameterSql(p,d,node(),{{"ownedBy",R"("sales"."items"."id")"}}),
+                 QString(R"(ALTER SEQUENCE "sales"."order.id" OWNED BY "sales"."items"."id";)"));
+        QVERIFY_EXCEPTION_THROWN(sequenceParameterSql(p,d,node(),{{"ownedBy","other.items.id"}}),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(sequenceParameterSql(p,d,node(),{{"increment","2"}}),std::runtime_error);
     }
     void greatSqlAndPolarSequenceKindsPreserveIdentityAndProgress() {
         CatalogDatabase db;
@@ -244,6 +259,13 @@ class SequenceTest final : public QObject {
             if (!supportsSequenceAlter(p.driver)) {
                 QVERIFY_EXCEPTION_THROWN(sequenceParameterSql(p, before, n, {}),
                                          std::runtime_error);
+                continue;
+            }
+            if (p.driver==DatabaseKind::Doltgres) {
+                before.creationContext["alterSupported"]=true;
+                before.creationContext["ownedByChoices"]=QJsonArray{"NONE"};
+                const auto alter=sequenceParameterSql(p,before,n,{{"ownedBy","NONE"}});
+                QCOMPARE(alter,"ALTER SEQUENCE "+sequenceQualifiedName(p,n)+" OWNED BY NONE;");
                 continue;
             }
             auto values = sequenceParameterDefaults(p, before);

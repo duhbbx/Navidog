@@ -356,6 +356,8 @@ struct ObjectRename {
 
 ObjectRename objectRename(K driver, const QString& kind) {
     using M = RenameMethod;
+    if (driver==K::Doltgres && (kind=="view" || kind=="index" || kind=="trigger"))
+        return {driver,M::Unsupported};
     if (routine(kind)) {
         if (driver == K::Doltgres) return {driver, M::Unsupported};
         if (driver == K::IvorySql) return {K::IvorySql, M::IvorySqlRoutine};
@@ -772,6 +774,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
+    if (driver==K::Doltgres) return kind=="sequence" && supportsSequenceCascade(driver);
     if(routine(kind))driver=routineSqlKind(driver);
     if(kind=="view")driver=viewSqlKind(driver);
     if(kind=="sequence")return supportsSequenceCascade(driver);
@@ -786,6 +789,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
 }
 bool supportsObjectCompile(K driver, const QString& kind) {
+    if (driver==K::Doltgres) return routine(kind) || kind=="trigger";
     if (driver==K::IvorySql && kind=="view") return true;
     if ((driver == K::SQLServer || driver==K::YugabyteDb || usesPostgresJdbcBindings(driver) || usesPostgresCatalogDdl(driver)) && (routine(kind) || kind=="trigger")) return true;
     if(driver==K::Oscar && kind=="trigger")return false;
@@ -1015,7 +1019,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         if (isPackageObject(node.kind)) return packageCompileSql(original,node);
         if (original.driver==K::IvorySql && node.kind=="view")
             return "ALTER VIEW "+viewQualifiedName(original,node)+" COMPILE";
-        if (usesPostgresCatalogDdl(original.driver) || original.driver==K::YugabyteDb || usesPostgresJdbcBindings(original.driver)) return postgresRoutineValidationPreview(original,node);
+        if (usesPostgresCatalogDdl(original.driver) || original.driver==K::YugabyteDb || original.driver==K::Doltgres || usesPostgresJdbcBindings(original.driver)) return postgresRoutineValidationPreview(original,node);
         if (original.driver == K::SQLServer)
             return "EXEC sys.sp_recompile @objname=" + literal(
                 quoteIdentifier(node.schema,K::SQLServer) + "." + quoteIdentifier(node.object,K::SQLServer),K::SQLServer);
@@ -1628,8 +1632,8 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             (profile.driver == K::GreatSql && node.kind == "trigger") ||
             (profile.driver == K::PolarDbXStandard && node.kind == "sequence") ||
             (profile.driver == K::TiDB && change == Change::Rename)) targetProfile.advanced.initialSql.clear();
-        if (profile.driver == K::Dolt) {
-            if (!node.database.isEmpty()) targetProfile.database = node.database;
+        if (profile.driver == K::Dolt || profile.driver==K::Doltgres) {
+            targetProfile=scopeDatabase(profile,node);
             targetProfile.advanced.initialSql.clear();
         }
         if (profile.driver == K::GoldenDb) {
@@ -1645,6 +1649,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             if (!node.database.isEmpty()) targetProfile.database = node.database;
         }
         auto db = connectDatabase(targetProfile);
+        if (profile.driver==K::Doltgres && change!=Change::Compile) prepareDoltgresWrite(*db,targetProfile.database,cancel);
         if (hasGaussDatabaseNode(profile.driver) || usesPostgresDatabaseCatalogJdbc(profile.driver) ||
             usesGaussWireCatalog(profile.driver) || usesPostgresCoordinator(profile.driver))
             requirePostgresJdbcDatabase(*db,node.database,cancel,profile.driver);
@@ -1716,7 +1721,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             result.applied=true;
             return result;
         }
-        if ((usesPostgresCatalogDdl(profile.driver) || profile.driver==K::YugabyteDb || usesPostgresJdbcBindings(profile.driver)) && change == Change::Compile) {
+        if ((usesPostgresCatalogDdl(profile.driver) || profile.driver==K::YugabyteDb || profile.driver==K::Doltgres || usesPostgresJdbcBindings(profile.driver)) && change == Change::Compile) {
             validatePostgresRoutine(*db,targetProfile,node,cancel);
             result.applied = true;
             return result;
@@ -1969,7 +1974,7 @@ QStringList catalogBatchDropSql(const ConnectionProfile& profile, const QVector<
     const auto kind = nodes.front().kind;
     if (!supportsObjectBatchDrop(profile.driver,kind)) fail("此对象暂不支持批量删除");
     const auto change = cascade ? Change::DropCascade : Change::Drop;
-    if (usesNativePostgres(profile.driver) && kind!="trigger" && !isPackageObject(kind)) {
+    if (usesNativePostgres(profile.driver) && profile.driver!=K::Doltgres && kind!="trigger" && !isPackageObject(kind)) {
         const auto prefix = "DROP " + keyword(kind) + " ";
         const auto suffix = cascade ? QString(" CASCADE") : QString{};
         QStringList names;
@@ -2000,13 +2005,14 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
         const bool sqlServerCascade=driver==K::SQLServer && cascade;
         if (damengCascade || greatSqlViews || sqlServerCascade) target.advanced.initialSql.clear();
         if (sqlServerCascade && !nodes.front().database.isEmpty()) target.database=nodes.front().database;
-        if (driver==K::PolarDbPostgres || driver==K::IvorySql || usesPostgresCoordinator(driver)) {
+        if (driver==K::PolarDbPostgres || driver==K::IvorySql || driver==K::Doltgres || usesPostgresCoordinator(driver)) {
             target.advanced.initialSql.clear();
-            if (!nodes.front().database.isEmpty()) target.database=nodes.front().database;
+            target.database=scopeDatabase(profile,nodes.front()).database;
         }
         db = connectDatabase(target);
         if (usesPostgresCoordinator(driver))
             requirePostgresJdbcDatabase(*db,nodes.front().database,context.cancel,driver);
+        if (driver==K::Doltgres) prepareDoltgresWrite(*db,target.database,context.cancel);
         if (damengCascade) prepareDamengCascade(*db, context.cancel);
         if (greatSqlViews) read(*db,"SET SESSION sql_mode='ORACLE'",context.cancel,1);
         if (nodes.front().kind=="sequence") verifySequenceSessionScope(*db,profile,nodes.front(),context.cancel);
@@ -2014,8 +2020,8 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
             read(*db,"SET LOCK_TIMEOUT 5000",context.cancel);
             read(*db,"SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",context.cancel);
         }
-        const bool combine=usesNativePostgres(driver) && nodes.front().kind!="trigger" && !isPackageObject(nodes.front().kind);
-        if (driver==K::SQLite || driver==K::SQLServer || (usesPostgresCatalogDdl(driver) && !combine)) {
+        const bool combine=usesNativePostgres(driver) && driver!=K::Doltgres && nodes.front().kind!="trigger" && !isPackageObject(nodes.front().kind);
+        if (driver==K::SQLite || driver==K::SQLServer || driver==K::Doltgres || (usesPostgresCatalogDdl(driver) && !combine)) {
             read(*db, driver==K::SQLite ? "BEGIN IMMEDIATE" : "BEGIN TRANSACTION", context.cancel);
             transaction = true;
         }

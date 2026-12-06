@@ -166,7 +166,7 @@ QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, Catalog
         if (node.kind!="table" && node.kind!="cassandraTable" && node.kind!="streamTable") continue;
         if (node.database.isEmpty()) node.database=scope.database;
         if (node.object.isEmpty() || systemScope(node.schema,k) || systemScope(node.database,k) ||
-            ((k == K::Dolt || k == K::TdSql || k == K::GoldenDb || k == K::CustomMySql) && isSystemCatalogNode(k,node))) continue;
+            ((k == K::Dolt || k==K::Doltgres || k == K::TdSql || k == K::GoldenDb || k == K::CustomMySql) && isSystemCatalogNode(k,node))) continue;
         auto key=tableKey(node,k);
         if (seen.contains(key)) continue;
         seen.insert(key);
@@ -358,7 +358,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
 
     const bool cyclic=order.size()!=count;
     const bool sqlite=k==K::SQLite;
-    const bool nativePg=pg(k);
+    const bool nativePg=pg(k) && k!=K::Doltgres;
     const bool sqlServer=k==K::SQLServer;
     const bool h2=k==K::H2 || k==K::H2Legacy;
     if (!internal.isEmpty()) {
@@ -376,7 +376,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
     if (h2 && action==A::DeleteRows) out.transaction="JDBC_TX";
     else if (sqlite) out.transaction="BEGIN IMMEDIATE";
     else if (sqlServer) out.transaction="BEGIN TRANSACTION";
-    else if (nativePg || (k==K::DuckDb && internal.isEmpty())) out.transaction="BEGIN";
+    else if (nativePg || k==K::Doltgres || (k==K::DuckDb && internal.isEmpty())) out.transaction="BEGIN";
     else if (oracle(k) && action==A::DeleteRows) out.transaction="JDBC_TX";
     else if ((k==K::Dolt || k==K::GoldenDb) && action==A::DeleteRows) out.transaction="START TRANSACTION";
     else if (k==K::TdSql && action==A::DeleteRows) out.transaction="BEGIN";
@@ -423,7 +423,7 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
     } else if (sqlite && action==A::DeleteRows && cyclic) {
         add("PRAGMA defer_foreign_keys=ON");
         out.notes<<"将外键检查延迟到提交。";
-    } else if ((k == K::PolarDbX || k == K::Dolt) && (cyclic || (action==A::Truncate && !internal.isEmpty()))) {
+    } else if ((k == K::PolarDbX || k == K::Dolt || k==K::Doltgres) && (cyclic || (action==A::Truncate && !internal.isEmpty()))) {
         out.blockers << "此操作保留外键校验。请先处理循环外键，或使用按依赖排序的删除。";
     } else if (isMySqlFamily(k) && k!=K::TiDB && (cyclic || (action==A::Truncate && !internal.isEmpty()))) {
         if (p.http.enabled) out.blockers<<"循环引用需要独立会话设置，请使用直连或 SSH。";
@@ -519,6 +519,7 @@ BulkTableResult executeBulkTablePlan(const ConnectionProfile& p,const CatalogNod
         const auto target=targetProfile(p,scope);
         db=connectDatabase(target);
         if (p.driver == K::Dolt) prepareDoltWrite(*db,target.database,task.cancel);
+        if (p.driver==K::Doltgres) prepareDoltgresWrite(*db,target.database,task.cancel);
         if (p.driver == K::TdSql && approved.action == A::DeleteRows && !tdSqlSupportsDistributedTransactions(*db))
             design::fail("批量清空需要提供分布式事务的 TDSQL MySQL 5.7 或以上版本。");
         auto verify=[&] {

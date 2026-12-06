@@ -444,6 +444,17 @@ QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QSt
     return out;
 }
 QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after){QStringList out;auto k=p.driver;auto table=tableQualifiedName(p,after.node);
+    if (k==K::Doltgres) {
+        if (before.comment!=after.comment || std::any_of(after.columns.cbegin(),after.columns.cend(),[&](const auto& column) {
+                const auto old=std::find_if(before.columns.cbegin(),before.columns.cend(),[&](const auto& field) {
+                    return field.name==column.originalName;
+                });
+                return column.comment!=(old==before.columns.cend() ? QString{} : old->comment);
+            }))
+            fail("DoltgreSQL 不保存表或字段注释。");
+        if (!after.tablespace.isEmpty()) fail("DoltgreSQL 不支持指定表空间。");
+        return out;
+    }
     if(mysql(k) && before.exists && std::tie(before.engine,before.charset,before.collation,before.rowFormat,before.comment)!=std::tie(after.engine,after.charset,after.collation,after.rowFormat,after.comment)){
         auto optionsDefinition = after;
         optionsDefinition.tablespace.clear();

@@ -650,7 +650,7 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             d.objects<<o;}
         }
     }else if(navidog::usesNativePostgres(k) || usesGaussJdbc(k) || usesPostgresTableDesignJdbc(k)){
-        if (k==K::CockroachDb)
+        if (k==K::CockroachDb || k==K::Doltgres)
             d.rawSql=q("SHOW CREATE TABLE "+table).rows.value(0).value(1).toString();
         if (k==K::OpenTenBase) {
             d.rawSql=q(definitionSql(p,d.node)).rows.value(0).value(0).toString();

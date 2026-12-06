@@ -1054,6 +1054,14 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         }
         out.request.refreshSchema = false;
         out.schema = cached.schema;
+        if (k==K::Doltgres && node.kind=="table" && !p.readOnly) {
+            const auto branch=doltgresWorkingBranch(*db,node.database,cancel);
+            auto& table=out.schema.node;
+            if (!branch.isEmpty()) table.database=branch;
+            const auto identity=branch.isEmpty() ? QString{} : queryEditTableIdentity(*db,table,cancel,k);
+            if (identity.isEmpty()) out.readOnlyReason="只允许在已确认的 DoltgreSQL 可写分支上编辑普通表。";
+            else table.tableProperties["queryEditIdentity"]=identity;
+        }
         if (isCqlFamily(k)) {
             const auto query = cqlDataQuery(p, out.schema, request);
             const auto fingerprint = cqlQueryFingerprint(p, out.schema, query, request);
@@ -1094,7 +1102,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         const auto keys = primaryKeyColumns(out.schema);
         QVector<QVariant> args;
         QStringList predicates;
-        const bool versioned=usesNativePostgres(k) && !usesGaussCatalog(k) && !isDistributedPostgres(k) && !usesPostgresCoordinator(k) && request.node.kind=="table";
+        const bool versioned=usesNativePostgres(k) && k!=K::Doltgres && !usesGaussCatalog(k) && !isDistributedPostgres(k) && !usesPostgresCoordinator(k) && request.node.kind=="table";
         auto select=columns;if(versioned)select<<"xmin::text";
         if (request.filters.size() > maxDataFilterTerms)
             fail("筛选条件数量超出上限");
@@ -1208,7 +1216,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         if(versioned){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows){out.versions<<row.takeLast().toString();}}
         else out.versions.resize(out.result.rows.size());
         const bool editing = supportsDataEditing(k);
-        out.editable = editing && cached.editRestriction.isEmpty() && !p.http.enabled && !p.readOnly &&
+        out.editable = editing && out.readOnlyReason.isEmpty() && cached.editRestriction.isEmpty() && !p.http.enabled && !p.readOnly &&
             request.node.kind == "table" && !keys.isEmpty() && !out.result.cellTruncated && !out.result.truncated;
         if (!editing) out.readOnlyReason = "此数据库的数据页仅供查看";
         else if (!cached.editRestriction.isEmpty()) out.readOnlyReason = cached.editRestriction;
@@ -1249,6 +1257,12 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbX ||
             p.driver == K::PolarDbXStandard || p.driver == K::GreatSql || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql)
             connection.advanced.initialSql.clear();
+        if (p.driver==K::Doltgres) {
+            connection.database=schema.node.database;
+            if (!connection.database.contains('/') || queryEditIdentity.isEmpty())
+                fail("请重新加载数据以确认 DoltgreSQL 分支和版本。");
+            connection.advanced.initialSql.clear();
+        }
         if (p.driver == K::Dolt) {
             connection.database = schema.node.tableProperties.value("doltWorkingBranch").toString();
             if (!connection.database.contains('/')) fail("请重新加载数据以确认 Dolt 分支。");
@@ -1256,6 +1270,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
         }
         db=connectDatabase(connection);
         if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
+        if (p.driver==K::Doltgres) prepareDoltgresWrite(*db,connection.database,cancel);
         if (p.driver == K::OceanBase || p.driver == K::PolarDbMySql || p.driver == K::PolarDbXStandard || p.driver == K::GreatSql)
             check(*db,"SET SESSION foreign_key_checks=1",{},cancel);
         if (p.driver == K::PolarDbX)
@@ -1314,7 +1329,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     : p.driver == K::TdSql ? "BEGIN"
                     : isMySqlFamily(p.driver) ? "START TRANSACTION"
                     : isDistributedPostgres(p.driver) ? "BEGIN ISOLATION LEVEL SERIALIZABLE"
-                    : p.driver == K::DuckDb ? "BEGIN"
+                    : (p.driver == K::DuckDb || p.driver==K::Doltgres) ? "BEGIN"
                     : "BEGIN ISOLATION LEVEL READ COMMITTED";
                 check(*db, begin, {}, cancel);
                 transaction = true;
@@ -1348,7 +1363,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             fail("表结构已改变，请重新加载后编辑");
         const auto cols=names(schema,p.driver);qint64 bytes=0;
         int writes = 0;
-        const bool versioned = usesNativePostgres(p.driver) && !usesGaussCatalog(p.driver) && !isDistributedPostgres(p.driver) && !usesPostgresCoordinator(p.driver) && !postgresCached;
+        const bool versioned = usesNativePostgres(p.driver) && p.driver!=K::Doltgres && !usesGaussCatalog(p.driver) && !isDistributedPostgres(p.driver) && !usesPostgresCoordinator(p.driver) && !postgresCached;
         for(auto change:changes) {
             if(change.state==DataRowState::Clean)continue;
             if(change.values.size()!=schema.columns.size())fail("待提交行不完整");
@@ -1359,7 +1374,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 QVector<QVariant> args;
                 auto where = keyWhere(schema,change.original,args,p.driver);
                 const auto lock = sqlServer ? " WITH (UPDLOCK, HOLDLOCK)" : "";
-                const QString rowLock = p.driver==K::Cloudberry ? "" :
+                const QString rowLock = (p.driver==K::Cloudberry || p.driver==K::Doltgres) ? "" :
                     (usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || usesPostgresJdbcBindings(p.driver))
                     ? " FOR UPDATE NOWAIT" : p.driver == K::Firebird ? " WITH LOCK" : p.driver == K::Db2 ? " WITH RS USE AND KEEP UPDATE LOCKS"
                     : (usesNativePostgres(p.driver) || (isMySqlFamily(p.driver) && p.driver != K::Dolt) ||

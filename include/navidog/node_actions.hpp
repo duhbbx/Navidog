@@ -354,7 +354,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="database" && supportsDatabaseTablespaceMove(driver))a<<A::SetDatabaseTablespace;
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
         if(supportsNamespace(driver,NamespaceKind::Schema))a<<A::NewSchema;
-        if(supportsNamespaceDrop(driver,target) && (kind!="database" || (driver!=DatabaseKind::SQLServer && (!usesTypedPgwireValues(driver) || driver==DatabaseKind::HighGo || usesGaussWireCatalog(driver) || usesPostgresCoordinator(driver)))))
+        if(supportsNamespaceDrop(driver,target) && (kind!="database" || (driver!=DatabaseKind::SQLServer && (!usesTypedPgwireValues(driver) || driver==DatabaseKind::HighGo || driver==DatabaseKind::Doltgres || usesGaussWireCatalog(driver) || usesPostgresCoordinator(driver)))))
             a<<A::DropNamespace;
         if(supportsObjectCascade(driver,kind))a<<A::DropCascade;
         a<<A::NamespaceProperties;
@@ -498,6 +498,9 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
         const auto edit = actions.indexOf(NodeAction::AlterTable);
         actions.insert(edit < 0 ? actions.size() : edit + 1, NodeAction::MoveDb2Table);
     }
+    if (driver==DatabaseKind::Doltgres && n.kind=="database" &&
+        (n.database.compare("postgres",Qt::CaseInsensitive)==0 || n.database.contains('/')))
+        actions.removeAll(NodeAction::DropNamespace);
     if (n.kind == "database" && (n.database == "template0" || n.database == "template1"))
         actions.removeAll(NodeAction::SetDatabaseTablespace);
     if (isCqlFamily(driver)) {

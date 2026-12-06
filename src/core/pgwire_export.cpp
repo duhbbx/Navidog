@@ -396,7 +396,7 @@ QStringList pgwireDumpArguments(DatabaseKind driver,const CatalogNode& scope,boo
     else if (scope.kind=="table" && !scope.schema.isEmpty() && !scope.object.isEmpty())
         options << "--table" << name(scope);
     else if (scope.kind=="database") {
-        if (driver!=DatabaseKind::GaussDb) options << "--create";
+        if (driver!=DatabaseKind::GaussDb && driver!=DatabaseKind::Doltgres) options << "--create";
     } else fail("请选择数据库、Schema 或表。");
     if (!withData) options << "--schema-only";
     return options;
@@ -410,14 +410,15 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
         const bool gsDump=usesGaussJdbc(profile.driver) || profile.driver==DatabaseKind::GBase8c;
         const bool renamedCatalog=usesRenamedPostgresCatalog(profile.driver);
         const bool vastbase=profile.driver==DatabaseKind::Vastbase;
+        const bool doltgres=profile.driver==DatabaseKind::Doltgres;
         const bool coordinator=usesPostgresCoordinator(profile.driver);
-        if ((!ysql && !ivory && !gsDump && !renamedCatalog && !vastbase && !coordinator && profile.driver!=DatabaseKind::HighGo && profile.driver!=DatabaseKind::PolarDbPostgres) ||
+        if ((!ysql && !ivory && !gsDump && !renamedCatalog && !vastbase && !doltgres && !coordinator && profile.driver!=DatabaseKind::HighGo && profile.driver!=DatabaseKind::PolarDbPostgres) ||
             destination.isEmpty() || QFileInfo::exists(destination))
             fail("请选择用户对象及尚未存在的输出文件。");
         auto args=pgwireDumpArguments(profile.driver,scope,withData);
         if (!ysql && profile.driver!=DatabaseKind::GaussDb) args << "--column-inserts";
         auto target=scopeDatabase(profile,scope);
-        if (hasGaussDatabaseNode(target.driver) || renamedCatalog || usesGaussWireCatalog(target.driver) || coordinator) target.advanced.initialSql.clear();
+        if (hasGaussDatabaseNode(target.driver) || renamedCatalog || usesGaussWireCatalog(target.driver) || coordinator || doltgres) target.advanced.initialSql.clear();
         auto db=connectDatabase(target);
         if (hasGaussDatabaseNode(target.driver) || renamedCatalog || usesGaussWireCatalog(target.driver) || coordinator)
             target.database=requirePostgresJdbcDatabase(*db,scope.database,task.cancel,target.driver);
@@ -442,7 +443,9 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
             if (file.write(data)!=data.size()) fail(file.errorString());
             if (task.report) task.report({file.pos(),0,TaskUnit::Bytes,"正在读取原生 SQL 转储"});
         };
-        if (renamedCatalog || profile.driver==DatabaseKind::HighGo || vastbase || coordinator) {
+        if (doltgres) {
+            write("-- Navidog DoltgreSQL logical export of the selected database revision. Create the target database before restoring with psql.\n\n");
+        } else if (renamedCatalog || profile.driver==DatabaseKind::HighGo || vastbase || coordinator) {
             const auto client=profile.driver==DatabaseKind::Kingbase ? QString("ksql") :
                 profile.driver==DatabaseKind::UxDb ? QString("uxsql") : vastbase ? QString("vsql") : QString("psql");
             write(("-- Navidog "+databaseKindName(profile.driver)+" logical export. Restore with the matching "+client+

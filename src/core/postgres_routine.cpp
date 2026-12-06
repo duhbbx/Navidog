@@ -3,6 +3,8 @@
 #include "navidog/database_tools.hpp"
 #include "navidog/source_design.hpp"
 #include "postgres_catalog_names.hpp"
+#include "dolt_catalog.hpp"
+#include "navidog/database_sql.hpp"
 #include <QRegularExpression>
 #include <algorithm>
 
@@ -33,7 +35,7 @@ QueryResult read(Database& db, const QString& sql, const Cancellation& cancel,
 }
 
 QString targetsDatabase(const ConnectionProfile& profile, const CatalogNode& node) {
-    return node.database.isEmpty() ? profile.database : node.database;
+    return scopeDatabase(profile,node).database;
 }
 
 QString oidText(const QString& key) {
@@ -174,7 +176,10 @@ void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, Sou
     const auto row = identity.rows.value(0);
     const QString kind = node.kind == "procedure" ? "p" : "f";
     const auto database = targetsDatabase(profile,node);
-    if (identity.rows.size() != 1 || (!database.isEmpty() && row.value(0).toString() != database) ||
+    const auto reported=row.value(0).toString();
+    const bool matchesDatabase=database.isEmpty() || reported==database ||
+        (profile.driver==DatabaseKind::Doltgres && reported==database.section('/',0,0));
+    if (identity.rows.size() != 1 || !matchesDatabase ||
         row.value(1).toString() != node.schema || row.value(2).toString() != node.object || row.value(3).toString() != kind)
         fail("例程或参数签名已变化，请刷新目录。");
     if (node.database.isEmpty()) node.database = row.value(0).toString();
@@ -267,9 +272,11 @@ QueryResult executePostgresRoutine(const ConnectionProfile& profile, const Sourc
 
 QString postgresRoutineValidationPreview(const ConnectionProfile& profile, const CatalogNode& node) {
     if ((!usesPostgresCatalogDdl(profile.driver) && profile.driver!=DatabaseKind::YugabyteDb &&
-         !usesPostgresJdbcBindings(profile.driver)) || profile.readOnly || profile.http.enabled ||
+         !usesPostgresJdbcBindings(profile.driver) && profile.driver!=DatabaseKind::Doltgres) || profile.readOnly || profile.http.enabled ||
         isSystemCatalogNode(profile.driver,node) || node.schema.isEmpty() || node.object.isEmpty())
         fail("请选择可写的 PostgreSQL 用户例程。");
+    if (profile.driver==DatabaseKind::Doltgres)
+        return "-- 在 DoltgreSQL 分支的事务中验证保存定义并回滚 " + quoted(node.schema,node.object);
     if (node.kind == "trigger") return "-- 验证触发器绑定的 PostgreSQL 触发函数 " + quoted(node.schema,node.object);
     return "-- 验证 PostgreSQL 例程定义 " + quoted(node.schema,node.object) + "，OID " + oidText(node.key);
 }
@@ -282,6 +289,51 @@ void validatePostgresRoutine(Database& db, const ConnectionProfile& profile, con
         if (usesPostgresJdbcBindings(profile.driver)) sql.replace(QRegularExpression("\\$[1-4]"),"?");
         return read(db,PostgresCatalogNames(profile.driver).qualifyCatalogSql(sql),cancel,args);
     };
+    if (profile.driver==DatabaseKind::Doltgres) {
+        prepareDoltgresWrite(db,database,cancel);
+        read(db,"BEGIN",cancel);
+        try {
+            const auto result=node.kind=="trigger"
+                ? lookup("SELECT ns.nspname,p.proname,l.lanname,pg_catalog.pg_get_functiondef(p.oid),p.prokind "
+                         "FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid "
+                         "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+                         "JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid "
+                         "JOIN pg_catalog.pg_namespace ns ON ns.oid=p.pronamespace "
+                         "JOIN pg_catalog.pg_language l ON l.oid=p.prolang "
+                         "WHERE n.nspname=$1 AND c.relname=$2 AND t.tgname=$3 AND NOT t.tgisinternal",
+                         {node.schema,node.key,node.object})
+                : lookup("SELECT n.nspname,p.proname,l.lanname,pg_catalog.pg_get_functiondef(p.oid),p.prokind "
+                         "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
+                         "JOIN pg_catalog.pg_language l ON l.oid=p.prolang "
+                         "WHERE p.oid=$1::oid AND n.nspname=$2 AND p.proname=$3 AND p.prokind::text=$4",
+                         {oidText(node.key),node.schema,node.object,node.kind=="procedure"?"p":"f"});
+            const auto row=result.rows.value(0);
+            const auto language=row.value(2).toString();
+            if (result.rows.size()!=1 || (language!="plpgsql" && language!="sql"))
+                fail("只能验证可唯一识别的 SQL 或 PL/pgSQL 例程。");
+            auto target=node;
+            target.kind=row.value(4).toString()=="p" ? "procedure" : "function";
+            target.schema=row.value(0).toString();
+            target.object=row.value(1).toString();
+            if (isSystemCatalogNode(profile.driver,target)) fail("系统例程仅供查看。");
+            auto definition=rewriteSourceTarget(row.value(3).toString().trimmed(),profile,target);
+            const QRegularExpression header(R"(\ACREATE\s+(?:OR\s+REPLACE\s+)?(FUNCTION|PROCEDURE)\b)",
+                                            QRegularExpression::CaseInsensitiveOption);
+            const auto match=header.match(definition);
+            if (!match.hasMatch() || match.captured(1).compare(target.kind,Qt::CaseInsensitive)!=0)
+                fail("例程定义不完整。");
+            definition.replace(0,match.capturedLength(),"CREATE OR REPLACE "+target.kind.toUpper());
+            std::string error;
+            if (!sql::isSingleStatement(definition.toStdString(),scriptDialect(profile.driver),error))
+                fail(QString::fromStdString(error));
+            read(db,definition,cancel);
+            read(db,"ROLLBACK",cancellation());
+        } catch (...) {
+            try { read(db,"ROLLBACK",cancellation()); } catch (...) {}
+            throw;
+        }
+        return;
+    }
     if (profile.driver==DatabaseKind::Kingbase) {
         const bool trigger=node.kind=="trigger";
         if (trigger && node.key.isEmpty()) fail("请选择带宿主表的触发器。");

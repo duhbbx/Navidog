@@ -158,6 +158,7 @@ bool protectedSchema(DatabaseKind kind, const QString& name) {
     const auto upper = name.toUpper();
     if (isCqlFamily(kind)) return isSystemKeyspace(name);
     if (kind == DatabaseKind::Db2) return upper.startsWith("SYS") || upper == "NULLID" || upper == "SQLJ";
+    if (kind==DatabaseKind::Doltgres) return upper.startsWith("PG_") || upper=="INFORMATION_SCHEMA" || upper=="DOLT";
     if (kind == DatabaseKind::H2) return upper == "INFORMATION_SCHEMA" || upper == "PUBLIC";
     if (kind == DatabaseKind::DuckDb)
         return upper == "MAIN" || upper == "INFORMATION_SCHEMA" || upper == "PG_CATALOG";
@@ -266,6 +267,16 @@ QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,con
             return "DROP DATABASE " + quoteIdentifier(name,profile.driver) + ";";
         if (cascade) return sqlServerCascadePreview(profile,node);
     }
+    if (profile.driver==DatabaseKind::Doltgres) {
+        require(!cascade,"DoltgreSQL 不支持在此处级联删除。");
+        if (kind==NamespaceKind::Schema)
+            require(!protectedSchema(profile.driver,name),"请选择用户 Schema。");
+        if (kind==NamespaceKind::Database) {
+            require(!name.contains('/') && !name.contains('\\') && name.compare("postgres",Qt::CaseInsensitive)!=0,
+                    "只能删除完整的 DoltgreSQL 用户库。分支和历史版本通过版本控制管理。");
+            return "DROP DATABASE "+quoteIdentifier(name,profile.driver)+";";
+        }
+    }
     if (kind == NamespaceKind::Database && profile.driver == DatabaseKind::Dolt) {
         require(!cascade && !name.contains('/') && !name.contains('\\') && !name.contains('.') &&
                 !QStringList{"mysql", "sys", "information_schema", "performance_schema", "dolt_cluster"}
@@ -358,7 +369,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
             profile.driver == DatabaseKind::PolarDbMySql || profile.driver == DatabaseKind::PolarDbX ||
             profile.driver == DatabaseKind::PolarDbXStandard || profile.driver == DatabaseKind::GreatSql ||
             profile.driver == DatabaseKind::Dolt || profile.driver == DatabaseKind::TdSql || profile.driver == DatabaseKind::GoldenDb ||
-            profile.driver == DatabaseKind::CustomMySql)
+            profile.driver == DatabaseKind::CustomMySql || profile.driver==DatabaseKind::Doltgres)
             administration.advanced.initialSql.clear();
         if(kind==NamespaceKind::Database) {
             if(profile.driver==DatabaseKind::SQLServer) {
@@ -366,6 +377,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
                 administration.advanced.initialSql.clear();
             }
             else if(profile.driver==DatabaseKind::MongoDb)administration.database=name;
+            else if(profile.driver==DatabaseKind::Doltgres) administration.database="postgres";
             else if((usesNativePostgres(profile.driver) || usesPostgresDatabaseCatalogJdbc(profile.driver)) &&
                     (profile.database==name || profile.database.isEmpty())) {
                 const auto maintenance = profile.driver==DatabaseKind::CockroachDb ? QString("defaultdb") :
@@ -382,7 +394,7 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
         auto db=connectDatabase(administration);
         if(cancel->load()){result.cancelled=true;return result;}
         if (usesPostgresDatabaseCatalogJdbc(profile.driver) || profile.driver==DatabaseKind::HighGo || usesGaussWireCatalog(profile.driver) ||
-            usesPostgresCoordinator(profile.driver)) {
+            usesPostgresCoordinator(profile.driver) || profile.driver==DatabaseKind::Doltgres) {
             const auto current = requirePostgresJdbcDatabase(*db,kind==NamespaceKind::Schema ? profile.database : QString{},cancel,profile.driver);
             if (kind==NamespaceKind::Database) {
                 require(current!=name,"请从另一数据库连接执行删除。");
@@ -452,11 +464,13 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     }
     QString sql="CREATE DATABASE "+q(d.name);
     if(navidog::usesNativePostgres(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver)) {
-        if (usesPostgresDatabaseCatalogJdbc(p.driver)) {
+        if (usesPostgresDatabaseCatalogJdbc(p.driver) || p.driver==DatabaseKind::Doltgres) {
             const auto name=d.name.toCaseFolded();
             const auto maintenance=p.driver==DatabaseKind::UxDb ? "uxdb" : "postgres";
             require(!QStringList{maintenance,"template0","template1"}.contains(name), "此数据库名称由系统保留。");
         }
+        if (p.driver==DatabaseKind::Doltgres)
+            require(!d.name.contains('/') && !d.name.contains('\\'),"数据库名称不能包含分支分隔符。");
         if(!d.owner.isEmpty())sql+=" OWNER "+q(d.owner);
         if (p.driver==DatabaseKind::OpenTenBase && !d.sqlCompatibility.isEmpty()) {
             require(QStringList{"postgresql","opentenbase_ora"}.contains(d.sqlCompatibility),

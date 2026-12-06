@@ -209,6 +209,23 @@ bool supportsCachedQueryEditing(DatabaseKind driver) {
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (driver==DatabaseKind::Doltgres) {
+        if (node.schema.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(driver,node)) return {};
+        const auto branch=doltgresWorkingBranch(database,node.database,cancel);
+        if (branch.isEmpty()) return {};
+        const auto result=database.executeBound(
+            "SELECT c.oid::text,dolt_hashof_db() FROM pg_catalog.pg_class c "
+            "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind='r'",
+            {node.schema,node.object},{2,8192,1024},cancel);
+        if (result.cancelled || result.truncated || result.cellTruncated || !result.error.isEmpty() ||
+            result.rows.size()!=1 || result.rows.front().size()!=2) return {};
+        bool valid=false;
+        const auto oid=result.rows.front().value(0).toUInt(&valid);
+        const auto hash=result.rows.front().value(1).toString();
+        static const QRegularExpression version(R"(\A[0-9a-v]{32}\z)");
+        return valid && oid && version.match(hash).hasMatch() ? branch+'/'+QString::number(oid)+'/'+hash : QString{};
+    }
     if (isDistributedPostgres(driver)) {
         if (node.database.isEmpty() || node.schema.isEmpty() || node.object.isEmpty() ||
             isSystemCatalogNode(driver,node)) return {};
@@ -487,10 +504,14 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
         const auto branch = doltWorkingBranch(db,node.database,cancel);
         if (branch.isEmpty()) return {};
         node.tableProperties["doltWorkingBranch"] = branch;
+    } else if (profile.driver==DatabaseKind::Doltgres) {
+        const auto branch=doltgresWorkingBranch(db,node.database,cancel);
+        if (branch.isEmpty()) return {};
+        node.database=branch;
     }
     const auto identity = queryEditTableIdentity(db, node, cancel, profile.driver);
     if (identity.isEmpty()) return {};
-    if (usesTypedPgwireValues(profile.driver)) {
+    if (usesTypedPgwireValues(profile.driver) && profile.driver!=DatabaseKind::Doltgres) {
         const auto oid = identity.section('/', 2, 2).toUInt();
         if (snapshot.columnTableOids.size() != snapshot.columns.size() || snapshot.columnTableOids.isEmpty() ||
             std::any_of(snapshot.columnTableOids.cbegin(), snapshot.columnTableOids.cend(),
@@ -666,7 +687,10 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         if (source.database.isEmpty() || source.schema.isEmpty() || source.object.isEmpty() ||
             (kind==K::IvorySql && source.schema=="sys"))
             return {};
-        if ((kind==K::SQLServer || usesPostgresResultValues(kind)) && snapshot) {
+        // DoltgreSQL reports zero table OIDs in the wire result; an explicit
+        // schema is required to rule out search-path or temporary shadows.
+        if ((kind==K::SQLServer || usesPostgresResultValues(kind)) && snapshot &&
+            (kind!=K::Doltgres || owned)) {
             try {
                 source.editableSnapshot=editSnapshot(database,profile,source,*snapshot,cancel);
             } catch (const std::exception&) {

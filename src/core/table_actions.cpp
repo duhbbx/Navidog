@@ -9,6 +9,7 @@
 #include "navidog/object_management.hpp"
 #include "data_generation_internal.hpp"
 #include "dolt_catalog.hpp"
+#include <QUuid>
 #include "navidog/tdsql_table.hpp"
 #include "navidog/database.hpp"
 #include "navidog/data_edit.hpp"
@@ -262,6 +263,31 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
         if (ddl.isEmpty()) fail("未读取到表定义");
         return {destination.isEmpty() ? ddl : rewriteCreate(ddl,destination,p.driver)};
     }
+    if (p.driver==K::Doltgres && !destination.isEmpty()) {
+        auto definition=readTableDefinition(db,p,node,cancel);
+        if (definition.columns.isEmpty()) fail("未读取到表结构。");
+        definition.node=target;
+        for (const auto& column:definition.columns) {
+            if (!column.protectedReason.isEmpty() || column.autoIncrement ||
+                column.defaultExpression.contains("nextval",Qt::CaseInsensitive))
+                fail("此表的生成字段或序列需要显式迁移，请使用 SQL 转储。");
+        }
+        int index=0;
+        for (auto& object:definition.objects) {
+            if (object.kind==TableObjectKind::Trigger || !object.protectedReason.isEmpty())
+                fail("此表包含触发器或高级约束，请使用 SQL 转储。");
+            if (object.kind==TableObjectKind::Index)
+                object.name=QString("navidog_%1_%2").arg(QUuid::createUuid().toString(QUuid::Id128)).arg(++index);
+            if (object.kind==TableObjectKind::Index && !object.sql.isEmpty()) object.sql.clear();
+            if (object.kind==TableObjectKind::ForeignKey && object.referenceTable==node.object &&
+                (object.referenceSchema.isEmpty() || object.referenceSchema==node.schema))
+                object.referenceTable=target.object;
+        }
+        definition.primaryKeyName.clear();
+        QStringList statements{createTableSql(p,definition)};
+        statements<<tableObjectCreates(p,{},definition);
+        return statements;
+    }
     if ((navidog::usesNativePostgres(p.driver) || usesGaussJdbc(p.driver)) && !destination.isEmpty()) {
         QStringList statements{"CREATE TABLE " + tableQualifiedName(p,target) + " (LIKE " +
                                tableQualifiedName(p,node) + " INCLUDING ALL)"};
@@ -404,7 +430,7 @@ bool supportsTableAction(K k,A a) {
     if(a==A::CopyData || a==A::CopyStructure)return k==K::SQLite || k==K::SQLServer || navidog::usesNativePostgres(k) || mysql(k) ||
         copiesCatalogTable(k) || usesPostgresJdbcBindings(k);
     if(a==A::ExportSql)return k==K::SQLite || usesPostgresJdbcBindings(k) || k==K::SQLServer || navidog::usesNativePostgres(k) || typedTableData(k) || mysql(k);
-    if (k == K::CockroachDb && a == A::Optimize) return false;
+    if ((k == K::CockroachDb || k==K::Doltgres) && a == A::Optimize) return false;
     if (k == K::Dolt && (a == A::Check || a == A::Repair || a == A::Optimize)) return false;
     if ((k == K::TdSql || k == K::GoldenDb) && a == A::Repair) return false;
     if (k == K::TiDB && (a == A::Repair || a == A::Optimize)) return false;
@@ -455,7 +481,7 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         return task.cascade ? catalogObjectChangeSql(p, task.node, CatalogObjectChange::DropCascade)
                             : "DROP TABLE "+table+(isDistributedPostgres(k) ? " RESTRICT" : "");
     case A::DeleteRows:return "DELETE FROM "+table+(k==K::TdSql || k==K::CockroachDb ? " WHERE 1=1" : "");
-    case A::Truncate:return k==K::SQLite?"DELETE FROM "+table:"TRUNCATE TABLE "+table+(isDistributedPostgres(k) ? " RESTRICT" : navidog::usesNativePostgres(k) ? " RESTART IDENTITY" : "");
+    case A::Truncate:if(k==K::Doltgres)return "TRUNCATE TABLE "+table;return k==K::SQLite?"DELETE FROM "+table:"TRUNCATE TABLE "+table+(isDistributedPostgres(k) ? " RESTRICT" : navidog::usesNativePostgres(k) ? " RESTART IDENTITY" : "");
     case A::CountRows:return QString(k==K::SQLServer?"SELECT COUNT_BIG(*) AS row_count FROM ":"SELECT COUNT(*) AS row_count FROM ")+table;
     case A::Analyze:
         if (k==K::CockroachDb) return "ANALYZE " + table;
@@ -502,7 +528,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         if (a==A::ExportSql && (p.driver==K::YugabyteDb || p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::HighGo || usesGaussWireCatalog(p.driver) ||
-            usesPostgresCoordinator(p.driver) || usesPostgresJdbcBindings(p.driver))) {
+            usesPostgresCoordinator(p.driver) || usesPostgresJdbcBindings(p.driver) || p.driver==K::Doltgres)) {
             const auto error=exportPgwireSql(p,task.node,task.path,{cancel,backgroundProgress},task.withData);
             if (!error.isEmpty()) fail(error);
             out.applied=true;
@@ -514,7 +540,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         // Generation opens an isolated session. Profile startup SQL must not
         // run outside its transaction or introduce writes while estimating.
         const bool csv = a == A::ImportCsv || a == A::ExportCsv || a == A::Dictionary;
-        if (usesGaussCatalog(p.driver) || usesPostgresCoordinator(p.driver)) {
+        if (usesGaussCatalog(p.driver) || usesPostgresCoordinator(p.driver) || p.driver==K::Doltgres) {
             connection=scopeDatabase(p,task.node);
             connection.advanced.initialSql.clear();
         }
@@ -585,6 +611,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         if (p.driver == K::Dolt && tableActionWrites(a) &&
             !(a == A::GenerateData && task.generation.preview))
             prepareDoltWrite(*db,connection.database,cancel);
+        if (p.driver==K::Doltgres && tableActionWrites(a) && !(a==A::GenerateData && task.generation.preview)) {
+            if (isSystemCatalogNode(p.driver,task.node)) fail("系统表仅供查看。");
+            prepareDoltgresWrite(*db,connection.database,cancel);
+        }
         if (usesSchemaOnlyJdbc(p.driver) && !task.node.schema.isEmpty())
             applyQuerySchema(*db, p, task.node.schema, cancel);
         if (damengCascade) prepareDamengCascade(*db, cancel);
@@ -719,7 +749,9 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 if (tiDb) run("SET SESSION allow_auto_random_explicit_insert=1");
                 if (guardedCopy) begin();
                 auto schema=readTableDefinition(*db,p,task.node,cancel,false);QStringList columns;
-                if(navidog::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) {
+                if(p.driver==K::Doltgres) {
+                    for (const auto& column:schema.columns) columns<<quoteIdentifier(column.name,p.driver);
+                } else if(navidog::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) {
                     const PostgresCatalogNames names(p.driver);
                     const auto fields=run("SELECT a.attname FROM "+names.object("attribute")+" a "
                         "WHERE a.attrelid="+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(task.node) : tableQualifiedName(p,task.node),p.driver)+"::regclass "
@@ -730,7 +762,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     auto r=run("SELECT column_name FROM information_schema.columns WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver)+" AND extra NOT LIKE '%VIRTUAL GENERATED%' AND extra NOT LIKE '%STORED GENERATED%' ORDER BY ordinal_position");for(auto row:r.rows)columns<<quoteIdentifier(row[0].toString(),p.driver);
                 }else for(const auto& c:schema.columns)if(c.protectedReason.isEmpty() && c.generatedExpression.isEmpty())columns<<quoteIdentifier(c.name,p.driver);
                 if(columns.isEmpty())fail("未读取到可复制字段");
-                auto insert="INSERT INTO "+tableQualifiedName(p,destination)+" ("+columns.join(", ")+")"+((navidog::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) && p.driver!=K::CockroachDb && !usesGaussCatalog(p.driver)?" OVERRIDING SYSTEM VALUE":"")+" SELECT "+columns.join(", ")+" FROM "+tableQualifiedName(p,task.node);out.rows=run(insert).affectedRows;
+                auto insert="INSERT INTO "+tableQualifiedName(p,destination)+" ("+columns.join(", ")+")"+((navidog::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) && p.driver!=K::CockroachDb && p.driver!=K::Doltgres && !usesGaussCatalog(p.driver)?" OVERRIDING SYSTEM VALUE":"")+" SELECT "+columns.join(", ")+" FROM "+tableQualifiedName(p,task.node);out.rows=run(insert).affectedRows;
                 if (usesGaussCatalog(p.driver) && out.rows>0) {
                     const auto sequences=run("SELECT a.attname,n.nspname,c.relname FROM pg_depend d "
                         "JOIN pg_class c ON c.oid=d.objid JOIN pg_namespace n ON n.oid=c.relnamespace "
@@ -751,7 +783,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                             " HAVING COUNT("+column+")>0");
                     }
                 }
-                if((navidog::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) && !usesGaussCatalog(p.driver) && out.rows>0) {
+                if((navidog::usesNativePostgres(p.driver) || (usesRenamedPostgresCatalog(p.driver))) && !usesGaussCatalog(p.driver) && p.driver!=K::Doltgres && out.rows>0) {
                     auto identity=run("SELECT column_name FROM information_schema.columns WHERE table_schema="+literal(destination.schema,p.driver)+" AND table_name="+literal(destination.object,p.driver)+" AND is_identity='YES'");
                     for(auto row:identity.rows){auto column=row[0].toString();const PostgresCatalogNames names(p.driver);auto seq=names.object("get_serial_sequence")+"("+literal(p.driver==K::IvorySql ? ivorySqlCatalogRelationName(destination) : tableQualifiedName(p,destination),p.driver)+", "+literal(column,p.driver)+")";run("SELECT setval("+seq+", (SELECT CASE WHEN (SELECT seqincrement FROM "+names.object("sequence")+" WHERE seqrelid=("+seq+")::regclass)>0 THEN MAX("+quoteIdentifier(column,p.driver)+") ELSE MIN("+quoteIdentifier(column,p.driver)+") END FROM "+tableQualifiedName(p,destination)+"), true)");}
                 }
@@ -765,7 +797,8 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             protectSourceFile(p, task.path);
             if (backgroundProgress) backgroundProgress({0, 0, TaskUnit::Rows, "正在读取表定义"});
             QSaveFile output(task.path);if(!output.open(QIODevice::WriteOnly))fail(output.errorString());auto write=[&](const QByteArray& bytes){if(cancel->load())fail("操作已停止");if(output.write(bytes)!=bytes.size())fail(output.errorString());};
-            if(navidog::usesNativePostgres(p.driver)){
+            if(p.driver==K::Doltgres) begin();
+            else if(navidog::usesNativePostgres(p.driver)){
                 run(p.driver==K::CockroachDb ? "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY"
                                               : "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
                 transaction=true;
@@ -964,7 +997,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if(mysql(p.driver) && p.driver != K::Dolt) {auto engine=run("SELECT engine FROM information_schema.tables WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver));if(engine.rows.isEmpty() || engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive))fail("CSV 整批导入目前要求 InnoDB 事务表");}
             if(task.maxRows<1 || task.maxRows>1000000)fail("导入行数上限无效");if (!transaction) begin();
             const auto header = "INSERT INTO "+tableQualifiedName(p,schema.node)+" ("+names.join(", ")+")"+
-                (navidog::usesNativePostgres(p.driver) && !usesGaussWireCatalog(p.driver)?" OVERRIDING SYSTEM VALUE":"")+" VALUES (";
+                (navidog::usesNativePostgres(p.driver) && !usesGaussWireCatalog(p.driver) && p.driver!=K::Doltgres?" OVERRIDING SYSTEM VALUE":"")+" VALUES (";
             QStringList markers;
             if (bound && !typed)
                 for (qsizetype i=0; i<names.size(); ++i) markers << "?";

@@ -1,4 +1,6 @@
 #include "navidog/sequence_design.hpp"
+#include "dolt_catalog.hpp"
+#include "navidog/database_tools.hpp"
 #include "navidog/sqlserver_dependency_drop.hpp"
 #include <QVersionNumber>
 #include "navidog/database_sql.hpp"
@@ -609,7 +611,7 @@ bool supportsSequences(const ConnectionProfile &p) {
 }
 bool supportsSequenceAlter(K k) {
     return supportsSequences(k) && k != K::DuckDb && k != K::Databend &&
-           k != K::Phoenix && k != K::Doltgres &&
+           k != K::Phoenix &&
            k != K::Derby && k != K::PolarDbXStandard;
 }
 bool supportsSequenceRename(K k) {
@@ -1095,6 +1097,42 @@ SourceDefinition readSequenceDefinition(Database &db,
                            {"editSql", alterSupported ? edit + ";" : ddl},
                            {"maxValueOnly", maxValueOnly},
                            {"alterSupported", alterSupported}};
+    if (p.driver==K::Doltgres) {
+        try {
+            const auto schema=literal(scope(p,n),p.driver);
+            const auto owner=read(db,"SELECT ns.nspname,t.relname,a.attname FROM pg_catalog.pg_class s "
+                "JOIN pg_catalog.pg_namespace n ON n.oid=s.relnamespace "
+                "JOIN pg_catalog.pg_depend d ON d.classid='pg_catalog.pg_class'::regclass AND d.objid=s.oid "
+                "AND d.refclassid='pg_catalog.pg_class'::regclass AND d.deptype='a' "
+                "JOIN pg_catalog.pg_class t ON t.oid=d.refobjid "
+                "JOIN pg_catalog.pg_namespace ns ON ns.oid=t.relnamespace "
+                "JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid AND a.attnum=d.refobjsubid "
+                "WHERE n.nspname="+schema+" AND s.relname="+literal(n.object,p.driver)+" AND s.relkind='S'",cancel,2);
+            if (owner.rows.size()>1) fail("无法唯一确认序列所属字段。");
+            const auto qualifiedColumn=[&](const QVector<QVariant>& row) {
+                return quote(row.at(0).toString(),p.driver)+'.'+quote(row.at(1).toString(),p.driver)+'.'+quote(row.at(2).toString(),p.driver);
+            };
+            const auto current=owner.rows.isEmpty() ? QString("NONE") : qualifiedColumn(owner.rows.front());
+            const auto fields=read(db,"SELECT ns.nspname,t.relname,a.attname FROM pg_catalog.pg_class t "
+                "JOIN pg_catalog.pg_namespace ns ON ns.oid=t.relnamespace "
+                "JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid "
+                "WHERE t.relkind='r' AND ns.nspname="+schema+" AND a.attnum>0 AND NOT a.attisdropped "
+                "AND pg_catalog.has_table_privilege(t.oid,'SELECT') ORDER BY t.relname,a.attnum LIMIT 500",cancel,500);
+            QJsonArray choices{"NONE"};
+            for (const auto& row:fields.rows) choices.append(qualifiedColumn(row));
+            if (current!="NONE" && !choices.contains(current)) choices.append(current);
+            params["ownedBy"]=current;
+            props.append(QJsonObject{{"name","所属字段"},{"value",current}});
+            out.creationContext["parameters"]=params;
+            out.creationContext["properties"]=props;
+            out.creationContext["ownedByChoices"]=choices;
+            out.creationContext["editSql"]="ALTER SEQUENCE "+sequenceQualifiedName(p,n)+" OWNED BY "+current+";";
+        } catch (const std::exception&) {
+            if (cancel->load()) throw;
+            out.creationContext["alterSupported"]=false;
+            out.creationContext["editSql"]=ddl;
+        }
+    }
     return out;
 }
 QString sequenceTemplate(const ConnectionProfile &p, const CatalogNode &n) {
@@ -1195,6 +1233,15 @@ QString sequenceChangeSql(const ConnectionProfile &p,
             fail("请用参数表单填写下一值。TDSQL 设置失败时返回 0，无法确认下一值为 0。");
         return prefix + QString::number(value) + ", 0);";
     }
+    if (before.exists && p.driver==K::Doltgres) {
+        const auto prefix="ALTER SEQUENCE "+sequenceQualifiedName(p,n)+" OWNED BY ";
+        const auto command=sql.trimmed();
+        const auto value=command.mid(prefix.size(),command.size()-prefix.size()-1);
+        if (!before.creationContext.value("alterSupported").toBool() || !command.startsWith(prefix) ||
+            !command.endsWith(';') || !before.creationContext["ownedByChoices"].toArray().contains(value))
+            fail("DoltgreSQL 当前只支持选择同一 Schema 的所属字段，或解除所属关系。");
+        return command;
+    }
     if (before.exists && !supportsSequenceAlter(p.driver))
         fail("此数据库不支持 ALTER SEQUENCE；可查看属性、导出定义或删除序列");
     if (before.exists && p.driver == K::PolarDbX &&
@@ -1242,6 +1289,7 @@ SourceDesignResult applySequenceChanges(Database &db,
     bool attempted = false;
     try {
         const auto statement = sequenceChangeSql(p, before, n, sql, remove);
+        if (p.driver==K::Doltgres) prepareDoltgresWrite(db,n.database.isEmpty() ? p.database : n.database,cancel);
         if (p.driver == K::XuguDb || p.driver == K::PolarDbX)
             resolvedSequenceNode(db, p, n, cancel);
         if (cancel->load())
@@ -1252,6 +1300,8 @@ SourceDesignResult applySequenceChanges(Database &db,
             if (fresh.creationContext["parameters"] !=
                 before.creationContext["parameters"])
                 fail("序列参数已被其他会话修改，请重新读取后核对");
+            if (p.driver==K::Doltgres && !remove)
+                sequenceChangeSql(p,fresh,n,statement,false);
         }
         attempted = true;
         const auto result = read(db, statement, cancel, 1);
@@ -1289,8 +1339,10 @@ SourceDesignResult applySequenceChanges(const ConnectionProfile &p,
         sequenceChangeSql(p, before, n, sql, remove);
         if (cancel->load())
             fail("操作已停止");
-        auto db = connectDatabase(p);
-        return applySequenceChanges(*db, p, before, n, sql, remove, cancel);
+        auto target=p.driver==K::Doltgres ? scopeDatabase(p,n) : p;
+        if (target.driver==K::Doltgres) target.advanced.initialSql.clear();
+        auto db = connectDatabase(target);
+        return applySequenceChanges(*db, target, before, n, sql, remove, cancel);
     } catch (const std::exception &e) {
         SourceDesignResult out;
         out.definition = before;
@@ -1336,6 +1388,14 @@ sequenceParameterFields(const ConnectionProfile &p,
         fields << SequenceParameterField{key, label, std::move(choices),
                                          std::move(hint)};
     };
+    if (p.driver==K::Doltgres && before.exists) {
+        QStringList choices;
+        for (const auto& value:before.creationContext["ownedByChoices"].toArray())
+            choices<<value.toString();
+        if (!choices.isEmpty())
+            add("ownedBy","所属字段",choices,"选择同一 Schema 下的字段，或选择 NONE 解除所属关系");
+        return fields;
+    }
     if (p.driver == K::TdSql && before.exists) {
         add("nextValue","下一值",{},"仅接受大于当前值的非零整数");
         return fields;
@@ -1477,6 +1537,9 @@ QString sequenceParameterSql(const ConnectionProfile &p,
             fail("此数据库不支持参数：" + it.key());
     if (before.exists && selected.isEmpty())
         fail("尚未修改序列参数");
+    if (before.exists && p.driver==K::Doltgres)
+        return sequenceChangeSql(p,before,n,"ALTER SEQUENCE "+sequenceQualifiedName(p,n)+
+            " OWNED BY "+selected["ownedBy"].toString()+";",false);
     auto effective = original;
     for (auto it = selected.begin(); it != selected.end(); ++it)
         effective[it.key()] = it.value();
