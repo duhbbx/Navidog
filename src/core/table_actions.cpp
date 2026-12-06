@@ -666,7 +666,9 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
             return "RENAME TABLE "+table+" TO "+spannerObjectName(p,target);
         }
         case A::DeleteRows: return "DELETE FROM "+table+" WHERE TRUE";
-        case A::Check: return "SELECT COUNT(*) AS row_count FROM "+table;
+        case A::Check:
+            return "SELECT TABLE_TYPE,SPANNER_STATE FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA="+
+                bigQueryString(task.node.schema)+" AND TABLE_NAME="+bigQueryString(task.node.object);
         case A::GrantPrivileges: {
             const QStringList allowed{"SELECT","INSERT","UPDATE","DELETE"};
             auto role=task.node;
