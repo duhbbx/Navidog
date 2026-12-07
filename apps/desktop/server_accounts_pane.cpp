@@ -1,4 +1,5 @@
 #include "navidog/informix.hpp"
+#include "../../src/core/jdbc_catalog.hpp"
 #include "server_accounts_pane.hpp"
 #include "components.hpp"
 #include <QCoreApplication>
@@ -87,11 +88,13 @@ QString grantLabel(E engine, S scope) {
 }
 
 ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &database, ProfileProvider authenticate)
-    : previewProfile_(profile), authenticate_(std::move(authenticate)), engine_(accountEngine(profile.driver)),
-      writable_(!profile.readOnly && !profile.http.enabled) {
+    : previewProfile_(profile), authenticate_(std::move(authenticate)),
+      engine_(isGenericJdbc(profile.driver) ? E::Postgres : accountEngine(profile.driver)),
+      writable_(!profile.readOnly && !profile.http.enabled), genericJdbc_(isGenericJdbc(profile.driver)) {
     profileId=profile.id;
     this->database=database;
     if (!database.isEmpty()) previewProfile_.database=database;
+    if (genericJdbc_) previewProfile_.driver=DatabaseKind::PostgreSQL;
     setObjectName("serverAccountsWorkspace");
     auto *layout=new QVBoxLayout(this);
     layout->setContentsMargins(12,10,12,10);
@@ -142,8 +145,8 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     refresh_=new Button("刷新","serverAccountsRefresh");
     newUser_=new Button("新建用户","serverAccountNewUser");
     newRole_=new Button("新建角色","serverAccountNewRole");
-    external_=new Button("选择外部用户","serverAccountExternalUser");
-    external_->setVisible(engine_==E::Db2);
+    external_=new Button(engine_==E::Ignite2 ? "输入账号" : "选择外部用户","serverAccountExternalUser");
+    external_->setVisible(engine_==E::Db2 || engine_==E::Ignite2);
     heading->addWidget(refresh_);
     heading->addWidget(newUser_);
     heading->addWidget(newRole_);
@@ -162,7 +165,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     filter_->setClearButtonEnabled(true);
     type_=field("serverAccountsKind");
     type_->addItems({"全部","用户","角色"});
-    type_->setVisible(engine_!=E::Ignite3);
+    type_->setVisible(engine_!=E::Ignite3 && engine_!=E::Ignite2);
     filters->addWidget(filter_,1);
     filters->addWidget(type_);
     leftLayout->addLayout(filters);
@@ -210,7 +213,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     auto *existing=new QWidget;
     auto *existingLayout=new QVBoxLayout(existing);
     existingLayout->setContentsMargins(0,0,0,0);
-    existingLayout->addWidget(label(engine_==E::Ignite3 ? "认证信息" : "角色与权限"));
+    existingLayout->addWidget(label(engine_==E::Ignite3 || engine_==E::Ignite2 ? "认证信息" : "角色与权限"));
     permissions_=display("serverAccountPermissions");
     existingLayout->addWidget(permissions_,1);
     detailStatus_=label({},"muted");
@@ -247,7 +250,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     tools->addWidget(grant_);
     editorLayout->addLayout(tools);
     sections->addWidget(editor_);
-    editor_->setVisible(engine_!=E::Ignite3);
+    editor_->setVisible(engine_!=E::Ignite3 && engine_!=E::Ignite2);
     sections->setStretchFactor(0,1);
     rightLayout->addWidget(sections,1);
     workspace->addWidget(right);
@@ -292,12 +295,13 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     connect(newUser_,&QToolButton::clicked,this,[this]{ principalAction(A::Create,P::User); });
     connect(newRole_,&QToolButton::clicked,this,[this]{ principalAction(A::Create,P::Role); });
     connect(external_,&QToolButton::clicked,this,[this] {
+        const bool ignite=engine_==E::Ignite2;
         Dialog dialog(this);
-        dialog.setWindowTitle("选择外部用户");
+        dialog.setWindowTitle(ignite ? "输入已知账号" : "选择外部用户");
         auto *layout=new QFormLayout(&dialog);
         auto *name=new TextInput;
-        name->setPlaceholderText("Db2 授权 ID");
-        layout->addRow("授权 ID",name);
+        name->setPlaceholderText(ignite ? "区分大小写的用户名" : "Db2 授权 ID");
+        layout->addRow(ignite ? "用户名" : "授权 ID",name);
         auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
         layout->addRow(buttons);
         connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
@@ -308,8 +312,11 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
         auto found=std::find_if(catalog_.principals.cbegin(),catalog_.principals.cend(),[&](const auto &p) {
             return p.kind==P::User && p.name==key;
         });
-        if (found==catalog_.principals.cend())
-            catalog_.principals << Principal{key,{},P::User,"外部用户",false};
+        if (found==catalog_.principals.cend()) {
+            if (ignite && !ignite2Known_.contains(key)) ignite2Known_<<key;
+            catalog_.principals << Principal{key,{},P::User,
+                ignite ? "手动输入 · 待服务器核对" : "外部用户",ignite && key=="ignite"};
+        }
         filter_->clear();
         type_->setCurrentIndex(0);
         rebuild(principalKey(Principal{key,{},P::User,{},false}));
@@ -348,7 +355,7 @@ void ServerAccountsPane::restoreState(const QJsonObject &state) {
         managementPort_->setValue(qBound(1,state["managementPort"].toInt(10400),65535));
     }
     filter_->setText(state["filter"].toString());
-    type_->setCurrentIndex(engine_==E::Ignite3 ? 0 : qBound(0,state["type"].toInt(),2));
+    type_->setCurrentIndex(engine_==E::Ignite3 || engine_==E::Ignite2 ? 0 : qBound(0,state["type"].toInt(),2));
 }
 
 void ServerAccountsPane::setRealm(AccountRealm realm, bool load) {
@@ -383,7 +390,8 @@ void ServerAccountsPane::dispatch(Read read, Done done) {
         return;
     }
     auto target=*profile;
-    if (target.driver!=previewProfile_.driver) {
+    const bool generic=genericJdbc_ && isGenericJdbc(target.driver);
+    if ((genericJdbc_ && !generic) || (!generic && target.driver!=previewProfile_.driver)) {
         status_->setText("连接类型已变更，请重新打开用户与权限工作台。");
         return;
     }
@@ -403,18 +411,38 @@ void ServerAccountsPane::dispatch(Read read, Done done) {
     updateActions();
     accountPool()->start(QRunnable::create(
         [guard=QPointer<ServerAccountsPane>(this), app=QCoreApplication::instance(),
-         token=cancel_, read=std::move(read), done=std::move(done), target=std::move(target)] {
+         token=cancel_, read=std::move(read), done=std::move(done), target=std::move(target),
+         generic, expectedDatabase=database]() mutable {
             Result result;
             try {
                 auto db=target.driver==DatabaseKind::Ignite3 ?
                     connectIgnite3AccountManagement(target) : connectDatabase(target);
+                if (generic) {
+                    const auto metadata=readGenericJdbcNames(*db,token);
+                    CatalogNode scope;
+                    scope.kind=expectedDatabase.isEmpty() ? "connection" : "schema";
+                    scope.database=expectedDatabase;
+                    if (!genericJdbcPostgresScope(metadata,scope))
+                        throw std::runtime_error("用户与权限工作台需要同一 PostgreSQL 12+ JDBC Catalog。");
+                    target.readOnly=target.readOnly || !genericJdbcPostgresScope(metadata,scope,true);
+                    const auto path=db->execute("SET search_path = pg_catalog",{},token);
+                    if (path.cancelled || token->load()) throw std::runtime_error("操作已停止。");
+                    if (!path.error.isEmpty()) throw std::runtime_error(path.error.toStdString());
+                    target.driver=DatabaseKind::PostgreSQL;
+                    target.database=metadata.catalog;
+                }
                 result=read(*db,target,token);
             } catch (const std::exception &error) {
                 result.error=QString::fromUtf8(error.what()).left(4096);
             }
-            QMetaObject::invokeMethod(app,[guard,done,result=std::move(result)] {
+            QMetaObject::invokeMethod(app,[guard,done,result=std::move(result),generic,
+                                          readOnly=target.readOnly,activeCatalog=target.database] {
                 if (!guard) return;
                 guard->busy_=false;
+                if (generic && result.error.isEmpty()) {
+                    guard->writable_=!readOnly;
+                    guard->database=activeCatalog;
+                }
                 guard->status_->setText(result.error.isEmpty() ? result.notice : result.error);
                 if (result.error.isEmpty() && done) done(result);
                 guard->updateActions();
@@ -434,6 +462,11 @@ void ServerAccountsPane::refresh() {
 void ServerAccountsPane::installCatalog(const Catalog &catalog, const QString &preferred) {
     displayedKey_.clear();
     catalog_=catalog;
+    if (engine_==E::Ignite2) for (const auto& name:ignite2Known_) {
+        if (std::none_of(catalog_.principals.cbegin(),catalog_.principals.cend(),
+            [&name](const Principal& principal){ return principal.name==name; }))
+            catalog_.principals<<Principal{name,{},P::User,"本工作台记录 · 待服务器核对",name=="ignite"};
+    }
     if (!catalog.database.isEmpty()) {
         previewProfile_.database=catalog.database;
         connectionLabel_->setText(previewProfile_.name+"  /  "+databaseKindName(previewProfile_.driver)+
@@ -508,6 +541,11 @@ void ServerAccountsPane::selectPrincipal(bool read) {
     if (engine_==E::Ignite3) {
         displayedKey_=key;
         permissions_->setPlainText("认证提供方 · "+p->host+"\n认证方式 · Basic");
+        return;
+    }
+    if (engine_==E::Ignite2) {
+        displayedKey_=key;
+        permissions_->setPlainText(p->status);
         return;
     }
     dispatch([principal=*p,realm=realm_](auto &db,const auto &profile,const auto &cancel) {
@@ -892,10 +930,33 @@ void ServerAccountsPane::confirm(Change change) {
     if (change.action==A::Rename) principal.name=change.extra;
     if (engine_==E::Cockroach) principal.name=principal.name.toLower();
     const auto preferred=principalKey(principal);
+    const auto completedAction=change.action;
     change.expectedDatabase=catalog_.database;
-    dispatch([change=std::move(change)](auto &db,const auto &p,const auto &cancel) mutable {
+    dispatch([change=std::move(change),generic=genericJdbc_](auto &db,const auto &p,const auto &cancel) mutable {
         Result out;
-        applyServerAccountChange(db,p,change,cancel,&out.issuedCredential);
+        if (generic) {
+            CatalogNode scope;
+            scope.kind="schema";
+            scope.database=change.expectedDatabase;
+            requireGenericJdbcPostgresScope(db,scope,cancel,true);
+            if (change.action!=A::Create) {
+                const auto catalog=readServerAccounts(db,p,cancel,change.realm);
+                const auto principal=std::find_if(catalog.principals.cbegin(),catalog.principals.cend(),
+                    [&](const Principal& live) {
+                        return live.name==change.principal.name && live.kind==change.principal.kind &&
+                            !live.fixed;
+                    });
+                if (principal==catalog.principals.cend())
+                    throw std::runtime_error("PostgreSQL 账号身份或权限已变化，请刷新目录。");
+            }
+        }
+        try {
+            applyServerAccountChange(db,p,change,cancel,&out.issuedCredential);
+        } catch (const std::exception&) {
+            if (generic && !change.password.isEmpty())
+                throw std::runtime_error("PostgreSQL 账号变更失败。请核对权限、密码策略和服务器状态。");
+            throw;
+        }
         change.password.clear();
         change.currentPassword.clear();
         try {
@@ -904,7 +965,11 @@ void ServerAccountsPane::confirm(Change change) {
             out.notice="变更已执行，无法重新读取账号目录。 "+QString::fromUtf8(error.what()).left(300);
         }
         return out;
-    },[this,preferred](const Result &out) {
+    },[this,preferred,principal,completedAction](const Result &out) {
+        if (engine_==E::Ignite2) {
+            if (completedAction==A::Drop) ignite2Known_.removeAll(principal.name);
+            else if (!ignite2Known_.contains(principal.name)) ignite2Known_<<principal.name;
+        }
         if (out.catalog) installCatalog(*out.catalog,preferred);
         if (!out.issuedCredential.isEmpty()) {
             Dialog dialog(this);

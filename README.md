@@ -13,6 +13,16 @@ Navidog is a native database workbench built with C++ and Qt Widgets. Manage con
 
 [0.57.43 TiDB object operations and table constraints](docs/release-0.57.43.md)
 
+- [0.58.83 PostgreSQL objects over custom JDBC and routine tracing](docs/release-0.58.83.md)
+- [0.58.82 RisingWave deployment definitions](docs/release-0.58.82.md)
+- [0.58.81 Ignite 2 account management](docs/release-0.58.81.md)
+- [0.58.80 Ignite 3 SQL export and table copy](docs/release-0.58.80.md)
+- [0.58.79 GBase 8a materialized views](docs/release-0.58.79.md)
+- [0.58.78 PrestoSQL and H2 materialized view revisions](docs/release-0.58.78.md)
+- [0.58.77 Trino function draft testing](docs/release-0.58.77.md)
+- [0.58.76 Redshift routine diagnostics](docs/release-0.58.76.md)
+- [0.58.75 XuguDB routine output tracing](docs/release-0.58.75.md)
+- [0.58.74 Edit OSCAR materialized view queries](docs/release-0.58.74.md)
 - [0.58.73 SQL formatting, schema dumps and completion](docs/release-0.58.73.md)
 - [0.58.72 Table design, SQL editor and OceanBase fixes](docs/release-0.58.72.md)
 - [0.58.71 Manage PostgreSQL materialized views on custom JDBC](docs/release-0.58.71.md)

@@ -3,7 +3,8 @@
 #include "jdbc_routine_call.hpp"
 
 namespace navidog {
-void readPostgresRoutineCall(Database&, const ConnectionProfile&, SourceDefinition&, const Cancellation&);
+void readPostgresRoutineCall(Database&, const ConnectionProfile&, SourceDefinition&, const Cancellation&,
+                             bool genericJdbc = false);
 QString postgresRoutineCallSql(const SourceDefinition&, const QHash<int,JdbcRoutineArgument>& = {});
 QueryResult executePostgresRoutine(const ConnectionProfile&, const SourceDefinition&,
                                    const QHash<int,JdbcRoutineArgument>&, const Cancellation&, bool trace = false);

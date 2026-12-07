@@ -6,6 +6,19 @@
 
 Navidog 是使用 C++ 和 Qt Widgets 开发的原生数据库工作台。可以在一个桌面应用里管理数据库连接、编写和执行 SQL、查看执行计划，以及设计关系数据库结构。
 
+[0.58.83 自定义 JDBC 的 PostgreSQL 对象操作与例程追踪](docs/release-0.58.83.md) ·
+[0.58.82 RisingWave 函数部署定义](docs/release-0.58.82.md) ·
+[0.58.81 Ignite 2 账号管理](docs/release-0.58.81.md) ·
+[0.58.80 Ignite 3 SQL 导出与表复制](docs/release-0.58.80.md) ·
+[0.58.79 GBase 8a 物化视图](docs/release-0.58.79.md) ·
+[0.58.78 PrestoSQL 和 H2 物化视图另存新版](docs/release-0.58.78.md) ·
+[0.58.77 Trino 函数草稿试跑](docs/release-0.58.77.md) ·
+[0.58.76 Redshift 例程诊断](docs/release-0.58.76.md)
+
+[0.58.75 虚谷 XuguDB 例程输出追踪](docs/release-0.58.75.md)
+
+[0.58.74 编辑神通 OSCAR 物化视图查询](docs/release-0.58.74.md)
+
 [0.58.73 SQL 格式化、数据库转储与补全](docs/release-0.58.73.md)
 
 [0.58.72 表设计、SQL 编辑器与 OceanBase 修复](docs/release-0.58.72.md)

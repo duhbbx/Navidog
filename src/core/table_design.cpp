@@ -375,6 +375,14 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     if (p.driver==K::Materialize) return readMaterializeTable(db,p,node,cancel,details);
     if (p.driver==K::RisingWave) return readRisingWaveTable(db,p,node,cancel,details);
     if (p.driver==K::Dremio) return readDremioTable(db,node,cancel,details);
+    if (p.driver==K::GBase8a && node.kind=="materializedView") {
+        const auto materialized=readGbaseMaterializedView(db,p,node,cancel);
+        auto relation=materialized.node;
+        relation.kind="view";
+        auto fields=readAnalyticalJdbcTable(db,p,relation,cancel,details);
+        fields.node=materialized.node;
+        return fields;
+    }
     if (p.driver==K::H2 && node.kind=="materializedView") return readH2MaterializedColumns(db,p,node,cancel);
     if (isTrinoFamily(p.driver)) {
         auto target = node;

@@ -615,6 +615,18 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
     if (engine==E::Ignite3)
         return "PATCH /management/v1/configuration/cluster/\n"+
             QString::fromUtf8(QJsonDocument(ignite3AccountPatch(change,true)).toJson());
+    if (engine==E::Ignite2) {
+        const auto& name=change.principal.name;
+        checkName(name,60);
+        if (name.contains('"') || name.toUtf8().size()>60)
+            fail("Ignite 2 用户名最多 60 个 UTF-8 字节，且不能包含双引号。");
+        const auto principal=quoteIdentifier(name,DatabaseKind::Ignite2);
+        if (change.action==A::Drop) return "DROP USER "+principal;
+        if (change.password.isEmpty() || change.password.size()>1024 || change.password.contains(QChar(0)))
+            fail("请输入有效的 Ignite 2 密码。");
+        return (change.action==A::Create ? "CREATE USER " : "ALTER USER ")+principal+
+            " WITH PASSWORD "+literal(preview ? QString("[密码已隐藏]") : change.password);
+    }
     if (engine==E::Milvus) {
         auto command = milvusAccountCommand(change);
         if (change.action == A::Password) command["newPassword"] = "••••••••";
@@ -1444,6 +1456,21 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         jsonAccountResult(db,{{"operation","ignite3AccountChange"},{"action",action},
             {"provider",change.principal.host},{"username",change.principal.name}},cancel,
             change.action==A::Drop ? QVector<QVariant>{} : QVector<QVariant>{change.password});
+        return;
+    }
+    if (engine==E::Ignite2) {
+        const auto command=build(p,change,false);
+        if (cancel->load()) fail("操作已取消。");
+        QueryResult result;
+        try {
+            result=db.executeDefinition(command,{1,8192,4096},cancel);
+        } catch (const std::exception&) {
+            fail("Ignite 2 账号请求未能确认，请核对服务器状态。");
+        }
+        if (result.cancelled || result.executionUnknown || cancel->load())
+            fail("Ignite 2 账号请求未能确认，请核对服务器状态。");
+        if (!result.error.isEmpty())
+            fail("Ignite 2 拒绝了账号操作。请核对精确名称、认证配置和当前账号权限。");
         return;
     }
     if (engine==E::Milvus) {

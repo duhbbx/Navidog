@@ -875,7 +875,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   }
   if (p.driver==DatabaseKind::Teradata && (node.kind=="table" || node.kind=="view"))
     return "SELECT TOP 100 * FROM "+analyticalJdbcName(p,node);
-  if ((p.driver==DatabaseKind::GBase8a || p.driver==DatabaseKind::Phoenix) && (node.kind=="table" || node.kind=="view"))
+  if ((p.driver==DatabaseKind::GBase8a || p.driver==DatabaseKind::Phoenix) && (node.kind=="table" || isSourceRelation(node.kind)))
     return "SELECT * FROM "+analyticalJdbcName(p,node)+" LIMIT 100";
   if (p.driver==DatabaseKind::ManticoreSearch) return manticorePreview(node);
   if(node.kind=="view" && viewSqlKind(p.driver)!=p.driver){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return previewSql(sqlProfile,node);}
@@ -1409,7 +1409,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
                                       const CatalogNode &n, const Cancellation &cancel,
                                       std::optional<TableDefinition> &definition) {
   if (p.driver==DatabaseKind::ManticoreSearch) return loadManticoreCatalog(db,n,cancel);
-  if(!usesJdbcCatalog(p.driver) && viewSqlKind(p.driver)!=p.driver && (n.kind=="views" || n.kind=="view" || n.kind=="columns")){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return loadBaseCatalog(db,sqlProfile,n,cancel,definition);}
+  if(p.driver!=DatabaseKind::GBase8a && !usesJdbcCatalog(p.driver) && viewSqlKind(p.driver)!=p.driver && (n.kind=="views" || n.kind=="view" || n.kind=="columns")){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return loadBaseCatalog(db,sqlProfile,n,cancel,definition);}
   if(p.driver==DatabaseKind::Doltgres && (n.kind=="functions" || n.kind=="procedures")) {
     CatalogResult out;const auto c=sqlLiteral(n.schema,p);
     const auto rows=db.execute("SELECT p.proname,p.oid::text,p.pronargs FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace WHERE s.nspname="+c+" AND p.prokind="+QString(n.kind=="procedures"?"'p'":"'f'")+" ORDER BY p.proname,p.oid",{1000,4*1024*1024,32768},cancel);

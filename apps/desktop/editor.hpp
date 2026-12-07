@@ -89,7 +89,11 @@ public:
     void setDebugGutterEnabled(bool);
     void setDebugBreakpoints(const QMap<int,QPair<bool,QString>>&);
     void setDebugExecutionLine(int,const QString& error={});
-    void setDebugAssistanceEnabled(bool enabled){debugAssistance_=enabled;}
+    void setDebugAssistanceEnabled(bool enabled, bool splTrace = false, bool jdbcTrace = false){
+        debugAssistance_=enabled;
+        splTraceAssistance_=splTrace;
+        jdbcTraceAssistance_=jdbcTrace;
+    }
     int debugLineAt(int y)const;
 
     void showFind(bool replace=false);
@@ -146,7 +150,7 @@ protected:
     QString markerTooltip(const QTextBlock &) const override;
     void contextMenuEvent(QContextMenuEvent*) override;
 private:
-    bool debugGutter_=false,debugAssistance_=false;
+    bool debugGutter_=false,debugAssistance_=false,splTraceAssistance_=false,jdbcTraceAssistance_=false;
     int debugLine_=0;
     QString debugError_;
     QMap<int,QPair<bool,QString>> debugBreakpoints_;

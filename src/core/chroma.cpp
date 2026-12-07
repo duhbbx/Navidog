@@ -381,6 +381,11 @@ QueryResult decodeChromaResult(const VectorServiceRequest& request, int status, 
     const auto transport=QJsonDocument::fromJson("[" + bytes + "]").array();
     const auto envelope=transport.size()==1 ? transport.first() : QJsonValue(QJsonValue::Undefined);
     const auto data=envelope.toObject();
+    const bool conditional=request.operation=="conditionalRecord" || request.operation=="conditionalCommit";
+    if (conditional && (status==405 || status==501 || (status==404 && data.isEmpty()))) {
+        out.result.error="当前 ChromaDB 服务未提供条件事务接口。结果行编辑和删除需要支持该接口的部署。";
+        return std::move(out.result);
+    }
     if (request.operation=="conditionalCommit" && status==409) {
         out.result.error="ChromaDB 记录在编辑期间已变化，请重新打开该记录。";
         return std::move(out.result);

@@ -4,6 +4,7 @@
 #include "navidog/source_design.hpp"
 #include "postgres_catalog_names.hpp"
 #include "dolt_catalog.hpp"
+#include "jdbc_catalog.hpp"
 #include "navidog/database_sql.hpp"
 #include <QRegularExpression>
 #include <algorithm>
@@ -70,7 +71,8 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
     const auto driver = definition.creationContext.value("ivoryCallIdentifiers").toBool() ? DatabaseKind::IvorySql :
         definition.creationContext.contains("pgCallDriver") ?
             static_cast<DatabaseKind>(definition.creationContext.value("pgCallDriver").toInt()) : engine;
-    const bool jdbc=definition.creationContext.value("openGaussCall").toBool() || usesPostgresJdbcBindings(driver);
+    const bool generic=definition.creationContext.value("pgGenericJdbc").toBool();
+    const bool jdbc=generic || definition.creationContext.value("openGaussCall").toBool() || usesPostgresJdbcBindings(driver);
     if (isSystemCatalogNode(driver,node)) fail("系统对象不能从此入口执行。");
     const auto target=isPackageMember(node)
         ? quoted(node.schema,node.tableProperties.value("packageName").toString(),driver)+'.'+ident(node.object,driver)
@@ -129,7 +131,10 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
             continue;
         }
         result.values << value;
-        bound << prefix + (jdbc ? QString("?") : "$" + QString::number(result.values.size())) + cast;
+        const auto marker=jdbc ? QString("?") : "$" + QString::number(result.values.size());
+        // pgJDBC can bind text as VARCHAR; force the registered PostgreSQL
+        // input function for arrays, enums and other types that need it.
+        bound << prefix + (generic && value.userType()!=QMetaType::QByteArray ? "("+marker+"::text)" : marker) + cast;
         preview << prefix + valueSql(value,driver) + cast;
     }
     const auto command = (procedure ? QString("CALL ") :
@@ -141,17 +146,17 @@ Call plan(const SourceDefinition& definition, const QHash<int,JdbcRoutineArgumen
 }
 
 void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, SourceDefinition& definition,
-                             const Cancellation& cancel) {
+                             const Cancellation& cancel,bool genericJdbc) {
     const bool openGauss=usesGaussCatalog(profile.driver);
     const bool kingbase=profile.driver==DatabaseKind::Kingbase;
     const bool openTenBase=profile.driver==DatabaseKind::OpenTenBase;
-    const bool jdbc=usesPostgresJdbcBindings(profile.driver);
+    const bool jdbc=genericJdbc || usesPostgresJdbcBindings(profile.driver);
     if (!usesTypedPgwireValues(profile.driver) && !jdbc) return;
     const PostgresCatalogNames names(profile.driver);
     auto& node = definition.node;
     const auto id = oidText(node.key);
     const auto readBound=[&](QString sql,int maxRows=2) {
-        if (jdbc) sql.replace("$1","?");
+        if (jdbc) sql.replace("$1",genericJdbc ? "?::text" : "?");
         return read(db,names.qualifyCatalogSql(sql),cancel,{id},maxRows);
     };
     const auto package=isPackageMember(node);
@@ -190,6 +195,7 @@ void readPostgresRoutineCall(Database& db, const ConnectionProfile& profile, Sou
     if (usesRenamedPostgresCatalog(profile.driver) || openTenBase)
         definition.creationContext["pgCallDriver"]=int(profile.driver);
     definition.creationContext["pgRoutineLanguage"] = row.value(4).toString();
+    if (genericJdbc) definition.creationContext["pgGenericJdbc"]=true;
     definition.debugSql = row.value(7).toString();
     const QString position=openGauss ? "p.i" : "a.ordinality::integer";
     const QString argumentSource=openGauss
@@ -237,12 +243,15 @@ QString postgresRoutineCallSql(const SourceDefinition& definition, const QHash<i
 
 QueryResult executePostgresRoutine(const ConnectionProfile& profile, const SourceDefinition& definition,
                                    const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel, bool trace) {
-    if ((!usesTypedPgwireValues(profile.driver) && !usesPostgresJdbcBindings(profile.driver)) || profile.readOnly || profile.http.enabled)
+    const bool generic=isGenericJdbc(profile.driver) && genericJdbcPostgresObject(definition.node);
+    if ((!generic && !usesTypedPgwireValues(profile.driver) && !usesPostgresJdbcBindings(profile.driver)) ||
+        profile.readOnly || profile.http.enabled)
         fail("调用需要可写的 PostgreSQL 直连或 SSH 连接。");
     const auto call = plan(definition,args);
     auto target = scopeDatabase(profile,definition.node);
     target.advanced.initialSql.clear();
     const auto db = connectDatabase(target);
+    if (generic) requireGenericJdbcPostgresScope(*db,definition.node,cancel,true);
     const auto current = readSourceDefinition(*db,target,definition.node,cancel);
     if (current.sql != definition.sql || current.creationContext != definition.creationContext ||
         current.parameters.size() != definition.parameters.size() ||
@@ -250,6 +259,15 @@ QueryResult executePostgresRoutine(const ConnectionProfile& profile, const Sourc
             [](const auto& a, const auto& b) { return a.name == b.name && a.detail == b.detail &&
                 a.tableProperties == b.tableProperties; }))
         fail("定义或参数已变化，请重新读取后调用。");
+    if (generic) {
+        // Deparse in pg_catalog, then use the original default path for the
+        // routine's own SQL unless the routine sets a path explicitly.
+        read(*db,"RESET search_path",cancel);
+        const QueryLimits limits{5000,15*1024*1024,1024*1024};
+        if (!trace) return db->executeBound(call.boundSql,call.values,limits,cancel);
+        read(*db,"SET client_min_messages = NOTICE",cancel);
+        return db->executeJdbcWithWarnings(call.boundSql,call.values,limits,cancel);
+    }
     if (trace && profile.driver!=DatabaseKind::CockroachDb) fail("此引擎不支持 CockroachDB 会话跟踪。");
     if (trace) read(*db,"SET tracing = on",cancel);
     auto result=db->executeBound(call.boundSql,call.values,{5000,15*1024*1024,1024*1024},cancel);

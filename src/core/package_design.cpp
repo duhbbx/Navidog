@@ -1988,6 +1988,7 @@ void recompileFirebirdPackage(Database& db,const ConnectionProfile& profile,cons
         auto selected=node;
         if (selected.kind=="package") selected.kind="packageSpec";
         QVector<SourceDefinition> definitions{readPackageDefinition(db,profile,selected,cancel)};
+        const bool preserveValidBody=definitions.front().creationContext.value("validBody").toVariant().toInt()==1;
         if (node.kind=="package") {
             const auto children=loadPackageCatalog(db,profile,node,cancel);
             if (!children.error.isEmpty() || children.cancelled || children.truncated)
@@ -1995,6 +1996,11 @@ void recompileFirebirdPackage(Database& db,const ConnectionProfile& profile,cons
             for (const auto& part:children.nodes)
                 if (part.kind=="packageBody")
                     definitions << readPackageDefinition(db,profile,part,cancel);
+        } else if (node.kind=="packageSpec" && preserveValidBody) {
+            // Firebird invalidates the compiled body even when ALTER PACKAGE reuses the same header.
+            auto body=node;
+            body.kind="packageBody";
+            definitions << readPackageDefinition(db,profile,body,cancel);
         }
         for (const auto& definition:definitions) {
             if (!definition.exists || definition.creationContext.value("readOnlyDefinition").toBool())
@@ -2002,7 +2008,6 @@ void recompileFirebirdPackage(Database& db,const ConnectionProfile& profile,cons
             execute(db,preparePackageSql(definition.sql,profile,definition.node,true),cancel);
         }
         const bool compiledBody=definitions.back().node.kind=="packageBody";
-        const bool preserveValidBody=definitions.front().creationContext.value("validBody").toVariant().toInt()==1;
         if (compiledBody || preserveValidBody) {
             const auto validity=read(db,"SELECT RDB$VALID_BODY_FLAG FROM RDB$PACKAGES WHERE RDB$PACKAGE_NAME="+
                 lit(node.object,K::Firebird),cancel,{2,8192,2048});

@@ -4,6 +4,7 @@
 #include "navidog/view_design.hpp"
 #include "jdbc_catalog.hpp"
 #include <QRegularExpression>
+#include <algorithm>
 
 namespace navidog {
 namespace {
@@ -101,16 +102,39 @@ SourceDefinition readRedshiftView(Database& db,const ConnectionProfile& profile,
         result.creationContext["readOnlyDefinition"]=true;
         result.creationContext["readOnlyReason"]="在物化视图设置中调整刷新计划。替换查询定义需要重新创建视图。";
         if (type=="MATERIALIZED VIEW") {
-            const auto info=read(db,"SELECT is_stale,autorefresh,state FROM svv_mv_info WHERE TRIM(database_name)="+
+            const auto info=read(db,"SELECT * FROM svv_mv_info WHERE TRIM(database_name)="+
                 literal(node.database)+" AND TRIM(schema_name)="+literal(node.schema)+
                 " AND TRIM(name)="+literal(node.object),{2,8192,1024},cancel);
             if (info.rows.size()==1) {
                 const auto& row=info.rows.front();
-                const auto automatic=row.value(1).toString().trimmed().toLower();
+                const auto column=[&](const QString& key) {
+                    const auto index=std::find_if(info.columns.cbegin(),info.columns.cend(),[&](const QString& name) {
+                        return name.compare(key,Qt::CaseInsensitive)==0;
+                    });
+                    return index==info.columns.cend() ? QVariant{} : row.value(index-info.columns.cbegin());
+                };
+                const auto flag=[&](const QString& key) {
+                    return column(key).toString().trimmed().toLower();
+                };
+                const auto automatic=flag("autorefresh");
                 if (automatic=="t" || automatic=="true" || automatic=="1") result.node.tableProperties["refreshMode"]="YES";
                 else if (automatic=="f" || automatic=="false" || automatic=="0") result.node.tableProperties["refreshMode"]="NO";
-                result.creationContext["stale"]=row.value(0).toString();
-                result.creationContext["state"]=row.value(2).toString();
+                bool validInterval=false;
+                const auto interval=column("autorefresh_interval").toInt(&validInterval);
+                if (validInterval && interval>=60 && interval<=86400) {
+                    const auto usesDefault=flag("has_default_autorefresh_interval");
+                    if (usesDefault=="t" || usesDefault=="true" || usesDefault=="1")
+                        result.node.tableProperties["refreshInterval"]="DEFAULT";
+                    else if (usesDefault=="f" || usesDefault=="false" || usesDefault=="0")
+                        result.node.tableProperties["refreshInterval"]=QString::number(interval);
+                }
+                if (result.node.tableProperties.value("refreshMode")=="NO" &&
+                    std::any_of(info.columns.cbegin(),info.columns.cend(),[](const QString& name) {
+                        return name.compare("autorefresh_interval",Qt::CaseInsensitive)==0;
+                    }) && !result.node.tableProperties.contains("refreshInterval"))
+                    result.node.tableProperties["refreshInterval"]="DEFAULT";
+                result.creationContext["stale"]=column("is_stale").toString();
+                result.creationContext["state"]=column("state").toString();
             }
         } else {
             result.creationContext["readOnlyReason"]="此入口仅管理 Redshift 原生物化视图的刷新。";

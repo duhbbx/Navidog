@@ -4,8 +4,14 @@
 #include "navidog/query_context.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/database_tools.hpp"
+#include "navidog/debugger.hpp"
+#include "navidog/redshift_routines.hpp"
+#include "navidog/vendor_routines.hpp"
+
+#include <QElapsedTimer>
 
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <algorithm>
 
 namespace navidog {
@@ -349,8 +355,92 @@ JdbcRoutineCall jdbcRoutineCall(DatabaseKind kind, const SourceDefinition& defin
     return result;
 }
 
+QueryResult executeSunDbRoutineTrace(Database& db, const JdbcRoutineCall& call,
+                                     const Cancellation& cancel) {
+    const QueryLimits lineLimits{1, 16 * 1024, 8192};
+    const auto enabled = db.executeJdbcCall("{CALL DBMS_OUTPUT.ENABLE(20000)}", {}, lineLimits, cancel);
+    if (!enabled.error.isEmpty() || enabled.cancelled)
+        return enabled;
+    const auto disable = qScopeGuard([&] {
+        if (cancel->load()) return;
+        try { db.executeJdbcCall("{CALL DBMS_OUTPUT.DISABLE()}", {}, lineLimits, cancel); }
+        catch (const std::exception&) {}
+    });
+    QueryResult result;
+    try {
+        result = db.executeJdbcCall(call.sql, call.parameters, {5000,16 * 1024 * 1024,1024 * 1024}, cancel);
+    } catch (const std::exception& error) {
+        result.error = QString::fromUtf8(error.what());
+    }
+    if (result.cancelled || cancel->load()) {
+        result.cancelled = true;
+        return result;
+    }
+    QueryResult output;
+    output.columns = QStringList{"会话跟踪"};
+    const QVector<JdbcCallParameter> parameters{
+        {"LINE", "VARCHAR", 12, false, true, {}},
+        {"STATUS", "NATIVE_INTEGER", 4, false, true, {}}
+    };
+    constexpr int maxLines = 500;
+    try {
+        for (int i = 0; i <= maxLines; ++i) {
+            const auto line = db.executeJdbcCall("{CALL DBMS_OUTPUT.GET_LINE(?, ?)}", parameters, lineLimits, cancel);
+            if (line.cancelled || cancel->load()) {
+                result.cancelled = true;
+                return result;
+            }
+            if (!line.error.isEmpty()) fail(line.error);
+            if (line.cellTruncated || line.truncated || line.rows.size() != 1 || line.rows.front().size() != 2)
+                fail("SUNDB 返回了不完整的追踪输出。");
+            const auto& row = line.rows.front();
+            bool valid = false;
+            const int status = row[1].toInt(&valid);
+            if (!valid || (status != 0 && status != 1))
+                fail("SUNDB 返回了无效的追踪状态。");
+            if (status == 1) break;
+            if (i == maxLines) {
+                output.truncated = true;
+                break;
+            }
+            output.rows.append({row[0]});
+        }
+    } catch (const std::exception& error) {
+        output.rows.append({QString("读取会话跟踪失败：") + QString::fromUtf8(error.what())});
+    }
+    result.moreResults.append(std::move(output));
+    return result;
+}
+
+QueryResult executeTrinoRoutineTrial(Database& db, const SourceDefinition& definition,
+                                     const JdbcRoutineCall& call, const Cancellation& cancel) {
+    const auto statement=trinoRoutineTrialSql(definition);
+    QVector<QVariant> bindings;
+    for (const auto& parameter:call.parameters) bindings << parameter.value;
+    QElapsedTimer timer;
+    timer.start();
+    QueryResult result;
+    try {
+        result=db.executeDefinition(statement,{1,2*1024*1024,1024*1024},cancel,bindings);
+    } catch (const std::exception& error) {
+        result.error=QString::fromUtf8(error.what());
+    }
+    if (result.cancelled || cancel->load()) {
+        result.cancelled=true;
+        return result;
+    }
+    QueryResult diagnostics;
+    diagnostics.columns={"会话跟踪","值"};
+    diagnostics.rows={{"函数参数签名",definition.node.key},
+        {"调用方式","内联草稿（当前账号）"}, {"客户端耗时（ms）",timer.elapsed()},
+        {"执行状态",result.error.isEmpty() ? "完成" : "错误"}};
+    result.moreResults << std::move(diagnostics);
+    return result;
+}
+
 QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDefinition& definition,
-                                 const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel) {
+                                 const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel,
+                                 bool trace, const QString& trialSql) {
     const bool db2 = profile.driver == DatabaseKind::Db2;
     const bool teradata = profile.driver == DatabaseKind::Teradata;
     const bool redshift = profile.driver == DatabaseKind::Redshift;
@@ -358,13 +448,25 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
     const bool derby=profile.driver==DatabaseKind::Derby;
     if ((!trino && !derby && !usesSchemaOnlyJdbc(profile.driver) && !db2 && !teradata && !redshift && profile.driver!=DatabaseKind::SunDb && profile.driver!=DatabaseKind::Oscar && profile.driver!=DatabaseKind::XuguDb) || profile.readOnly || profile.http.enabled)
         fail("执行例程需要可写的 JDBC 连接。");
+    if (trace && !supportsJdbcRoutineTrace(profile.driver))
+        fail("此 JDBC 连接不支持例程会话跟踪。");
+    if (trace && profile.driver == DatabaseKind::XuguDb &&
+        (definition.node.key.isEmpty() || isSystemCatalogNode(profile.driver,definition.node)))
+        fail("请重新读取具有明确对象 ID 的虚谷用户例程。");
     const auto call = jdbcRoutineCall(profile.driver, definition, args);
     auto connection = trino ? scopeDatabase(profile,definition.node) : profile;
     connection.advanced.initialSql.clear();
     if (teradata) connection.database=definition.node.database;
-    const auto db = connectDatabase(connection);
+    const auto db = trace ? connectDebugDatabase(connection) : connectDatabase(connection);
     if (!teradata) applyQuerySchema(*db, connection, definition.node.schema, cancel);
     const auto current = readSourceDefinition(*db, profile, definition.node, cancel);
+    if (trace && (current.sql != definition.sql || current.node.key != definition.node.key))
+        fail("例程定义已变化，请重新读取后跟踪调用。");
+    if (cancel->load()) {
+        QueryResult result;
+        result.cancelled = true;
+        return result;
+    }
     if (db2 && (current.creationContext.value("db2RoutineId") != definition.creationContext.value("db2RoutineId") ||
         current.creationContext.value("db2ModuleId") != definition.creationContext.value("db2ModuleId")))
         fail("Db2 例程或包已被替换，请重新读取。");
@@ -377,12 +479,21 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
             now.tableProperties.value("defaulted") != before.tableProperties.value("defaulted"))
             fail("例程参数已变化，请重新读取后调用。");
     }
+    if (trace && trino) {
+        auto draft=current;
+        if (!trialSql.isNull()) draft.sql=trialSql;
+        return executeTrinoRoutineTrial(*db,draft,call,cancel);
+    }
+    if (trace && redshift)
+        return executeRedshiftRoutineTrace(*db, current, call, cancel);
     if (trino || redshift || ((db2 || derby) && definition.node.kind == "function")) {
         QVector<QVariant> bound;
         for (const auto& parameter : call.parameters) bound << parameter.value;
         return db->executeBound(call.sql,bound,{5000,16 * 1024 * 1024,1024 * 1024},cancel);
     }
-    return db->executeJdbcCall(call.sql, call.parameters, {5000,16 * 1024 * 1024,1024 * 1024}, cancel);
+    if (trace && profile.driver == DatabaseKind::SunDb)
+        return executeSunDbRoutineTrace(*db, call, cancel);
+    return db->executeJdbcCall(call.sql, call.parameters, {5000,16 * 1024 * 1024,1024 * 1024}, cancel, trace);
 }
 
 bool supportsNativeMySqlRoutineCall(DatabaseKind kind) {

@@ -1,5 +1,6 @@
 #pragma once
 #include "navidog/table_design.hpp"
+#include "navidog/source_design.hpp"
 #include "navidog/background_tasks.hpp"
 
 class QIODevice;
@@ -25,6 +26,12 @@ QString exasolWritableTableId(Database&,const CatalogNode&,const Cancellation&,b
 bool exasolScalarColumn(const TableColumn&);
 QString gbaseWritableTableId(Database&,const CatalogNode&,const Cancellation&,bool requirePrimaryKey=true);
 QString gbaseSessionVirtualCluster(Database&,const Cancellation&);
+bool gbaseMaterializedViewsEnabled(Database&,const Cancellation&);
+CatalogResult readGbaseMaterializedViews(Database&,const CatalogNode&,const Cancellation&);
+SourceDefinition readGbaseMaterializedView(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&);
+void verifyGbaseMaterializedScope(Database&,const CatalogNode&,const Cancellation&);
+QString gbaseMaterializedViewTemplate(const ConnectionProfile&,const CatalogNode&);
+QString gbaseMaterializedViewCommand(const ConnectionProfile&,const CatalogNode&,bool refresh);
 bool gbaseStandardTransactions(Database&,const Cancellation&);
 void setGbaseBackslashEscaping(Database&,const Cancellation&);
 bool gbaseScalarColumn(const TableColumn&);

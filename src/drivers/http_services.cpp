@@ -723,9 +723,10 @@ class HttpServiceDatabase final : public Database {
     }
 
     QJsonObject artemisList(bool queues,const QString& name,int page,int count,const Cancellation& cancel) {
-        QJsonObject filter;
-        if (!name.isEmpty()) filter={{"field","name"},{"operation","EQUALS"},{"value",name}};
-        const auto options=QString::fromUtf8(QJsonDocument(filter).toJson(QJsonDocument::Compact));
+        // Artemis accepts a blank string for an unfiltered list. A JSON object requires all filter keys.
+        const QJsonObject filter{{"field","name"},{"operation","EQUALS"},{"value",name}};
+        const auto options=name.isEmpty()?QStringLiteral(""):
+            QString::fromUtf8(QJsonDocument(filter).toJson(QJsonDocument::Compact));
         const QString method=queues?"listQueues(java.lang.String,int,int)":"listAddresses(java.lang.String,int,int)";
         const auto response=artemisExec(artemisBrokerMBean(profile_.database),method,{options,page,count},cancel);
         const auto data=QJsonDocument::fromJson(response.toString().toUtf8()).object();

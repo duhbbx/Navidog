@@ -6,7 +6,9 @@
 #include "editor.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/script_document.hpp"
 #include <QDateTime>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -136,11 +138,16 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     layout->addWidget(capability_);
     auto *assistedStrip = new navidog::ui::OverflowStrip;
     auto *assisted = assistedStrip->row();
-    auto *output = new navidog::ui::Button("插入调试输出", "debugInsertOutput");
-    auto *log = new navidog::ui::Button("插入日志写入", "debugInsertLog");
-    auto *create = new navidog::ui::Button("创建调试日志表", "debugCreateLog");
-    auto *selection =
+    auto *output = outputButton_ = new navidog::ui::Button("插入调试输出", "debugInsertOutput");
+    auto *log = logButton_ = new navidog::ui::Button("插入日志写入", "debugInsertLog");
+    auto *create = createLogButton_ = new navidog::ui::Button("创建调试日志表", "debugCreateLog");
+    auto *selection = selectionButton_ =
         new navidog::ui::Button("执行定义选区", "debugExecuteSelection");
+    using Icon = navidog::ui::QuickActionIcon;
+    splStartButton_ = new navidog::ui::Button("插入追踪开始", "debugSplTraceStart", Icon::Debug);
+    splStopButton_ = new navidog::ui::Button("插入追踪结束", "debugSplTraceStop", Icon::Stop);
+    splCallButton_ = new navidog::ui::Button("生成调用 SQL", "debugSplCall", Icon::NewQuery);
+    splOpenButton_ = new navidog::ui::Button("打开追踪文件", "debugSplOpenTrace", Icon::Import);
     auto *copy = new navidog::ui::Button("复制调试上下文", "debugCopyContext");
     mysqlCopyButton_ = new navidog::ui::Button("选择测试库",
                                                "debugChooseMySqlTestCopy");
@@ -151,11 +158,23 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     assisted->addWidget(log);
     assisted->addWidget(create);
     assisted->addWidget(selection);
+    for (auto *button : {splStartButton_, splStopButton_, splCallButton_, splOpenButton_})
+        assisted->addWidget(button);
     assisted->addStretch();
     assisted->addWidget(copy);
     assistedStrip->complete(
-        {mysqlCopyButton_, output, log, create, selection, copy});
+        {mysqlCopyButton_, output, log, create, selection,
+         splStartButton_, splStopButton_, splCallButton_, splOpenButton_, copy});
     layout->addWidget(assistedStrip);
+    connect(splStartButton_, &QToolButton::clicked, this, &DebugPane::insertSplTraceStart);
+    connect(splStopButton_, &QToolButton::clicked, this, [this] { insertSplTraceSql("TRACE OFF;\n"); });
+    connect(splCallButton_, &QToolButton::clicked, this, [this] {
+        if (navidog::supportsJdbcRoutineTrace(profile_.driver))
+            emit traceCallRequested();
+        else
+            openCallQuery();
+    });
+    connect(splOpenButton_, &QToolButton::clicked, this, &DebugPane::openSplTrace);
     connect(output, &QToolButton::clicked, this,
             [this] { insertOutput(false); });
     connect(log, &QToolButton::clicked, this, [this] { insertOutput(true); });
@@ -336,6 +355,12 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     traceLayout->addWidget(
         table(trace_, {"序号", "时间", "例程", "变量", "值"}, tracePage));
     panels_->addTab(tracePage, "调试轨迹");
+    splTraceOutput_ = new QPlainTextEdit;
+    splTraceOutput_->setObjectName("debugSplTraceOutput");
+    splTraceOutput_->setReadOnly(true);
+    splTraceOutput_->setPlaceholderText("将服务器生成的 TRACE 文件下载到本机后，点击“打开追踪文件”。");
+    installSqlTextAppearance(*splTraceOutput_);
+    panels_->addTab(splTraceOutput_, "SPL 追踪");
     connect(reload, &QToolButton::clicked, this, &DebugPane::loadTrace);
     connect(traceFilter_, &QLineEdit::returnPressed, this,
             &DebugPane::loadTrace);
@@ -510,7 +535,13 @@ void DebugPane::setContext(const navidog::ConnectionProfile &profile,
     frame_ = 0;
     code_->setDiagnosticContext(profile.driver);
     code_->setPlainText(routineBody(definition, profile.driver));
-    source_->setDebugAssistanceEnabled(true);
+    const bool splTrace = navidog::supportsSplFileTrace(profile.driver);
+    const bool jdbcTrace = navidog::supportsJdbcRoutineTrace(profile.driver);
+    const bool canInsert = navidog::canInsertRoutineTrace(profile.driver,definition) &&
+        (!splTrace || navidog::canTraceSplDefinition(definition));
+    source_->setDebugAssistanceEnabled(canInsert, splTrace, jdbcTrace);
+    if (splTrace)
+        status_->setText(navidog::canTraceSplDefinition(definition) ? "SPL 追踪就绪" : "请读取原生 SPL 例程定义");
     capability_->setText(navidog::debugLevelName(capabilities_.level) + " · " +
                          capabilities_.summary);
     renderBreakpoints();
@@ -521,6 +552,18 @@ void DebugPane::activate(const navidog::ConnectionProfile &profile,
     if (active())
         return;
     setContext(profile, definition);
+    if (navidog::supportsSplFileTrace(profile.driver)) {
+        emit activated();
+        collapse_->setChecked(true);
+        panels_->setCurrentWidget(splTraceOutput_);
+        return;
+    }
+    if (navidog::supportsJdbcRoutineTrace(profile.driver)) {
+        emit activated();
+        collapse_->setChecked(true);
+        panels_->setCurrentWidget(output_);
+        return;
+    }
     if (capabilities_.backend == navidog::DebugBackend::None ||
         capabilities_.backend == navidog::DebugBackend::SqlServerExternal) {
         showAssistance();
@@ -588,14 +631,47 @@ void DebugPane::updateControls() {
     mysqlCopyButton_->setProperty("overflowExcluded", !chooseTestCopy);
     mysqlCopyButton_->setVisible(chooseTestCopy);
     mysqlCopyButton_->setEnabled(!busy && !controller_->active());
+    const bool spl = navidog::supportsSplFileTrace(profile_.driver);
+    const bool jdbcTrace = navidog::supportsJdbcRoutineTrace(profile_.driver);
+    keymap_->setVisible(!spl && !jdbcTrace);
+    const bool loadedSpl = spl && navidog::canTraceSplDefinition(definition_);
+    const bool writableSpl = loadedSpl && !profile_.readOnly && !profile_.http.enabled &&
+        !definition_.creationContext.value("readOnlyDefinition").toBool();
+    auto showControl = [](QToolButton *button, bool visible) {
+        button->setProperty("overflowExcluded", !visible);
+        button->setVisible(visible);
+    };
+    for (auto *button : {logButton_, createLogButton_, selectionButton_})
+        showControl(button, !spl && !jdbcTrace);
+    showControl(outputButton_, (!spl || loadedSpl) && navidog::canInsertRoutineTrace(profile_.driver,definition_));
+    outputButton_->setText(spl ? "插入变量追踪" : "插入调试输出");
+    outputButton_->setEnabled((!spl && !jdbcTrace) || writableSpl ||
+        (jdbcTrace && !profile_.readOnly && !profile_.http.enabled &&
+         !definition_.creationContext.value("readOnlyDefinition").toBool()));
+    for (auto *button : {splStartButton_, splStopButton_, splOpenButton_})
+        showControl(button, spl);
+    showControl(splCallButton_, spl || jdbcTrace);
+    const bool trinoTrial=profile_.driver == navidog::DatabaseKind::Trino;
+    splCallButton_->setText(trinoTrial ? "试跑函数草稿" : jdbcTrace ? "跟踪例程调用" : "生成调用 SQL");
+    splStartButton_->setEnabled(writableSpl);
+    splStopButton_->setEnabled(writableSpl);
+    const bool callableJdbcTrace = jdbcTrace && definition_.exists &&
+        !profile_.readOnly && !profile_.http.enabled;
+    splCallButton_->setEnabled((loadedSpl || callableJdbcTrace) &&
+        (trinoTrial || source_->toPlainText() == definition_.sql));
     code_->setVisible(native);
     code_->setProperty("debugWatchUnavailable", mysqlCopy);
     bpView_->setColumnHidden(3, mysqlCopy);
     bpView_->setColumnHidden(4, mysqlCopy);
     for (int i = 0; i < 5; ++i)
         panels_->setTabVisible(i, native && (!mysqlCopy || (i != 2 && i != 3)));
-    if (!native && panels_->currentIndex() < 5)
-        panels_->setCurrentIndex(7);
+    panels_->setTabVisible(7, !spl && !jdbcTrace);
+    panels_->setTabVisible(panels_->indexOf(splTraceOutput_), spl);
+    if (!native && panels_->currentIndex() < 5) {
+        if (spl) panels_->setCurrentWidget(splTraceOutput_);
+        else if (jdbcTrace) panels_->setCurrentWidget(output_);
+        else panels_->setCurrentIndex(7);
+    }
     startButton_->setText(paused ? "继续" : "启动调试");
     startButton_->setEnabled(
         !busy && (paused || capabilities_.ready &&
@@ -1199,6 +1275,9 @@ void DebugPane::insertOutput(bool log) {
         appendOutput("请结束交互调试后修改例程定义。");
         return;
     }
+    if (navidog::supportsSplFileTrace(profile_.driver) &&
+        (log || !navidog::canTraceSplDefinition(definition_)))
+        return;
     auto candidates = navidog::discoverDebugVariables(
         source_->toPlainText(), profile_.driver,
         source_->textCursor().blockNumber() + 1, definition_.parameters);
@@ -1246,9 +1325,13 @@ void DebugPane::insertOutput(bool log) {
                                              names, traceSchema())
                 : navidog::debugOutputSql(profile_.driver, names,
                                           definition_.node.kind == "function");
-        emit sourceInsertionRequested(sql);
-        appendOutput("已插入到定义光标位置；请核对并保存例程。" +
-                     (log ? "本次追踪批次：" + runId_ : QString{}));
+        if (navidog::supportsSplFileTrace(profile_.driver))
+            insertSplTraceSql(sql);
+        else {
+            emit sourceInsertionRequested(sql);
+            appendOutput("已插入到定义光标位置；请核对并保存例程。" +
+                         (log ? "本次追踪批次：" + runId_ : QString{}));
+        }
     } catch (const std::exception &e) {
         appendOutput(QString::fromUtf8(e.what()));
     }
@@ -1295,6 +1378,63 @@ void DebugPane::loadTrace() {
                          navidog::debugTraceSql(profile_.driver, runId_,
                                                 traceFilter_->text().trimmed(),
                                                 traceSchema()));
+}
+void DebugPane::insertSplTraceStart() {
+    if (!navidog::canTraceSplDefinition(definition_) || source_->isReadOnly())
+        return;
+    bool accepted = false;
+    const auto path = QInputDialog::getText(this, "SPL 追踪文件",
+        "输入数据库服务器上可写的新文件路径。运行追踪前请确认文件尚不存在。",
+        QLineEdit::Normal, "navidog-" + QUuid::createUuid().toString(QUuid::Id128) + ".trace",
+        &accepted);
+    if (!accepted)
+        return;
+    try {
+        insertSplTraceSql(navidog::splTraceStartSql(path));
+    } catch (const std::exception &error) {
+        appendOutput(QString::fromUtf8(error.what()));
+    }
+}
+void DebugPane::insertSplTraceSql(const QString &sql) {
+    if (active() || !navidog::canTraceSplDefinition(definition_) || source_->isReadOnly())
+        return;
+    auto cursor = source_->textCursor();
+    if (cursor.hasSelection() || !cursor.block().text().trimmed().isEmpty()) {
+        appendOutput("请先把定义光标放在 SPL 可执行语句区的空行。");
+        return;
+    }
+    cursor.movePosition(QTextCursor::StartOfBlock);
+    source_->setTextCursor(cursor);
+    emit sourceInsertionRequested(sql);
+    appendOutput("已插入 SPL 追踪语句。请检查定义，并在测试环境中保存和调用。");
+}
+void DebugPane::openSplTrace() {
+    const auto path = QFileDialog::getOpenFileName(this, "打开本地 SPL 追踪文件", {},
+        "追踪文件 (*.trace *.log *.out *.txt);;所有文件 (*)");
+    if (path.isEmpty())
+        return;
+    try {
+        auto document = navidog::readScriptDocument(path);
+        splTraceOutput_->setPlainText(document.text);
+        collapse_->setChecked(true);
+        panels_->setCurrentWidget(splTraceOutput_);
+        appendOutput("已载入本地 SPL 追踪文件。");
+    } catch (const std::exception &error) {
+        const auto message = "无法打开追踪文件。对于其他编码，请先转成 UTF-8。\n" +
+            QString::fromUtf8(error.what());
+        inlineError_->setText(message);
+        inlineError_->show();
+        appendOutput(message);
+        return;
+    }
+    inlineError_->hide();
+}
+void DebugPane::openCallQuery() {
+    try {
+        emit queryRequested(navidog::sourceCallSql(profile_, definition_));
+    } catch (const std::exception &error) {
+        appendOutput(QString::fromUtf8(error.what()));
+    }
 }
 void DebugPane::showAssistance() {
     capability_->setText(navidog::debugLevelName(capabilities_.level) + " · " +
@@ -1347,14 +1487,8 @@ void DebugPane::showAssistance() {
                 insertOutput(true);
             else if (action == 3)
                 loadTrace();
-            else {
-                try {
-                    emit queryRequested(
-                        navidog::sourceCallSql(profile_, definition_));
-                } catch (const std::exception &e) {
-                    appendOutput(QString::fromUtf8(e.what()));
-                }
-            }
+            else
+                openCallQuery();
         });
     }
     auto *suppress = new navidog::ui::CheckBox("不再提示此例程的能力说明");
@@ -1377,12 +1511,33 @@ void DebugPane::showGuide() {
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowTitle("数据库调试 · 三步引导");
     auto *layout = new QVBoxLayout(dialog);
-    layout->addWidget(
-        new QLabel("① 在调试源码行号旁点击设置断点；Shift+单击切换启用。\n\n② "
+    auto *instructions = new QLabel(navidog::supportsSplFileTrace(profile_.driver) ?
+        "① 在测试例程的可执行语句区插入追踪开始，可按需插入变量追踪和结束语句。\n\n"
+        "② 核对并保存例程，生成调用 SQL，填入测试参数后执行。\n\n"
+        "③ 从数据库服务器取回日志，在此打开、选择和复制。测试结束后移除追踪语句。"
+        : profile_.driver == navidog::DatabaseKind::Trino ?
+        "① 在定义页修改 SQL 函数体并保留原参数类型。\n\n"
+        "② 点击“试跑函数草稿”，填写参数后执行。\n\n"
+        "③ 查看返回值、错误和耗时。试跑使用当前账号的权限。"
+        : profile_.driver == navidog::DatabaseKind::Redshift && definition_.node.kind == "function" ?
+        "① 点击“跟踪例程调用”，并提供明确的参数值。\n\n"
+        "② 执行后对照返回值或报错。\n\n"
+        "③ 在调用结果的“会话跟踪”页查看 Redshift 返回的查询状态和耗时。"
+        : profile_.driver == navidog::DatabaseKind::Redshift ?
+        "① 在测试存储过程中插入 RAISE NOTICE 语句并保存。\n\n"
+        "② 点击“跟踪例程调用”，填入参数后执行。\n\n"
+        "③ 在调用结果的“会话跟踪”页查看状态、耗时和输出的变量。"
+        : navidog::supportsJdbcRoutineTrace(profile_.driver) ?
+        "① 在测试例程中插入变量输出并保存。\n\n"
+        "② 点击“跟踪例程调用”，填入参数后执行。\n\n"
+        "③ 在调用结果的“会话跟踪”页查看这次执行记录的输出。"
+        : "① 在调试源码行号旁点击设置断点；Shift+单击切换启用。\n\n② "
                    "检查环境，点击启动调试，填写参数并核对调用 SQL。\n\n③ "
                    "逐语句执行，在变量 / "
                    "监视面板查看黄色的值变化标记。\n\n随时通过“使用引导”重新打"
-                   "开；快捷键方案可在工具栏设置。"));
+                   "开；快捷键方案可在工具栏设置。");
+    instructions->setWordWrap(true);
+    layout->addWidget(instructions);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
     buttons->button(QDialogButtonBox::Close)->setText("知道了 / 跳过");
     layout->addWidget(buttons);

@@ -22,6 +22,11 @@ QString name(const ConnectionProfile& p,const CatalogNode& node) {
 bool h2MaterializedViews(const QString& version) {
     return QVersionNumber::fromString(version)>=QVersionNumber(2,3,230);
 }
+bool h2WritableMaterializedViews(const ConnectionProfile& profile,const QString& version) {
+    // A reopened file loses materialized view definitions in H2 2.5.252. Older versions can fail to reopen at all.
+    return !profile.h2File && profile.database.startsWith("mem:") && profile.database.size()>4 &&
+        QVersionNumber::fromString(version)>=QVersionNumber(2,5,252);
+}
 bool h2WritableBaseTable(Database& db,const CatalogNode& node,const Cancellation& cancel) {
     if (node.schema.isEmpty() || node.object.isEmpty() || node.schema.compare("INFORMATION_SCHEMA",Qt::CaseInsensitive)==0)
         return false;
@@ -74,7 +79,7 @@ QString h2ScriptSql(const ConnectionProfile& p,const CatalogNode& node,bool with
 }
 
 QStringList readH2Script(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool withData) {
-    const auto result=db.execute(h2ScriptSql(p,node,withData),{10000,32*1024*1024,4*1024*1024},cancel);
+    const auto result=db.execute(h2ScriptSql(p,node,withData),{10000,32*1024*1024,1024*1024},cancel);
     if (result.cancelled || cancel->load()) fail("H2 导出已停止。");
     if (!result.error.isEmpty()) fail(result.error);
     if (result.truncated || result.cellTruncated) fail("H2 定义或数据达到完整导出上限。");
@@ -122,7 +127,10 @@ SourceDefinition readH2MaterializedSource(Database& db,const ConnectionProfile& 
     }
     if (!out.exists) fail("未能读取 H2 物化视图的完整定义。");
     out.creationContext["readOnlyDefinition"]=true;
-    out.creationContext["readOnlyReason"]="H2 2.3.232 替换物化视图时会与已有存储表冲突。";
+    out.creationContext["h2MaterializedRevisionAvailable"]=h2WritableMaterializedViews(p,db.serverVersion());
+    out.creationContext["readOnlyReason"]=out.creationContext.value("h2MaterializedRevisionAvailable").toBool()
+        ? "使用另存新版编辑查询。H2 原位替换会与已有存储表冲突。"
+        : "另存新版需要 H2 2.5.252 或更新版本的命名内存数据库。文件库重新打开后无法可靠恢复物化视图。";
     return out;
 }
 

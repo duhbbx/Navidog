@@ -1,4 +1,5 @@
 #include "navidog/informix.hpp"
+#include "navidog/analytical_jdbc.hpp"
 #include "../src/core/jdbc_catalog.hpp"
 #include "../src/core/hsql_objects.hpp"
 #include "../src/core/derby_objects.hpp"
@@ -30,11 +31,13 @@
 #include "navidog/sql.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/postgres_materialized_view.hpp"
+#include "navidog/postgres_routine.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/result_filter.hpp"
 #include "navidog/vector_service.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QFile>
 #include <QTemporaryDir>
 #include <QTest>
 #include <functional>
@@ -59,6 +62,11 @@ public:
                              const Cancellation& cancel) override {
         bindings = values;
         return execute(sql, limits, cancel);
+    }
+    QueryResult transaction(TransactionAction action, const Cancellation&) override {
+        const auto sql = action == TransactionAction::Begin ? "BEGIN" :
+            action == TransactionAction::Commit ? "COMMIT" : "ROLLBACK";
+        return execute(sql,{},cancellation());
     }
     QueryResult jdbcMetadata(JdbcMetadata type,const QString& schema,const QString& name,QueryLimits,
                              const Cancellation&) override {
@@ -276,6 +284,87 @@ private slots:
         const auto entry=QJsonDocument::fromJson(previewSql(profile,folders.nodes.last()).toUtf8()).object();
         QCOMPARE(entry.value("resource").toString(),"consumers");
         QCOMPARE(entry.value("vhost").toString(),"team/a");
+    }
+
+    void genericJdbcPostgresObjectsRequireMatchingLiveCatalog() {
+        using K=DatabaseKind;
+        using M=JdbcMetadata;
+        const auto cancel=cancellation();
+        for (const auto kind:{K::CustomJdbc,K::JdbcX}) {
+            ConnectionProfile profile;
+            profile.driver=kind;
+            profile.database="app";
+            CatalogNode scope;
+            scope.kind="schema";
+            scope.database="app";
+            scope.schema="tenant";
+            ViewCatalog db;
+            QString product="PostgreSQL";
+            db.metadata=[&](auto operation,const QString&,const QString&) {
+                if (operation!=M::GenericCapabilities) return QueryResult{};
+                return rows({{"app","tenant","\"",".","true","false","true",product,"16.9","true","true","false"}},
+                    {"CURRENT_CATALOG","CURRENT_SCHEMA","IDENTIFIER_QUOTE","CATALOG_SEPARATOR","CATALOG_FIRST",
+                     "CATALOGS_IN_DML","SCHEMAS_IN_DML","PRODUCT_NAME","PRODUCT_VERSION","TRANSACTIONS",
+                     "SERIALIZABLE","DRIVER_READ_ONLY"});
+            };
+            db.answer=[&](const QString& sql) {
+                if (sql.startsWith("SET ")) return QueryResult{};
+                if (sql.startsWith("SELECT p.proname,p.oid"))
+                    return rows({{"calc","55","x integer",""},{"calc","56","x bigint",""}});
+                if (sql.startsWith("SELECT pg_catalog.pg_get_functiondef"))
+                    return rows({{"CREATE OR REPLACE FUNCTION tenant.calc(x integer) RETURNS integer LANGUAGE sql AS $$ SELECT x; $$",
+                                  "47","x integer","f"}});
+                if (sql.startsWith("SELECT pg_catalog.current_database"))
+                    return rows({{"app","tenant","calc","f","sql",0,true,"SELECT x;"}});
+                if (sql.contains("WITH ORDINALITY"))
+                    return rows({{1,"x","i","integer","pg_catalog","int4",false,"b",1}});
+                if (sql.startsWith("SELECT t.tgname,c.relname"))
+                    return rows({{"audit","orders","tenant","D"}});
+                if (sql.startsWith("SELECT pg_catalog.pg_get_triggerdef"))
+                    return rows({{"CREATE TRIGGER audit BEFORE INSERT ON tenant.orders FOR EACH ROW EXECUTE FUNCTION tenant.audit()"}});
+                if (sql.startsWith("SELECT c.relname,t.tgenabled"))
+                    return rows({{"orders","D","83","82","tenant","audit","test"}});
+                QueryResult missing;
+                missing.error="Unexpected SQL "+sql;
+                return missing;
+            };
+            const auto find=[](const CatalogResult& catalog,const QString& wanted) {
+                for (const auto& node:catalog.nodes) if (node.kind==wanted) return node;
+                return CatalogNode{};
+            };
+            const auto folders=loadJdbcCatalog(db,profile,scope,cancel);
+            const auto functions=find(folders,"functions");
+            const auto triggers=find(folders,"triggers");
+            QVERIFY(nodeActions(functions,true,kind).contains(NodeAction::NewSource));
+            QVERIFY(nodeActions(triggers,true,kind).contains(NodeAction::NewSource));
+            const auto directory=loadJdbcCatalog(db,profile,functions,cancel);
+            QCOMPARE(directory.nodes.size(),2);
+            const auto routine=directory.nodes.front();
+            QCOMPARE(routine.key,"55");
+            QVERIFY(nodeActions(routine,true,kind).contains(NodeAction::DebugSource));
+            const auto definition=readSourceDefinition(db,profile,routine,cancel);
+            QVERIFY(definition.creationContext.value("pgGenericJdbc").toBool());
+            QCOMPARE(definition.parameters.size(),1);
+            QCOMPARE(definition.parameters.front().detail,"IN integer");
+            QCOMPARE(postgresRoutineCallSql(definition,{{0,{JdbcRoutineArgumentMode::Value,"7"}}}),
+                QString(R"(SELECT * FROM "tenant"."calc"(E'7'::"pg_catalog"."int4");)"));
+            QCOMPARE(catalogObjectChangeSql(profile,definition.node,CatalogObjectChange::Drop),
+                QString(R"(DROP FUNCTION "tenant"."calc"(x integer) RESTRICT)"));
+            const auto trigger=loadJdbcCatalog(db,profile,triggers,cancel).nodes.value(0);
+            const auto triggerDefinition=readSourceDefinition(db,profile,trigger,cancel);
+            QVERIFY(!triggerDefinition.creationContext.value("enabled").toBool());
+            QVERIFY(sourceTemplate(profile,trigger).contains(R"(ON "tenant"."orders")"));
+            QCOMPARE(catalogObjectChangeSql(profile,trigger,CatalogObjectChange::Drop),
+                QString(R"(DROP TRIGGER "audit" ON "tenant"."orders" RESTRICT)"));
+            auto wrong=routine;
+            wrong.database="other";
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,readSourceDefinition(db,profile,wrong,cancel));
+            product="H2";
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,readSourceDefinition(db,profile,routine,cancel));
+            const auto fallback=loadJdbcCatalog(db,profile,scope,cancel);
+            QVERIFY(std::none_of(fallback.nodes.cbegin(),fallback.nodes.cend(),
+                [](const auto& node){ return node.kind=="triggers"; }));
+        }
     }
 
     void genericJdbcOrdinaryViewCatalogAndStatements() {
@@ -982,6 +1071,10 @@ private slots:
         const auto read=vectorServiceRequest(profile,chromaRecordRead(selected),{2});
         const auto prefix=QByteArray("/api/v2/tenants/research/databases/articles/collections/")+selected.object.toLatin1();
         QCOMPARE(read.path,prefix+"/conditional/get");
+        const auto unsupported=decodeVectorServiceResult(profile.driver,read,404,{},vectorRecordReadLimits,cancellation());
+        QVERIFY(unsupported.error.contains("未提供条件事务接口"));
+        const auto missing=decodeVectorServiceResult(profile.driver,read,404,R"({"error":"Collection not found"})",{},cancellation());
+        QVERIFY(missing.error.contains("Collection not found"));
         const auto snapshot=decodeVectorServiceResult(profile.driver,read,200,
             "{\"read_token\":9007199254740993,\"ids\":[\"record/one\"],\"documents\":[\"original\"]}",
             vectorRecordReadLimits,cancellation());
@@ -1658,6 +1751,95 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Schema,"SYSTEM",true),std::runtime_error);
     }
 
+    void ignite3TransfersExactTableLayoutsAndRejectsIncompleteData() {
+        ViewCatalog db;
+        CatalogNode scope;
+        scope.kind="schema";
+        scope.name=scope.schema="Mixed";
+        CatalogNode source=scope;
+        source.kind="table";
+        source.name=source.object="orders";
+        source.key="71";
+        bool created=false, truncated=false, failInsert=false, preciseTime=false;
+        QString copiedIndex;
+        db.answer=[&](const QString& sql) {
+            if (sql.startsWith("SELECT SCHEMA_ID")) return rows({{50}});
+            if (sql.startsWith("SELECT TABLE_NAME,TABLE_ID")) return rows({{"orders",71}});
+            const bool target=db.bindings.value(1)=="copy";
+            if (sql.startsWith("SELECT TABLE_ID FROM"))
+                return target ? (created ? rows({{81}}) : QueryResult{}) : rows({{71}});
+            if (sql.startsWith("SELECT TABLE_ID,TABLE_PK_INDEX_ID"))
+                return target ? rows({{81,82,"Default","default"}}) : rows({{71,72,"Default","default"}});
+            if (sql.contains("FROM SYSTEM.TABLE_COLUMNS"))
+                return preciseTime ? rows({{"code","INT32",false,-1,-1,-1,0,0},
+                                           {"amount","TIMESTAMP",true,9,-1,-1,QVariant{},QVariant{}}}) :
+                    rows({{"code","INT32",false,-1,-1,-1,0,0},
+                          {"amount","DECIMAL",true,22,7,-1,QVariant{},QVariant{}}});
+            if (sql.contains("FROM SYSTEM.INDEXES")) {
+                if (db.bindings.value(0)==81)
+                    return rows({{82,"copy_PK","HASH",true,"AVAILABLE","code",QVariant{}},
+                                 {84,copiedIndex,"SORTED",false,"AVAILABLE","amount","DESC_NULLS_FIRST"}});
+                return rows({{72,"orders_PK","HASH",true,"AVAILABLE","code",QVariant{}},
+                             {74,"amount_ix","SORTED",false,"AVAILABLE","amount","DESC_NULLS_FIRST"}});
+            }
+            if (sql.startsWith("SELECT \"code\", \"amount\"")) {
+                auto out=rows({{1,"987654321012345.1234567"}},{"code","amount"});
+                out.truncated=truncated;
+                return out;
+            }
+            if (sql.startsWith("CREATE TABLE")) created=true;
+            if (sql.startsWith("CREATE INDEX")) copiedIndex=sql.section('"',1,1);
+            QueryResult result;
+            if (sql.startsWith("INSERT INTO")) {
+                if (failInsert) result.error="Fixture write failed";
+                else result.affectedRows=1;
+            }
+            return result;
+        };
+        const auto scopeScript=readIgnite3SchemaScript(db,scope,{cancellation(),{}});
+        QCOMPARE(scopeScript.size(),3);
+        QCOMPARE(scopeScript.front(),QString(R"(CREATE SCHEMA IF NOT EXISTS "Mixed")"));
+        QVERIFY(scopeScript.back().contains(R"(INDEX "amount_ix")"));
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        TableTask task;
+        task.node=source;
+        task.action=TableAction::ExportSql;
+        task.path=folder.filePath("orders.sql");
+        auto exported=exportIgnite3Table(db,task,{cancellation(),{}});
+        QVERIFY(exported.applied);
+        QCOMPARE(exported.rows,1);
+        QFile file(task.path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto content=file.readAll();
+        file.close();
+        QVERIFY(content.contains("987654321012345.1234567"));
+        truncated=true;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,exportIgnite3Table(db,task,{cancellation(),{}}));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(),content);
+        task.action=TableAction::CopyData;
+        task.targetName="copy";
+        auto copied=copyIgnite3Table(db,task,{cancellation(),{}});
+        QVERIFY2(copied.applied,qPrintable(copied.error));
+        QCOMPARE(copied.rows,1);
+        QVERIFY(copiedIndex.startsWith("NDG_"));
+        QVERIFY(db.statements.contains(QString(R"(INSERT INTO "Mixed"."copy" ("code", "amount") SELECT "code", "amount" FROM "Mixed"."orders")")));
+        QCOMPARE(db.statements.back(),QString("COMMIT"));
+        const auto collision=copyIgnite3Table(db,task,{cancellation(),{}});
+        QVERIFY(!collision.applied && !collision.partial);
+        created=false;
+        failInsert=true;
+        const auto rejected=copyIgnite3Table(db,task,{cancellation(),{}});
+        QVERIFY(rejected.partial && rejected.rolledBack && !rejected.commitUnknown);
+        QCOMPARE(db.statements.back(),QString("ROLLBACK"));
+        preciseTime=true;
+        task.action=TableAction::ExportSql;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,exportIgnite3Table(db,task,{cancellation(),{}}));
+        task.withData=false;
+        QVERIFY(exportIgnite3Table(db,task,{cancellation(),{}}).applied);
+    }
+
     void ignite3BindsBinaryAndRejectsLossyTemporalValues() {
         TableColumn column;
         column.type="VARBINARY(10)";
@@ -1791,7 +1973,8 @@ private slots:
                 {"database_name","schema_name","table_name","table_type","table_subtype","owner"});
             if (sql.startsWith("SHOW VIEW")) return rows({{"SELECT k FROM ops.events"}});
             if (sql.contains("FROM pg_catalog.pg_class")) return rows({{41}});
-            if (sql.contains("svv_mv_info")) return rows({{"f","t",1}});
+            if (sql.contains("svv_mv_info")) return rows({{"f","t",1,300,"t"}},
+                {"is_stale","autorefresh","state","autorefresh_interval","has_default_autorefresh_interval"});
             return QueryResult{};
         };
         const auto definition=readSourceDefinition(db,profile,view,cancellation());
@@ -1801,6 +1984,16 @@ private slots:
             QString(R"(REFRESH MATERIALIZED VIEW "ops"."rollup")"));
         QCOMPARE(catalogObjectChangeSql(profile,definition.node,CatalogObjectChange::SetMaterializedViewRefreshMode,"NO"),
             QString(R"(ALTER MATERIALIZED VIEW "ops"."rollup" AUTO REFRESH NO)"));
+        using Change=CatalogObjectChange;
+        QCOMPARE(definition.node.tableProperties.value("refreshInterval").toString(),QString("DEFAULT"));
+        QCOMPARE(catalogObjectChangeSql(profile,definition.node,Change::SetMaterializedViewRefreshInterval,"86400"),
+            QString(R"(ALTER MATERIALIZED VIEW "ops"."rollup" AUTO REFRESH YES INTERVAL 86400)"));
+        QCOMPARE(catalogObjectChangeSql(profile,definition.node,Change::SetMaterializedViewRefreshInterval,"DEFAULT"),
+            QString(R"(ALTER MATERIALIZED VIEW "ops"."rollup" AUTO REFRESH YES)"));
+        QVERIFY_EXCEPTION_THROWN(catalogObjectChangeSql(profile,definition.node,Change::SetMaterializedViewRefreshInterval,"59"),
+            std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(catalogObjectChangeSql(profile,view,Change::SetMaterializedViewRefreshInterval,"3600"),
+            std::runtime_error);
         view.database="different_database";
         QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,view,cancellation()),std::runtime_error);
     }
@@ -1848,6 +2041,42 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(catalogObjectChangeSql(profile,node,CatalogObjectChange::SetMaterializedViewRewrite,"Y"),std::runtime_error);
         node.key="43";
         QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,node,cancellation()),std::runtime_error);
+    }
+    void oscarMaterializedRevisionPreservesDefinitionAndOptions() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Oscar;
+        auto node=viewNode("OPS","DAILY");
+        node.database="OWNED";
+        node.kind="materializedView";
+        node.key="42";
+        const auto cancel=cancellation();
+        ViewCatalog db;
+        bool privileged=false;
+        db.answer=[&](const QString& sql) -> QueryResult {
+            if (sql.startsWith("SELECT MVIEWOID, REFRESHMODE"))
+                return rows({{42, "D", true, "2026-01-01", QVariant{}, "C", "2026-01-01"}});
+            if (sql.startsWith("SELECT CURRENT_DATABASE(), CURRENT_USER_ID()"))
+                return rows({{"OWNED", 7, 7, "DATA", !privileged}});
+            if (sql.startsWith("SELECT ATTNAME FROM INFO_SCHEM.V_SYS_ATTRIBUTE"))
+                return rows({{"ID"}});
+            if (sql.contains("SYS_GET_VIEWDEF")) return rows({{"SELECT ID FROM SRC"}});
+            return {};
+        };
+        const auto before=readOscarView(db,profile,node,cancel);
+        QVERIFY(before.creationContext.value("readOnlyDefinition").toBool());
+        QVERIFY(before.creationContext.value("oscarMaterializedRevisionAvailable").toBool());
+        const auto revised=materializedViewRevisionDraft(profile,before,"DAILY_NEXT");
+        QCOMPARE(revised.node.object,QString("DAILY_NEXT"));
+        QVERIFY(revised.node.key.isEmpty());
+        QVERIFY(!revised.exists);
+        QVERIFY(revised.sql.startsWith(R"(CREATE MATERIALIZED VIEW "OPS"."DAILY_NEXT" ("ID"))"));
+        QVERIFY(revised.sql.contains(R"(TABLESPACE "DATA" BUILD IMMEDIATE REFRESH COMPLETE ON DEMAND ENABLE QUERY REWRITE)"));
+        QVERIFY(before.sql.endsWith("SELECT ID FROM SRC"));
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(profile,before,"DAILY"),std::runtime_error);
+        privileged=true;
+        const auto restricted=readOscarView(db,profile,node,cancel);
+        QVERIFY(!restricted.creationContext.value("oscarMaterializedRevisionAvailable").toBool());
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(profile,restricted,"DAILY_NEXT"),std::runtime_error);
     }
     void sunDbKeepsViewColumnAliasesAndRejectsChangingIdentity() {
         ConnectionProfile profile;
@@ -2552,7 +2781,7 @@ private slots:
         TableColumn status; status.name="status"; status.type="VARCHAR"; input.columns<<status;
         QVERIFY_EXCEPTION_THROWN(tableChangeSql(profile,prior,input),std::runtime_error);
     }
-    void prestoSql350UsesRestrictedNamespaceDropAndReadOnlyMaterializationDefinition() {
+    void prestoSql350UsesRestrictedNamespaceDropAndStartsNewMaterializationRevision() {
         ConnectionProfile p;p.driver=DatabaseKind::PrestoSql;p.database="lake.data";
         NamespaceDraft draft;draft.kind=NamespaceKind::Schema;draft.name="owned.schema";
         QCOMPARE(namespaceSql(p,draft),QString(R"(CREATE SCHEMA "lake.data"."owned.schema";)"));
@@ -2562,7 +2791,7 @@ private slots:
         const auto actions=nodeActions(n,true,p.driver);
         QVERIFY(actions.contains(NodeAction::DropSource));
         QVERIFY(actions.contains(NodeAction::RefreshMaterializedView));
-        QVERIFY(!actions.contains(NodeAction::EditSource));
+        QVERIFY(actions.contains(NodeAction::EditSource));
         ViewCatalog catalog;
         catalog.answer=[](const QString& statement) {
             if (statement.startsWith("SHOW CREATE MATERIALIZED VIEW"))
@@ -2571,6 +2800,21 @@ private slots:
         };
         const auto definition=readSourceDefinition(catalog,p,n,cancellation());
         QVERIFY(definition.creationContext.value("readOnlyDefinition").toBool());
+        const auto revision=materializedViewRevisionDraft(p,definition,"BY_DAY_NEXT");
+        QVERIFY(!revision.exists);
+        QCOMPARE(revision.node.object,QString("by_day_next"));
+        QCOMPARE(revision.sql,QString(R"(CREATE MATERIALIZED VIEW "lake.data"."owned.schema"."by_day_next" AS SELECT 1)"));
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(p,definition,"BY_DAY"),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(p,definition,"st_00000000000000000000000000000000"),
+            std::runtime_error);
+        auto different=definition;
+        different.sql.replace("by_day","another");
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(p,different,"by_day_next"),std::runtime_error);
+        auto invalid=definition;
+        invalid.sql+="; DROP TABLE x;";
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(p,invalid,"by_day_next"),std::runtime_error);
+        p.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(p,definition,"by_day_next"),std::runtime_error);
     }
     void materializedRefreshIsIndependentFromDirectoryRefresh() {
         auto n=viewNode("quoted.schema","view's.name");n.kind="materializedView";n.database="owned.catalog";
@@ -2589,10 +2833,64 @@ private slots:
         }
         QVERIFY(!nodeActions(n,true,DatabaseKind::SQLite).contains(NodeAction::RefreshMaterializedView));
     }
-    void h2MaterializedCatalogHidesBackingTablesAndUsesNativeScript() {
-        ConnectionProfile p; p.driver=DatabaseKind::H2;
+    void gbase8aMaterializedViewsUseExactVirtualClusterAndNativeCommands() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::GBase8a;
+        CatalogNode parent;
+        parent.kind="database";
+        parent.name=parent.database="SALES";
         ViewCatalog db;
-        db.version="2.3.232 (2024-08-11)";
+        bool enabled=true;
+        db.answer=[&](const QString& sql) {
+            if (sql.startsWith("SHOW GLOBAL VARIABLES"))
+                return rows({{"gcluster_enable_mview",enabled?"1":"0"}});
+            if (sql=="SELECT COALESCE(VC(),'')") return rows({{"vc-123"}});
+            if (sql=="SELECT VC()") return rows({{"vc-123"}});
+            if (sql=="SHOW VCS") return rows({{"vc-123","analytics"}});
+            if (sql.contains("FROM gclusterdb.view_status"))
+                return rows({{19,"ROLLUP","COMPLETE","DEMAND"}});
+            if (sql.startsWith("SHOW CREATE VIEW"))
+                return rows({{"ROLLUP",R"(CREATE MATERIALIZED VIEW `SALES`.`ROLLUP` REFRESH COMPLETE ON DEMAND AS SELECT id FROM sales.transactions)"}},
+                            {"View","Create View"});
+            if (sql.contains("FROM information_schema.tables"))
+                return rows({{"ROLLUP","VIEW"},{"REPORT","VIEW"}});
+            return QueryResult{};
+        };
+        const auto folders=loadCatalog(db,profile,parent,cancellation());
+        QVERIFY(std::any_of(folders.nodes.cbegin(),folders.nodes.cend(),[](const auto& item) {
+            return item.kind=="materializedViews";
+        }));
+        parent.kind="materializedViews";
+        const auto catalog=loadCatalog(db,profile,parent,cancellation());
+        QCOMPARE(catalog.nodes.size(),1);
+        QCOMPARE(db.bindings,QVector<QVariant>({"vc-123","SALES"}));
+        const auto node=catalog.nodes.front();
+        QCOMPARE(node.key,QString("19"));
+        const auto definition=readSourceDefinition(db,profile,node,cancellation());
+        QCOMPARE(definition.node.tableProperties.value("gbaseMaterializedRefreshTime").toString(),QString("DEMAND"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,CatalogObjectChange::RefreshMaterializedView),
+            QString("REFRESH VIEW `SALES`.`ROLLUP`"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,CatalogObjectChange::Drop),
+            QString("DROP VIEW `SALES`.`ROLLUP`"));
+        QVERIFY(sourceTemplate(profile,node).contains("REFRESH COMPLETE ON DEMAND"));
+        const auto draft=materializedViewRevisionDraft(profile,definition,"ROLLUP_NEW");
+        QVERIFY(draft.sql.startsWith("CREATE MATERIALIZED VIEW `SALES`.`ROLLUP_NEW`"));
+        QCOMPARE(draft.node.tableProperties.value("gbaseMaterializedClusterId").toString(),QString("vc-123"));
+        auto stale=node;
+        stale.key="42";
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,stale,cancellation()),std::runtime_error);
+        stale=node;
+        stale.tableProperties["gbaseMaterializedClusterId"]="vc-456";
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,stale,cancellation()),std::runtime_error);
+        parent.kind="views";
+        QCOMPARE(loadCatalog(db,profile,parent,cancellation()).nodes.front().object,QString("REPORT"));
+        enabled=false;
+        QVERIFY_EXCEPTION_THROWN(verifyGbaseMaterializedScope(db,node,cancellation()),std::runtime_error);
+    }
+    void h2MaterializedCatalogHidesBackingTablesAndUsesNativeScript() {
+        ConnectionProfile p; p.driver=DatabaseKind::H2; p.database="mem:fixture";
+        ViewCatalog db;
+        db.version="2.5.252 (2026-09-23)";
         db.answer=[](const QString& sql) {
             if (sql.startsWith("SELECT TABLE_NAME,TABLE_TYPE,TABLE_CLASS"))
                 return rows({{"readings","BASE TABLE","org.h2.mvstore.db.MVTable","raw"},
@@ -2622,10 +2920,25 @@ private slots:
         QCOMPARE(d.sql,QString(R"(CREATE MATERIALIZED VIEW "owned"."rollup" AS SELECT 1 AS ID;)"));
         QVERIFY(d.creationContext.value("readOnlyDefinition").toBool());
         QCOMPARE(readTableDefinition(db,p,view,cancellation(),false).columns.front().name,QString("ID"));
+        QVERIFY(nodeActions(view,true,p.driver).contains(NodeAction::EditSource));
+        const auto revision=materializedViewRevisionDraft(p,d,"ROLLOUT");
+        QVERIFY(!revision.exists);
+        QCOMPARE(revision.sql,QString(R"(CREATE MATERIALIZED VIEW "owned"."ROLLOUT" AS SELECT 1 AS ID;)"));
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(p,d,"rollup"),std::runtime_error);
         QCOMPARE(materializedViewRefreshSql(p,view),QString(R"(REFRESH MATERIALIZED VIEW "owned"."rollup")"));
         const auto ordinary=viewNode("owned","normal");
         QCOMPARE(catalogObjectChangeSql(p,ordinary,CatalogObjectChange::Compile),QString(R"(ALTER VIEW "owned"."normal" RECOMPILE)"));
         QCOMPARE(catalogObjectChangeSql(p,ordinary,CatalogObjectChange::DropCascade),QString(R"(DROP VIEW "owned"."normal" CASCADE)"));
+        p.database="fixture-file";
+        const auto fileDefinition=readSourceDefinition(db,p,view,cancellation());
+        QVERIFY(!fileDefinition.creationContext.value("h2MaterializedRevisionAvailable").toBool());
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(p,fileDefinition,"ROLLOUT"),std::runtime_error);
+        p.database="mem:fixture";
+        db.version="2.3.232 (2024-08-11)";
+        const auto legacyDefinition=readSourceDefinition(db,p,view,cancellation());
+        QCOMPARE(legacyDefinition.sql,d.sql);
+        QVERIFY(!legacyDefinition.creationContext.value("h2MaterializedRevisionAvailable").toBool());
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(p,legacyDefinition,"ROLLOUT"),std::runtime_error);
         db.version="2.1.214";
         QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,p,view,cancellation()),std::runtime_error);
         p.driver=DatabaseKind::H2Legacy;

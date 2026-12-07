@@ -445,6 +445,20 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     if (engine == E::Mongo || engine == E::Redis)
         return readCommandAccounts(db, p, cancel);
     ServerAccountCatalog out;
+    if (engine==E::Ignite2) {
+        out.notice="仅显示当前节点活跃客户端的账号。可输入已知账号以管理离线用户。";
+        readSection(out.notice,cancel,"活跃客户端",[&] {
+            const auto result=read(db,"SELECT DISTINCT \"USER\" FROM SYS.CLIENT_CONNECTIONS "
+                "WHERE \"USER\" IS NOT NULL ORDER BY \"USER\"",cancel);
+            for (const auto& name:firstColumn(result)) {
+                if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::User,"活跃客户端",name=="ignite"};
+            }
+        });
+        if (!p.user.isEmpty() && std::none_of(out.principals.cbegin(),out.principals.cend(),
+            [&p](const ServerPrincipal& user){ return user.name==p.user; }))
+            out.principals<<ServerPrincipal{p.user,{},P::User,"连接配置中的账号",p.user=="ignite"};
+        return out;
+    }
     if (engine==E::Ignite3) {
         const auto result=jsonAccountResult(db,{{"operation","ignite3Accounts"}},cancel);
         for (const auto& row:result.rows) {
@@ -1035,6 +1049,7 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     if (engine==E::Ignite3) {
         return {QStringList{"认证提供方 · "+principal.host,"认证方式 · Basic"},{}};
     }
+    if (engine==E::Ignite2) return {{principal.status},{}};
     checkName(principal.name,128,engine==E::MySql);
     if (engine==E::Nacos) {
         ServerAccountDetails details;

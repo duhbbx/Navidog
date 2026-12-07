@@ -1721,7 +1721,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       objects->setEnabled(idle && sourceWritable);
       for (const auto& object : {QString("view"), QString("materializedView"), QString("function"), QString("procedure"), QString("trigger"), QString("sequence"), QString("streamSource"), QString("streamSink")}) {
         if (!navidog::supportsSourceDesign(driver, object)) continue;
-        if (driver == navidog::DatabaseKind::MySQL && object == "materializedView") continue;
+        if ((driver == navidog::DatabaseKind::MySQL || driver == navidog::DatabaseKind::GBase8a) &&
+            object == "materializedView") continue;
         if(object=="sequence" && profile!=profiles_.cend() && !navidog::supportsSequences(*profile))continue;
         auto target = node;
         target.kind = object;
@@ -1771,7 +1772,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setObjectName("contextEditPackageSplit");
       break;
     case A::EditSource:
-      added = menu.addAction(navidog::isPackageMember(node)?"编辑所属包体":kind=="sequence"?"编辑定义":"设计 / 编辑定义", this,
+      added = menu.addAction(navidog::isPackageMember(node)?"编辑所属包体":kind=="sequence"?"编辑定义":
+          kind=="materializedView" && navidog::supportsMaterializedViewRevision(driver)?"打开定义 / 另存新版":"设计 / 编辑定义", this,
                              [this, item] { openSource(item, true); });
       break;
     case A::DropSource:
@@ -2039,10 +2041,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         added->setEnabled(idle);
         break;
       }
-      const bool traceCall = action==A::DebugSource && driver==navidog::DatabaseKind::CockroachDb;
+      const bool traceCall = action==A::DebugSource &&
+          (driver==navidog::DatabaseKind::CockroachDb || driver==navidog::DatabaseKind::SunDb ||
+           (navidog::isGenericJdbc(driver) && navidog::genericJdbcPostgresObject(node)));
       const bool directCall = navidog::usesTypedPgwireValues(driver) || driver==navidog::DatabaseKind::SQLServer ||
-          driver==navidog::DatabaseKind::Db2 ||
-          navidog::supportsNativeMySqlRoutineCall(driver) || navidog::usesSchemaOnlyJdbc(driver);
+          driver==navidog::DatabaseKind::Db2 || driver==navidog::DatabaseKind::SunDb ||
+          navidog::supportsNativeMySqlRoutineCall(driver) || navidog::usesSchemaOnlyJdbc(driver) ||
+          (navidog::isGenericJdbc(driver) && navidog::genericJdbcPostgresObject(node));
       added = menu.addAction(action==A::DebugSource ? (traceCall ? "跟踪例程调用" : "调试例程") :
           directCall ? "调用例程" : "生成调用 SQL",
           this, [this, item, action, traceCall] {

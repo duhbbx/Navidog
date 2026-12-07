@@ -9,6 +9,7 @@
 #include <QSaveFile>
 #include <QMap>
 #include <QSet>
+#include <QUrl>
 #include <algorithm>
 
 namespace navidog {
@@ -694,8 +695,16 @@ SourceDefinition readRisingWaveSource(Database& db,const CatalogNode& node,const
         source.node.detail=arguments.join(", ");
         source.sql="-- "+name(node.schema)+"."+name(node.object)+"("+source.node.detail+") RETURNS "+
             types.value(value.value(4).toString())+"\n-- Language: "+value.value(1).toString();
+        const auto endpoint=QUrl(value.value(2).toString(),QUrl::StrictMode);
+        if (endpoint.isValid() && !endpoint.scheme().isEmpty() && !endpoint.host().isEmpty()) {
+            QUrl origin;
+            origin.setScheme(endpoint.scheme());
+            origin.setHost(endpoint.host());
+            origin.setPort(endpoint.port());
+            source.sql+="\n-- Deployment: "+origin.toString(QUrl::FullyEncoded);
+        }
         source.creationContext["readOnlyDefinition"]=true;
-        source.creationContext["readOnlyReason"]="RisingWave 函数目录只提供签名。函数体和链接配置请从部署源码管理。";
+        source.creationContext["readOnlyReason"]="RisingWave 目录提供函数签名。可打开部署 SQL 查看完整源码并核对重载。";
         return source;
     }
     const auto row=read(db,"SELECT r.id::text,r.definition"+selectRelations()+relationWhere(node),cancel,2,1048576);
@@ -766,6 +775,56 @@ QString rewriteRisingWaveSource(const CatalogNode& node,const QString& sql) {
 
 QString risingWaveQualifiedDefinition(const CatalogNode& node,const QString& sql,const QString& replacement) {
     return replaceSourceName(sql,node,replacement);
+}
+
+QString risingWaveDeploymentDefinition(const SourceDefinition& source,const QString& statement) {
+    if (!source.exists || source.node.kind!="function" || !source.node.key.toUInt() ||
+        !source.node.tableProperties.contains("risingWaveArgs"))
+        fail("请先选择并读取 RisingWave 函数。");
+    const auto qualified=replaceSourceName(statement,source.node,source.node.object);
+    const auto tokens=design::tokens(qualified,driver);
+    const auto token=[&](qsizetype index) { return tokens.value(index).text; };
+    if (token(5)!="(") fail("部署 SQL 缺少完整参数列表。");
+    const auto typeKey=[](QString type) {
+        type=type.simplified().toUpper();
+        type.remove(QRegularExpression(R"(\(\s*\d+(?:\s*,\s*\d+)?\s*\))"));
+        type.replace(" [","[").replace("[ ", "[").replace(" ]","]");
+        const auto at=type.indexOf('[');
+        const auto base=at<0 ? type : type.left(at);
+        static const QHash<QString,QString> aliases{
+            {"SMALLINT","INT2"},{"INT","INT4"},{"INTEGER","INT4"},{"BIGINT","INT8"},
+            {"BOOL","BOOLEAN"},{"REAL","FLOAT4"},{"DOUBLE","FLOAT8"},{"DOUBLE PRECISION","FLOAT8"},
+            {"DECIMAL","NUMERIC"},{"CHARACTER VARYING","VARCHAR"},{"TEXT","VARCHAR"},
+            {"TIMESTAMP WITHOUT TIME ZONE","TIMESTAMP"},{"TIMESTAMP WITH TIME ZONE","TIMESTAMPTZ"}
+        };
+        return aliases.value(base,base)+(at<0 ? QString{} : type.mid(at));
+    };
+    const auto types=source.node.tableProperties.value("risingWaveArgs").toStringList();
+    int depth=0;
+    qsizetype start=6, argument=0;
+    bool closed=false;
+    for (qsizetype i=start;i<tokens.size();++i) {
+        if (token(i)=="(") ++depth;
+        else if (token(i)==")" && depth>0) { --depth; continue; }
+        if (depth || (token(i)!="," && token(i)!=")")) continue;
+        if (i!=start) {
+            if (argument>=types.size()) fail("部署 SQL 的参数与目录签名不一致。");
+            const auto expected=typeKey(types[argument++]);
+            const auto signature=[&](qsizetype from) {
+                QStringList parts;
+                for (;from<i;++from) parts<<token(from);
+                return typeKey(parts.join(' '));
+            };
+            if (signature(start)!=expected &&
+                (start+1==i || (tokens[start].kind!=sql::TokenKind::Word &&
+                 tokens[start].kind!=sql::TokenKind::Identifier) || signature(start+1)!=expected))
+                fail("部署 SQL 的参数与目录签名不一致。");
+        } else if (token(i)=="," || argument>0) fail("部署 SQL 参数列表不完整。");
+        start=i+1;
+        if (token(i)==")") { closed=true; break; }
+    }
+    if (!closed || argument!=types.size()) fail("部署 SQL 的参数与目录签名不一致。");
+    return statement;
 }
 
 QString risingWaveIndexDefinition(const QString& sql,const CatalogNode& source,const CatalogNode& destination,

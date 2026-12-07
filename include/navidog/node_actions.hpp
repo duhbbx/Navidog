@@ -190,7 +190,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (isRoutineObject(routineKind) && supportsSourceDesign(driver,routineKind)) {
         if (!isRoutineObject(kind)) return {A::NewSource,A::Separator,A::Refresh,A::CopyName};
         QVector<A> actions{A::EditSource,A::CallSource};
-        if(debugCapabilities(driver).backend!=DebugBackend::None || supportsAssistedRoutineDebug(driver) || driver==DatabaseKind::CockroachDb)actions<<A::DebugSource;
+        if(debugCapabilities(driver).backend!=DebugBackend::None || supportsAssistedRoutineDebug(driver) ||
+            driver==DatabaseKind::CockroachDb || driver==DatabaseKind::SunDb)actions<<A::DebugSource;
         if(supportsObjectCompile(driver,kind))actions<<A::CompileObject;
         actions<<A::NewSource<<A::DropSource;
         if(supportsObjectCascade(driver,kind))actions<<A::DropCascade;
@@ -216,7 +217,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (kind == "materializedView" &&
         (supportsSourceDesign(driver, kind) || supportsMaterializedViewRefresh(driver))) {
         QVector<A> actions{A::Preview, A::NewQuery};
-        if (driver == DatabaseKind::Trino || driver == DatabaseKind::QuestDb || driver==DatabaseKind::GBase8s || driver == DatabaseKind::ClickHouse || driver==DatabaseKind::Databend || driver == DatabaseKind::MySQL || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || usesNativePostgres(driver) ||
+        if (supportsMaterializedViewRevision(driver) || driver == DatabaseKind::Trino || driver == DatabaseKind::QuestDb || driver==DatabaseKind::GBase8s || driver == DatabaseKind::ClickHouse || driver==DatabaseKind::Databend || driver == DatabaseKind::MySQL || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Oscar || usesNativePostgres(driver) ||
             hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver) || isStreamingSql(driver)) actions << A::EditSource;
         if (supportsMaterializedViewRefresh(driver)) actions << A::RefreshMaterializedView;
         if (supportsObjectRename(driver, kind)) actions << A::RenameObject;
@@ -367,10 +368,10 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(driver==DatabaseKind::Ignite3) {
         if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
             A::DropNamespace,A::DropCascade,A::NewQuery,A::DatabaseConsole,A::NewTable,
-            A::SearchDatabase,A::Refresh,A::CopyName};
+            A::SearchDatabase,A::DumpDatabaseSql,A::Refresh,A::CopyName};
         if (kind=="tables") return {A::NewTable,A::Refresh,A::CopyName};
         if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
-            A::AlterTable,A::DropTable,A::DeleteRows,A::ImportTable,A::ExportTable,A::GenerateTableData,
+            A::AlterTable,A::DropTable,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::GenerateTableData,
             A::Dictionary,A::TableModel,A::Refresh,A::CopyName};
         if (kind=="view") return {A::Preview,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
         if (QStringList{"views","columns","primaryKeys","indexes"}.contains(kind)) return {A::Refresh,A::CopyName};
@@ -930,6 +931,29 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
 }
 
 inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown){
+    using A=NodeAction;
+    if (isGenericJdbc(driver) && genericJdbcPostgresObject(n)) {
+        const bool writable=n.tableProperties.value("jdbcPostgresWritable").toBool();
+        if (n.kind=="functions" || n.kind=="procedures" || n.kind=="triggers")
+            return writable ? QVector<A>{A::NewSource,A::Separator,A::Refresh,A::CopyName}
+                            : QVector<A>{A::Refresh,A::CopyName};
+        if (n.kind=="trigger")
+            return writable ? QVector<A>{A::EditSource,A::TriggerFunction,A::DropSource,A::Separator,A::Refresh,A::CopyName}
+                            : QVector<A>{A::EditSource,A::TriggerFunction,A::Refresh,A::CopyName};
+        auto actions=QVector<A>{A::EditSource,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
+        if (writable) {
+            actions.insert(1,A::CallSource);
+            actions.insert(2,A::DebugSource);
+            actions.insert(3,A::DropSource);
+            actions.insert(4,A::Separator);
+        }
+        return actions;
+    }
+    if (isGenericJdbc(driver) && n.kind=="schema" && n.tableProperties.value("jdbcPostgresAccounts").toBool()) {
+        auto actions=nodeActions(n.kind,opened,driver);
+        actions.prepend(A::ServerAccounts);
+        return actions;
+    }
     if (isGenericJdbc(driver) && (isSourceRelation(n.kind) || n.kind=="views" || n.kind=="materializedViews")) {
         auto actions=nodeActions(n.kind,opened,driver);
         if (genericJdbcViewDialect(n)!=DatabaseKind::Unknown) {

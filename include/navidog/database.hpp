@@ -19,7 +19,8 @@ enum class JdbcMetadata : quint8 {
     AccessTables = 14, AccessQueries = 15, AccessProperties = 16, PhoenixTablePermissions = 17, TransactionSupport = 18,
     GenericCapabilities = 19, GenericSchemas = 20, GenericRelations = 21, GenericColumns = 22,
     GenericPrimaryKeys = 23, GenericIndexes = 24, GenericForeignKeys = 25,
-    GenericFunctions = 26, GenericProcedures = 27, GenericFunctionColumns = 28, GenericProcedureColumns = 29
+    GenericFunctions = 26, GenericProcedures = 27, GenericFunctionColumns = 28, GenericProcedureColumns = 29,
+    TransactionalDdl = 30
 };
 enum class IrisSourceAction : quint8 { ReadMethod, SaveMethod, CompileMethod, ReadTrigger, SaveTrigger, CompileTrigger, ReadQuery, SaveQuery, CompileQuery, ExportDdl, ValidateIndexes, TuneCacheTable };
 struct IrisSourceRequest {
@@ -72,8 +73,13 @@ public:
                                         const Cancellation&) {
         throw std::runtime_error("此驱动没有通用 JDBC 分页接口");
     }
+    virtual QueryResult executeJdbcWithWarnings(const QString&, const QVector<QVariant>&, QueryLimits,
+                                                const Cancellation&) {
+        throw std::runtime_error("此驱动没有通用 JDBC 会话跟踪接口");
+    }
     virtual QueryResult executeJdbcCall(const QString&, const QVector<JdbcCallParameter>&, QueryLimits,
-                                        const Cancellation&) {
+                                        const Cancellation&, bool collectWarnings = false) {
+        Q_UNUSED(collectWarnings);
         throw std::runtime_error("此驱动没有 JDBC 例程调用接口");
     }
     virtual JdbcDebugState jdbcDebug(const JdbcDebugRequest&, const Cancellation&) {

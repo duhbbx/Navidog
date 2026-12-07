@@ -22,7 +22,7 @@ namespace navidog {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema, Page, Serializable };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema, Page, Serializable, QueryWarnings };
 
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());
@@ -316,6 +316,7 @@ public:
           cypher_(spec.driverClass=="org.neo4j.jdbc.Neo4jDriver"),
           dameng_(spec.driverClass=="dm.jdbc.driver.DmDriver"),
           yashan_(spec.driverClass=="com.yashandb.jdbc.Driver"),
+          xugu_(spec.driverClass=="com.xugu.cloudjdbc.Driver"),
           psm_(spec.driverClass=="csii.sundb.jdbc.SundbDriver" || spec.driverClass=="sunje.goldilocks.jdbc.GoldilocksDriver" ||
                spec.driverClass=="com.oscar.Driver"),
           isolated_(spec.isolatedProcess),
@@ -333,6 +334,8 @@ public:
                 fail("JDBC 辅助进程未返回有效的会话信息");
         });
         if (genericJdbc_) {
+            if (product_.compare("PostgreSQL",Qt::CaseInsensitive)==0)
+                dialect_=sql::Dialect::PostgreSQL;
             // A generic driver supplies transaction capabilities through JDBC itself.
             try {
                 const auto advertised=jdbcMetadata(JdbcMetadata::TransactionSupport,{}, {},{1,2048,128},cancellation());
@@ -413,8 +416,11 @@ public:
         return executeQuery(sql,args,limits,token,Operation::Page,offset);
     }
     QueryResult executeJdbcCall(const QString& sql, const QVector<JdbcCallParameter>& args,
-                                QueryLimits limits, const Cancellation& token) override {
-        if ((!dameng_ && !yashan_ && !db2_ && !psm_) || !autoCommit_) fail("例程调用需要独立的 JDBC 会话。");
+                                QueryLimits limits, const Cancellation& token, bool collectWarnings) override {
+        if ((!dameng_ && !yashan_ && !db2_ && !psm_ && !xugu_) || !autoCommit_)
+            fail("例程调用需要独立的 JDBC 会话。");
+        if (collectWarnings && (!xugu_ || !isolated_))
+            fail("虚谷会话跟踪需要独立的 JDBC 会话。");
         if (sql.isEmpty() || sql.size() > 65536 || sql.contains(QChar::Null) || args.size() > 256 ||
             limits.maxRows < 1 || limits.maxRows > 100000 || limits.maxBytes < 128 ||
             limits.maxCellBytes < 1 || limits.maxCellBytes > 1048576)
@@ -435,10 +441,20 @@ public:
             }
             if (data.size() > maxFrame - 9) fail("例程参数超过大小上限。");
         }
+        out << collectWarnings;
         QueryResult result;
         result.cancelled = !exchange(Operation::RoutineCall, data, readTimeout_ > 0 ? (readTimeout_ + 4) * 1000 : 0,
-            token, [&](QDataStream& in) { readResult(in, result, limits.maxRows); });
+            token, [&](QDataStream& in) {
+                if (collectWarnings) in >> result.error;
+                readResult(in, result, limits.maxRows);
+            });
         return result;
+    }
+    QueryResult executeJdbcWithWarnings(const QString& query,const QVector<QVariant>& args,QueryLimits limits,
+                                       const Cancellation& cancel) override {
+        if (!genericJdbc_ || !autoCommit_ || product_.compare("PostgreSQL",Qt::CaseInsensitive)!=0)
+            fail("跟踪例程需要独立的 PostgreSQL JDBC 会话。");
+        return executeQuery(query,args,limits,cancel,Operation::QueryWarnings);
     }
     JdbcDebugState jdbcDebug(const JdbcDebugRequest& request, const Cancellation& token) override {
         if (!yashan_ || !isolated_) fail("崖山调试需要独立的 JDBC 会话。");
@@ -493,9 +509,10 @@ private:
         const auto bytes = query.toUtf8();
         const std::string_view source(bytes.constData(), size_t(bytes.size()));
         std::string error;
-        const bool trinoValidation=definitionMode_ && dialect_==sql::Dialect::Trino &&
-            query.startsWith("EXPLAIN (TYPE VALIDATE) WITH FUNCTION ",Qt::CaseInsensitive);
-        if (!cypher_ && !trinoValidation && !(definitionMode_ && (sql::isCompoundDefinition(source, dialect_) || sql::isPackageDefinition(source, sql::Dialect::Oracle))) &&
+        const bool trinoInline=definitionMode_ && dialect_==sql::Dialect::Trino &&
+            (query.startsWith("EXPLAIN (TYPE VALIDATE) WITH FUNCTION ",Qt::CaseInsensitive) ||
+             (isolated_ && query.startsWith("WITH FUNCTION \"navidog_preview_function\"",Qt::CaseInsensitive)));
+        if (!cypher_ && !trinoInline && !(definitionMode_ && (sql::isCompoundDefinition(source, dialect_) || sql::isPackageDefinition(source, sql::Dialect::Oracle))) &&
             !sql::isSingleStatement(source, dialect_, error))
             fail(QString::fromStdString(error));
         if (accessReadOnly_ && !accessReadOnlyStatement(query))
@@ -582,7 +599,10 @@ private:
         }
         QueryResult result;
         result.cancelled = !exchange(operation, data, readTimeout_ > 0 ? (readTimeout_ + 4) * 1000 : 0,
-            token, [&](QDataStream& in) { readResult(in, result, limits.maxRows); });
+            token, [&](QDataStream& in) {
+                if (operation==Operation::QueryWarnings) in >> result.error;
+                readResult(in, result, limits.maxRows);
+            });
         if (genericJdbc_ && !result.cancelled) {
             result.jdbcProduct=product_;
             for (auto& part:result.moreResults) part.jdbcProduct=product_;
@@ -786,7 +806,7 @@ private:
     QString version_, product_;
     const bool accessReadOnly_;
     bool supportsTransactions_;
-    const bool cypher_, dameng_, yashan_, psm_, isolated_, db2_, hsql_;
+    const bool cypher_, dameng_, yashan_, xugu_, psm_, isolated_, db2_, hsql_;
     const int cancelGraceMs_;
     const bool genericJdbc_;
     bool autoCommit_ = true, active_ = false, broken_ = false;

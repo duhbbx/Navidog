@@ -2,10 +2,15 @@
 #include "navidog/redshift_catalog.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/database_tools.hpp"
+#include "navidog/jdbc_routine_call.hpp"
 #include "navidog/sql.hpp"
 #include <QMap>
 #include <QRegularExpression>
 #include <QSet>
+#include <QElapsedTimer>
+#include <QScopeGuard>
+#include <QUuid>
+#include <algorithm>
 #include <stdexcept>
 namespace navidog {
 namespace {
@@ -130,6 +135,103 @@ void validateRedshiftRoutine(Database& db,const ConnectionProfile& profile,const
         try { tx(db,TransactionAction::Rollback,cancellation()); } catch (...) {}
         throw;
     }
+}
+
+QueryResult executeRedshiftRoutineTrace(Database& db, const SourceDefinition& definition,
+                                       const JdbcRoutineCall& call, const Cancellation& cancel) {
+    const auto& node = definition.node;
+    const bool procedure = node.kind == "procedure";
+    if (!definition.exists || (!procedure && node.kind != "function") || node.database.isEmpty() ||
+        isSystemCatalogNode(DatabaseKind::Redshift,node))
+        fail("请选择身份已确认的 Redshift 用户例程。");
+    const auto prefix = QString(procedure ? "CALL " : "SELECT ") + qualified(node) + "(";
+    if (!call.sql.startsWith(prefix)) fail("跟踪调用与所选例程不一致。");
+
+    run(db, procedure ? "SET stored_proc_log_min_messages TO 'LOG'" :
+        "SET enable_result_cache_for_session TO off", cancel, 1);
+    const auto context = run(db, "SELECT pg_catalog.pg_backend_pid()", cancel, 1);
+    const auto pid = context.rows.value(0).value(0).toInt();
+    if (context.rows.size() != 1 || pid <= 0)
+        fail("未能确认 Redshift 跟踪会话。");
+    const auto label = "ndg_" + QUuid::createUuid().toString(QUuid::Id128).left(24);
+    run(db, "SET query_group TO " + lit(label), cancel, 1);
+    auto resetGroup = qScopeGuard([&] {
+        if (cancel->load() || !db.healthy()) return;
+        try { db.execute("RESET query_group",{1,4096,1024},cancel); } catch (const std::exception&) {}
+    });
+
+    QVector<QVariant> values;
+    for (const auto& parameter : call.parameters) values << parameter.value;
+    QElapsedTimer elapsed;
+    elapsed.start();
+    QueryResult result;
+    try {
+        result = db.executeBound(call.sql,values,{5000,16 * 1024 * 1024,1024 * 1024},cancel);
+    } catch (const std::exception& error) {
+        result.error = QString::fromUtf8(error.what());
+    }
+    const auto elapsedMs = elapsed.elapsed();
+    if (result.cancelled || cancel->load()) {
+        result.cancelled = true;
+        return result;
+    }
+    QueryResult trace;
+    trace.columns = QStringList{"会话跟踪", "值"};
+    trace.rows << QVector<QVariant>{"客户端耗时（ms）", elapsedMs};
+    try {
+        run(db,"RESET query_group",cancel,1);
+        resetGroup.dismiss();
+        const auto info = db.executeBound(
+            "SELECT h.query_id, TRIM(h.query_uuid), TRIM(h.status), h.elapsed_time, "
+            "h.queue_time, h.execution_time, TRIM(h.error_message) "
+            "FROM pg_catalog.sys_query_history h WHERE h.session_id=? AND TRIM(h.database_name)=? "
+            "AND TRIM(h.query_label)=? AND STRPOS(LTRIM(h.query_text),CAST(? AS VARCHAR))=1 "
+            "AND h.status IN ('success','failed','canceled') ORDER BY h.start_time DESC LIMIT 2",
+            {pid,node.database,label,prefix},
+            {2,16384,4096},cancel);
+        if (info.cancelled || cancel->load()) {
+            result.cancelled = true;
+            return result;
+        }
+        if (!info.error.isEmpty()) fail(info.error);
+        if (info.truncated || info.cellTruncated || info.rows.size()!=1 || info.rows.front().size()!=7)
+            fail("Redshift 暂未返回可唯一关联的查询诊断。");
+        const auto& data = info.rows.front();
+        const auto queryId = data[0].toLongLong();
+        const auto uuid = data[1].toString();
+        if (queryId <= 0 || QUuid(uuid).isNull())
+            fail("服务器未返回有效的 Redshift 查询标识。");
+        trace.rows << QVector<QVariant>{"查询 ID",queryId}
+                   << QVector<QVariant>{"状态",data[2]}
+                   << QVector<QVariant>{"服务器总耗时（µs）",data[3]}
+                   << QVector<QVariant>{"排队耗时（µs）",data[4]}
+                   << QVector<QVariant>{"执行耗时（µs）",data[5]};
+        if (!data[6].toString().isEmpty())
+            trace.rows << QVector<QVariant>{"服务器错误",data[6]};
+        if (procedure) {
+            const auto messages = db.executeBound(
+                "SELECT TRIM(log_level), line_number, RTRIM(message) FROM pg_catalog.sys_procedure_messages "
+                "WHERE query_id=? AND TRIM(query_uuid)=? ORDER BY record_time, line_number LIMIT 501",
+                {queryId,uuid},{501,1024 * 1024,4096},cancel);
+            if (messages.cancelled || cancel->load()) {
+                result.cancelled = true;
+                return result;
+            }
+            if (!messages.error.isEmpty()) fail(messages.error);
+            trace.truncated = messages.truncated || messages.rows.size() > 500;
+            trace.cellTruncated = messages.cellTruncated;
+            for (int i=0; i<std::min<qsizetype>(500,messages.rows.size()); ++i) {
+                const auto& message = messages.rows[i];
+                trace.rows << QVector<QVariant>{message.value(0).toString() + " · 行 " +
+                    message.value(1).toString(),message.value(2)};
+            }
+        }
+    } catch (const std::exception& error) {
+        trace.rows << QVector<QVariant>{"读取诊断",QString::fromUtf8(error.what())};
+    }
+    if (cancel->load()) result.cancelled = true;
+    else result.moreResults << std::move(trace);
+    return result;
 }
 
 SourceDesignResult applyRedshiftRoutine(const ConnectionProfile& p,const SourceDefinition& before,const CatalogNode& n,const QString& input,bool remove,const Cancellation& c){

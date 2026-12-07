@@ -1,6 +1,7 @@
 #include "navidog/debugger.hpp"
 #include "../src/core/intersystems_debugger.hpp"
 #include "navidog/jdbc_routine_call.hpp"
+#include "navidog/redshift_routines.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
 #include <QJsonDocument>
 #include <QFile>
@@ -64,6 +65,81 @@ public:
     }
     QStringList tables() override { return {}; }
     QString serverVersion() override { return "Yashan 23.5 offline fixture"; }
+};
+class SunDbTraceDatabase final : public Database {
+  public:
+    QStringList calls;
+    int traces = 1;
+    bool callFails = false;
+    bool badStatus = false;
+    QueryResult execute(const QString&, QueryLimits, const Cancellation&) override {
+        throw std::runtime_error("trace must use JDBC callable statements");
+    }
+    QueryResult executeJdbcCall(const QString& sql, const QVector<JdbcCallParameter>& parameters,
+                                QueryLimits limits, const Cancellation&, bool collectWarnings) override {
+        if (collectWarnings) throw std::runtime_error("SUNDB uses its output package");
+        calls << sql;
+        if (sql == "{? = CALL \"PUBLIC\".\"TRACE_FN\"()}") {
+            if (parameters.size() != 1 || !parameters.front().output)
+                throw std::runtime_error("function result must be bound");
+            if (callFails)
+                throw std::runtime_error("SUNDB routine failed");
+            return rows({{42}});
+        }
+        if (sql == "{CALL DBMS_OUTPUT.GET_LINE(?, ?)}") {
+            if (parameters.size() != 2 || parameters[0].type != 12 || parameters[1].type != 4 ||
+                limits.maxRows != 1 || !parameters[0].output || !parameters[1].output)
+                throw std::runtime_error("malformed trace parameter");
+            return badStatus ? rows({{"line",8}}) : traces-- > 0 ? rows({{"line",0}}) : rows({{QVariant{},1}});
+        }
+        if (sql == "{CALL DBMS_OUTPUT.ENABLE(20000)}" || sql == "{CALL DBMS_OUTPUT.DISABLE()}")
+            return {};
+        throw std::runtime_error("unexpected callable statement");
+    }
+    QStringList tables() override { return {}; }
+    QString serverVersion() override { return "SUNDB 5 fixture"; }
+};
+class RedshiftTraceDatabase final : public Database {
+  public:
+    QStringList statements;
+    QString group;
+    bool failed = false;
+    bool ambiguous = false;
+    bool called = false;
+    const QString uuid = "c82e6da7-c4ef-43a3-808d-321434a8c4e6";
+
+    QueryResult execute(const QString& sql, QueryLimits limits, const Cancellation& cancel) override {
+        return executeBound(sql,{},limits,cancel);
+    }
+    QueryResult executeBound(const QString& sql, const QVector<QVariant>& bindings,
+                             QueryLimits limits, const Cancellation&) override {
+        statements << sql;
+        if (sql.startsWith("SET query_group TO")) {
+            group = sql.section('\'',1,1);
+            if (group.size()!=28) throw std::runtime_error("query group exceeds Redshift label limit");
+        } else if (sql == "SELECT pg_catalog.pg_backend_pid()") return rows({{21}});
+        else if (sql.startsWith("SELECT \"ops\".") || sql.startsWith("CALL \"ops\".")) {
+            if (called || bindings != QVector<QVariant>{QString("5")})
+                throw std::runtime_error("routine called more than once or with incorrect binding");
+            called = true;
+            if (failed) throw std::runtime_error("fixture CALL failure");
+            return rows({{42}});
+        } else if (sql.contains("sys_query_history")) {
+            if (bindings != QVector<QVariant>{21,"warehouse",group,failed ? "CALL \"ops\".\"test\"(" :
+                "SELECT \"ops\".\"test\"("})
+                throw std::runtime_error("query diagnostics narrowed to the wrong invocation");
+            auto result = rows({{71,uuid,failed ? "failed" : "success",512,12,500,failed ? "fixture CALL failure" : ""}});
+            if (ambiguous) result.rows << result.rows.front();
+            return result;
+        } else if (sql.contains("sys_procedure_messages")) {
+            if (bindings.size()!=2 || bindings.front().toLongLong()!=71 || bindings.back()!=uuid || limits.maxRows!=501)
+                throw std::runtime_error("messages must belong to the exact procedure query");
+            return rows({{"NOTICE",7,"p_value = 5"}});
+        }
+        return {};
+    }
+    QStringList tables() override { return {}; }
+    QString serverVersion() override { return "Redshift trace fixture"; }
 };
 struct Probe {
     QStringList calls;
@@ -658,6 +734,101 @@ done
                                   {k == DatabaseKind::SQLServer ? "@x" : "x"})
                     .contains("variable_value"));
         }
+    }
+    void splFileTraceUsesNativeStatements() {
+        for (auto kind : {DatabaseKind::Informix, DatabaseKind::GBase8s}) {
+            QVERIFY(supportsAssistedRoutineDebug(kind));
+            QCOMPARE(debugCapabilities(kind).backend, DebugBackend::None);
+            QCOMPARE(debugOutputSql(kind, {"v_total"}, true),
+                     QString("TRACE 'v_total=';\nTRACE v_total;\n"));
+            QVERIFY_EXCEPTION_THROWN(debugOutputSql(kind, {"@bad"}), std::runtime_error);
+            const auto variables = discoverDebugVariables(
+                "CREATE FUNCTION bill() RETURNING INT;\nDEFINE v_total DECIMAL(10,2);\n"
+                "-- DEFINE hidden INT;\nLET v_total = 2;\nEND FUNCTION;",
+                kind, 4);
+            QCOMPARE(variables.size(), 1);
+            QCOMPARE(variables.front().name, QString("v_total"));
+        }
+        QCOMPARE(splTraceStartSql("/private/team's trace.log"),
+                 QString("SET DEBUG FILE TO '/private/team''s trace.log';\nTRACE ON;\n"));
+        QVERIFY_EXCEPTION_THROWN(splTraceStartSql("bad\npath"), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(splTraceStartSql(QString(256, 'x')), std::runtime_error);
+        SourceDefinition definition;
+        definition.exists = true;
+        definition.node.kind = "procedure";
+        definition.creationContext["language"] = "SPL";
+        QVERIFY(canTraceSplDefinition(definition));
+        definition.creationContext["language"] = "PL/SQL";
+        QVERIFY(!canTraceSplDefinition(definition));
+    }
+    void sunDbTraceCapturesOutputOnTheCallingSession() {
+        using K = DatabaseKind;
+        SourceDefinition definition;
+        definition.exists = true;
+        definition.node.kind = "function";
+        definition.node.schema = "PUBLIC";
+        definition.node.object = "TRACE_FN";
+        CatalogNode returned;
+        returned.name = "RETURN";
+        returned.detail = "RETURN INTEGER";
+        definition.parameters << returned;
+        const auto call = jdbcRoutineCall(K::SunDb, definition, {});
+        const auto cancel = cancellation();
+        for (bool fails : {false, true}) {
+            SunDbTraceDatabase database;
+            database.callFails = fails;
+            const auto result = executeSunDbRoutineTrace(database, call, cancel);
+            QCOMPARE(result.error.isEmpty(), !fails);
+            QCOMPARE(result.moreResults.size(), 1);
+            QCOMPARE(result.moreResults.front().rows.front().front().toString(), QString("line"));
+            QCOMPARE(database.calls, QStringList({"{CALL DBMS_OUTPUT.ENABLE(20000)}",
+                call.sql, "{CALL DBMS_OUTPUT.GET_LINE(?, ?)}", "{CALL DBMS_OUTPUT.GET_LINE(?, ?)}",
+                "{CALL DBMS_OUTPUT.DISABLE()}"}));
+        }
+        SunDbTraceDatabase bounded;
+        bounded.traces = 501;
+        const auto result = executeSunDbRoutineTrace(bounded, call, cancel);
+        QVERIFY(result.moreResults.front().truncated);
+        QCOMPARE(result.moreResults.front().rows.size(), 500);
+        SunDbTraceDatabase invalid;
+        invalid.badStatus = true;
+        const auto malformed = executeSunDbRoutineTrace(invalid, call, cancel);
+        QVERIFY(malformed.moreResults.front().rows.front().front().toString().contains("无效的追踪状态"));
+        QVERIFY(debugOutputSql(K::SunDb, {"p_value"}).contains("DBMS_OUTPUT.PUT_LINE"));
+    }
+    void redshiftTraceKeepsOneCallAndCorrelatesItsServerMessages() {
+        using K = DatabaseKind;
+        SourceDefinition definition;
+        definition.exists = true;
+        definition.node.kind = "function";
+        definition.node.database = "warehouse";
+        definition.node.schema = "ops";
+        definition.node.object = "test";
+        CatalogNode argument;
+        argument.name="p_value";
+        argument.detail="IN INTEGER";
+        definition.parameters << argument;
+        const QHash<int,JdbcRoutineArgument> arguments{{0,{JdbcRoutineArgumentMode::Value,"5"}}};
+        const auto token = cancellation();
+        for (bool ambiguous : {false,true}) {
+            RedshiftTraceDatabase driver;
+            driver.ambiguous = ambiguous;
+            const auto value = executeRedshiftRoutineTrace(driver,definition,jdbcRoutineCall(K::Redshift,definition,arguments),token);
+            QCOMPARE(value.rows.value(0).value(0).toInt(),42);
+            QVERIFY(value.error.isEmpty());
+            QVERIFY(driver.called);
+            QCOMPARE(value.moreResults.size(),1);
+            QCOMPARE(value.moreResults.front().rows.value(1).value(0).toString(),ambiguous ? QString("读取诊断") : QString("查询 ID"));
+        }
+        QVERIFY(!canInsertRoutineTrace(K::Redshift,definition));
+        definition.node.kind = "procedure";
+        RedshiftTraceDatabase driver;
+        driver.failed = true;
+        const auto value = executeRedshiftRoutineTrace(driver,definition,jdbcRoutineCall(K::Redshift,definition,arguments),token);
+        QCOMPARE(value.error,QString("fixture CALL failure"));
+        QCOMPARE(value.moreResults.value(0).rows.last().value(1).toString(),QString("p_value = 5"));
+        QVERIFY(driver.statements.contains("RESET query_group"));
+        QVERIFY(debugOutputSql(K::Redshift,{"p_value"},false).startsWith("RAISE NOTICE"));
     }
     void discoverySkipsCommentsAndStrings() {
         auto v = discoverDebugVariables(

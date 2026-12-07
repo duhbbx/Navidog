@@ -19,7 +19,7 @@ public final class Bridge {
     private static final int CANCEL = 0, OPEN = 1, CLOSE = 2, QUERY = 3, AUTO_COMMIT = 4;
     private static final int COMMIT = 5, ROLLBACK = 6, TABLES = 7, METADATA = 8, DAMENG_PLAN_TEXT = 9, IRIS_SOURCE = 10;
     private static final int DB2_SCHEMA_DDL = 11, DB2_DROP_SCHEMA = 12, ROUTINE_CALL = 13, YASHAN_DEBUG = 14,
-        DB2_TABLE_DDL = 15, SET_SCHEMA = 16, PAGE = 17, SERIALIZABLE = 18;
+        DB2_TABLE_DDL = 15, SET_SCHEMA = 16, PAGE = 17, SERIALIZABLE = 18, QUERY_WARNINGS = 19;
     private static final int OK = 0, ERROR = 1, DISCONNECTED = 2, CANCELLED = 3;
     private static final DataOutputStream output = new DataOutputStream(
         new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
@@ -174,8 +174,9 @@ public final class Bridge {
                                     }
                                 }
                             }
-                            case QUERY, DAMENG_PLAN_TEXT, PAGE ->
-                                query(request, connection, data, response, operation == DAMENG_PLAN_TEXT, operation == PAGE);
+                            case QUERY, DAMENG_PLAN_TEXT, PAGE, QUERY_WARNINGS ->
+                                query(request, connection, data, response, operation == DAMENG_PLAN_TEXT,
+                                    operation == PAGE, operation == QUERY_WARNINGS);
                             case AUTO_COMMIT -> connection.setAutoCommit(data.readBoolean());
                             case COMMIT -> connection.commit();
                             case ROLLBACK -> connection.rollback();
@@ -727,14 +728,18 @@ public final class Bridge {
             return;
         }
         var metadata = connection.getMetaData();
-        if (kind == 18) {
+        if (kind == 18 || kind == 30) {
             request.checkCancelled();
+            boolean supported = metadata.supportsTransactions() && (kind == 18 ||
+                (metadata.supportsDataDefinitionAndDataManipulationTransactions() &&
+                 !metadata.dataDefinitionCausesTransactionCommit() &&
+                 !metadata.dataDefinitionIgnoredInTransactions()));
             response.data.writeInt(1);
             response.data.writeInt(1);
-            writeText(response.data, "TRANSACTION_SUPPORT");
+            writeText(response.data, kind == 18 ? "TRANSACTION_SUPPORT" : "TRANSACTIONAL_DDL");
             writeText(response.data, "BOOLEAN");
             response.data.writeInt(1);
-            new Cell(metadata.supportsTransactions() ? "true" : "false", null, false).write(response.data);
+            new Cell(supported ? "true" : "false", null, false).write(response.data);
             finish(response, 0, 206, false, false);
             return;
         }
@@ -860,7 +865,8 @@ public final class Bridge {
     }
 
     private static void query(Request request, Connection connection, DataInputStream in,
-                              Bytes response, boolean explainText, boolean page) throws SQLException, IOException {
+                              Bytes response, boolean explainText, boolean page, boolean warnings)
+        throws SQLException, IOException {
         String sql = readText(in);
         int maxRows = in.readInt(), maxBytes = in.readInt(), maxCell = in.readInt();
         int timeout = in.readInt(), parameterCount = in.readInt();
@@ -869,6 +875,9 @@ public final class Bridge {
         if (maxRows < 1 || maxRows > 100000 || maxBytes < 128 || maxBytes > 48 * 1024 * 1024 ||
             maxCell < 1 || maxCell > 1048576 || parameterCount < 0 || parameterCount > 65535)
             throw new IOException("JDBC 结果限制或参数数量无效");
+        if (warnings && (!connection.getAutoCommit() ||
+            !"PostgreSQL".equalsIgnoreCase(connection.getMetaData().getDatabaseProductName())))
+            throw new SQLException("跟踪例程需要独立的 PostgreSQL JDBC 会话。");
         try (Statement statement = parameterCount == 0 ? connection.createStatement() : connection.prepareStatement(sql)) {
             request.statement = statement;
             String statementClass = statement.getClass().getName();
@@ -912,8 +921,16 @@ public final class Bridge {
                 updateCount(Math.max(0, affected)).bytes().writeTo(response);
                 return;
             }
-            if (statement instanceof PreparedStatement prepared) hasRows = prepared.execute();
-            else hasRows = statement.execute(sql);
+            String executionError = "";
+            try {
+                hasRows = statement instanceof PreparedStatement prepared ? prepared.execute() : statement.execute(sql);
+            } catch (SQLException error) {
+                String state = error.getSQLState();
+                if (!warnings || (state != null && state.startsWith("08")) || "57014".equals(state)) throw error;
+                executionError = cap(error.getMessage() == null ? "" : error.getMessage(), 8192);
+                if (executionError.isEmpty()) executionError = "PostgreSQL 例程执行失败。";
+                hasRows = false;
+            }
             if (explainText) {
                 request.checkCancelled();
                 writeDamengPlanText(statement, response, maxBytes, maxCell);
@@ -921,7 +938,7 @@ public final class Bridge {
             }
             List<Bytes> results = new ArrayList<>();
             int remaining = maxBytes;
-            while (results.size() < 64) {
+            while (executionError.isEmpty() && results.size() < (warnings ? 63 : 64)) {
                 request.checkCancelled();
                 Part result;
                 if (hasRows) {
@@ -941,6 +958,13 @@ public final class Bridge {
                 } catch (SQLFeatureNotSupportedException unsupported) {
                     break;
                 }
+            }
+            if (warnings) {
+                writeText(response.data, executionError);
+                if (results.isEmpty()) results.add(updateCount(0).bytes());
+                final var messages = routineWarnings(request, statement, Math.min(maxRows, 256),
+                    384 * 1024, maxCell);
+                results.add(messages.bytes());
             }
             response.data.writeInt(results.size());
             for (Bytes result : results) result.writeTo(response);
@@ -987,49 +1011,22 @@ public final class Bridge {
                     else statement.setObject(index, value, type);
                 }
             }
-            request.checkCancelled();
-            boolean hasRows = statement.execute();
+            boolean trace = in.readBoolean();
             List<Part> parts = new ArrayList<>();
+            int traceBudget = trace ? Math.min(1024 * 1024, maxBytes / 4) : 0;
             long affected = 0;
-            int remaining = maxBytes;
-            List<CallOutput> scalars = new ArrayList<>();
-            for (CallOutput arg : outputs) {
-                request.checkCancelled();
-                if (arg.type() == Types.REF_CURSOR) {
-                    if (parts.size() >= 63) throw new SQLException("游标数量超过结果集上限");
-                    Object value = statement.getObject(arg.index());
-                    if (value == null) continue;
-                    if (!(value instanceof ResultSet rows)) throw new SQLException("驱动返回了无效的游标");
-                    try (rows) {
-                        Part result = collect(request, rows, maxRows, remaining, maxCell);
-                        remaining -= result.cachedBytes();
-                        parts.add(result);
-                    }
-                } else scalars.add(arg);
+            SQLException callError = null;
+            try {
+                affected = executeRoutine(request, statement, outputs, parts, maxRows, maxBytes - traceBudget, maxCell);
+            } catch (SQLException error) {
+                if (!trace || (error.getSQLState() != null && error.getSQLState().startsWith("08"))) throw error;
+                callError = error;
             }
-            if (!scalars.isEmpty()) {
-                Part scalar = scalarOutputs(statement, scalars, maxCell, remaining);
-                remaining -= scalar.cachedBytes();
-                parts.add(0, scalar);
-            }
-            for (int index = 0; index < 64 && parts.size() < 63; ++index) {
+            if (trace) {
                 request.checkCancelled();
-                if (hasRows) {
-                    try (ResultSet rows = statement.getResultSet()) {
-                        Part result = collect(request, rows, maxRows, remaining, maxCell);
-                        remaining -= result.cachedBytes();
-                        parts.add(result);
-                    }
-                } else {
-                    int changed = statement.getUpdateCount();
-                    if (changed < 0) break;
-                    affected += changed;
-                }
-                try {
-                    hasRows = statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT);
-                } catch (SQLFeatureNotSupportedException unsupported) {
-                    break;
-                }
+                parts.add(routineWarnings(request, statement, Math.min(500, maxRows), traceBudget, maxCell));
+                writeText(response.data, callError == null ? "" :
+                    cap(Objects.requireNonNullElse(callError.getMessage(), callError.getClass().getSimpleName()), 8192));
             }
             response.data.writeInt(Math.max(1, parts.size()));
             if (parts.isEmpty()) updateCount(affected).bytes().writeTo(response);
@@ -1037,6 +1034,81 @@ public final class Bridge {
         } finally {
             request.statement = null;
         }
+    }
+
+    private static long executeRoutine(Request request, CallableStatement statement, List<CallOutput> outputs,
+                                       List<Part> parts, int maxRows, int remaining, int maxCell)
+        throws SQLException, IOException {
+        request.checkCancelled();
+        boolean hasRows = statement.execute();
+        long affected = 0;
+        List<CallOutput> scalars = new ArrayList<>();
+        for (CallOutput arg : outputs) {
+            request.checkCancelled();
+            if (arg.type() == Types.REF_CURSOR) {
+                if (parts.size() >= 63) throw new SQLException("游标数量超过结果集上限");
+                Object value = statement.getObject(arg.index());
+                if (value == null) continue;
+                if (!(value instanceof ResultSet rows)) throw new SQLException("驱动返回了无效的游标");
+                try (rows) {
+                    Part result = collect(request, rows, maxRows, remaining, maxCell);
+                    remaining -= result.cachedBytes();
+                    parts.add(result);
+                }
+            } else scalars.add(arg);
+        }
+        if (!scalars.isEmpty()) {
+            Part scalar = scalarOutputs(statement, scalars, maxCell, remaining);
+            remaining -= scalar.cachedBytes();
+            parts.add(0, scalar);
+        }
+        for (int index = 0; index < 64 && parts.size() < 63; ++index) {
+            request.checkCancelled();
+            if (hasRows) {
+                try (ResultSet rows = statement.getResultSet()) {
+                    Part result = collect(request, rows, maxRows, remaining, maxCell);
+                    remaining -= result.cachedBytes();
+                    parts.add(result);
+                }
+            } else {
+                int changed = statement.getUpdateCount();
+                if (changed < 0) break;
+                affected += changed;
+            }
+            try {
+                hasRows = statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT);
+            } catch (SQLFeatureNotSupportedException unsupported) {
+                break;
+            }
+        }
+        return affected;
+    }
+
+    private static Part routineWarnings(Request request, Statement statement, int maxLines,
+                                        int budget, int maxCell) throws SQLException, IOException {
+        var messages = new ArrayList<Cell>();
+        int cached = 64;
+        boolean clipped = false, truncated = false;
+        // Preserve this statement's warnings with its results, including notices before an error.
+        for (SQLWarning warning = statement.getWarnings(); warning != null; warning = warning.getNextWarning()) {
+            request.checkCancelled();
+            var value = boundedText(warning.getMessage(), Math.max(1, Math.min(8192, maxCell) / 2));
+            if (messages.size() == maxLines || cached + 64 + value.size() > budget) {
+                truncated = true;
+                break;
+            }
+            messages.add(value);
+            clipped |= value.clipped();
+            cached += 64 + value.size();
+        }
+        Bytes result = new Bytes();
+        result.data.writeInt(1);
+        writeText(result.data, "会话跟踪");
+        writeText(result.data, "VARCHAR");
+        result.data.writeInt(messages.size());
+        for (Cell message : messages) message.write(result.data);
+        finish(result, 0, cached, truncated, clipped);
+        return new Part(result, cached);
     }
 
     private static Part scalarOutputs(CallableStatement statement, List<CallOutput> outputs,

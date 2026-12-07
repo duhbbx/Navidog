@@ -382,6 +382,7 @@ QString analyticalJdbcDefinitionSql(const ConnectionProfile& p,const CatalogNode
         return "SELECT schema_name,default_character_set_name,default_collation_name FROM information_schema.schemata WHERE schema_name="+olapString(node.database);
     if (kind==K::Teradata && node.kind=="database")
         return "SELECT DatabaseName,OwnerName,PermSpace,SpoolSpace,TempSpace FROM DBC.DatabasesV WHERE DatabaseName="+design::lit(node.database,kind);
+    if (kind==K::GBase8a && node.kind=="materializedView") return "SHOW CREATE VIEW "+analyticalJdbcName(p,node);
     if (node.kind!="table" && node.kind!="view") return {};
     const auto name=analyticalJdbcName(p,node);
     if (kind==K::Exasol && node.kind=="view")
@@ -767,6 +768,137 @@ QString gbaseSessionVirtualCluster(Database& db,const Cancellation& cancel) {
         if ((row.value(0).toString()==id || row.value(1).toString()==id) && !row.value(1).toString().isEmpty())
             return row.value(1).toString();
     fail("当前 GBase 8a 虚拟集群未出现在可见目录。");
+}
+
+namespace {
+QString gbaseVirtualClusterId(Database& db,const Cancellation& cancel) {
+    const auto result=design::read(db,"SELECT COALESCE(VC(),'')",cancel);
+    if (result.rows.size()!=1 || result.rows.front().size()!=1 || result.rows.front().front().isNull())
+        fail("无法确认当前 GBase 8a 虚拟集群。");
+    return result.rows.front().front().toString();
+}
+void validateGbaseMaterializedScope(const CatalogNode& node) {
+    if (node.database.isEmpty() || isSystemCatalogNode(K::GBase8a,node))
+        fail("请选择 GBase 8a 用户数据库中的物化视图。");
+}
+}
+
+bool gbaseMaterializedViewsEnabled(Database& db,const Cancellation& cancel) {
+    const auto result=db.execute("SHOW GLOBAL VARIABLES LIKE 'gcluster_enable_mview'",{2,8192,1024},cancel);
+    const auto row=result.rows.value(0);
+    const auto value=row.value(1).toString().trimmed().toUpper();
+    bool numeric=false;
+    const auto flag=value.toInt(&numeric);
+    return !result.cancelled && !cancel->load() && result.error.isEmpty() && !result.truncated &&
+        !result.cellTruncated && result.rows.size()==1 &&
+        row.value(0).toString().compare("gcluster_enable_mview",Qt::CaseInsensitive)==0 &&
+        (value=="ON" || value=="TRUE" || (numeric && flag!=0));
+}
+
+namespace {
+QString checkedGbaseMaterializedCluster(Database& db,const CatalogNode& node,const Cancellation& cancel) {
+    validateGbaseMaterializedScope(node);
+    if (!gbaseMaterializedViewsEnabled(db,cancel))
+        fail("请在已启用物化视图的 GBase 8a 集群上操作。");
+    const auto clusterId=gbaseVirtualClusterId(db,cancel);
+    if (node.tableProperties.contains("gbaseMaterializedClusterId") &&
+        node.tableProperties.value("gbaseMaterializedClusterId").toString()!=clusterId)
+        fail("GBase 8a 当前虚拟集群与所选物化视图不一致，请刷新目录。");
+    return clusterId;
+}
+}
+
+void verifyGbaseMaterializedScope(Database& db,const CatalogNode& node,const Cancellation& cancel) {
+    checkedGbaseMaterializedCluster(db,node,cancel);
+}
+
+CatalogResult readGbaseMaterializedViews(Database& db,const CatalogNode& scope,const Cancellation& cancel) {
+    const auto id=checkedGbaseMaterializedCluster(db,scope,cancel);
+    const auto result=db.executeBound("SELECT view_id,view_name,mview_refresh_mode,mview_refresh_time "
+        "FROM gclusterdb.view_status WHERE vc_id=? AND db_name=? ORDER BY view_name",
+        {id,scope.database},{10000,8*1024*1024,8192},cancel);
+    CatalogResult directory;
+    directory.cancelled=result.cancelled || cancel->load();
+    directory.truncated=result.truncated || result.cellTruncated;
+    if (directory.cancelled || directory.truncated) return directory;
+    if (!result.error.isEmpty()) {
+        // The server creates the catalog on its first materialized view creation.
+        const auto missing=result.error.contains("gclusterdb.view_status",Qt::CaseInsensitive) &&
+            (result.error.contains("doesn't exist",Qt::CaseInsensitive) ||
+             result.error.contains("does not exist",Qt::CaseInsensitive));
+        if (!missing) directory.error=result.error;
+        return directory;
+    }
+    QSet<QString> names;
+    for (const auto& row:result.rows) {
+        bool validId=false;
+        const auto viewId=row.value(0).toLongLong(&validId);
+        const auto name=row.value(1).toString();
+        if (row.size()!=4 || !validId || viewId<0 || name.isEmpty() || names.contains(name)) {
+            directory.nodes.clear();
+            directory.error="GBase 8a 物化视图目录返回不完整或对象不唯一。";
+            return directory;
+        }
+        names.insert(name);
+        if (scope.kind=="materializedView" && scope.object!=name) continue;
+        auto node=scope;
+        node.name=node.object=name;
+        node.kind="materializedView";
+        node.key=QString::number(viewId);
+        node.expandable=true;
+        node.detail="物化视图";
+        node.tableProperties["gbaseMaterializedClusterId"]=id;
+        node.tableProperties["gbaseMaterializedRefreshMode"]=row[2].toString();
+        node.tableProperties["gbaseMaterializedRefreshTime"]=row[3].toString();
+        directory.nodes<<std::move(node);
+    }
+    return directory;
+}
+
+SourceDefinition readGbaseMaterializedView(Database& db,const ConnectionProfile& profile,const CatalogNode& node,
+                                           const Cancellation& cancel) {
+    const auto directory=readGbaseMaterializedViews(db,node,cancel);
+    if (directory.cancelled) fail("操作已停止。");
+    if (!directory.error.isEmpty()) fail(directory.error);
+    if (directory.truncated || directory.nodes.size()!=1 ||
+        (!node.key.isEmpty() && directory.nodes.front().key!=node.key))
+        fail("GBase 8a 物化视图身份已变化，请刷新目录。");
+    const auto ddl=db.executeDefinition("SHOW CREATE VIEW "+analyticalJdbcName(profile,node),
+        {2,4*1024*1024,2*1024*1024},cancel);
+    if (ddl.cancelled || cancel->load()) fail("操作已停止。");
+    if (!ddl.error.isEmpty()) fail(ddl.error);
+    int definitionColumn=-1;
+    for (int index=0;index<ddl.columns.size();++index) {
+        if (ddl.columns[index].compare("Create View",Qt::CaseInsensitive)==0 ||
+            ddl.columns[index].compare("Create Materialized View",Qt::CaseInsensitive)==0)
+            definitionColumn=index;
+    }
+    if (ddl.truncated || ddl.cellTruncated || ddl.rows.size()!=1 || definitionColumn<0)
+        fail("GBase 8a 未返回完整物化视图定义。");
+    SourceDefinition definition;
+    definition.node=directory.nodes.front();
+    definition.sql=ddl.rows.front().value(definitionColumn).toString().trimmed();
+    std::string error;
+    if (!definition.sql.startsWith("CREATE MATERIALIZED VIEW ",Qt::CaseInsensitive) ||
+        !sql::isSingleStatement(definition.sql.toStdString(),sql::Dialect::MySQL,error))
+        fail("服务端未返回可重放的 CREATE MATERIALIZED VIEW 定义。");
+    definition.exists=true;
+    definition.creationContext["readOnlyDefinition"]=true;
+    definition.creationContext["readOnlyReason"]="GBase 8a 物化视图可另存新版。服务器限制已有物化视图的 ALTER。";
+    return definition;
+}
+
+QString gbaseMaterializedViewTemplate(const ConnectionProfile& profile,const CatalogNode& node) {
+    validateGbaseMaterializedScope(node);
+    return "CREATE MATERIALIZED VIEW "+analyticalJdbcName(profile,node)+"\nREFRESH COMPLETE ON DEMAND AS\n"
+        "SELECT * FROM "+quoteIdentifier(node.database,K::GBase8a)+".`source_table`;";
+}
+
+QString gbaseMaterializedViewCommand(const ConnectionProfile& profile,const CatalogNode& node,bool refresh) {
+    validateGbaseMaterializedScope(node);
+    if (profile.readOnly || profile.http.enabled || node.kind!="materializedView" || node.key.isEmpty())
+        fail("请选择可写会话中已确认身份的 GBase 8a 物化视图。");
+    return QString(refresh ? "REFRESH VIEW " : "DROP VIEW ")+analyticalJdbcName(profile,node);
 }
 
 bool gbaseStandardTransactions(Database& db,const Cancellation& cancel) {

@@ -2,6 +2,7 @@
 #include "navidog/package_design.hpp"
 #include "navidog/routine_design.hpp"
 #include "navidog/jdbc_routine_call.hpp"
+#include "navidog/vendor_routines.hpp"
 #include "result_grid.hpp"
 #include "result_model.hpp"
 #include "database_job.hpp"
@@ -52,6 +53,44 @@ SourcePane *MainWindow::createSourcePane(const navidog::ConnectionProfile &profi
         if (pane->loaded && pane->baseline.exists)
             showObjectProperties(pane->profileId, pane->baseline.node);
     });
+    connect(pane, &SourcePane::materializedViewRevisionRequested, this, [this, pane] {
+        if (service_.busy() || workspaceCloseFlow_ || !pane->loaded || pane->needsReload)
+            return;
+        namespace ui=navidog::ui;
+        ui::Dialog dialog(this);
+        dialog.setWindowTitle("另存物化视图新版");
+        dialog.setObjectName("materializedViewRevisionDialog");
+        auto* form=new QFormLayout(&dialog);
+        auto* name=new ui::TextInput;
+        name->setText(pane->baseline.node.object.left(25)+"_v2");
+        name->selectAll();
+        form->addRow("新版名称",name);
+        auto* status=new QLabel;
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        form->addRow(status);
+        auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+        buttons->button(QDialogButtonBox::Ok)->setText("打开新版草稿");
+        buttons->button(QDialogButtonBox::Cancel)->setText("取消");
+        form->addRow(buttons);
+        connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        navidog::SourceDefinition draft;
+        connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {
+            try {
+                draft=navidog::materializedViewRevisionDraft(pane->profile,pane->baseline,name->text().trimmed());
+                if (auto* current=findSourceEditor(pane->profileId,draft.node,true)) {
+                    focusSourceEditor(current);
+                    dialog.reject();
+                    return;
+                }
+                dialog.accept();
+            } catch (const std::exception& error) {
+                status->setText(QString::fromUtf8(error.what()));
+            }
+        });
+        if (dialog.exec()==QDialog::Accepted)
+            createSourcePane(pane->profile,draft.node,false)->acceptDefinition(draft);
+    });
     connect(pane, &SourcePane::packageSplitRequested, this, [this, pane] {
         openPackageSplit(pane->profileId, pane->baseline.node);
     });
@@ -66,6 +105,7 @@ SourcePane *MainWindow::createSourcePane(const navidog::ConnectionProfile &profi
     });
     connect(pane, &SourcePane::stopRequested, this, [this] { service_.cancel(); });
     connect(pane, &SourcePane::callRequested, this, [this, pane] { callSource(pane); });
+    connect(pane, &SourcePane::traceCallRequested, this, [this, pane] { callSource(pane, true); });
     connect(pane, &SourcePane::queryRequested, this, [this,pane] {
         if(service_.busy() || !pane->query->isEnabled() || !navidog::isSourceRelation(pane->node.kind))return;
         newQuery("SELECT * FROM "+navidog::tableQualifiedName(pane->profile,pane->baseline.node)+";",
@@ -73,6 +113,10 @@ SourcePane *MainWindow::createSourcePane(const navidog::ConnectionProfile &profi
     });
     connect(pane, &SourcePane::debugRequested, this, [this, pane] {
         if (pane->debugging()) return;
+        if (navidog::isGenericJdbc(pane->profile.driver) && navidog::genericJdbcPostgresObject(pane->node)) {
+            callSource(pane,true);
+            return;
+        }
         if (auto target = databaseToolProfile(pane->profileId, pane->baseline.node))
             pane->startDebugger(*target);
     });
@@ -262,7 +306,7 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
     const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                       [&](const auto& entry) { return entry.id == id; });
     if(profile!=profiles_.cend() && existing && navidog::isRoutineObject(node.kind) &&
-       (!navidog::supportsSourceDesign(profile->driver,node.kind) ||
+       (!navidog::supportsSourceDesign(profile->driver,node) ||
         (profile->driver==navidog::DatabaseKind::Teradata && node.tableProperties.value("teradataRoutineMetadataOnly").toBool())) &&
        navidog::supportsObjectProperties(profile->driver,node.kind)) {
         showObjectProperties(id,node);return;
@@ -272,6 +316,7 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
     if (navidog::isGenericJdbc(profile->driver) && profile->http.enabled) return;
     if (existing && node.kind == "materializedView" &&
         navidog::genericJdbcViewDialect(node)!=navidog::DatabaseKind::PostgreSQL &&
+        !navidog::supportsMaterializedViewRevision(profile->driver) &&
         profile->driver != navidog::DatabaseKind::QuestDb && profile->driver!=navidog::DatabaseKind::GBase8s && !navidog::isStreamingSql(profile->driver) &&
         profile->driver != navidog::DatabaseKind::ClickHouse && profile->driver!=navidog::DatabaseKind::Snowflake && profile->driver!=navidog::DatabaseKind::DatabricksSql &&
         !navidog::isDistributedPostgres(profile->driver) &&
@@ -347,6 +392,11 @@ void MainWindow::saveSource(SourcePane* pane) {
     if(pane->baseline.exists && node.kind=="trigger" &&
        (pane->profile.driver==navidog::DatabaseKind::H2 || pane->profile.driver==navidog::DatabaseKind::H2Legacy || pane->profile.driver==navidog::DatabaseKind::Db2) &&
        navidog::ui::MessageDialog::question(this,"修改触发器",navidog::triggerDesignHint(pane->profile.driver)+"\n继续保存？",QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return;
+    if (pane->baseline.exists && node.kind=="materializedView" && pane->profile.driver==navidog::DatabaseKind::Oscar &&
+        navidog::ui::MessageDialog::question(this,"重建物化视图",
+            "保存会在可串行化事务内核对并重建物化视图，同时重新计算数据。存在依赖或设置变化时会取消。继续保存？",
+            QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)
+        return;
     if (!guarded) return;
     const auto target = databaseToolProfile(pane->profileId, node);
     if (!target || !guarded || sourceWorkspace(pane)->property("closingWorkspace").toBool() ||
@@ -444,12 +494,16 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
         const auto property = selected();
         const auto target = value();
         try {
-            preview->setPlainText(navidog::catalogObjectChangeSql(*profile, node, property, target) + ";");
+            auto previewNode = node;
+            if (current.contains("refreshInterval"))
+                previewNode.tableProperties["refreshInterval"] = current.value("refreshInterval");
+            preview->setPlainText(navidog::catalogObjectChangeSql(*profile, previewNode, property, target) + ";");
             const bool existingSchedule = current.contains("scheduleId") || current.value("multipleSchedules").toBool();
             const bool canCreateSchedule = property != Change::CreateMaterializedViewSchedule ||
                 (current.value("scheduleVisible").toBool() && !existingSchedule);
             apply->setEnabled(!dialog.saving && canCreateSchedule &&
-                target != current.value(navidog::materializedViewSettingKey(property)).toString());
+                (target != current.value(navidog::materializedViewSettingKey(property)).toString() ||
+                 (property == Change::SetMaterializedViewRefreshInterval && current.value("refreshMode") == "NO")));
         } catch (const std::exception& error) {
             preview->setPlaceholderText(QString::fromUtf8(error.what()));
         }
@@ -512,7 +566,8 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
             name->setText(prior);
             name->setPlaceholderText(property == Change::SetMaterializedViewParallel
                 ? (profile->driver == navidog::DatabaseKind::OceanBaseOracle ? "正整数" : "正整数或 DEFAULT")
-                : property == Change::CreateMaterializedViewSchedule ? "Quartz Cron，例如 0 0 3 * * ?" : QString{});
+                : property == Change::CreateMaterializedViewSchedule ? "Quartz Cron，例如 0 0 3 * * ?"
+                : property == Change::SetMaterializedViewRefreshInterval ? "60–86400 或 DEFAULT" : QString{});
         }
         rebuild();
     };
@@ -536,7 +591,10 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
     });
     const auto save = QUuid::createUuid().toString(QUuid::Id128);
     connect(apply, &QPushButton::clicked, &dialog, [&] {
-        if (!service_.changeObject(*profile, node, selected(), save, value())) {
+        auto target = node;
+        if (current.contains("refreshInterval"))
+            target.tableProperties["refreshInterval"] = current.value("refreshInterval");
+        if (!service_.changeObject(*profile, target, selected(), save, value())) {
             status->setText("请等待当前数据库操作完成。");
             status->show();
             return;
@@ -585,7 +643,7 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
         const auto& stable = pane.baseline.node;
         return (pane.baseline.exists || (navidog::isPackageObject(stable.kind) && navidog::isPackageObject(node.kind))) && pane.profileId == id && (stable.kind == node.kind || (navidog::isPackageObject(stable.kind) && navidog::isPackageObject(node.kind) && (node.kind!="packageBody" || stable.kind=="packageBody"))) &&
             stable.database == node.database && stable.schema == node.schema && stable.object == node.object &&
-            (!navidog::usesNativePostgres(driver) || !navidog::isRoutineObject(node.kind) ||
+            ((!navidog::usesNativePostgres(driver) && !navidog::genericJdbcPostgresObject(node)) || !navidog::isRoutineObject(node.kind) ||
              stable.key == node.key);
     };
     const auto hasDirtyDraft = [&] {
@@ -698,25 +756,37 @@ void MainWindow::dropSource(QTreeWidgetItem* item) {
 }
 namespace {
 void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connection,
-                     const navidog::SourceDefinition& definition, bool trace) {
+                     const navidog::SourceDefinition& definition, bool trace, const QString& trialSql = {}) {
     namespace ui = navidog::ui;
     using Mode = navidog::JdbcRoutineArgumentMode;
     ui::Dialog dialog(parent);
     const bool mysql = navidog::supportsNativeMySqlRoutineCall(connection.driver);
     const bool sqlServer = connection.driver==navidog::DatabaseKind::SQLServer;
-    const bool postgres = navidog::usesTypedPgwireValues(connection.driver) || navidog::usesPostgresJdbcBindings(connection.driver);
+    const bool postgresJdbc = navidog::isGenericJdbc(connection.driver) && navidog::genericJdbcPostgresObject(definition.node);
+    const bool postgres = postgresJdbc || navidog::usesTypedPgwireValues(connection.driver) || navidog::usesPostgresJdbcBindings(connection.driver);
     const bool db2 = connection.driver==navidog::DatabaseKind::Db2;
     const bool teradata = connection.driver==navidog::DatabaseKind::Teradata;
+    const bool trinoTrial = trace && connection.driver==navidog::DatabaseKind::Trino;
     dialog.setObjectName(mysql ? "mysqlRoutineCall" : sqlServer ? "sqlServerRoutineCall" :
         postgres ? "postgresRoutineCall" : db2 ? "db2RoutineCall" : "jdbcRoutineCall");
-    dialog.setWindowTitle(QString(trace ? "跟踪调用 " : "调用 ") + ((mysql || teradata) ? definition.node.database : definition.node.schema) + "." + definition.node.object);
+    dialog.setWindowTitle(QString(trinoTrial ? "试跑函数草稿 " : trace ? "跟踪调用 " : "调用 ") + ((mysql || teradata) ? definition.node.database : definition.node.schema) + "." + definition.node.object);
     dialog.resize(800, 620);
     auto* layout = new QVBoxLayout(&dialog);
     auto* note = new QLabel("调用使用独立会话并自动提交。文本无需加引号，二进制值使用十六进制。");
     if (sqlServer) note->setText(note->text()+" 有声明默认值的输入参数可选择默认值。");
     if (postgres) note->setText(note->text()+" 可省略末尾带默认值的参数。重载例程需要全部输入参数。");
     if (db2) note->setText(note->text()+" Db2 调用使用已选择的签名，需要填写全部输入参数。");
-    if (trace) note->setText(note->text()+" 此次调用会返回服务器会话跟踪。");
+    if (trinoTrial) {
+        note->setText("在独立会话中以当前账号权限试跑草稿。参数类型须与原函数一致，文本无需加引号，二进制值使用十六进制。");
+    } else if (trace) {
+        const auto hint = postgresJdbc ? " 此次调用会收集服务器发回的 NOTICE 和 WARNING。" :
+            connection.driver == navidog::DatabaseKind::Redshift
+            ? " 此次调用将读取 Redshift 的查询诊断及本次存储过程消息。"
+            : navidog::supportsJdbcRoutineTrace(connection.driver)
+                ? " 此次调用将收集同一会话中由 DBMS_OUTPUT.PUT_LINE 记录的输出。"
+                : " 此次调用会返回服务器会话跟踪。";
+        note->setText(note->text()+hint);
+    }
     note->setWordWrap(true);
     layout->addWidget(note);
     auto* form = new QWidget;
@@ -761,7 +831,8 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     preview->setSqlToolsEnabled(false,false);
     preview->setHighlightDialect(mysql ? navidog::sql::compiler::Dialect::MySQL :
         sqlServer ? navidog::sql::compiler::Dialect::SQLServer : postgres ? navidog::sql::compiler::Dialect::PostgreSQL :
-        db2 ? navidog::sql::compiler::Dialect::Db2 : navidog::sql::compiler::Dialect::Oracle);
+        db2 ? navidog::sql::compiler::Dialect::Db2 : trinoTrial ? navidog::sql::compiler::Dialect::Trino :
+        navidog::sql::compiler::Dialect::Oracle);
     preview->setMaximumHeight(100);
     layout->addWidget(preview);
     auto* results = new QTabWidget;
@@ -793,7 +864,12 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
             current.insert(it.key(),{mode,it->value->text()});
         }
         try {
-            preview->setPlainText(mysql ? navidog::mysqlRoutineCallSql(connection.driver,definition,current) :
+            if (trinoTrial) {
+                auto draft=definition;
+                draft.sql=trialSql;
+                preview->setPlainText(navidog::trinoRoutineTrialSql(draft));
+                navidog::jdbcRoutineCall(connection.driver,definition,current);
+            } else preview->setPlainText(mysql ? navidog::mysqlRoutineCallSql(connection.driver,definition,current) :
                 sqlServer ? navidog::sqlServerRoutineCallSql(definition,current) :
                 postgres ? navidog::postgresRoutineCallSql(definition,current) :
                 navidog::jdbcRoutineCall(connection.driver,definition,current).sql);
@@ -827,11 +903,11 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
             page->deleteLater();
         }
         results->hide();
-        runDatabaseJob(&dialog,[connection,definition,parameters=current,cancel=token,mysql,sqlServer,postgres,trace] {
+        runDatabaseJob(&dialog,[connection,definition,parameters=current,cancel=token,mysql,sqlServer,postgres,trace,trialSql] {
             if (mysql) return navidog::executeMySqlRoutine(connection,definition,parameters,cancel);
             if (sqlServer) return navidog::executeSqlServerRoutine(connection,definition,parameters,cancel);
             if (postgres) return navidog::executePostgresRoutine(connection,definition,parameters,cancel,trace);
-            return navidog::executeJdbcRoutine(connection,definition,parameters,cancel);
+            return navidog::executeJdbcRoutine(connection,definition,parameters,cancel,trace,trialSql);
         },[&](std::optional<navidog::QueryResult> result,const QString& error) {
             const bool cancelled=token && token->load();
             token.reset();
@@ -851,18 +927,19 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
             const auto append = [&](navidog::QueryResult part) {
                 clipped |= part.truncated || part.cellTruncated;
                 if (part.columns.isEmpty()) return;
+                const bool traceResult = trace && part.columns.value(0) == "会话跟踪";
                 auto* grid = new ui::ObjectGrid;
                 auto* model = new ResultModel(grid);
                 model->setResult(std::move(part));
                 grid->setModel(model);
                 ui::configureResultGrid(grid);
-                results->addTab(grid,"结果 " + QString::number(results->count()+1));
+                results->addTab(grid, traceResult ? "会话跟踪" : "结果 " + QString::number(results->count()+1));
             };
             auto more = std::move(result->moreResults);
             append(std::move(*result));
             for (auto& part : more) append(std::move(part));
             results->setVisible(results->count() > 0);
-            if (trace && results->count())
+            if (trace && postgres && results->count())
                 results->setTabText(results->count()-1, "会话跟踪");
             status->setText(!callError.isEmpty() ? callError :
                 clipped ? "调用完成，部分结果超过缓存上限。" : "调用完成。");
@@ -957,7 +1034,9 @@ QString prepareOracleCall(QWidget* parent, const navidog::ConnectionProfile& pro
 }
 
 void MainWindow::callSource(SourcePane* pane, bool trace) {
-    if (tabs_->indexOf(pane) < 0 || !pane->run->isEnabled()) return;
+    const bool trinoTrial = trace && pane->profile.driver==navidog::DatabaseKind::Trino;
+    if (tabs_->indexOf(pane) < 0 ||
+        (trinoTrial ? !pane->canTrialTrinoDraft() : !pane->run->isEnabled())) return;
     const auto& node = pane->baseline.node;
     if (navidog::isSourceRelation(node.kind)) {
         QTreeWidgetItem item;
@@ -966,7 +1045,8 @@ void MainWindow::callSource(SourcePane* pane, bool trace) {
         openObject(&item, false);
         return;
     }
-    if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::SunDb ||
+    if ((navidog::isGenericJdbc(pane->profile.driver) && navidog::genericJdbcPostgresObject(node)) ||
+        navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::SunDb ||
         pane->profile.driver==navidog::DatabaseKind::Oscar || pane->profile.driver==navidog::DatabaseKind::XuguDb ||
         pane->profile.driver==navidog::DatabaseKind::Redshift || pane->profile.driver==navidog::DatabaseKind::Trino ||
         pane->profile.driver==navidog::DatabaseKind::Db2 ||
@@ -979,7 +1059,7 @@ void MainWindow::callSource(SourcePane* pane, bool trace) {
                 showError("无法调用例程","例程调用需要可写的数据库连接。");
                 return;
             }
-            showRoutineCall(this,*target,pane->baseline,trace);
+            showRoutineCall(this,*target,pane->baseline,trace,trinoTrial ? pane->editor->toPlainText() : QString{});
         }
         return;
     }
@@ -996,12 +1076,25 @@ void MainWindow::callSource(SourcePane* pane, bool trace) {
 
 void MainWindow::openTriggerFunction(const QString& id,const navidog::CatalogNode& node){
     if(service_.busy())return;
-    const auto target=databaseToolProfile(id,node);if(!target || !navidog::usesPostgresTriggers(target->driver))return;
-    runDatabaseJob(this,[target=*target,node]{
+    auto target=databaseToolProfile(id,node);
+    if (!target) return;
+    const bool generic=navidog::isGenericJdbc(target->driver) && navidog::genericJdbcPostgresObject(node);
+    if (!generic && !navidog::usesPostgresTriggers(target->driver)) return;
+    if (generic) target->advanced.initialSql.clear();
+    runDatabaseJob(this,[target=*target,node,generic]{
         auto db=navidog::connectDatabase(target);const auto cancel=navidog::cancellation();
-        const auto d=navidog::readTriggerDefinition(*db,target,node,cancel);
+        const auto d=generic ? navidog::readSourceDefinition(*db,target,node,cancel)
+                             : navidog::readTriggerDefinition(*db,target,node,cancel);
         const auto oid=d.creationContext["functionOid"].toString();
         if(!QRegularExpression("^[0-9]+$").match(oid).hasMatch())throw std::runtime_error("无法定位触发函数");
+        if (generic) {
+            auto function=d.node;
+            function.kind="function";
+            function.schema=d.creationContext["functionSchema"].toString();
+            function.object=function.name=d.creationContext["functionName"].toString();
+            function.key=oid;
+            return navidog::readSourceDefinition(*db,target,function,cancel).sql;
+        }
         auto sql="SELECT pg_get_functiondef("+oid+"::oid)";
         if (target.driver==navidog::DatabaseKind::CockroachDb) {
             auto function=d.node;

@@ -11,6 +11,9 @@
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/source_design.hpp"
 #include "jdbc_catalog.hpp"
+#include "navidog/postgres_routine.hpp"
+#include "navidog/source_design.hpp"
+#include "navidog/trigger_design.hpp"
 #include "postgres_catalog_names.hpp"
 #include <QHash>
 #include <QRegularExpression>
@@ -320,6 +323,26 @@ DatabaseKind genericJdbcViewDialect(const CatalogNode& node) {
     return dialect!=DatabaseKind::Unknown && !isSystemCatalogNode(dialect,node) ? dialect : DatabaseKind::Unknown;
 }
 
+bool genericJdbcPostgresScope(const GenericJdbcNames& names,const CatalogNode& node,bool writable) {
+    return names.usesSchema && names.quote=="\"" && !names.catalog.isEmpty() &&
+        (node.kind=="connection" || names.catalog==node.database) &&
+        (!writable || (names.writable && names.serializable)) &&
+        genericJdbcStructuralDialect(names.product,names.version)==DatabaseKind::PostgreSQL &&
+        !isSystemCatalogNode(DatabaseKind::PostgreSQL,node);
+}
+
+void requireGenericJdbcPostgresScope(Database& db,const CatalogNode& node,const Cancellation& cancel,bool writable) {
+    if (!genericJdbcPostgresScope(readGenericJdbcNames(db,cancel),node,writable))
+        throw std::runtime_error("此操作需要实际连接到 PostgreSQL 12+，并且当前 Catalog 与所选对象一致。");
+}
+
+bool genericJdbcPostgresObject(const CatalogNode& node) {
+    return !node.database.isEmpty() && !node.schema.isEmpty() &&
+        node.tableProperties.value("jdbcPostgresObject").toBool() &&
+        QStringList{"function","procedure","trigger","functions","procedures","triggers"}.contains(node.kind) &&
+        !isSystemCatalogNode(DatabaseKind::PostgreSQL,node);
+}
+
 namespace {
 using M=JdbcMetadata;
 
@@ -378,6 +401,7 @@ CatalogResult loadGenericJdbcCatalog(Database& db,const CatalogNode& parent,cons
         return rows;
     };
     const auto names=readGenericJdbcNames(db,cancel);
+    const auto postgres=genericJdbcPostgresScope(names,parent);
     if (parent.kind=="connection") {
         const auto all=load(M::GenericSchemas);
         QSet<QString> present;
@@ -387,6 +411,7 @@ CatalogResult loadGenericJdbcCatalog(Database& db,const CatalogNode& parent,cons
             auto& node=append("schema",schema.isEmpty()?QString("默认范围"):schema);
             node.database=names.catalog;
             node.schema=schema;
+            node.tableProperties["jdbcPostgresAccounts"]=genericJdbcPostgresScope(names,node);
         };
         if (all.result.cellTruncated) return out;
         for (const auto& row:all.result.rows)
@@ -401,8 +426,14 @@ CatalogResult loadGenericJdbcCatalog(Database& db,const CatalogNode& parent,cons
         append("tables","表");
         setGenericViewProduct(append("views","视图"),names);
         setGenericViewProduct(append("materializedViews","物化视图"),names);
-        append("functions","函数");
-        append("procedures","存储过程");
+        const auto routineFolder=[&](const QString& kind,const QString& label) {
+            auto& node=append(kind,label);
+            node.tableProperties["jdbcPostgresObject"]=postgres;
+            node.tableProperties["jdbcPostgresWritable"]=genericJdbcPostgresScope(names,parent,true);
+        };
+        routineFolder("functions","函数");
+        routineFolder("procedures","存储过程");
+        if (postgres) routineFolder("triggers","触发器");
     } else if (parent.kind=="tables" || parent.kind=="views" || parent.kind=="materializedViews") {
         // H2 reports its materialized views to JDBC as VIEW.
         if (names.product=="H2" && h2MaterializedViews(names.version) && !parent.schema.isEmpty()) {
@@ -444,6 +475,11 @@ CatalogResult loadGenericJdbcCatalog(Database& db,const CatalogNode& parent,cons
             append("primaryKeys","主键");
             append("indexes","索引");
             append("foreignKeys","外键");
+        }
+        if (postgres) {
+            auto& folder=append("triggers","触发器");
+            folder.tableProperties["jdbcPostgresObject"]=true;
+            folder.tableProperties["jdbcPostgresWritable"]=genericJdbcPostgresScope(names,parent,true);
         }
     } else if (parent.kind=="columns") {
         const auto records=load(M::GenericColumns);
@@ -487,6 +523,37 @@ CatalogResult loadGenericJdbcCatalog(Database& db,const CatalogNode& parent,cons
         for (auto it=fields.cbegin();it!=fields.cend();++it)
             append(primary?"primaryKey":foreign?"foreignKey":"index",it.key(),
                 QStringList(it.value().values()).join(", "),false).tableProperties=properties.value(it.key());
+    } else if (parent.kind=="triggers" && postgres) {
+        ConnectionProfile syntax;
+        syntax.driver=DatabaseKind::PostgreSQL;
+        auto actual=parent;
+        actual.tableProperties["jdbcPostgresObject"]=true;
+        actual.tableProperties["jdbcPostgresWritable"]=genericJdbcPostgresScope(names,parent,true);
+        return loadTriggerCatalog(db,syntax,actual,cancel);
+    } else if ((parent.kind=="functions" || parent.kind=="procedures") && postgres) {
+        const bool procedure=parent.kind=="procedures";
+        const auto searchPath=db.execute("SET search_path = pg_catalog",{},cancel);
+        if (searchPath.cancelled || cancel->load()) { out.cancelled=true; return out; }
+        if (!searchPath.error.isEmpty()) { out.error=searchPath.error; return out; }
+        const auto result=db.executeBound(
+            "SELECT p.proname,p.oid::text,pg_catalog.pg_get_function_identity_arguments(p.oid),"
+            "pg_catalog.obj_description(p.oid,'pg_proc') "
+            "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
+            "WHERE n.nspname=? AND p.prokind::text=? ORDER BY p.proname,p.oid",
+            {parent.schema,procedure?"p":"f"},{10000,8*1024*1024,8192},cancel);
+        if (result.cancelled || cancel->load()) { out.cancelled=true; return out; }
+        if (!result.error.isEmpty()) { out.error=result.error; return out; }
+        if (result.truncated || result.cellTruncated) { out.truncated=true; return out; }
+        for (const auto& row:result.rows) {
+            const auto oid=row.value(1).toString();
+            if (row.value(0).toString().isEmpty() || !oid.toUInt()) continue;
+            auto& node=append(procedure?"procedure":"function",row.value(0).toString(),row.value(2).toString(),
+                              true,row.value(3).toString());
+            node.object=node.name;
+            node.key=oid;
+            node.tableProperties["jdbcPostgresObject"]=true;
+            node.tableProperties["jdbcPostgresWritable"]=genericJdbcPostgresScope(names,parent,true);
+        }
     } else if (parent.kind=="functions" || parent.kind=="procedures") {
         const bool function=parent.kind=="functions";
         const auto records=load(function?M::GenericFunctions:M::GenericProcedures);
@@ -503,7 +570,16 @@ CatalogResult loadGenericJdbcCatalog(Database& db,const CatalogNode& parent,cons
             node.tableProperties["jdbcFunction"]=function;
         }
     } else if (parent.kind=="function" || parent.kind=="procedure") {
-        if (!parent.key.isEmpty()) append("parameters","参数");
+        if (!parent.key.isEmpty())
+            append("parameters","参数").tableProperties["jdbcRoutineKind"]=parent.kind;
+    } else if (parent.kind=="parameters" && postgres && parent.tableProperties.value("jdbcPostgresObject").toBool()) {
+        SourceDefinition definition;
+        definition.node=parent;
+        definition.node.kind=parent.tableProperties.value("jdbcRoutineKind").toString();
+        ConnectionProfile syntax;
+        syntax.driver=DatabaseKind::PostgreSQL;
+        readPostgresRoutineCall(db,syntax,definition,cancel,true);
+        out.nodes=std::move(definition.parameters);
     } else if (parent.kind=="parameters" && !parent.key.isEmpty()) {
         const bool function=parent.tableProperties.value("jdbcFunction").toBool();
         const auto records=load(function?M::GenericFunctionColumns:M::GenericProcedureColumns);

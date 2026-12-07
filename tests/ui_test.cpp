@@ -3016,6 +3016,47 @@ private slots:
         auto* keymap=pane.findChild<QComboBox*>("debugKeymap");auto* guide=pane.findChild<QToolButton*>("debugGuide");QVERIFY(keymap);QVERIFY(guide);QTRY_VERIFY(!keymap->geometry().intersects(guide->geometry()));
         auto image=qEnvironmentVariable("NAVIDOG_DEBUGGER_PREVIEW");if(!image.isEmpty())QVERIFY(pane.grab().save(image));
     }
+    void splTraceControlsKeepTheSavedRoutineSeparateFromTheDraft() {
+        using namespace navidog;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Informix;
+        CatalogNode node;
+        node.kind = "procedure";
+        node.object = node.name = "trace_fixture";
+        node.database = "owned";
+        node.schema = "tester";
+        SourceDefinition definition;
+        definition.exists = true;
+        definition.node = node;
+        definition.sql = "CREATE PROCEDURE trace_fixture()\n\nEND PROCEDURE;";
+        definition.creationContext = {{"language", "SPL"}, {"owner", "tester"},
+                                      {"sessionUser", "tester"}};
+        SourcePane pane(profile, node, true);
+        pane.acceptDefinition(definition);
+        pane.resize(1100, 700);
+        pane.show();
+        pane.startDebugger(profile);
+        auto *sections = pane.findChild<QTabWidget *>("sourceSections");
+        QCOMPARE(sections->currentWidget(), pane.debugger);
+        auto *call = pane.findChild<QToolButton *>("debugSplCall");
+        auto *stop = pane.findChild<QToolButton *>("debugSplTraceStop");
+        QVERIFY(call && call->isEnabled());
+        QVERIFY(stop && stop->isEnabled());
+        QVERIFY(pane.findChild<QToolButton *>("debugCreateLog")->isHidden());
+        QSignalSpy calls(&pane, &SourcePane::debugQueryRequested);
+        call->click();
+        QCOMPARE(calls.size(), 1);
+        QCOMPARE(calls[0][0].toString(), QString("EXECUTE PROCEDURE \"trace_fixture\"();"));
+        auto cursor = pane.editor->textCursor();
+        cursor.movePosition(QTextCursor::Start);
+        cursor.movePosition(QTextCursor::NextBlock);
+        pane.editor->setTextCursor(cursor);
+        stop->click();
+        QCOMPARE(pane.editor->toPlainText(), QString("CREATE PROCEDURE trace_fixture()\nTRACE OFF;\n\nEND PROCEDURE;"));
+        QVERIFY(pane.dirty());
+        QVERIFY(!call->isEnabled());
+        QCOMPARE(pane.baseline.sql, definition.sql);
+    }
     void oracleDebugSourceUsesServerLineNumbersBeforeStarting(){
         using namespace navidog;ConnectionProfile p;p.driver=DatabaseKind::Oracle;CatalogNode n;n.kind="function";n.schema="OWNER";n.object=n.name="DEMO";SourcePane pane(p,n,true);
         SourceDefinition d;d.exists=true;d.node=n;d.sql="\n  CREATE OR REPLACE EDITIONABLE FUNCTION OWNER.DEMO RETURN NUMBER IS\nBEGIN\n RETURN 1;\nEND;";d.debugSql="FUNCTION DEMO RETURN NUMBER IS\nBEGIN\n RETURN 1;\nEND;\n";pane.acceptDefinition(d);

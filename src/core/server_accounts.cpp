@@ -14,6 +14,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     using K = DatabaseKind;
     switch (kind) {
     case K::Ignite3: return realm==AccountRealm::Database ? E::Ignite3 : E::None;
+    case K::Ignite2: return realm==AccountRealm::Database ? E::Ignite2 : E::None;
     case K::Iris: case K::Cache: return realm==AccountRealm::Database ? E::InterSystems : E::None;
     case K::Materialize: return realm==AccountRealm::Database ? E::Materialize : E::None;
     case K::RisingWave: return realm==AccountRealm::Database ? E::RisingWave : E::None;
@@ -86,6 +87,7 @@ QString accountEngineDescription(E engine) {
     case E::Weaviate: return "管理 Weaviate 数据库用户和角色。创建用户或轮换密钥后，服务器仅返回一次新密钥。";
     case E::Nacos: return "管理默认鉴权插件的本地用户、角色和资源权限。新角色需要至少绑定一个用户。";
     case E::Ignite3: return "通过集群管理端点浏览 Basic 认证账号，支持新建用户、修改密码和删除用户。";
+    case E::Ignite2: return "浏览当前节点活跃客户端的账号，也可按准确名称管理已知用户。需要启用 Ignite 认证。";
     case E::InterSystems: return "管理实例用户、角色与成员关系，以及当前命名空间的表和例程权限。";
     case E::Materialize: return "管理 Materialize SQL 角色、成员关系及数据库、Schema 和表授权。登录角色需要自托管服务。";
     case E::RisingWave: return "管理 RisingWave 用户、登录密码及数据库、Schema 和表的直接权限。";
@@ -181,6 +183,8 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
         return false;
     if (engine==E::Ignite3) return principal.kind==P::User && !principal.fixed &&
         (action==A::Create || action==A::Drop || action==A::Password);
+    if (engine==E::Ignite2) return principal.kind==P::User &&
+        (action==A::Create || action==A::Password || (action==A::Drop && principal.name!="ignite"));
     if (engine==E::InterSystems) return !principal.fixed &&
         (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke ||
          (principal.kind==P::User && action==A::Password));
@@ -279,7 +283,7 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
 
 QVector<S> accountScopes(E engine, P kind) {
     switch (engine) {
-    case E::Ignite3: return {};
+    case E::Ignite3: case E::Ignite2: return {};
     case E::Postgres: return {S::Membership, S::Database, S::Schema, S::Relation, S::Sequence};
     case E::Cockroach: return {S::Membership, S::Database, S::Schema, S::Relation, S::Sequence};
     case E::SqlServer: return {S::Membership, S::Database, S::Schema, S::Relation, S::Routine};
