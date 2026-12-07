@@ -2064,6 +2064,15 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 details.sql=read(db,snowflakeDefinitionSql(profile,exact),cancel,1).rows.value(0).value(0).toString();
             return details;
         }
+        if (profile.driver==K::GBase8a && node.kind=="materializedView") {
+            const auto definition=readGbaseMaterializedView(db,profile,node,cancel);
+            details.sql=definition.sql;
+            add(props,"虚拟集群",definition.node.tableProperties.value("gbaseMaterializedClusterId").toString());
+            add(props,"刷新方式",definition.node.tableProperties.value("gbaseMaterializedRefreshMode").toString());
+            add(props,"刷新时机",definition.node.tableProperties.value("gbaseMaterializedRefreshTime").toString());
+            details.warning=definition.creationContext.value("readOnlyReason").toString();
+            return details;
+        }
         if (profile.driver==K::Redshift && isSourceRelation(node.kind)) {
             const auto definition=readRedshiftView(db,profile,node,cancel);
             details.sql=definition.sql;
@@ -2700,6 +2709,16 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             target.advanced.initialSql.clear();
             auto database=connectDatabase(target);
             validateTrinoRoutine(*database,target,node,cancel);
+            result.applied=true;
+            return result;
+        }
+        if (profile.driver==K::GBase8a && node.kind=="materializedView" &&
+            (change==Change::RefreshMaterializedView || change==Change::Drop)) {
+            auto target=scopeDatabase(profile,node);
+            target.advanced.initialSql.clear();
+            auto database=connectDatabase(target);
+            const auto actual=readGbaseMaterializedView(*database,target,node,cancel);
+            read(*database,gbaseMaterializedViewCommand(target,actual.node,change==Change::RefreshMaterializedView),cancel);
             result.applied=true;
             return result;
         }

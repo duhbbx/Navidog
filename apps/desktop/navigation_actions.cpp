@@ -1722,7 +1722,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       objects->setEnabled(idle && sourceWritable);
       for (const auto& object : {QString("view"), QString("materializedView"), QString("function"), QString("procedure"), QString("trigger"), QString("sequence"), QString("streamSource"), QString("streamSink")}) {
         if (!navidog::supportsSourceDesign(driver, object)) continue;
-        if (driver == navidog::DatabaseKind::MySQL && object == "materializedView") continue;
+        if ((driver == navidog::DatabaseKind::MySQL || driver == navidog::DatabaseKind::GBase8a) &&
+            object == "materializedView") continue;
         if(object=="sequence" && profile!=profiles_.cend() && !navidog::supportsSequences(*profile))continue;
         auto target = node;
         target.kind = object;

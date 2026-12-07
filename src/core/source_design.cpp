@@ -512,7 +512,7 @@ bool supportsSourceDesign(K kind,const QString& object){
     if(isRoutineObject(object))return supportsRoutineDesign(kind,object);
     if(object=="sequence")return supportsSequences(kind);
     if (object=="trigger") return kind==K::Teradata || (routineSqlKind(kind)==K::MySQL && kind!=K::PolarDbX && kind!=K::TdSql && kind!=K::GBase8a) || kind==K::MariaDB || kind==K::PolarDbMySql || kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::OceanBase || kind==K::Dolt || supportsCrossDatabaseTriggers(kind);
-    if (object=="materializedView") return kind==K::H2 || isTrinoFamily(kind) || kind==K::Redshift || kind==K::Oscar || kind==K::BigQuery || kind==K::Databend || hasOlapWorkbench(kind) || (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind);
+    if (object=="materializedView") return kind==K::GBase8a || kind==K::H2 || isTrinoFamily(kind) || kind==K::Redshift || kind==K::Oscar || kind==K::BigQuery || kind==K::Databend || hasOlapWorkbench(kind) || (usesNativePostgres(kind) && kind!=K::Doltgres) || usesPostgresJdbcBindings(kind) || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || kind==K::ClickHouse || usesStandardMySqlDialect(kind) || kind==K::OceanBase || kind==K::PolarDbMySql || kind==K::PolarDbX || kind==K::GreatSql || kind==K::GoldenDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind);
     if (object=="view") return supportsViewDesign(kind);
     if (kind==K::SQLite) return false;
     return (object=="view" || isRoutineObject(object)) &&
@@ -527,12 +527,14 @@ bool supportsSourceDesign(K kind,const CatalogNode& node) {
 SourceDefinition materializedViewRevisionDraft(const ConnectionProfile& profile,
                                                const SourceDefinition& original, const QString& newName) {
     const auto& prior=original.node;
+    const bool gbase=profile.driver==K::GBase8a;
     if (!supportsMaterializedViewRevision(profile.driver) || !original.exists ||
-        prior.kind!="materializedView" || prior.object.isEmpty() || prior.schema.isEmpty() ||
+        prior.kind!="materializedView" || prior.object.isEmpty() ||
+        (gbase ? prior.database.isEmpty() || !prior.tableProperties.contains("gbaseMaterializedClusterId") : prior.schema.isEmpty()) ||
         (profile.driver==K::PrestoSql && prior.database.isEmpty()) ||
         isSystemCatalogNode(profile.driver,prior) || profile.readOnly || profile.http.enabled)
         fail("请选择可写连接中的已保存物化视图。");
-    if (newName.trimmed()!=newName || newName.isEmpty() || newName.toUtf8().size()>128 ||
+    if (newName.trimmed()!=newName || newName.isEmpty() || newName.toUtf8().size()>(gbase?64:128) ||
         newName.compare(prior.object,Qt::CaseInsensitive)==0 ||
         std::any_of(newName.cbegin(),newName.cend(),[](QChar character) { return character.unicode()<32; }) ||
         (profile.driver==K::PrestoSql && isPrestoSqlMaterializedStorage(newName)))
@@ -549,7 +551,7 @@ SourceDefinition materializedViewRevisionDraft(const ConnectionProfile& profile,
         return found.compare(expected,profile.driver==K::PrestoSql ? Qt::CaseInsensitive : Qt::CaseSensitive)==0;
     };
     if (parsed.kind!=prior.kind || !matches(parsed.name,prior.object) ||
-        (!parsed.schema.isEmpty() && !matches(parsed.schema,prior.schema)) ||
+        (!parsed.schema.isEmpty() && !matches(parsed.schema,gbase ? prior.database : prior.schema)) ||
         (!parsed.database.isEmpty() && !matches(parsed.database,prior.database)))
         fail("原定义的对象与选中的物化视图不同，请重新读取。");
 
@@ -558,6 +560,8 @@ SourceDefinition materializedViewRevisionDraft(const ConnectionProfile& profile,
     draft.node.object=draft.node.name=profile.driver==K::PrestoSql ? newName.toLower() : newName;
     draft.node.database=prior.database;
     draft.node.schema=prior.schema;
+    if (gbase)
+        draft.node.tableProperties["gbaseMaterializedClusterId"]=prior.tableProperties.value("gbaseMaterializedClusterId");
     draft.sql=createMode(rewriteSourceTarget(original.sql,profile,draft.node),profile.driver,false);
     draft.creationContext["editorHint"]=profile.driver==K::PrestoSql
         ? "保存时会按新名称创建物化视图。存储属性请核对 WITH 子句，新视图的权限由服务端创建规则决定。"
@@ -565,6 +569,8 @@ SourceDefinition materializedViewRevisionDraft(const ConnectionProfile& profile,
     return draft;
 }
 QString sourceTemplate(const ConnectionProfile& original,const CatalogNode& n){
+    if (original.driver==K::GBase8a && n.kind=="materializedView")
+        return gbaseMaterializedViewTemplate(original,n);
     if (isGenericJdbc(original.driver)) {
         auto syntax=original;
         syntax.driver=genericJdbcViewDialect(n);
@@ -1067,6 +1073,8 @@ SourceDesignResult applyGenericJdbcView(const ConnectionProfile& profile,const S
 }
 
 QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
+    if (original.driver==K::GBase8a && n.kind=="materializedView")
+        return gbaseMaterializedViewCommand(original,n,false);
     if (isGenericJdbc(original.driver))
         return QString(n.kind=="materializedView" ? "DROP MATERIALIZED VIEW " : "DROP VIEW ")+
             genericJdbcViewName(n,genericJdbcViewDialect(n))+" RESTRICT";
@@ -1087,6 +1095,8 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?qualified(original,n):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && (isH2Family(p.driver) || p.driver==K::HsqlDb)?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
+    if (original.driver==K::GBase8a && node.kind=="materializedView")
+        return readGbaseMaterializedView(db,original,node,cancel);
     if (isGenericJdbc(original.driver)) {
         if (genericJdbcViewDialect(node)==K::PostgreSQL) checked(db,"SET search_path = pg_catalog",cancel);
         return readGenericJdbcView(db,original,node,cancel);
@@ -1841,6 +1851,13 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if (p.driver==K::HsqlDb && node.kind=="view" && (node.schema.isEmpty() || isSystemCatalogNode(p.driver,node)))
             fail("请选择 HyperSQL 用户 Schema 中的视图。");
         db=connectDatabase(connection);
+        if (p.driver==K::GBase8a && node.kind=="materializedView") {
+            if (remove) {
+                const auto live=readGbaseMaterializedView(*db,p,node,cancel);
+                if (live.sql!=before.sql || live.node.key!=before.node.key)
+                    fail("GBase 8a 物化视图已变化，请刷新目录。");
+            } else verifyGbaseMaterializedScope(*db,node,cancel);
+        }
         if (interSystemsView) {
             applyQuerySchema(*db,connection,node.schema,cancel);
             if (before.exists) {

@@ -1,4 +1,5 @@
 #include "navidog/informix.hpp"
+#include "navidog/analytical_jdbc.hpp"
 #include "../src/core/jdbc_catalog.hpp"
 #include "../src/core/hsql_objects.hpp"
 #include "../src/core/derby_objects.hpp"
@@ -2694,6 +2695,60 @@ private slots:
             p.readOnly=false;p.http.enabled=true;QVERIFY_EXCEPTION_THROWN(materializedViewRefreshSql(p,n),std::runtime_error);
         }
         QVERIFY(!nodeActions(n,true,DatabaseKind::SQLite).contains(NodeAction::RefreshMaterializedView));
+    }
+    void gbase8aMaterializedViewsUseExactVirtualClusterAndNativeCommands() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::GBase8a;
+        CatalogNode parent;
+        parent.kind="database";
+        parent.name=parent.database="SALES";
+        ViewCatalog db;
+        bool enabled=true;
+        db.answer=[&](const QString& sql) {
+            if (sql.startsWith("SHOW GLOBAL VARIABLES"))
+                return rows({{"gcluster_enable_mview",enabled?"1":"0"}});
+            if (sql=="SELECT COALESCE(VC(),'')") return rows({{"vc-123"}});
+            if (sql=="SELECT VC()") return rows({{"vc-123"}});
+            if (sql=="SHOW VCS") return rows({{"vc-123","analytics"}});
+            if (sql.contains("FROM gclusterdb.view_status"))
+                return rows({{19,"ROLLUP","COMPLETE","DEMAND"}});
+            if (sql.startsWith("SHOW CREATE VIEW"))
+                return rows({{"ROLLUP",R"(CREATE MATERIALIZED VIEW `SALES`.`ROLLUP` REFRESH COMPLETE ON DEMAND AS SELECT id FROM sales.transactions)"}},
+                            {"View","Create View"});
+            if (sql.contains("FROM information_schema.tables"))
+                return rows({{"ROLLUP","VIEW"},{"REPORT","VIEW"}});
+            return QueryResult{};
+        };
+        const auto folders=loadCatalog(db,profile,parent,cancellation());
+        QVERIFY(std::any_of(folders.nodes.cbegin(),folders.nodes.cend(),[](const auto& item) {
+            return item.kind=="materializedViews";
+        }));
+        parent.kind="materializedViews";
+        const auto catalog=loadCatalog(db,profile,parent,cancellation());
+        QCOMPARE(catalog.nodes.size(),1);
+        QCOMPARE(db.bindings,QVector<QVariant>({"vc-123","SALES"}));
+        const auto node=catalog.nodes.front();
+        QCOMPARE(node.key,QString("19"));
+        const auto definition=readSourceDefinition(db,profile,node,cancellation());
+        QCOMPARE(definition.node.tableProperties.value("gbaseMaterializedRefreshTime").toString(),QString("DEMAND"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,CatalogObjectChange::RefreshMaterializedView),
+            QString("REFRESH VIEW `SALES`.`ROLLUP`"));
+        QCOMPARE(catalogObjectChangeSql(profile,node,CatalogObjectChange::Drop),
+            QString("DROP VIEW `SALES`.`ROLLUP`"));
+        QVERIFY(sourceTemplate(profile,node).contains("REFRESH COMPLETE ON DEMAND"));
+        const auto draft=materializedViewRevisionDraft(profile,definition,"ROLLUP_NEW");
+        QVERIFY(draft.sql.startsWith("CREATE MATERIALIZED VIEW `SALES`.`ROLLUP_NEW`"));
+        QCOMPARE(draft.node.tableProperties.value("gbaseMaterializedClusterId").toString(),QString("vc-123"));
+        auto stale=node;
+        stale.key="42";
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,stale,cancellation()),std::runtime_error);
+        stale=node;
+        stale.tableProperties["gbaseMaterializedClusterId"]="vc-456";
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,stale,cancellation()),std::runtime_error);
+        parent.kind="views";
+        QCOMPARE(loadCatalog(db,profile,parent,cancellation()).nodes.front().object,QString("REPORT"));
+        enabled=false;
+        QVERIFY_EXCEPTION_THROWN(verifyGbaseMaterializedScope(db,node,cancellation()),std::runtime_error);
     }
     void h2MaterializedCatalogHidesBackingTablesAndUsesNativeScript() {
         ConnectionProfile p; p.driver=DatabaseKind::H2;

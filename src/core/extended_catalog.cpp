@@ -370,6 +370,12 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             add("procedures","存储过程");
         }
         if (kind==DatabaseKind::GBase8a && !parent.database.isEmpty() && !isSystemCatalogNode(kind,parent)) {
+            try {
+                if (gbaseMaterializedViewsEnabled(db,cancel))
+                    add("materializedViews","物化视图");
+            } catch (const std::exception&) {
+                if (cancel->load()) result.cancelled=true;
+            }
             // The documented compatibility catalog can be empty or inaccessible.
             // Offer the group when the selected VC actually exposes triggers.
             try {
@@ -384,6 +390,8 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
                 if (cancel->load()) result.cancelled=true;
             }
         }
+    } else if (node=="materializedViews" && kind==DatabaseKind::GBase8a) {
+        return readGbaseMaterializedViews(db,parent,cancel);
     } else if (node=="triggers" && kind==DatabaseKind::GBase8a) {
         const auto cluster=gbaseSessionVirtualCluster(db,cancel);
         const auto triggers=db.executeBound(
@@ -477,6 +485,16 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
             const auto objects=db.execute(query,{10000,8*1024*1024,8192},cancel);
             if (objects.cancelled || cancel->load()) {result.cancelled=true;return result;}
             for (const auto& row:objects.rows) materialized.insert(row.value(0).toString());
+        }
+        if (node=="views" && kind==DatabaseKind::GBase8a && !isSystemCatalogNode(kind,parent) &&
+            gbaseMaterializedViewsEnabled(db,cancel)) {
+            try {
+                const auto views=readGbaseMaterializedViews(db,parent,cancel);
+                for (const auto& view:views.nodes) materialized.insert(view.object);
+                if (views.cancelled) {result.cancelled=true;return result;}
+            } catch (const std::exception&) {
+                if (cancel->load()) {result.cancelled=true;return result;}
+            }
         }
         for (const auto& row : rows(tableListSql(kind, scope, true), tableListSql(kind, scope))) {
             const auto view = row.value(1).toString().contains("VIEW", Qt::CaseInsensitive);
