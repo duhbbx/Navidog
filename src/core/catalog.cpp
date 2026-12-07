@@ -624,6 +624,8 @@ QString rocketMqCommand(const CatalogNode &node) {
   if (node.kind == "rocketBrokers") request["op"] = "status";
   else if (node.kind == "rocketGroups") request["op"] = "groups";
   else if (node.kind == "rocketTopic" || node.kind == "rocketQueues") request = {{"op","queues"},{"topic",node.object}};
+  else if (node.kind == "rocketQueue") request = {{"op","preview"},{"topic",node.object},
+    {"broker",node.tableProperties.value("broker").toString()},{"queue",node.tableProperties.value("queue").toInt()},{"offset","earliest"}};
   else if (node.kind == "rocketOffsets") request = {{"op","offsets"},{"topic",node.object}};
   else if (node.kind == "rocketGroup") request = {{"op","offsets"},{"group",node.object}};
   return QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Compact));
@@ -640,11 +642,12 @@ CatalogResult loadRocketMqCatalog(Database &db, const CatalogNode &parent, const
   }
   if (parent.kind == "rocketTopic") {
     out.nodes << child(parent,"rocketQueues","队列",false)
-              << child(parent,"rocketOffsets","位点",false);
+              << child(parent,"rocketOffsets","位点",true);
     return out;
   }
   const bool topics = parent.kind == "rocketTopics";
-  if (!topics && parent.kind != "rocketGroups") return out;
+  const bool offsets = parent.kind == "rocketOffsets";
+  if (!topics && !offsets && parent.kind != "rocketGroups") return out;
   const auto result = db.execute(rocketMqCommand(parent),{2000,4*1024*1024,4096},cancel);
   out.error = result.error;
   out.cancelled = result.cancelled;
@@ -652,6 +655,19 @@ CatalogResult loadRocketMqCatalog(Database &db, const CatalogNode &parent, const
   if (out.cancelled || !out.error.isEmpty()) return out;
   QSet<QString> names;
   for (const auto &row : result.rows) {
+    if (offsets) {
+      const auto broker=row.value(0).toString();
+      bool valid=false;
+      const auto queue=row.value(2).toInt(&valid);
+      if (broker.isEmpty() || !valid || queue<0 || row.value(1).toString()!=parent.object) continue;
+      auto node=child(parent,"rocketQueue",broker+" / "+QString::number(queue),false,
+        row.value(3).toString()+"–"+row.value(4).toString());
+      node.key=node.name;
+      node.tableProperties["broker"]=broker;
+      node.tableProperties["queue"]=queue;
+      out.nodes<<node;
+      continue;
+    }
     const auto name = row.value(0).toString();
     if (names.contains(name)) continue;
     names.insert(name);

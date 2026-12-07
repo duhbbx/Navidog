@@ -1,4 +1,6 @@
 #include "navidog/database.hpp"
+#include "navidog/rocketmq_commands.hpp"
+#include "navidog/json_integer.hpp"
 #include "collector.hpp"
 
 #include <QDateTime>
@@ -11,10 +13,12 @@
 #include <QTcpSocket>
 #include <QTimer>
 #include <QUrl>
+#include <QUuid>
 #include <QtEndian>
 
 #include <algorithm>
 #include <cctype>
+#include <tuple>
 
 namespace navidog {
 namespace {
@@ -22,7 +26,10 @@ using native::fail;
 using native::Collector;
 
 // Apache RocketMQ 5.3.2 remoting RequestCode and JSON serialization.
-enum class Request : int { Messages = 12, Route = 105, Brokers = 106, Groups = 201, QueueOffsets = 202, Topics = 206, GroupOffsets = 208 };
+enum class Request : int {
+    Send = 10, Messages = 12, ViewMessage = 33, Route = 105, Brokers = 106, Groups = 201,
+    QueueOffsets = 202, Topics = 206, GroupOffsets = 208, QueueIndex = 321, TopicConfig = 351
+};
 constexpr int maxFrame = 8 * 1024 * 1024;
 constexpr int maxHeader = 64 * 1024;
 constexpr int maxBrokers = 64;
@@ -64,10 +71,14 @@ Endpoint brokerEndpoint(const QString &address) {
 struct Frame {
     int protocolVersion;
     QByteArray body;
+    int code = 0;
+    QJsonObject fields;
+    QString remark;
 };
 
 Frame request(const Endpoint &endpoint, Request operation, const QJsonObject &fields,
-              const QDeadlineTimer &deadline, const Cancellation &token) {
+              const QDeadlineTimer &deadline, const Cancellation &token, const QByteArray& payload={},
+              bool* submitted=nullptr) {
     QTcpSocket socket;
     socket.setReadBufferSize(maxFrame + 4);
     waitTime(deadline,token);
@@ -94,10 +105,13 @@ Frame request(const Endpoint &endpoint, Request operation, const QJsonObject &fi
         {"code",int(operation)},{"language","CPP"},{"version",0},{"opaque",opaque},
         {"flag",0},{"serializeTypeCurrentRPC","JSON"},{"extFields",fields}}).toJson(QJsonDocument::Compact);
     QByteArray outbound(8,Qt::Uninitialized);
-    qToBigEndian(quint32(header.size()+4),outbound.data());
+    qToBigEndian(quint32(header.size()+payload.size()+4),outbound.data());
     qToBigEndian(quint32(header.size()),outbound.data()+4);
     outbound += header;
-    if (socket.write(outbound) != outbound.size()) fail("无法发送 RocketMQ 请求");
+    outbound += payload;
+    const auto written=socket.write(outbound);
+    if (submitted && written>0) *submitted=true;
+    if (written != outbound.size()) fail("无法发送 RocketMQ 请求");
     while (socket.bytesToWrite() > 0) {
         if (!socket.waitForBytesWritten(waitTime(deadline,token)) && socket.state() == QAbstractSocket::UnconnectedState)
             fail("RocketMQ 已断开连接");
@@ -113,11 +127,14 @@ Frame request(const Endpoint &endpoint, Request operation, const QJsonObject &fi
     if (response.value("opaque").toInt(-1) != opaque || (response.value("flag").toInt() & 1) == 0)
         fail("RocketMQ 响应与请求不匹配");
     const int code = response.value("code").toInt(-1);
-    if (operation == Request::Messages && code == 22)
-        return {response.value("version").toInt(-1),{}};
-    if (code != 0)
-        fail(QString("RocketMQ 管理请求失败（%1）%2").arg(code).arg(response.value("remark").toString().left(512)));
-    return {response.value("version").toInt(-1),receive(socket,int(length-4-headerLength),deadline,token)};
+    if (operation==Request::Messages && code==22)
+        return {response.value("version").toInt(-1),{},code,{},{}};
+    if (code<0) fail("RocketMQ 响应缺少状态码。");
+    const auto remark=response.value("remark").toString().left(512);
+    if (code!=0 && operation!=Request::Send)
+        fail(QString("RocketMQ 管理请求失败（%1）%2").arg(code).arg(remark));
+    return {response.value("version").toInt(-1),receive(socket,int(length-4-headerLength),deadline,token),
+        code,response.value("extFields").toObject(),remark};
 }
 
 // Fastjson writes map keys as JSON tokens instead of strings for Broker IDs
@@ -233,7 +250,7 @@ public:
 };
 
 void readMessages(const QByteArray &bytes, const QString &topic, const QString &key, Collector &output,
-                  const Cancellation &cancel) {
+                  const Cancellation &cancel, int expectedQueue=-1, qint64 minimumOffset=0, qint64 endOffset=0) {
     MessageRecord body(bytes);
     while (!body.empty() && !cancel->load() && !output.result.truncated) {
         const auto size = body.integer();
@@ -265,7 +282,9 @@ void readMessages(const QByteArray &bytes, const QString &topic, const QString &
             if (name == "KEYS") keys = QString::fromUtf8(property.mid(separator+1)).split(' ',Qt::SkipEmptyParts);
             if (name == "TAGS") tags = QString::fromUtf8(property.mid(separator+1));
         }
-        if (namedTopic != topic || !keys.contains(key)) continue; // The index matches a hash.
+        if (namedTopic!=topic || (expectedQueue>=0 && (queue!=quint32(expectedQueue) ||
+            offset<quint64(minimumOffset) || offset>=quint64(endOffset)))) continue;
+        if (!key.isEmpty() && !keys.contains(key)) continue; // The key index matches a hash.
         const auto id = (storeHost.toByteArray() + physical.toByteArray()).toHex().toUpper();
         const auto displayed = payload.first(qMin(payload.size(),qsizetype(output.limits.maxCellBytes)));
         output.result.cellTruncated |= displayed.size() != payload.size();
@@ -284,6 +303,7 @@ class RocketMqDatabase final : public Database {
     Endpoint server_;
     int timeoutMs_;
     int protocolVersion_;
+    bool readOnly_;
 
     QJsonObject admin(Request code, const QJsonObject &fields, const QDeadlineTimer &deadline, const Cancellation &cancel) const {
         return bodyJson(request(server_,code,fields,deadline,cancel));
@@ -341,10 +361,168 @@ class RocketMqDatabase final : public Database {
         }
     }
 
+    Broker commandBroker(const RocketMqMessageCommand& command,bool write,const QDeadlineTimer& deadline,
+                         const Cancellation& cancel) const {
+        const auto route=admin(Request::Route,{{"topic",command.topic}},deadline,cancel);
+        int count=0;
+        for (const auto& value:route.value("queueDatas").toArray()) {
+            const auto queue=value.toObject();
+            if (queue.value("brokerName").toString()!=command.broker) continue;
+            if (++count>1 || command.queue>=queue.value(write?"writeQueueNums":"readQueueNums").toInt(0) ||
+                (queue.value("perm").toInt()&(write?2:4))==0)
+                fail("RocketMQ 队列已变化或缺少所需权限，请刷新目录。");
+        }
+        if (count!=1) fail("RocketMQ Topic 未在此 Broker 上注册。");
+        const auto brokers=route.value("brokerDatas").toArray();
+        if (brokers.size()>maxBrokers) fail("RocketMQ Broker 数量超出限制。");
+        for (const auto& entry:brokers) {
+            const auto broker=entry.toObject();
+            if (broker.value("brokerName").toString()!=command.broker) continue;
+            const auto address=broker.value("brokerAddrs").toObject().value("0").toString();
+            if (!address.isEmpty()) return {command.broker,broker.value("cluster").toString(),address};
+        }
+        fail("RocketMQ 主 Broker 不可用。");
+    }
+
+    void publish(const RocketMqMessageCommand& command,Collector& out,const QDeadlineTimer& deadline,
+                 const Cancellation& cancel) const {
+        const auto broker=commandBroker(command,true,deadline,cancel);
+        const auto endpoint=brokerEndpoint(broker.address);
+        const auto topic=bodyJson(request(endpoint,Request::TopicConfig,{{"topic",command.topic},{"lo","true"}},deadline,cancel));
+        const auto attributes=topic.value("attributes").toObject();
+        const auto type=attributes.value("message.type").toString("NORMAL");
+        if (topic.value("topicName").toString()!=command.topic || topic.value("order").toBool() ||
+            (type!="NORMAL" && type!="MIXED") || !topic.value("mappingDetail").toObject().isEmpty() ||
+            command.queue>=topic.value("writeQueueNums").toInt())
+            fail("请选择本 Broker 上支持普通消息的现有队列。");
+
+        const auto messageId=QUuid::createUuid().toString(QUuid::Id128).toUpper();
+        QString properties;
+        const auto property=[&](const QString& name,const QString& value) {
+            if (!value.isEmpty()) properties+=name+QChar(1)+value+QChar(2);
+        };
+        property("UNIQ_KEY",messageId);
+        property("KEYS",command.key);
+        property("TAGS",command.tag);
+        property("WAIT","true");
+        // A per-request nonexistent default topic disables broker-side auto creation.
+        const QJsonObject fields{{"topic",command.topic},{"producerGroup","Navidog"},
+            {"defaultTopic","NAVIDOG_NO_AUTOCREATE_"+messageId},{"defaultTopicQueueNums","0"},
+            {"queueId",QString::number(command.queue)},{"sysFlag","0"},{"flag","0"},
+            {"bornTimestamp",QString::number(QDateTime::currentMSecsSinceEpoch())},{"properties",properties},
+            {"reconsumeTimes","0"},{"unitMode","false"},{"batch","false"},{"bname",command.broker}};
+        bool submitted=false;
+        try {
+            const auto reply=request(endpoint,Request::Send,fields,deadline,cancel,command.payload,&submitted);
+            const auto storedId=reply.fields.value("msgId").toString();
+            bool validOffset=false,validQueue=false;
+            const auto offset=reply.fields.value("queueOffset").toString().toLongLong(&validOffset);
+            const auto queue=reply.fields.value("queueId").toString().toInt(&validQueue);
+            if (reply.code!=0) {
+                if (reply.code==13 || reply.code==16 || reply.code==17 || reply.code==29) submitted=false;
+                fail(QString("RocketMQ 发布返回状态 %1。 %2").arg(reply.code).arg(reply.remark));
+            }
+            if (storedId.isEmpty() || !validOffset || offset<0 || !validQueue || queue!=command.queue)
+                fail("RocketMQ 未返回完整的投递确认。");
+            out.result.columns=QStringList{"Topic","Broker","队列","位点","消息 ID","客户端消息 ID"};
+            out.result.affectedRows=1;
+            out.add({boundText(command.topic,out),boundText(broker.name,out),queue,offset,
+                boundText(storedId,out),boundText(messageId,out)});
+        } catch (const Cancelled&) {
+            if (!submitted) throw;
+            out.result.executionUnknown=true;
+            out.result.error="RocketMQ 投递结果未知，请核对后再尝试。客户端消息 ID "+messageId;
+        } catch (const std::exception& exception) {
+            if (!submitted) throw;
+            out.result.executionUnknown=true;
+            out.result.error="RocketMQ 投递结果未知，请核对后再尝试。客户端消息 ID "+messageId+
+                "。"+QString::fromUtf8(exception.what());
+        }
+    }
+
+    void consumeQueue(const RocketMqMessageCommand& command,Collector& out,const QDeadlineTimer& deadline,
+                      const Cancellation& cancel) {
+        using O=RocketMqMessageCommand::Operation;
+        const auto broker=commandBroker(command,false,deadline,cancel);
+        const auto endpoint=brokerEndpoint(broker.address);
+        const auto config=bodyJson(request(endpoint,Request::TopicConfig,{{"topic",command.topic},{"lo","true"}},deadline,cancel));
+        if (config.value("topicName").toString()!=command.topic || !config.value("mappingDetail").toObject().isEmpty() ||
+            command.queue>=config.value("readQueueNums").toInt() ||
+            config.value("attributes").toObject().value("queue.type").toString("SimpleCQ")!="SimpleCQ")
+            fail("此入口需要可读取的本地 RocketMQ 队列。");
+        const auto range=[&](const QDeadlineTimer& timeout) {
+            const auto stats=bodyJson(request(endpoint,Request::QueueOffsets,{{"topic",command.topic}},timeout,cancel));
+            const auto offsets=stats.value("offsetTable").toObject();
+            for (auto it=offsets.constBegin();it!=offsets.constEnd();++it) {
+                const auto queue=QJsonDocument::fromJson(it.key().toUtf8()).object();
+                if (queue.value("topic").toString()!=command.topic || queue.value("queueId").toInt(-1)!=command.queue ||
+                    queue.value("brokerName").toString()!=command.broker) continue;
+                const auto low=jsonInteger(it.value().toObject().value("minOffset"),-1);
+                const auto high=jsonInteger(it.value().toObject().value("maxOffset"),-1);
+                if (low>=0 && high>=low) return std::pair{low,high};
+            }
+            fail("RocketMQ 未返回此队列的有效位点范围。");
+        };
+        out.result.columns=QStringList{"消息 ID","Topic","队列","位点","存储时间 (ms)","标签","编码","消息体"};
+        auto [low,high]=range(deadline);
+        auto offset=command.latest?high:command.offset<0?low:command.offset;
+        const bool follow=command.operation==O::Follow;
+        const int count=qMin(command.count,out.limits.maxRows);
+        int examined=0;
+        QDeadlineTimer polling(follow?command.seconds*1000:deadline.remainingTime());
+        while (!cancel->load() && examined<count && !out.result.truncated) {
+            if (offset<low || offset>high) fail("RocketMQ 位点超出当前队列保留范围。");
+            if (offset<high) {
+                const auto requested=qMin<qint64>(count-examined,high-offset);
+                const auto entries=bodyJson(request(endpoint,Request::QueueIndex,{{"topic",command.topic},
+                    {"queueId",QString::number(command.queue)},{"index",QString::number(offset)},
+                    {"count",QString::number(requested)}},polling,cancel));
+                if (!entries.value("queueData").isArray()) fail("RocketMQ 未返回队列索引。");
+                const auto records=entries.value("queueData").toArray();
+                if (records.size()>requested) fail("RocketMQ 返回过多队列索引。");
+                if (records.isEmpty()) {
+                    out.result.truncated=true;
+                    break;
+                }
+                for (const auto& value:records) {
+                    if (cancel->load() || out.result.truncated) break;
+                    const auto row=value.toObject();
+                    const auto physical=jsonInteger(row.value("physicOffset"),-1);
+                    const auto size=row.value("physicSize").toInt(-1);
+                    if (physical<0 || size<4 || size>maxFrame) fail("RocketMQ 队列索引包含无效的消息位置。");
+                    const auto frame=request(endpoint,Request::ViewMessage,
+                        {{"offset",QString::number(physical)},{"topic",command.topic}},polling,cancel);
+                    const auto before=out.result.rows.size();
+                    readMessages(frame.body,command.topic,command.key,out,cancel,command.queue,offset,offset+requested);
+                    if (preview_ && out.result.rows.size()>before) preview_(out.result);
+                    ++examined;
+                }
+                offset+=requested;
+                continue;
+            }
+            if (!follow || polling.remainingTime()<450) break;
+            // Follow the queue's own offsets without registering a consumer group.
+            QEventLoop wait;
+            QTimer wake;
+            wake.setInterval(50);
+            int ticks=0;
+            QObject::connect(&wake,&QTimer::timeout,&wait,[&] {
+                if (cancel->load() || ++ticks==5) wait.quit();
+            });
+            wake.start();
+            wait.exec(QEventLoop::ExcludeUserInputEvents);
+            if (cancel->load() || polling.remainingTime()<150) break;
+            std::tie(low,high)=range(polling);
+        }
+        if (examined>=count && (offset<high || follow)) out.result.truncated=true;
+    }
+
+
 public:
     explicit RocketMqDatabase(const ConnectionProfile &profile)
         :server_{profile.host,profile.port},timeoutMs_(profile.advanced.connectTimeout * 1000),
-          protocolVersion_(request(server_,Request::Brokers,{},QDeadlineTimer(timeoutMs_),cancellation()).protocolVersion) {}
+          protocolVersion_(request(server_,Request::Brokers,{},QDeadlineTimer(timeoutMs_),cancellation()).protocolVersion),
+          readOnly_(profile.readOnly) {}
 
     QStringList tables() override { return {}; }
     QString serverVersion() override {
@@ -358,9 +536,17 @@ public:
         try {
             QJsonParseError error;
             const auto input = command.toUtf8();
-            if (input.size() > 4096) fail("RocketMQ 命令过长");
-            const auto operation = QJsonDocument::fromJson(input,&error).object();
-            const auto op = operation.value("op").toString();
+            if (input.size()>256*1024) fail("RocketMQ 命令过长。");
+            const auto operation=QJsonDocument::fromJson(input,&error).object();
+            const auto op=operation.value("op").toString();
+            if (op=="publish" || op=="preview" || op=="follow") {
+                const auto message=parseRocketMqMessageCommand(readOnly_,operation);
+                if (message.operation==RocketMqMessageCommand::Operation::Publish) publish(message,out,deadline,cancel);
+                else consumeQueue(message,out,deadline,cancel);
+                out.result.cancelled|=cancel->load() && !out.result.executionUnknown && !out.result.affectedRows;
+                return std::move(out.result);
+            }
+            if (input.size()>4096) fail("RocketMQ 管理命令过长。");
             const auto topic = operation.value("topic").toString();
             const auto group = operation.value("group").toString();
             if ((!topic.isEmpty() && !resourceName(topic)) || (!group.isEmpty() && !resourceName(group)))
@@ -409,7 +595,7 @@ public:
                     }
                 }
             } else {
-                fail(R"(请输入只读 RocketMQ 命令，例如 {"op":"topics"}，队列与位点命令需填写 topic)");
+                fail(R"(请输入 RocketMQ 命令，例如 {"op":"topics"}；消息操作请从 Topic 的队列菜单进入。)");
             }
         } catch (const Cancelled &) {
             out.result.cancelled = true;

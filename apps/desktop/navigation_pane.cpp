@@ -848,7 +848,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
     }
     if (node.kind == "table" || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection" ||
         QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "etcdStatus", "etcdKey", "consulKey", "consulToken", "consulRole", "consulPolicy", "nacosConfig", "zooStatus", "kafkaBrokers", "kafkaGroup", "kafkaPartition", "pulsarPartition", "pulsarSubscription",
-                    "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketGroup", "searchIndex", "searchAlias",
+                    "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketQueue", "rocketGroup", "searchIndex", "searchAlias",
                     "couchbaseCollection", "firestoreCollection", "cosmosContainer", "ravenCollection", "couchdbDatabase", "hbaseTable", "dynamoTable", "natsConsumer",
                     "timescaleAggregate", "timescaleChunk", "streamTable", "streamView", "streamSource", "streamSink", "messageResource",
                     "serviceBusSubscription", "vectorCollection", "vectorPartition", "vectorIndex", "vectorField", "vectorAlias",
@@ -1804,7 +1804,7 @@ void NavigationPane::queueRefresh(const QString &profileId) {
         "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "packages", "package", "mongoCollection", "tablespaces",
         "vectorDatabases", "vectorDatabase", "vectorCollections", "vectorCollection", "vectorFields", "vectorIndexes", "vectorPartitions",
         "vectorAliases", "vectorTenants", "vectorPropertyIndexes", "consulKeys", "consulPrefix", "consulAcl", "consulTokens", "consulRoles", "consulPolicies", "nacosNamespaces", "nacosNamespace",
-        "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "pulsarTenants", "pulsarTenant", "pulsarNamespace", "pulsarTopics", "pulsarTopic", "pulsarPartitions", "pulsarSubscriptions", "rocketTopics", "rocketTopic", "rocketGroups", "zooNode", "tdStables", "tdChildren", "cnosStreams", "cnosStream", "hivePartitions", "impalaPartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements", "iotdbTableDevices", "neoLabels", "neoTypes", "neoIndexes", "neoConstraints", "nebulaSpace", "nebulaTags", "nebulaEdges"};
+        "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "pulsarTenants", "pulsarTenant", "pulsarNamespace", "pulsarTopics", "pulsarTopic", "pulsarPartitions", "pulsarSubscriptions", "rocketTopics", "rocketTopic", "rocketGroups", "rocketOffsets", "zooNode", "tdStables", "tdChildren", "cnosStreams", "cnosStream", "hivePartitions", "impalaPartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements", "iotdbTableDevices", "neoLabels", "neoTypes", "neoIndexes", "neoConstraints", "nebulaSpace", "nebulaTags", "nebulaEdges"};
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
         auto *item = *it;
         if (item->data(0, ProfileRole).toString() != profileId ||

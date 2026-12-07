@@ -147,7 +147,8 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::EtcdKeyCommands: return Icon::Key;
   case A::ZooKeeperCommands: return Icon::Network;
   case A::KafkaCommands:
-  case A::PulsarCommands: return Icon::Message;
+  case A::PulsarCommands:
+  case A::RocketMqCommands: return Icon::Message;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
   case A::VectorCommands:
@@ -899,6 +900,29 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       draft(Icon::Export,"发布消息",publish,true);
       added=commands->menuAction();
       added->setObjectName("contextKafkaCommands");
+      break;
+    }
+    case A::RocketMqCommands: {
+      auto *commands=addIconMenu(menu,Icon::Message,"RocketMQ 消息");
+      const auto draft=[&](Icon icon,const QString& label,QJsonObject request,bool writes=false) {
+        request["topic"]=node.object;
+        if (request.value("op")!="messages") {
+          request["broker"]=node.tableProperties.value("broker").toString();
+          request["queue"]=node.tableProperties.value("queue").toInt();
+        }
+        auto* action=addIconAction(*commands,icon,label,this,[this,id,request] {
+          newQuery(QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Indented)),id);
+        });
+        action->setEnabled(!writes || !readOnly);
+      };
+      draft(Icon::Search,"按消息键查找",{{"op","messages"},{"key",""}});
+      if (node.kind=="rocketQueue") {
+        draft(Icon::Views,"按位点预览",{{"op","preview"},{"offset","earliest"},{"count",16}});
+        draft(Icon::Query,"连续预览新消息",{{"op","follow"},{"offset","latest"},{"seconds",5}});
+        draft(Icon::Export,"发布消息",{{"op","publish"},{"body",""},{"confirm",""}},true);
+      }
+      added=commands->menuAction();
+      added->setObjectName("contextRocketMqCommands");
       break;
     }
     case A::PulsarCommands: {

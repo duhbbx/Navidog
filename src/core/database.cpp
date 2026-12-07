@@ -674,7 +674,7 @@ QVector<DriverInfo> driverRegistry() {
     auto compiled = availableDrivers();
     QVector<DriverInfo> drivers{
         {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "官方 C 客户端 · 节点与 ACL", {}, false, 2181},
-        {DatabaseKind::RocketMq, "Apache RocketMQ", "NameServer / Broker Remoting · 只读", {}, false, 9876},
+        {DatabaseKind::RocketMq, "Apache RocketMQ", "NameServer / Broker Remoting", {}, false, 9876},
         {DatabaseKind::Ssh, "SSH", "libssh2 · 终端、SFTP、本地端口转发", {}, false, 22},
         {DatabaseKind::Nats, "NATS JetStream", "官方 NATS C SDK", {}, false, 4222},
         {DatabaseKind::Mqtt, "MQTT", "MQTT 3.1.1 TCP / TLS", {}, false, 1883},

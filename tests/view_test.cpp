@@ -12,6 +12,7 @@
 #include "navidog/zookeeper_commands.hpp"
 #include "navidog/kafka_commands.hpp"
 #include "navidog/pulsar_commands.hpp"
+#include "navidog/rocketmq_commands.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/node_actions.hpp"
@@ -235,6 +236,38 @@ private slots:
         QCOMPARE(search.hits.front().node.object,"app/item");
         QCOMPARE(search.scanned,2);
         QVERIFY(search.warnings.isEmpty());
+    }
+
+    void rocketMqCommandsPreserveQueueScopeAndIntegerOffsets() {
+        const auto publish=parseRocketMqMessageCommand(false,{{"op","publish"},{"topic","owned-events"},
+            {"confirm","owned-events"},{"broker","broker-a"},{"queue",2},{"body_b64","AP8="},{"key","route"}});
+        QCOMPARE(publish.payload,QByteArray::fromHex("00ff"));
+        QCOMPARE(publish.queue,2);
+        QCOMPARE(publish.broker,"broker-a");
+        QVERIFY_EXCEPTION_THROWN(parseRocketMqMessageCommand(true,{{"op","publish"},{"topic","owned-events"},
+            {"confirm","owned-events"},{"broker","broker-a"},{"queue",2},{"body","fixture"}}),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(parseRocketMqMessageCommand(false,{{"op","publish"},{"topic","%RETRY%group"},
+            {"confirm","%RETRY%group"},{"broker","broker-a"},{"queue",2},{"body","fixture"}}),std::runtime_error);
+        const auto follow=parseRocketMqMessageCommand(false,{{"op","follow"},{"topic","owned-events"},
+            {"broker","broker-a"},{"queue",2},{"offset","9007199254740993"},{"seconds",3}});
+        QCOMPARE(follow.offset,9007199254740993LL);
+        QCOMPARE(follow.seconds,3);
+        QVERIFY_EXCEPTION_THROWN(parseRocketMqMessageCommand(false,{{"op","follow"},{"topic","owned-events"},
+            {"broker","broker-a"},{"queue",2},{"group","existing-group"}}),std::runtime_error);
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::RocketMq;
+        CatalogNode folder;
+        folder.kind="rocketOffsets";
+        folder.object="owned-events";
+        ViewCatalog db;
+        db.answer=[](const QString&) { return rows({{"broker-a","owned-events",2,42,50}}); };
+        const auto catalog=loadCatalog(db,profile,folder,cancellation());
+        QCOMPARE(catalog.nodes.size(),1);
+        const auto command=parseRocketMqMessageCommand(false,
+            QJsonDocument::fromJson(previewSql(profile,catalog.nodes.front()).toUtf8()).object());
+        QCOMPARE(command.queue,2);
+        QCOMPARE(command.topic,"owned-events");
+        QCOMPARE(command.offset,-1);
     }
 
     void pulsarUsesScopedPathsAndRequiresExactPublishTarget() {

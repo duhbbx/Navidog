@@ -14,7 +14,7 @@ if(NAVIDOG_WIN7 OR NAVIDOG_HARMONYOS)
     return()
 endif()
 
-target_sources(navidog_core PRIVATE src/drivers/rocketmq.cpp)
+target_sources(navidog_core PRIVATE src/drivers/rocketmq.cpp src/core/rocketmq_commands.cpp)
 target_compile_definitions(navidog_core PRIVATE NAVIDOG_HAS_ROCKETMQ=1)
 
 if(NAVIDOG_FIREBIRD_ROOT)

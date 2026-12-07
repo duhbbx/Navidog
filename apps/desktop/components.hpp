@@ -253,6 +253,7 @@ inline QIcon objectIcon(const QString& kind, bool expandable = false) {
         {"pulsarTenants", Icon::Users}, {"pulsarTenant", Icon::Users}, {"pulsarNamespace", Icon::Folder},
         {"pulsarTopic", Icon::Message}, {"pulsarTopics", Icon::Message}, {"pulsarPartitions", Icon::Tables},
         {"pulsarPartition", Icon::Tables}, {"pulsarSubscriptions", Icon::Users}, {"pulsarSubscription", Icon::Users},
+        {"rocketQueue", Icon::Message},
         {"rocketBrokers", Icon::Network}, {"rocketGroup", Icon::Users}, {"rocketGroups", Icon::Users},
         {"rocketTopic", Icon::Message}, {"rocketTopics", Icon::Message},
         {"rocketQueues", Icon::Sequence}, {"rocketOffsets", Icon::Sequence},

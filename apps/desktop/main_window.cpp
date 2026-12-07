@@ -909,6 +909,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::ZooKeeper ? R"({"operation":"children"})" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Kafka ? R"({"operation":"topics"})" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Pulsar ? R"({"operation":"tenants"})" :
+        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::RocketMq ? R"({"op":"topics"})" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Nacos ? R"({"operation":"configs"})" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Consul ? R"({"operation":"keys"})" :
         profile != profiles_.end() && navidog::isEtcd(profile->driver) ? R"({"operation":"prefix"})" :
