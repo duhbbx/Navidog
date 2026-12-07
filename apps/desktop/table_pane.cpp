@@ -204,7 +204,7 @@ QVariant TableColumnModel::data(const QModelIndex& i,int role)const {
 }
 QVariant TableColumnModel::headerData(int s,Qt::Orientation orientation,int role)const {if(role!=Qt::DisplayRole)return {};if(orientation==Qt::Vertical)return s+1;if((driver_==navidog::DatabaseKind::IoTDb || driver_==navidog::DatabaseKind::CnosDb) && s==5)return "字段类别";if(driver_==navidog::DatabaseKind::CnosDb && s==9)return "编码";if(driver_==navidog::DatabaseKind::Tdengine && s==2)return "标签";if(driver_==navidog::DatabaseKind::Tdengine && s==3)return "组合键";if(driver_==navidog::DatabaseKind::QuestDb && s==2)return "指定时间戳";if(driver_==navidog::DatabaseKind::QuestDb && s==3)return "去重键";return QStringList{"名称","类型","不是 Null","主键","默认值表达式","其他属性","注释","自增 / 标识","生成表达式","排序规则","生成模式","长度","小数点"}.value(s);}
 Qt::ItemFlags TableColumnModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid())return f;
-    if (i.column()==12 && !supportsScale(driver_, columns[i.row()].type)) return f & ~Qt::ItemIsEnabled;
+    if (i.column()==12 && !supportsScale(driver_, columns[i.row()].type)) return f;
     if (navidog::isGenericJdbc(driver_)) {
         const auto& field=columns[i.row()];
         if (field.primaryKey || field.autoIncrement || !field.protectedReason.isEmpty()) return f;

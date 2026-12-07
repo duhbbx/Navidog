@@ -11002,7 +11002,7 @@ a
         TableColumnModel columns(DatabaseKind::MySQL);
         columns.resetColumns({{.name="label",.type="VARCHAR(255)"},{.name="amount",.type="DECIMAL(12,2)"}});
         auto scale=columns.index(0,12);
-        QVERIFY(!(columns.flags(scale)&Qt::ItemIsEnabled));
+        QVERIFY(!(columns.flags(scale)&Qt::ItemIsEditable));
         QVERIFY(!columns.setData(scale,"34",Qt::EditRole));
         QVERIFY(columns.setData(columns.index(0,11),"2000",Qt::EditRole));
         QCOMPARE(columns.columns[0].type,QString("VARCHAR(2000)"));
