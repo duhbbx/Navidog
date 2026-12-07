@@ -444,6 +444,21 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     if (engine == E::Mongo || engine == E::Redis)
         return readCommandAccounts(db, p, cancel);
     ServerAccountCatalog out;
+    if (engine==E::Nacos) {
+        for (const auto kind : {P::User,P::Role}) {
+            const bool role=kind==P::Role;
+            readSection(out.notice,cancel,role ? "角色" : "用户",[&] {
+                auto names=firstColumn(jsonAccountResult(db,{{"operation",role ? "accountRoles" : "accountUsers"}},cancel));
+                names.removeDuplicates();
+                for (const auto& name : names) {
+                    if (name.isEmpty()) continue;
+                    const bool fixed=role ? name=="ROLE_ADMIN" : name==p.user || name=="nacos";
+                    out.principals << ServerPrincipal{name,{},kind,{},fixed};
+                }
+            });
+        }
+        return out;
+    }
     if (engine==E::Etcd) {
         for (const auto kind : {P::User,P::Role}) {
             const bool role=kind==P::Role;
@@ -956,6 +971,22 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     if (engine==E::Mongo || engine==E::Redis)
         return readCommandDetails(db,p,principal,cancel);
     checkName(principal.name,128,engine==E::MySql);
+    if (engine==E::Nacos) {
+        ServerAccountDetails details;
+        const bool role=principal.kind==P::Role;
+        readSection(details.notice,cancel,role ? "成员" : "所属角色",[&] {
+            const auto membership=jsonAccountResult(db,{{"operation","accountRoles"},
+                {role ? "role" : "username",principal.name}},cancel);
+            for (const auto& row : membership.rows)
+                details.permissions << (role ? "成员 · " : "所属角色 · ")+row.value(role ? 1 : 0).toString();
+        });
+        if (role) readSection(details.notice,cancel,"资源权限",[&] {
+            const auto permissions=jsonAccountResult(db,{{"operation","accountPermissions"},{"role",principal.name}},cancel);
+            for (const auto& row : permissions.rows)
+                details.permissions << row.value(2).toString()+" · "+row.value(1).toString();
+        });
+        return details;
+    }
     if (engine==E::Etcd) {
         ServerAccountDetails details;
         const bool role=principal.kind==P::Role;

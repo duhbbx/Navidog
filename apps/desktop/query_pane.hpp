@@ -294,6 +294,7 @@ signals:
     void exportRequested();
     void editSourceTableRequested(const navidog::QueryDataSource &);
     void editResultRecordRequested(const navidog::CatalogNode&, const QString& operation);
+    void openNacosHistoryVersionRequested(const navidog::CatalogNode&, const QString& version);
     void contextChangeRequested(QueryContextPart);
     void namespaceListRequested(bool schema);
     void transactionRequested(navidog::TransactionAction);

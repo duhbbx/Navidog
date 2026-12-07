@@ -867,8 +867,16 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
             if (guard) guard->invalidateResultEditing();
         };
         if (node.kind=="zooNode") openZooKeeperEditor(pane->profileId,node,operation,refresh);
+        else if (node.kind=="nacosConfig" || node.kind=="nacosNamespace") openNacosEditor(pane->profileId,node,operation,refresh);
         else openEtcdKeyEditor(pane->profileId,node,operation,refresh);
     });
+    connect(pane,&QueryPane::openNacosHistoryVersionRequested,this,
+        [this,pane](const navidog::CatalogNode& node,const QString& version) {
+            const QJsonObject command{{"operation","historyVersion"},{"namespaceId",node.database},
+                {"groupName",node.schema},{"dataId",node.object},{"historyId",version}};
+            newQuery(QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Indented)),pane->profileId,node.database);
+            runCurrent();
+        });
     connect(pane, &QueryPane::editSourceTableRequested, this,
             [this, pane](const navidog::QueryDataSource &source) {
                 const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
@@ -900,6 +908,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     const auto defaultSql =
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::ZooKeeper ? R"({"operation":"children"})" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Kafka ? R"({"operation":"topics"})" :
+        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Nacos ? R"({"operation":"configs"})" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Consul ? R"({"operation":"keys"})" :
         profile != profiles_.end() && navidog::isEtcd(profile->driver) ? R"({"operation":"prefix"})" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::RabbitMq ? R"({"resource":"overview"})" :

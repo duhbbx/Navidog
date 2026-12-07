@@ -7,6 +7,8 @@
 #include "navidog/etcd_commands.hpp"
 #include "navidog/consul_commands.hpp"
 #include "navidog/consul_acl.hpp"
+#include "navidog/nacos_commands.hpp"
+#include "navidog/nacos_accounts.hpp"
 #include "navidog/zookeeper_commands.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
@@ -62,6 +64,81 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void nacosRetainsConfigurationIdentityAndCasHashes() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Nacos;
+        profile.database="fixture";
+        const auto listing=nacosRequest(profile,{{"operation","configs"},{"pageNo",2}});
+        QVERIFY(listing.path.startsWith("/nacos/v3/admin/cs/config/list?namespaceId=fixture"));
+        const auto result=decodeNacos(listing,200,R"json({"code":0,"data":{"pageNumber":2,"pagesAvailable":3,
+            "pageItems":[{"namespaceId":"fixture","dataId":"app.yml","groupName":"OWNED",
+            "id":"873475812546842624","type":"yaml"},{"namespaceId":"other","dataId":"other","groupName":"OWNED"}]}})json",
+            {},cancellation());
+        QCOMPARE(result.rows.size(),1);
+        QCOMPARE(result.rows.first().at(5).toString(),"873475812546842624");
+        QCOMPARE(result.nativeNextPage,3);
+        QCOMPARE(result.cachedRecordKind,CachedRecordKind::NacosConfig);
+        const auto update=nacosRequest(profile,{{"operation","updateConfig"},{"groupName","OWNED"},{"dataId","app.yml"},
+            {"expectedMd5","0123456789abcdef0123456789abcdef"},{"expectedId","873475812546842624"},
+            {"expectedModified","1760000000123"},{"content","a+b & 配置"}});
+        QCOMPARE(update.method,QByteArray("POST"));
+        QCOMPARE(update.expectedMd5,QByteArray("0123456789abcdef0123456789abcdef"));
+        QVERIFY(update.body.contains("content=a%2Bb%20%26%20"));
+        QVERIFY(!update.body.contains("expectedId"));
+        const auto conflict=decodeNacos(update,500,R"({"code":20005})",{},cancellation());
+        QVERIFY(!conflict.error.isEmpty());
+        QVERIFY(!conflict.executionUnknown);
+        QVERIFY_EXCEPTION_THROWN(nacosRequest(profile,{{"operation","deleteNamespace"},{"namespaceId","public"},
+            {"confirm","public"}}),std::runtime_error);
+        profile.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(nacosRequest(profile,{{"operation","createConfig"},{"dataId","app.yml"},
+            {"content","owned fixture"}}),std::runtime_error);
+    }
+
+    void nacosSearchStreamsPagesAndKeepsNamespaceScope() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Nacos;
+        profile.database="fixture";
+        ViewCatalog db;
+        int streamed=0;
+        db.answer=[&](const QString& sql) {
+            const auto command=QJsonDocument::fromJson(sql.toUtf8()).object();
+            if (command.value("namespaceId")!="fixture") throw std::runtime_error("scope mismatch");
+            const int page=command.value("pageNo").toInt();
+            if (page==2 && streamed!=1) throw std::runtime_error("first hit was not streamed");
+            auto result=rows({{page==1 ? "app-one" : "app-two","OWNED"}},{"配置 ID","组"});
+            if (page==1) result.nativeNextPage=2;
+            return result;
+        };
+        DatabaseSearchRequest request;
+        request.text="app";
+        request.scope=DatabaseSearchScope::ObjectNames;
+        request.objectKinds={"nacosConfig"};
+        const auto result=search_detail::nacosObjects(db,profile,{},request,cancellation(),[&](const auto&) { ++streamed; });
+        QCOMPARE(result.scanned,2);
+        QCOMPARE(streamed,2);
+        QCOMPARE(result.hits.last().node.database,"fixture");
+        QVERIFY(result.warnings.isEmpty());
+    }
+
+    void nacosAccountDirectoryOmitsCredentialFields() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Nacos;
+        profile.user="local-admin";
+        const auto users=nacosAccountRequest(profile,{{"operation","accountUsers"}});
+        const auto result=decodeNacosAccounts(users,200,
+            R"({"code":0,"data":{"pageNumber":1,"pagesAvailable":1,"pageItems":[{"username":"fixture","password":"ignored"}]}})",
+            {},cancellation());
+        QCOMPARE(result.rows.size(),1);
+        QCOMPARE(result.rows.first(),QVector<QVariant>{"fixture"});
+        const auto permission=nacosAccountRequest(profile,{{"operation","accountGrant"},{"role","reader"},
+            {"resource","public:DEFAULT_GROUP:config/owned.yml"},{"action","r"}});
+        QCOMPARE(permission.path,QByteArray("/nacos/v3/auth/permission"));
+        QVERIFY(permission.body.contains("public%3ADEFAULT_GROUP%3Aconfig%2Fowned.yml"));
+        QVERIFY_EXCEPTION_THROWN(nacosAccountRequest(profile,{{"operation","accountDropUser"},
+            {"username","local-admin"}}),std::runtime_error);
+    }
+
     void consulAclReadsOmitSecretsAndWritesRequireScopedInputs() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Consul;

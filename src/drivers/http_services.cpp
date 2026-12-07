@@ -26,6 +26,8 @@
 #include <QVersionNumber>
 #include "navidog/consul_commands.hpp"
 #include "navidog/consul_acl.hpp"
+#include "navidog/nacos_commands.hpp"
+#include "navidog/nacos_accounts.hpp"
 
 namespace navidog {
 namespace {
@@ -64,7 +66,7 @@ const QVector<HttpServiceInfo> services{
      "https://docs.cloud.google.com/pubsub/docs/reference/rest","项目 ID："},
     {K::Consul,"consul","Consul",8500,Auth::ConsulToken,"https://developer.hashicorp.com/consul/api-docs/kv","起始键前缀："},
     {K::VictoriaMetrics,"victoriametrics","VictoriaMetrics",8428,Auth::Basic,"https://docs.victoriametrics.com/victoriametrics/url-examples/","租户 ID："},
-    {K::Nacos,"nacos","Nacos",8848,Auth::Nacos,"https://nacos.io/en/docs/latest/manual/admin/admin-api/"},
+    {K::Nacos,"nacos","Nacos",8848,Auth::Nacos,"https://nacos.io/en/docs/latest/manual/admin/admin-api/","起始命名空间："},
     {K::InfluxDb,"influxdb","InfluxDB",8086,Auth::Influx,"https://docs.influxdata.com/influxdb/v2/api/query/","组织 / 数据库："},
     {K::InfluxDb3,"influxdb3","InfluxDB 3.x",8181,Auth::Bearer,"https://docs.influxdata.com/influxdb3/core/api/query-data/","数据库："},
     {K::Turso,"turso","Turso",443,Auth::Bearer,"https://docs.turso.tech/sdk/http/reference"},
@@ -85,6 +87,9 @@ class HttpServiceDatabase final : public Database {
     const QString user_;
     const int timeout_;
     QString version_;
+    QByteArray nacosAccessToken_;
+    QString nacosAuthType_;
+    QDeadlineTimer nacosTokenExpiry_{0};
     SolrMode solrMode_ = SolrMode::Unknown;
 
     QByteArray get(const QByteArray &target,const Cancellation &cancel) {
@@ -250,6 +255,143 @@ class HttpServiceDatabase final : public Database {
             out.error=QString::fromUtf8(error.what());
             return out;
         }
+    }
+
+    void refreshNacosToken(const Cancellation& cancel) {
+        if (user_.isEmpty() || (!nacosAccessToken_.isEmpty() && !nacosTokenExpiry_.hasExpired())) return;
+        auto body="username="+QUrl::toPercentEncoding(user_)+"&password="+QUrl::toPercentEncoding(profile_.password);
+        const auto reply=transport_.request("POST","/nacos/v3/auth/user/login",body,
+            {{"Content-Type","application/x-www-form-urlencoded"}},cancel,timeout_);
+        if (reply.cancelled) throw Interrupted{};
+        if (reply.status!=200) fail("Nacos 登录失败，请检查账号和密码。");
+        const auto auth=QJsonDocument::fromJson(reply.body).object();
+        const auto accessToken=auth.value("accessToken").toString();
+        if (accessToken.isEmpty() || accessToken.size()>8192 ||
+            accessToken.contains(QRegularExpression("[\\r\\n\\x00]")) ||
+            (auth.value("username").isString() && auth.value("username").toString()!=user_))
+            fail("Nacos 未返回与当前用户匹配的访问令牌。");
+        nacosAccessToken_=accessToken.toUtf8();
+        const auto seconds=qBound(1,auth.value("tokenTtl").toInt(300),86400);
+        nacosTokenExpiry_=QDeadlineTimer(qint64(seconds-qMin(30,seconds/10))*1000);
+    }
+
+    native::HttpResponse sendNacos(const NacosRequest& request,const Cancellation& cancel) {
+        refreshNacosToken(cancel);
+        native::HttpHeaders headers;
+        if (!nacosAccessToken_.isEmpty()) headers << qMakePair(QByteArray("accessToken"),nacosAccessToken_);
+        if (!request.body.isEmpty()) headers << qMakePair(QByteArray("Content-Type"),QByteArray("application/x-www-form-urlencoded"));
+        if (!request.expectedMd5.isEmpty()) headers << qMakePair(QByteArray("casMd5"),request.expectedMd5);
+        const auto reply=transport_.request(request.method,request.path,request.body,headers,cancel,timeout_);
+        if (reply.cancelled) throw Interrupted{};
+        return reply;
+    }
+
+    QueryResult nacosQuery(QJsonObject command,QueryLimits limits,const Cancellation& cancel) {
+        auto request=nacosRequest(profile_,command);
+        QueryResult out;
+        try {
+            const auto& op=request.operation;
+            if (op=="createConfig" || op=="updateConfig" || op=="deleteConfig") {
+                const auto check=nacosRequest(profile_,{{"operation","config"},{"namespaceId",request.namespaceId},
+                    {"groupName",request.group},{"dataId",request.dataId}});
+                const auto reply=sendNacos(check,cancel);
+                const auto body=QJsonDocument::fromJson(reply.body).object();
+                if (op=="createConfig") {
+                    if (body.value("code").toInt(-1)!=20004) {
+                        if (reply.status==200 && body.value("code").toInt(-1)==0)
+                            fail("配置已存在，请打开编辑器修改。");
+                        return decodeNacos(check,reply.status,reply.body,limits,cancel);
+                    }
+                } else {
+                    const auto current=decodeNacos(check,reply.status,reply.body,{1,5*1024*1024,1048576},cancel);
+                    if (!current.error.isEmpty() || current.cancelled) return current;
+                    const auto row=current.rows.value(0);
+                    if (current.cellTruncated || current.truncated ||
+                        row.value(5).toString()!=command.value("expectedMd5").toString() ||
+                        row.value(6).toString()!=command.value("expectedId").toString() ||
+                        row.value(7).toString()!=command.value("expectedModified").toString())
+                        fail("配置已变化，请重新读取后提交。");
+                    if (op=="updateConfig") {
+                        // The API accepts a complete metadata record. Preserve fields the editor did not change.
+                        const auto metadata=QJsonDocument::fromJson(row.value(8).toString().toUtf8()).object();
+                        for (auto it=metadata.constBegin();it!=metadata.constEnd();++it)
+                            if (!command.contains(it.key())) command[it.key()]=it.value();
+                        if (!command.contains("type") && !row.value(4).toString().isEmpty()) command["type"]=row.value(4).toString();
+                        request=nacosRequest(profile_,command);
+                    }
+                }
+            }
+            if (request.operation=="deleteNamespace") {
+                for (const auto* operation : {"configs","services"}) {
+                    const auto check=nacosRequest(profile_,{{"operation",operation},{"namespaceId",request.namespaceId},{"pageSize",1}});
+                    const auto reply=sendNacos(check,cancel);
+                    const auto current=decodeNacos(check,reply.status,reply.body,{1,1024*1024,65536},cancel);
+                    if (!current.error.isEmpty() || current.cancelled) return current;
+                    if (!current.rows.isEmpty() || current.nativeNextPage || current.truncated || current.cellTruncated)
+                        fail("请先清理命名空间中的配置和服务。");
+                }
+            }
+            out.executionUnknown=request.writes;
+            const auto reply=sendNacos(request,cancel);
+            return decodeNacos(request,reply.status,reply.body,limits,cancel);
+        } catch (const Interrupted&) {
+            out.cancelled=true;
+        } catch (const std::exception& error) {
+            out.error=QString::fromUtf8(error.what());
+        }
+        return out;
+    }
+
+    QueryResult nacosAccountQuery(QJsonObject command,const QVector<QVariant>& parameters,
+                                  QueryLimits limits,const Cancellation& cancel) {
+        QueryResult out;
+        try {
+            if (nacosAuthType_!="nacos") fail("用户与权限工作区需要 Nacos 默认鉴权插件。");
+            const auto action=command.value("operation").toString();
+            const bool withPassword=action=="accountCreateUser" || action=="accountPassword";
+            if (parameters.size()!=(withPassword ? 1 : 0)) fail("Nacos 账号参数无效。");
+            const auto request=nacosAccountRequest(profile_,command,withPassword ? parameters.front().toString() : QString{});
+            if (request.writes) {
+                out.executionUnknown=true;
+                const auto reply=sendNacos(request,cancel);
+                return decodeNacosAccounts(request,reply.status,reply.body,limits,cancel);
+            }
+            native::Collector result(limits);
+            const int pageLimit=26;
+            for (int page=1; page<=pageLimit && !cancel->load(); ++page) {
+                command["pageNo"]=page;
+                const auto batch=nacosAccountRequest(profile_,command);
+                const auto reply=sendNacos(batch,cancel);
+                const auto decoded=decodeNacosAccounts(batch,reply.status,reply.body,limits,cancel);
+                if (decoded.cancelled || !decoded.error.isEmpty()) return decoded;
+                result.result.columns=decoded.columns;
+                result.result.cellTruncated |= decoded.cellTruncated;
+                for (const auto& row : decoded.rows)
+                    if (!result.add(row)) return std::move(result.result);
+                if (!decoded.nativeNextPage) break;
+                if (page==pageLimit) result.result.truncated=true;
+            }
+            result.result.cancelled=cancel->load();
+            return std::move(result.result);
+        } catch (const Interrupted&) {
+            out.cancelled=true;
+        } catch (const std::exception& error) {
+            out.error=QString::fromUtf8(error.what());
+        }
+        return out;
+    }
+
+    QString detectNacos(const Cancellation& cancel) {
+        const auto state=sendNacos(nacosRequest(profile_,{{"operation","info"}}),cancel);
+        const auto status=QJsonDocument::fromJson(state.body).object();
+        const auto version=status.value("data").toObject().value("version").toString(status.value("version").toString());
+        if (state.status!=200 || !version.startsWith("3.")) return {};
+        nacosAuthType_=status.value("data").toObject().value("auth_system_type").toString(status.value("auth_system_type").toString());
+        const auto check=nacosQuery(profile_.database.isEmpty() ? QJsonObject{{"operation","namespaces"}} :
+            QJsonObject{{"operation","configs"},{"pageSize",1}}, {1000,4*1024*1024,65536},cancel);
+        if (check.cancelled) throw Interrupted{};
+        if (!check.error.isEmpty()) fail(check.error);
+        return version;
     }
 
     CatalogResult vectorCatalog(const CatalogNode& parent, const Cancellation& cancel) {
@@ -1298,6 +1440,8 @@ class HttpServiceDatabase final : public Database {
             const auto version = json("/version",cancel);
             return version.contains("commitSha") ? version.value("pkgVersion").toString() : QString{};
         }
+        case K::Nacos:
+            return detectNacos(cancel);
         default:
             return native::probeHttpService(profile_,transport_,headers_,cancel,timeout_);
         }
@@ -1337,6 +1481,12 @@ public:
     TransactionState transactionState() const override { return TransactionState::Unavailable; }
     QueryResult executeBound(const QString& sql, const QVector<QVariant>& parameters, QueryLimits limits,
                              const Cancellation& cancel) override {
+        if (info_.kind==K::Nacos) {
+            const auto command=QJsonDocument::fromJson(sql.toUtf8()).object();
+            if (command.value("operation").toString().startsWith("account"))
+                return nacosAccountQuery(command,parameters,limits,cancel);
+            return Database::executeBound(sql,parameters,limits,cancel);
+        }
         if (info_.kind==K::Consul) {
             QueryResult out;
             try {
@@ -1426,6 +1576,7 @@ public:
             if ((info_.kind == K::Milvus || info_.kind == K::Weaviate) && operation.startsWith("account"))
                 fail("请从用户与权限工作区操作。");
             if (supportsVectorService(info_.kind) && operation != "info") return vectorQuery(command, limits, cancel);
+            if (info_.kind==K::Nacos) return nacosQuery(command,limits,cancel);
             if (info_.kind==K::Consul && operation.startsWith("acl")) return consulAclQuery(command,limits,cancel,false);
             if (info_.kind==K::Consul && operation!="info") return consulQuery(command,limits,cancel);
             if (info_.kind == K::InfluxDb && operation != "info") {
@@ -1508,6 +1659,8 @@ public:
             return remoteSqliteCatalog(parent, cancel);
         if (supportsVectorService(info_.kind) && !out.cancelled && parent.kind != "connection")
             return vectorCatalog(parent, cancel);
+        if (info_.kind==K::Nacos && !out.cancelled && parent.kind!="connection")
+            return nacosCatalog(*this,profile_,parent,cancel);
         if (info_.kind==K::Consul && !out.cancelled && parent.kind!="connection") {
             if (parent.kind=="consulAcl" || !consulAclResource(parent).isEmpty())
                 return consulAclCatalog(*this,parent,cancel);
@@ -1520,6 +1673,13 @@ public:
             node.detail = version_;
             node.expandable = false;
             out.nodes << node;
+            if (info_.kind==K::Nacos) {
+                auto namespaces=parent;
+                namespaces.kind="nacosNamespaces";
+                namespaces.name="命名空间";
+                namespaces.expandable=true;
+                out.nodes << std::move(namespaces);
+            }
             if (info_.kind==K::Consul) {
                 auto keys=parent;
                 keys.kind="consulKeys";

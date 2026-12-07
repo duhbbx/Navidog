@@ -716,7 +716,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         const auto error = databaseSearchRegexError(request.text);
         require(error.isEmpty(), "正则表达式无效：" + error);
     }
-    if (isEtcd(profile.driver) || profile.driver==DatabaseKind::ZooKeeper || profile.driver==DatabaseKind::Consul) {
+    if (isEtcd(profile.driver) || profile.driver==DatabaseKind::ZooKeeper || profile.driver==DatabaseKind::Consul || profile.driver==DatabaseKind::Nacos) {
         DatabaseSearchResult unavailable;
         if (!canRefresh) {
             unavailable.skipped=1;
@@ -731,6 +731,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             auto service=connectDatabase(target);
             if (target.driver==DatabaseKind::ZooKeeper)
                 return search_detail::zooKeeperObjects(*service,target,request,cancel,onHit);
+            if (target.driver==DatabaseKind::Nacos)
+                return search_detail::nacosObjects(*service,target,database,request,cancel,onHit);
             if (target.driver==DatabaseKind::Consul)
                 return search_detail::consulObjects(*service,target,request,cancel,onHit);
             return search_detail::etcdObjects(*service,target,request,cancel,onHit);

@@ -243,6 +243,7 @@ inline QIcon objectIcon(const QString& kind, bool expandable = false) {
         {"nebulaEdge", Icon::Link}, {"nebulaEdges", Icon::Link},
         {"etcdDirectory", Icon::Folder}, {"etcdKey", Icon::Key}, {"etcdKeys", Icon::Key},
         {"consulKeys", Icon::Key}, {"consulKey", Icon::Key}, {"consulPrefix", Icon::Folder},
+        {"nacosNamespaces", Icon::Folder}, {"nacosNamespace", Icon::Folder}, {"nacosConfig", Icon::Document},
         {"consulAcl", Icon::Protection}, {"consulToken", Icon::Key}, {"consulTokens", Icon::Key},
         {"consulRole", Icon::Users}, {"consulRoles", Icon::Users},
         {"consulPolicy", Icon::Document}, {"consulPolicies", Icon::Document},

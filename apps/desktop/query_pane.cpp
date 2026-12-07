@@ -505,10 +505,23 @@ void QueryPane::prepareResultGrid(navidog::ui::ObjectGrid* grid) {
         using namespace navidog;
         using Icon = ui::QuickActionIcon;
         const auto records=source->result().cachedRecordKind;
+        if (records==CachedRecordKind::NacosHistory) {
+            if (!index.isValid() || executing || previewing_) return;
+            const auto value=[&](int column) { return source->index(index.row(),column).data(Qt::UserRole).toString(); };
+            CatalogNode node;
+            node.kind="nacosConfig";
+            node.database=value(7);
+            node.schema=value(6);
+            node.name=node.object=value(5);
+            ui::addIconAction(menu,Icon::Document,"查看此历史版本",grid,[this,node,version=value(0)] {
+                emit openNacosHistoryVersionRequested(node,version);
+            });
+            return;
+        }
         const bool legacy=records==CachedRecordKind::EtcdV2Key;
         if (recordResultProfile_.isEmpty() || recordResultProfile_!=profileId || executing || previewing_ ||
             (records!=CachedRecordKind::EtcdKey && !legacy && records!=CachedRecordKind::ZooKeeperNode &&
-             records!=CachedRecordKind::ConsulKey)) return;
+             records!=CachedRecordKind::ConsulKey && records!=CachedRecordKind::NacosConfig)) return;
         if (!menu.isEmpty()) menu.addSeparator();
         const auto add=[&](Icon icon,const QString& label,const QString& operation,const CatalogNode& node) {
             ui::addIconAction(menu,icon,label,grid,[this,operation,node] {
@@ -529,6 +542,21 @@ void QueryPane::prepareResultGrid(navidog::ui::ObjectGrid* grid) {
             add(Icon::Edit,"编辑节点数据","set",node);
             if (node.object!="/" && !node.tableProperties.value("zooChildCount").toInt())
                 add(Icon::Remove,"删除空节点","delete",node);
+            return;
+        }
+        if (records==CachedRecordKind::NacosConfig) {
+            CatalogNode node;
+            node.kind="nacosConfig";
+            if (index.isValid()) {
+                node.name=node.object=source->index(index.row(),0).data(Qt::UserRole).toString();
+                node.schema=source->index(index.row(),1).data(Qt::UserRole).toString();
+                node.database=source->index(index.row(),2).data(Qt::UserRole).toString();
+            }
+            add(Icon::Add,"新增配置","createConfig",node);
+            if (!node.object.isEmpty() && !node.database.isEmpty() && !node.schema.isEmpty()) {
+                add(Icon::Edit,"编辑配置","updateConfig",node);
+                add(Icon::Remove,"删除配置","deleteConfig",node);
+            }
             return;
         }
         if (records==CachedRecordKind::ConsulKey) {

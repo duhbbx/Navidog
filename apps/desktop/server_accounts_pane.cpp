@@ -519,7 +519,8 @@ void ServerAccountsPane::updateScope() {
     object_->lineEdit()->setPlaceholderText(choice==S::RedisCommand ? "命令或 @命令类别" :
         choice==S::RedisKeys || choice==S::RedisChannels ? "模式，例如 app:*" :
         choice==S::EtcdKey ? "输入完整键，例如 /app/config" :
-        choice==S::EtcdPrefix ? "输入前缀，例如 /app/" : "选择或输入对象");
+        choice==S::EtcdPrefix ? "输入前缀，例如 /app/" :
+        choice==S::NacosResource ? "例如 public:DEFAULT_GROUP:config/app.yaml" : "选择或输入对象");
     {
         QSignalBlocker blocker(privilege_);
         privilege_->clear();
@@ -622,6 +623,15 @@ void ServerAccountsPane::principalAction(A action, P kind) {
             form->addRow("初始角色",etcdInitialRole);
             message->setText("etcd v2 使用初始角色区分新建用户和修改密码。");
         }
+        QComboBox* nacosMember=nullptr;
+        if (engine_==E::Nacos && action==A::Create && !user) {
+            nacosMember=new Select(&dialog);
+            nacosMember->addItem("请选择用户");
+            for (const auto& principal : catalog_.principals)
+                if (principal.kind==P::User) nacosMember->addItem(principal.name,principal.name);
+            form->addRow("初始成员",nacosMember);
+            message->setText("Nacos 通过为用户分配角色来创建新角色。");
+        }
         if (action==A::Create && user && engine_==E::Weaviate)
             message->setText("服务器会生成 API 密钥，创建成功后可复制。");
         if (action==A::Create && user && engine_==E::Dremio)
@@ -717,6 +727,9 @@ void ServerAccountsPane::principalAction(A action, P kind) {
             if (etcdInitialRole && etcdInitialRole->currentData().toString().isEmpty()) {
                 message->setText("请选择一个已有角色。"); return;
             }
+            if (nacosMember && nacosMember->currentData().toString().isEmpty()) {
+                message->setText("请选择一个已有用户。"); return;
+            }
             if (usesPassword && (secret->text()!=again->text() ||
                 (secret->text().isEmpty() && !(action==A::Create && engine_==E::SqlServer)))) {
                 message->setText("请输入一致的密码。"); return;
@@ -762,6 +775,7 @@ void ServerAccountsPane::principalAction(A action, P kind) {
         }
         change.password=secret->text();
         if (etcdInitialRole) change.extra=etcdInitialRole->currentData().toString();
+        if (nacosMember) change.extra=nacosMember->currentData().toString();
         if (oldPassword) change.currentPassword=oldPassword->text();
     }
     confirm(std::move(change));

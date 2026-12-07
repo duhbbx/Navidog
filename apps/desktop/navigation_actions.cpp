@@ -8,6 +8,7 @@
 #include "navigation_pane.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/consul_acl.hpp"
+#include "navidog/nacos_commands.hpp"
 #include "navidog/neo4j.hpp"
 #include "navidog/nebula_design.hpp"
 #include "navidog/document_commands.hpp"
@@ -867,6 +868,36 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       }
       added = commands->menuAction();
       added->setObjectName("contextVectorCommands");
+      break;
+    }
+    case A::NacosCommands: {
+      const auto edit=[&](Icon icon,const QString& title,const QString& operation) {
+        auto* action=addIconAction(menu,icon,title,this,[this,id,node,operation,refreshSearch] {
+          openNacosEditor(id,node,operation,refreshSearch);
+        });
+        action->setEnabled(idle && !readOnly);
+      };
+      const auto query=[&](Icon icon,const QString& title,QJsonObject command) {
+        addIconAction(menu,icon,title,this,[this,id,node,command=std::move(command)] {
+          newQuery(QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Indented)),id,node.database);
+          runCurrent();
+        });
+      };
+      if (node.kind=="nacosNamespaces") edit(Icon::Add,"新建命名空间","createNamespace");
+      else if (node.kind=="nacosNamespace") {
+        edit(Icon::Add,"新增配置","createConfig");
+        query(Icon::Info,"查看命名空间属性",{{"operation","namespace"},{"namespaceId",node.database}});
+        if (node.database!="public") {
+          edit(Icon::Edit,"编辑命名空间","updateNamespace");
+          edit(Icon::Remove,"删除空命名空间","deleteNamespace");
+        }
+      } else {
+        edit(Icon::Edit,"编辑配置","updateConfig");
+        edit(Icon::Remove,"删除配置","deleteConfig");
+        auto history=navidog::nacosNodeCommand(node);
+        history["operation"]="history";
+        query(Icon::Document,"配置发布历史",history);
+      }
       break;
     }
     case A::ConsulAclCommands: {

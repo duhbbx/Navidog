@@ -2,6 +2,7 @@
 #include "navidog/document_commands.hpp"
 #include "navidog/etcd_commands.hpp"
 #include "navidog/consul_commands.hpp"
+#include "navidog/nacos_commands.hpp"
 #include "navidog/redis_commands.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/vector_service.hpp"
@@ -348,6 +349,129 @@ DatabaseSearchResult consulObjects(Database& service,const ConnectionProfile& pr
         hit.matchPreview=sample;
         out.hits << hit;
         if (onHit) onHit(hit);
+    }
+    return out;
+}
+
+DatabaseSearchResult nacosObjects(Database& service,const ConnectionProfile& profile,const QString& selected,
+                                   const DatabaseSearchRequest& request,const Cancellation& cancel,
+                                   const DatabaseSearchHitSink& onHit) {
+    DatabaseSearchResult out;
+    const bool names=request.scope.testFlag(DatabaseSearchScope::ObjectNames);
+    const bool comments=request.scope.testFlag(DatabaseSearchScope::Comments);
+    const bool data=request.scope.testFlag(DatabaseSearchScope::Data);
+    const bool configs=request.objectKinds.isEmpty() || request.objectKinds.contains("nacosConfig");
+    const bool namespaceHits=request.objectKinds.isEmpty() || request.objectKinds.contains("nacosNamespace");
+    if ((!names && !comments && !data) || (!configs && !namespaceHits)) return out;
+    const TextMatcher match(request);
+    const auto warn=[&](const QString& error) {
+        ++out.skipped;
+        if (out.warnings.size()<10) out.warnings << error.left(500);
+    };
+    const auto run=[&](const QJsonObject& command,QueryLimits limits) {
+        return service.execute(json(command),limits,cancel);
+    };
+    QVector<QVector<QVariant>> namespaces;
+    const auto scope=selected.isEmpty() ? profile.database : selected;
+    if (scope.isEmpty()) {
+        const auto listed=run({{"operation","namespaces"}},{500,2*1024*1024,16384});
+        if (listed.cancelled || cancel->load()) return out;
+        if (!listed.error.isEmpty()) { warn(listed.error); return out; }
+        if (listed.truncated || listed.cellTruncated) warn("命名空间范围达到读取上限。");
+        namespaces=listed.rows;
+    } else {
+        namespaces << QVector<QVariant>{scope,scope};
+        if (comments && namespaceHits) {
+            const auto detail=run({{"operation","namespace"},{"namespaceId",scope}},{1,256*1024,65536});
+            if (!detail.cancelled && detail.error.isEmpty() && !detail.rows.isEmpty()) namespaces=detail.rows;
+        }
+    }
+    qint64 bytes=0;
+    int opened=0;
+    const auto publish=[&](const CatalogNode& node,const QStringList& matched,const DatabaseSearchSnippet& preview) {
+        if (matched.isEmpty()) return true;
+        const auto script=previewSql(profile,node);
+        bytes+=2LL*(script.size()+preview.text.size()+node.name.size()+node.database.size());
+        if (out.hits.size()>=5000 || bytes>8*1024*1024) { warn("搜索结果达到显示上限。"); return false; }
+        DatabaseSearchHit hit{node,matched.size(),script,{},matched.join("、"),preview.text};
+        if (matched.contains("名称")) hit.nameHighlights=match.ranges(node.name);
+        hit.matchPreview=preview;
+        out.hits << hit;
+        if (onHit) onHit(hit);
+        return true;
+    };
+    for (const auto& row : namespaces) {
+        if (cancel->load()) break;
+        const auto namespaceId=row.value(0).toString();
+        if (namespaceId.isEmpty()) continue;
+        if (namespaceHits && (names || comments)) {
+            CatalogNode node;
+            node.kind="nacosNamespace";
+            node.name=row.value(1).toString();
+            node.database=node.object=namespaceId;
+            ++out.scanned;
+            QStringList matched;
+            DatabaseSearchSnippet sample;
+            if (names && (match.matches(node.name) || match.matches(namespaceId))) matched << "名称";
+            if (comments && match.matches(row.value(2).toString())) {
+                matched << "注释";
+                sample=match.snippet(row.value(2).toString(),"注释");
+            }
+            if (!publish(node,matched,sample)) return out;
+        }
+        if (!configs) continue;
+        ++out.refreshedScopes;
+        int page=1;
+        QSet<QString> seen;
+        while (page && !cancel->load()) {
+            const auto listed=run({{"operation","configs"},{"namespaceId",namespaceId},{"pageNo",page},{"pageSize",200}},
+                                {200,2*1024*1024,16384});
+            if (listed.cancelled || cancel->load()) return out;
+            if (!listed.error.isEmpty()) { warn(listed.error); break; }
+            if (listed.truncated || listed.cellTruncated) warn("配置列表达到读取上限。");
+            for (const auto& config : listed.rows) {
+                if (cancel->load()) return out;
+                if (out.scanned>=20000 || opened>=2000) { warn("搜索达到读取上限，请缩小命名空间。"); return out; }
+                CatalogNode node;
+                node.kind="nacosConfig";
+                node.name=node.object=config.value(0).toString();
+                node.schema=config.value(1).toString();
+                node.database=namespaceId;
+                const auto identity=node.schema+QChar(0)+node.object;
+                if (node.name.isEmpty() || node.schema.isEmpty() || seen.contains(identity)) continue;
+                seen.insert(identity);
+                ++out.scanned;
+                QStringList matched;
+                DatabaseSearchSnippet sample;
+                if (names && match.matches(node.name)) matched << "名称";
+                if (comments || data) {
+                    ++opened;
+                    const auto detail=run(nacosNodeCommand(node),{1,1024*1024,262144});
+                    if (detail.cancelled || cancel->load()) return out;
+                    if (!detail.error.isEmpty()) warn(detail.error);
+                    else if (!detail.rows.isEmpty()) {
+                        const auto row=detail.rows.first();
+                        const auto description=QJsonDocument::fromJson(row.value(8).toString().toUtf8()).object().value("desc").toString();
+                        if (comments && match.matches(description)) {
+                            matched << "注释";
+                            sample=match.snippet(description,"注释");
+                        }
+                        const auto content=row.value(3).toString();
+                        if (data && match.matches(content)) {
+                            matched << "数据";
+                            if (sample.text.isEmpty()) sample=match.snippet(content,"数据");
+                        }
+                        if (detail.cellTruncated) warn("配置内容达到读取上限。");
+                    }
+                }
+                if (!publish(node,matched,sample)) return out;
+            }
+            if (listed.nativeNextPage && (page>=100 || listed.rows.isEmpty())) {
+                warn("配置分页达到读取上限。");
+                break;
+            }
+            page=listed.nativeNextPage;
+        }
     }
     return out;
 }

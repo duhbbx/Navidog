@@ -112,6 +112,8 @@ class MainWindow final : public QMainWindow {
     void openDocumentEditor(const QString&,const navidog::CatalogNode&,const QString&);
     void openEtcdKeyEditor(const QString&, const navidog::CatalogNode&, const QString&,
                           const std::function<void()>& refreshed);
+    void openNacosEditor(const QString&, const navidog::CatalogNode&, const QString&,
+                         const std::function<void()>& refreshed = {});
     void openConsulAclEditor(const QString&, const navidog::CatalogNode&, const QString&);
     void openZooKeeperEditor(const QString&, const navidog::CatalogNode&, const QString&,
                              const std::function<void()>& refreshed);

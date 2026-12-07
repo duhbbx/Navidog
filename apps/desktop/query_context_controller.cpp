@@ -86,6 +86,8 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   pane->setProperty("configuringQueryContext", true);
   const auto &p = *it;
   const bool schemaOnly = navidog::usesSchemaOnlyJdbc(p.driver) || p.driver==navidog::DatabaseKind::SunDb || p.driver==navidog::DatabaseKind::Oscar;
+  const bool nacos=p.driver==navidog::DatabaseKind::Nacos;
+  const bool consul=p.driver==navidog::DatabaseKind::Consul;
   const bool spark = navidog::canUseSparkObjectDialect(p);
   if ((p.driver==navidog::DatabaseKind::SparkSql || navidog::configuredKyuubiEngine(p)=="SPARK_SQL") &&
       pane->database.isEmpty()) pane->database="spark_catalog";
@@ -131,7 +133,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   if (!spark && !p.database.isEmpty())
     databases << p.database;
   for (const auto &n : navigation_->namespaces(p.id)) {
-    if (n.kind == "database" || n.kind == "nebulaSpace")
+    if (n.kind == "database" || n.kind == "nebulaSpace" || n.kind=="nacosNamespace")
       databases << n.database;
     else if (n.kind == "schema" && ((navidog::usesSchemaAtConnection(p.driver) && !spark) ||
                                     navidog::hasAnalyticalJdbcWorkbench(p.driver) || ((p.driver==navidog::DatabaseKind::XuguDb || p.driver==navidog::DatabaseKind::Redshift) && database.isEmpty()) || n.database == database))
@@ -148,7 +150,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
   schemas.erase(std::remove_if(schemas.begin(), schemas.end(),
                                [&](const auto &name) { return !showSchema(name); }), schemas.end());
   const bool query = pane->kind == navidog::WorkspaceTabKind::Query;
-  const bool dbSelectable = query && !navidog::usesRemoteSqliteDialect(p.driver) && (spark || p.driver==navidog::DatabaseKind::Impala || p.driver==navidog::DatabaseKind::Kylin || navidog::analyticalJdbcDatabaseScope(p.driver) || !navidog::isManualJdbc(p.driver)) && !navidog::isFileDatabase(p.driver) && !navidog::isRedisFamily(p.driver) &&
+  const bool dbSelectable = query && !consul && !navidog::usesRemoteSqliteDialect(p.driver) && (spark || p.driver==navidog::DatabaseKind::Impala || p.driver==navidog::DatabaseKind::Kylin || navidog::analyticalJdbcDatabaseScope(p.driver) || !navidog::isManualJdbc(p.driver)) && !navidog::isFileDatabase(p.driver) && !navidog::isRedisFamily(p.driver) &&
                             p.driver != navidog::DatabaseKind::RabbitMq && p.driver != navidog::DatabaseKind::Kafka && p.driver != navidog::DatabaseKind::RocketMq &&
                             p.driver != navidog::DatabaseKind::ZooKeeper && !navidog::isEtcd(p.driver) &&
                             (spark || !navidog::usesSchemaAtConnection(p.driver));
@@ -156,14 +158,14 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                                 (schemaOnDatabase ||
                                  navidog::usesSchemaAtConnection(p.driver) || (navidog::hasAnalyticalJdbcWorkbench(p.driver) && !navidog::analyticalJdbcDatabaseScope(p.driver)) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb);
   pane->setContextEditable(dbSelectable, schemaSelectable);
-  pane->databaseContext->setVisible(!schemaOnly && !navidog::usesRemoteSqliteDialect(p.driver));
+  pane->databaseContext->setVisible(!schemaOnly && !consul && !navidog::usesRemoteSqliteDialect(p.driver));
   if (navidog::isFileDatabase(p.driver)) {
     QSignalBlocker block(pane->databaseContext);
     pane->databaseContext->clear();
     pane->databaseContext->addItem(QFileInfo(p.database).fileName(),
                                    p.database);
   } else
-    fill(pane->databaseContext, database, databases, spark ? "默认 Catalog" : "默认数据库",
+    fill(pane->databaseContext, database, databases, spark ? "默认 Catalog" : nacos ? "默认命名空间" : "默认数据库",
          showDatabase(database));
   if (schemaOnDatabase ||
       navidog::usesSchemaAtConnection(p.driver) || (navidog::hasAnalyticalJdbcWorkbench(p.driver) && !navidog::analyticalJdbcDatabaseScope(p.driver)) || navidog::isTrinoFamily(p.driver) || p.driver==navidog::DatabaseKind::DuckDb)
@@ -180,7 +182,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
         QString{});
   }
   setContextHelp(pane->databaseContext,
-      spark ? "Spark Catalog，可展开读取或输入已配置的名称。"
+      nacos ? "命名空间；可展开列表或输入 ID。" : spark ? "Spark Catalog，可展开读取或输入已配置的名称。"
       : p.driver == navidog::DatabaseKind::NebulaGraph ? "图空间；可输入名称或从左侧目录新建查询"
       : navidog::isInterSystems(p.driver) ? "Namespace 由连接决定，请切换连接来改变 Namespace"
       : navidog::usesSchemaOnlyJdbc(p.driver) ? "当前连接按 Schema 组织对象"
@@ -287,7 +289,7 @@ void MainWindow::cacheQueryCatalog(const QString &id,
     return;
   QStringList databases, schemas;
   for (const auto &n : result.nodes) {
-    if (n.kind == "database")
+    if (n.kind == "database" || n.kind=="nacosNamespace")
       databases << n.database;
     if (n.kind == "schema")
       schemas << n.schema;
@@ -300,7 +302,9 @@ void MainWindow::cacheQueryCatalog(const QString &id,
       querySchemas_[schemaKey(id, navidog::usesSchemaOnlyJdbc(profile->driver) ? QString{} : profile->database)] = schemas;
     else
       queryDatabases_[id] = databases;
-  } else if (node.kind == "database")
+  } else if (node.kind=="nacosNamespaces")
+    queryDatabases_[id]=databases;
+  else if (node.kind == "database")
     querySchemas_[schemaKey(id, node.database)] = schemas;
   for (int i = 0; i < tabs_->count(); ++i)
     if (auto *p = dynamic_cast<QueryPane *>(tabs_->widget(i));
@@ -332,12 +336,14 @@ void MainWindow::requestQueryCatalog(QueryPane *pane, bool schemas) {
   node.kind = schemas && (navidog::usesSparkObjectDialect(p.driver) || !navidog::usesSchemaAtConnection(p.driver)) && p.driver != navidog::DatabaseKind::DuckDb
                   ? "database"
                   : "connection";
+  if (!schemas && p.driver==navidog::DatabaseKind::Nacos) node.kind="nacosNamespaces";
   node.database = database;
   const auto request = QUuid::createUuid().toString();
   if (service_.catalog(p, node, request)) {
     queryCatalogRequests_.insert(request, {pane, p.id, database, schemas});
     refreshWorkspaceActivity();
-    status_->setText(schemas ? "正在读取 Schema 列表…" : "正在读取数据库列表…");
+    status_->setText(schemas ? "正在读取 Schema 列表…" : p.driver==navidog::DatabaseKind::Nacos ?
+        "正在读取命名空间…" : "正在读取数据库列表…");
   } else
     status_->setText("正在处理其他请求，请稍后重新展开列表");
 }
@@ -355,6 +361,8 @@ void MainWindow::handleQueryCatalog(const QString &request,
                       (navidog::usesSparkObjectDialect(profile->driver) || !navidog::usesSchemaAtConnection(profile->driver)) && profile->driver != navidog::DatabaseKind::DuckDb
                   ? "database"
                   : "connection";
+  if (!requested.schema && profile!=profiles_.end() && profile->driver==navidog::DatabaseKind::Nacos)
+    node.kind="nacosNamespaces";
   cacheQueryCatalog(requested.profileId, node, result, requested.pane);
   auto currentDatabase =
       requested.pane ? requested.pane->database : QString{};

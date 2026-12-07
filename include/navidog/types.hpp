@@ -118,7 +118,7 @@ struct QueryLimits {
     int maxCellBytes = 64 * 1024;
     bool rejectInvalidTextEncoding = false;
 };
-enum class CachedRecordKind { None, EtcdKey, EtcdV2Key, ZooKeeperNode, ConsulKey };
+enum class CachedRecordKind { None, EtcdKey, EtcdV2Key, ZooKeeperNode, ConsulKey, NacosConfig, NacosHistory };
 
 struct QueryResult {
     QVector<QueryResult> moreResults;
@@ -141,6 +141,7 @@ struct QueryResult {
     bool truncated = false, cancelled = false, cellTruncated = false;
     bool executionUnknown = false; // Submission succeeded or may have succeeded before transport failed.
     CachedRecordKind cachedRecordKind = CachedRecordKind::None;
+    int nativeNextPage = 0;
 };
 struct EditableQuerySnapshot;
 struct QueryDataSource {

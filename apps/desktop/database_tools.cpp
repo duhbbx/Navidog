@@ -58,7 +58,7 @@ QString siteName(const ConnectionProfile& profile, const CatalogNode& node) {
 }
 
 QString relationName(const CatalogNode& node) {
-    if (node.kind=="etcdKey" || node.kind=="etcdDirectory" || node.kind=="zooNode" || node.kind=="consulKey") return node.name;
+    if (node.kind=="etcdKey" || node.kind=="etcdDirectory" || node.kind=="zooNode" || node.kind=="consulKey" || node.kind=="nacosConfig" || node.kind=="nacosNamespace") return node.name;
     if (node.kind == "column") {
         const auto prefix = node.schema.isEmpty() || node.schema == "main" ? QString{} : node.schema + ".";
         return prefix + node.object + "." + node.name;
@@ -74,7 +74,7 @@ QString searchObjectKind(const QString& kind) {
         {"procedure", "存储过程"}, {"database", "数据库"}, {"schema", "Schema"}, {"index", "索引"},
         {"constraint", "约束"}, {"sequence", "序列"}, {"trigger", "触发器"}, {"event", "事件"}, {"type", "类型"},
         {"synonym", "同义词"}, {"package", "包"}, {"redisKey", "键"}, {"etcdKey","键"},
-        {"etcdDirectory","目录"}, {"zooNode","节点"}, {"consulKey","键"}, {"mongoCollection", "集合"},
+        {"etcdDirectory","目录"}, {"zooNode","节点"}, {"consulKey","键"}, {"nacosConfig","配置"}, {"nacosNamespace","命名空间"}, {"mongoCollection", "集合"},
         {"vectorDatabase", "数据库"}, {"vectorCollection", "集合"}, {"vectorField", "字段"},
         {"vectorIndex", "索引"}, {"vectorPartition", "分区"}, {"vectorAlias", "别名"}, {"vectorTenant","租户"},
         {"vectorPropertyIndex","属性索引"}};
@@ -664,6 +664,7 @@ struct SearchNamespaces {
 
 SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
     const auto kind = profile.driver;
+    if (kind==K::Nacos) return {true,false};
     if (supportsVectorService(kind)) return {vectorUsesDatabaseNamespace(kind),false};
     if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird || kind == K::ManticoreSearch || kind == K::QuestDb ||
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
@@ -724,8 +725,8 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
         root.database = profile.database;
         auto catalog = loadCatalog(*connection, profile, root, cancel);
         if (!catalog.error.isEmpty()) throw std::runtime_error(catalog.error.toStdString());
-        if (controls.database && supportsVectorService(profile.driver)) {
-            root.kind = "vectorDatabases";
+        if (controls.database && (supportsVectorService(profile.driver) || profile.driver==K::Nacos)) {
+            root.kind = profile.driver==K::Nacos ? "nacosNamespaces" : "vectorDatabases";
             const auto databases = loadCatalog(*connection, profile, root, cancel);
             if (!databases.error.isEmpty()) throw std::runtime_error(databases.error.toStdString());
             result.databases = databases.nodes;
@@ -765,6 +766,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (driver==K::EtcdV2) return {"etcdDirectory","etcdKey"};
     if (driver==K::ZooKeeper) return {"zooNode"};
     if (driver==K::Consul) return {"consulKey"};
+    if (driver==K::Nacos) return {"nacosNamespace","nacosConfig"};
     if (driver==K::Qdrant) return {"vectorCollection","vectorField","vectorIndex","vectorAlias"};
     if (driver==K::Weaviate) return {"vectorCollection","vectorField","vectorIndex","vectorPropertyIndex","vectorAlias","vectorTenant"};
     if (driver==K::ChromaDb) return {"vectorDatabase","vectorCollection","vectorField","vectorIndex"};
@@ -1242,7 +1244,7 @@ private:
         QStringList choices{QString{}};
         const auto nodes = liveDatabases_ ? *liveDatabases_ : namespaces_(profileId);
         for (const auto& node : nodes)
-            if ((node.kind=="database" || node.kind=="redisDatabase" || node.kind=="vectorDatabase") && !choices.contains(node.database))
+            if ((node.kind=="database" || node.kind=="redisDatabase" || node.kind=="vectorDatabase" || node.kind=="nacosNamespace") && !choices.contains(node.database))
                 choices.append(node.database);
         const auto initial = initialDatabases_.value(profileId);
         if (!choices.contains(initial)) choices.append(initial);
@@ -1281,7 +1283,9 @@ private:
         }
         if (isMongoFamily(driver)) defaultKinds.removeAll("index");
         kinds_->setChoices(types, defaultKinds);
-        if (supportsVectorService(driver)) {
+        if (driver==K::Nacos) {
+            scope_->setChoices({{"names","名称"},{"comments","注释"},{"data","数据"}},{"names","comments"});
+        } else if (supportsVectorService(driver)) {
             scope_->setChoices({{"names", "名称"}, {"comments", "注释"}}, {"names", "comments"});
         } else if (isRedisFamily(driver) || isEtcd(driver) || driver==K::ZooKeeper || driver==K::Consul) {
             scope_->setChoices({{"names", "名称"}, {"data", "数据"}}, {"names"});
@@ -1317,7 +1321,9 @@ private:
         excludeSystem_->setEnabled(!active);
         const auto [hasDatabase, hasSchema] = namespaceControls_.value(profileId);
         const bool databricks=drivers_.value(profileId)==K::DatabricksSql;
-        const QString databaseTitle=databricks ? "Catalog" : "数据库";
+        const bool nacos=drivers_.value(profileId)==K::Nacos;
+        const QString databaseTitle=databricks ? "Catalog" : nacos ? "命名空间" : "数据库";
+        database_->lineEdit()->setPlaceholderText(nacos ? "留空搜索可访问的命名空间" : "留空查找连接下所有数据库");
         if (auto* label=qobject_cast<QLabel*>(databaseLabel_); label && label->text()!=databaseTitle)
             label->setText(databaseTitle);
         if (auto* header=model_->horizontalHeaderItem(3); header && header->text()!=databaseTitle)
@@ -1347,6 +1353,8 @@ private:
         else if (drivers_.value(profileId)==K::ZooKeeper) hint = slowSearch ?
             "节点数据搜索可能较慢，可从目标节点右键发起。" : pathSearchRoot_.isEmpty() ?
             "从连接的起始节点搜索。" : "搜索节点 " + pathSearchRoot_;
+        else if (drivers_.value(profileId)==K::Nacos) hint=slowSearch ?
+            "内容搜索可能较慢，可选择一个命名空间。" : "按配置 ID 或命名空间名称搜索。";
         else if (drivers_.value(profileId)==K::Consul) hint=slowSearch ?
             "键值搜索可能较慢，可从目标前缀右键发起。" : pathSearchRoot_.isEmpty() ?
             "从连接的起始键前缀搜索。" : "搜索键前缀 " + pathSearchRoot_;

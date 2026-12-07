@@ -1,4 +1,5 @@
 #include "dremio.hpp"
+#include "navidog/nacos_accounts.hpp"
 #include "navidog/informix.hpp"
 #include "databend_table.hpp"
 #include "postgres_catalog_names.hpp"
@@ -620,6 +621,17 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
         const auto request=vectorServiceRequest(p,weaviateAccountCommand(change),{});
         const auto summary=QString::fromLatin1(request.method)+' '+QString::fromLatin1(request.path);
         return request.body.isEmpty() ? summary : summary+'\n'+vectorServiceCommandText(request.body);
+    }
+    if (engine==E::Nacos) {
+        const auto command=nacosAccountCommand(p,change);
+        const auto operation=command.value("operation").toString();
+        const bool secret=operation=="accountCreateUser" || operation=="accountPassword";
+        if (secret) checkName(change.password,1024);
+        const auto request=nacosAccountRequest(p,command,secret ? QString("[密码已隐藏]") : QString{});
+        auto preview=command;
+        if (secret) preview["password"]="••••••••";
+        return QString::fromLatin1(request.method)+" "+QString::fromLatin1(request.path).section('?',0,0)+
+            '\n'+vectorServiceCommandText(preview);
     }
     if (engine==E::Etcd) {
         const auto command=etcdAccountCommand(p,change);
@@ -1351,6 +1363,13 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
             fail("Weaviate 集合已变更，请刷新目录。");
         const auto result=jsonAccountResult(db,command,cancel);
         if (generatesKey) *issuedCredential=result.rows.value(0).value(0).toString();
+        return;
+    }
+    if (engine==E::Nacos) {
+        const auto command=nacosAccountCommand(p,change);
+        const auto operation=command.value("operation").toString();
+        const bool secret=operation=="accountCreateUser" || operation=="accountPassword";
+        jsonAccountResult(db,command,cancel,secret ? QVector<QVariant>{change.password} : QVector<QVariant>{});
         return;
     }
     if (engine==E::Etcd) {

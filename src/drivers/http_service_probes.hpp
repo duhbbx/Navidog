@@ -68,22 +68,6 @@ inline QString probeInflux(ServiceProbe &probe,const ConnectionProfile &profile)
     return {};
 }
 
-inline QString probeNacos(ServiceProbe &probe,const ConnectionProfile &profile) {
-    HttpHeaders headers;
-    if (!profile.user.isEmpty()) {
-        const auto body = "username=" + QUrl::toPercentEncoding(profile.user) +
-                          "&password=" + QUrl::toPercentEncoding(profile.password);
-        const auto auth = probe.call("POST","/nacos/v3/auth/user/login",body,
-                                     {{"Content-Type","application/x-www-form-urlencoded"}});
-        const auto token = QJsonDocument::fromJson(auth.body).object().value("accessToken").toString();
-        if (token.isEmpty() || token.size() > 8192 || token.contains(QRegularExpression("[\\r\\n\\x00]")))
-            fail("Nacos 未返回有效的访问令牌");
-        headers << qMakePair(QByteArray("accessToken"),token.toUtf8());
-    }
-    const auto info = probe.get("/nacos/v3/admin/core/namespace/list",headers).object();
-    return info.value("code").toInt(-1)==0 && info.value("data").isArray() ? QString("Admin-v3") : QString{};
-}
-
 inline QString probeSalesforce(ServiceProbe &probe) {
     const auto versions = probe.get("/services/data/").array();
     int newest = 0;
@@ -146,8 +130,6 @@ inline QString probeHttpService(const ConnectionProfile &profile,HttpJsonTranspo
         const auto metrics = QString::fromUtf8(probe.call("GET","/metrics").body);
         return metric.match(metrics).captured(1);
     }
-    case K::Nacos:
-        return probeNacos(probe,profile);
     case K::InfluxDb:
     case K::InfluxDb3:
         return probeInflux(probe,profile);

@@ -12,6 +12,7 @@
 #include <QUrl>
 #include "navidog/cql_indexes.hpp"
 #include "navidog/consul_commands.hpp"
+#include "navidog/nacos_commands.hpp"
 #include "navidog/consul_acl.hpp"
 #include "navidog/cql_views.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
@@ -833,6 +834,8 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (supportsVectorService(p.driver))
     return vectorServiceCommandText(vectorServiceCommand(p.driver, node));
+  if (p.driver==DatabaseKind::Nacos)
+    return QString::fromUtf8(QJsonDocument(nacosNodeCommand(node)).toJson(QJsonDocument::Compact));
   if (p.driver==DatabaseKind::Consul) {
     const auto command=node.kind=="consulAcl" || !consulAclResource(node).isEmpty() ?
         consulAclCommand(node) : consulKvCommand(node);
