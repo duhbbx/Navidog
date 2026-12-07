@@ -8303,7 +8303,8 @@ void NativeDriverTest::additionalHttpBrowsersUseBoundedReadPaths() {
                     } else {
                         expected &= request.value("type") == "exec" &&
                             request.value("operation") == "listQueues(java.lang.String,int,int)" &&
-                            arguments.size() == 3 && arguments.at(1).toInt() == 1 &&
+                            arguments.size() == 3 && arguments.at(0).isString() &&
+                            arguments.at(0).toString().isEmpty() && arguments.at(1).toInt() == 1 &&
                             arguments.at(2).toInt() > 0 && arguments.at(2).toInt() <= 100;
                     }
                 } else if (fixture.driver == DatabaseKind::ServiceBus) {
