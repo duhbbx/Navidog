@@ -1,18 +1,15 @@
 #include "navidog/database.hpp"
+#include "navidog/rabbitmq_commands.hpp"
+#include "navidog/json_integer.hpp"
+#include "http_json.hpp"
+#include "rabbitmq_stomp.hpp"
 #include "collector.hpp"
-#include <QEventLoop>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QNetworkAccessManager>
-#include <QNetworkProxy>
-#include <QNetworkReply>
-#include <QSslConfiguration>
-#include <QTimer>
 
 namespace navidog {
 namespace {
-constexpr int maxResponseBytes = 8 * 1024 * 1024;
 constexpr int maxPages = 100;
 
 enum class Response { Object, Array, Pages };
@@ -55,8 +52,14 @@ View parseView(const QString &text) {
                  "message_stats.deliver_get_details.rate"}, path, object.contains("name") ? Response::Object : Response::Array};
     }
 
+    if (resource=="consumers" && !object.contains("name")) {
+        const auto path="/api/consumers/"+pathSegment(object.value("vhost").toString());
+        return {{"消费者标签","队列","连接","Channel","预取","确认模式","活动","状态"},
+            {"consumer_tag","queue.name","channel_details.connection_name","channel_details.name",
+             "prefetch_count","ack_required","active","activity_status"},path,Response::Pages};
+    }
     if (resource != "queues" && resource != "exchanges" && resource != "bindings")
-        native::fail("RabbitMQ 只支持 overview、vhosts、queues、exchanges 和 bindings 查询");
+        native::fail("RabbitMQ 查询支持 overview、vhosts、queues、exchanges、bindings、consumers、publish、messages 和 subscribe");
     const bool single = object.contains("name");
     if (single && resource == "bindings") native::fail("请通过 vhost 查询绑定列表");
     auto path = "/api/" + resource.toLatin1() + '/' + pathSegment(object.value("vhost").toString());
@@ -91,88 +94,114 @@ QVariant cell(const QJsonObject &row, const QString &field, native::Collector &c
 }
 
 class RabbitMqDatabase final : public Database {
-    QNetworkAccessManager network_;
-    QUrl origin_;
-    QByteArray authorization_;
-    QSslConfiguration tls_;
-    QString peerName_, version_;
+    native::HttpJsonTransport transport_;
+    native::HttpHeaders headers_;
+    QString version_, user_, password_;
     int readTimeout_;
+    bool readOnly_;
 
-    QJsonDocument get(const QByteArray &path, int timeout, const Cancellation &cancel) {
-        if (cancel->load()) return {};
-        QNetworkRequest request(QUrl::fromEncoded(origin_.toEncoded() + path, QUrl::StrictMode));
-        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        request.setHeader(QNetworkRequest::UserAgentHeader, "Navidog");
-        request.setRawHeader("Accept", "application/json");
-        request.setRawHeader("Authorization", authorization_);
-        if (origin_.scheme() == "https") {
-            request.setSslConfiguration(tls_);
-            request.setPeerVerifyName(peerName_);
+    QJsonDocument get(const QByteArray& path,int timeout,const Cancellation& cancel) {
+        const auto reply=transport_.request("GET",path,{},headers_,cancel,timeout*1000);
+        if (reply.cancelled || cancel->load()) return {};
+        if (reply.status==401 || reply.status==403) native::fail("RabbitMQ 管理接口拒绝访问，请检查凭据和资源权限。");
+        if (reply.status>=300 && reply.status<400) native::fail("RabbitMQ 管理接口返回重定向，请直接填写管理端点。");
+        if (reply.status!=200) native::fail(QString("RabbitMQ 管理接口返回 HTTP %1。").arg(reply.status));
+        const auto document=QJsonDocument::fromJson(reply.body);
+        if (document.isNull()) native::fail("RabbitMQ 管理接口未返回有效 JSON。");
+        return document;
+    }
+
+    void message(const RabbitMqMessageCommand& operation,native::Collector& collector,const Cancellation& cancel) {
+        auto& out=collector.result;
+        const bool publish=operation.operation==RabbitMqMessageCommand::Operation::Publish;
+        if (!publish) {
+            const auto metadata=get(operation.path.left(operation.path.size()-4),readTimeout_,cancel).object();
+            if (cancel->load()) return;
+            // RabbitMQ quorum queues can drop requeued messages at their delivery
+            // limit. Classic queues can requeue safely for this bounded inspection.
+            if (metadata.value("type")!="classic" || metadata.value("name")!=operation.name ||
+                metadata.value("vhost")!=operation.vhost)
+                native::fail("回队列预览适用于普通 Classic 队列。");
+            const auto args=metadata.value("arguments").toObject();
+            const auto policy=metadata.value("effective_policy_definition").toObject();
+            for (const auto& field:{"max-length","max-length-bytes","message-ttl"})
+                if (args.contains(QString("x-")+field) || policy.contains(field))
+                    native::fail("队列启用了容量或过期限制，预览后重新入队可能影响这些限制。");
         }
-        std::unique_ptr<QNetworkReply> reply(network_.get(request));
-        reply->setReadBufferSize(64 * 1024);
-        QEventLoop loop;
-        QTimer poll, deadline;
-        deadline.setSingleShot(true);
-        QByteArray data;
-        bool oversized = false;
-        const auto read = [&] {
-            data += reply->read(maxResponseBytes + 1 - data.size());
-            if (data.size() > maxResponseBytes && !oversized) {
-                oversized = true;
-                reply->abort();
+        auto headers=headers_;
+        headers<<qMakePair(QByteArray("Content-Type"),QByteArray("application/json"));
+        const auto body=QJsonDocument(operation.body).toJson(QJsonDocument::Compact);
+        if (cancel->load()) return;
+        native::HttpResponse reply;
+        try {
+            reply=transport_.request("POST",operation.path,body,headers,cancel,readTimeout_*1000);
+        } catch (const std::exception& error) {
+            out.executionUnknown=true;
+            out.error=QString(publish?"RabbitMQ 发布结果未知，请先核对。":"RabbitMQ 此次读取和回队列结果未知。")+
+                QString::fromUtf8(error.what());
+            return;
+        }
+        if (reply.cancelled || reply.status>=500) {
+            out.executionUnknown=true;
+            out.error=publish?"RabbitMQ 发布结果未知，请先核对。":"RabbitMQ 此次读取和回队列结果未知。";
+            return;
+        }
+        if (reply.status!=200) native::fail(QString("RabbitMQ 消息请求返回 HTTP %1。").arg(reply.status));
+        const auto result=QJsonDocument::fromJson(reply.body);
+        if (publish) {
+            const auto routed=result.object().value("routed");
+            if (!routed.isBool()) {
+                out.executionUnknown=true;
+                out.error="RabbitMQ 发布结果未知，管理接口未返回路由状态。";
+                return;
             }
-        };
-        QObject::connect(reply.get(), &QIODevice::readyRead, &loop, read);
-        QObject::connect(reply.get(), &QNetworkReply::finished, &loop, &QEventLoop::quit);
-        QObject::connect(&poll, &QTimer::timeout, &loop, [&] { if (cancel->load()) reply->abort(); });
-        QObject::connect(&deadline, &QTimer::timeout, reply.get(), &QNetworkReply::abort);
-        poll.start(25);
-        deadline.start(timeout * 1000);
-        if (!reply->isFinished()) loop.exec();
-        if (reply->isOpen() && !oversized) read();
-        if (cancel->load()) return {};
-        if (oversized) native::fail("RabbitMQ HTTP 响应超过 8 MiB");
-        if (!deadline.isActive()) native::fail("RabbitMQ 管理接口请求超时");
-        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        if (status == 401 || status == 403) native::fail("RabbitMQ 管理接口拒绝访问，请检查凭据和资源权限");
-        if (status >= 300 && status < 400) native::fail("RabbitMQ 管理接口返回重定向，请直接填写管理端点");
-        if (status >= 400) native::fail(QString("RabbitMQ 管理接口返回 HTTP %1").arg(status));
-        if (reply->error() != QNetworkReply::NoError) native::fail("RabbitMQ 管理接口请求失败：" + reply->errorString());
-        QJsonParseError error;
-        const auto json = QJsonDocument::fromJson(data, &error);
-        if (error.error != QJsonParseError::NoError) native::fail("RabbitMQ 管理接口未返回有效 JSON");
-        return json;
+            if (!routed.toBool()) {
+                out.error="消息未路由到任何队列，请检查交换机绑定和路由键。";
+                return;
+            }
+            out.columns=QStringList{"虚拟主机","交换机","路由键","已路由"};
+            out.affectedRows=1;
+            const QJsonObject target{{"vhost",operation.vhost},{"exchange",operation.name},{"routing_key",operation.key}};
+            collector.add({cell(target,"vhost",collector),cell(target,"exchange",collector),cell(target,"routing_key",collector),true});
+            return;
+        }
+        if (!result.isArray()) native::fail("RabbitMQ 管理接口未返回消息列表。");
+        out.columns=QStringList{"路由键","交换机","消息 ID","重投递","消息大小","消息体","属性"};
+        const auto entries=result.array();
+        for (const auto& value:entries) {
+            if (cancel->load()) break;
+            const auto row=value.toObject();
+            if (!operation.key.isEmpty() && row.value("routing_key").toString()!=operation.key) continue;
+            const auto encoded=row.value("payload");
+            const auto bytes=QByteArray::fromBase64Encoding(encoded.toString().toLatin1(),QByteArray::AbortOnBase64DecodingErrors);
+            const auto size=jsonInteger(row.value("payload_bytes"),-1);
+            if (!encoded.isString() || row.value("payload_encoding")!="base64" || !bytes || size<bytes.decoded.size())
+                native::fail("RabbitMQ 返回的消息内容格式无效。");
+            const auto length=qMin<qsizetype>(collector.limits.maxCellBytes,bytes.decoded.size());
+            out.cellTruncated|=size>length;
+            if (!collector.add({cell(row,"routing_key",collector),cell(row,"exchange",collector),
+                cell(row,"properties.message_id",collector),row.value("redelivered").toBool(),size,
+                bytes.decoded.left(length),cell(row,"properties",collector)})) break;
+        }
+        const auto requested=operation.body.value("count").toInt();
+        out.truncated|=entries.size()>=requested && jsonInteger(entries.last().toObject().value("message_count"))>0;
     }
 
 public:
-    explicit RabbitMqDatabase(const ConnectionProfile &profile)
-        : peerName_(profile.ssl.serverName.isEmpty() ? profile.host : profile.ssl.serverName),
-          readTimeout_(profile.advanced.readTimeout > 0 ? qMin(profile.advanced.readTimeout, 600) : 30) {
-        network_.setProxy(QNetworkProxy::NoProxy);
-        origin_.setScheme(profile.tls ? "https" : "http");
-        origin_.setHost(profile.transportHost.isEmpty() ? profile.host : profile.transportHost);
-        origin_.setPort(profile.transportPort ? profile.transportPort : profile.port);
-        if (!origin_.isValid() || origin_.host().isEmpty()) native::fail("RabbitMQ 管理接口地址无效");
-        if (profile.tls) {
-            tls_ = QSslConfiguration::defaultConfiguration();
-            tls_.setPeerVerifyMode(QSslSocket::VerifyPeer);
-            tls_.setProtocol(QSsl::TlsV1_2OrLater);
-            if (!profile.ssl.caFile.isEmpty()) {
-                const auto certificates = QSslCertificate::fromPath(profile.ssl.caFile, QSsl::Pem);
-                if (certificates.isEmpty()) native::fail("无法读取 RabbitMQ CA 证书");
-                tls_.setCaCertificates(certificates);
-            }
-        }
-        auto credentials = (profile.user + ':' + profile.password).toUtf8();
-        authorization_ = "Basic " + credentials.toBase64();
-        credentials.fill('\0');
-        auto overview = get("/api/overview", profile.advanced.connectTimeout, cancellation());
-        version_ = overview.object().value("rabbitmq_version").toString();
-        if (version_.isEmpty()) native::fail("该端口未提供 RabbitMQ Management HTTP API");
+    explicit RabbitMqDatabase(const ConnectionProfile& profile)
+        : transport_(profile),headers_{{"Authorization",native::HttpJsonTransport::basicAuth(profile.user,profile.password)}},
+          user_(profile.user),password_(profile.password),
+          readTimeout_(profile.advanced.readTimeout>0?qMin(profile.advanced.readTimeout,600):30),
+          readOnly_(profile.readOnly) {
+        const auto overview=get("/api/overview",profile.advanced.connectTimeout,cancellation());
+        version_=overview.object().value("rabbitmq_version").toString();
+        if (version_.isEmpty()) native::fail("该端口未提供 RabbitMQ Management HTTP API。");
     }
 
-    ~RabbitMqDatabase() override { authorization_.fill('\0'); }
+    ~RabbitMqDatabase() override {
+        headers_.front().second.fill(char(0));
+        password_.fill(QChar(0));
+    }
     QString serverVersion() override { return version_; }
     QStringList tables() override { return {}; }
     TransactionState transactionState() const override { return TransactionState::Unavailable; }
@@ -181,6 +210,28 @@ public:
         native::Collector collector(limits);
         auto &out = collector.result;
         try {
+            if (cancel->load()) {
+                out.cancelled=true;
+                return out;
+            }
+            if (text.size()>2*1024*1024) native::fail("RabbitMQ 命令超过长度上限。");
+            const auto command=QJsonDocument::fromJson(text.toUtf8()).object();
+            const auto resource=command.value("resource");
+            if (resource=="subscribe") {
+                if (!rabbitMqStreamAvailable()) native::fail("此版本缺少 Qt WebSockets。");
+                const auto subscription=parseRabbitMqMessageCommand(readOnly_,command,limits);
+                const auto metadata=get(subscription.path,readTimeout_,cancel).object();
+                if (cancel->load()) { out.cancelled=true; return out; }
+                if (metadata.value("type")!="stream" || metadata.value("name")!=subscription.name ||
+                    metadata.value("vhost")!=subscription.vhost) native::fail("请选择现有的 RabbitMQ Stream 队列。");
+                return native::rabbitMqStream(transport_,headers_.front().second,user_,password_,subscription,
+                                              limits,qMin(readTimeout_,15)*1000,cancel);
+            }
+            if (resource=="publish" || resource=="messages") {
+                message(parseRabbitMqMessageCommand(readOnly_,command,limits),collector,cancel);
+                out.cancelled=cancel->load() && !out.executionUnknown && !out.affectedRows;
+                return out;
+            }
             const auto view = parseView(text);
             out.columns = view.columns;
             const auto append = [&](const QJsonObject &row) {

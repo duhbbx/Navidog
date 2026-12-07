@@ -55,7 +55,7 @@ HttpJsonTransport::HttpJsonTransport(const ConnectionProfile &profile) {
 }
 
 QNetworkRequest HttpJsonTransport::webSocketRequest(const QByteArray &target,const HttpHeaders &headers) const {
-    if (!target.startsWith("/ws/v2/") || target.contains('#') || target.contains('?') || target.size()>16384)
+    if ((target!="/ws" && !target.startsWith("/ws/v2/")) || target.contains('#') || target.contains('?') || target.size()>16384)
         fail("WebSocket 路径无效。");
     auto origin=origin_;
     const bool tls=origin.scheme()=="https";

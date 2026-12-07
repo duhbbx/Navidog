@@ -701,7 +701,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::PrestoSql, "PrestoSQL", "PrestoSQL 350 官方 JDBC", {}, false, 8080},
         {DatabaseKind::Etcd, "etcd", "etcd v3 gRPC Gateway · 键值与角色", {}, false, 2379},
         {DatabaseKind::EtcdV2, "etcd（v2 API）", "etcd v2 HTTP API · 目录与键值", {}, false, 2379},
-        {DatabaseKind::RabbitMq, "RabbitMQ", "RabbitMQ Management HTTP API · 只读", {}, false, 15672},
+        {DatabaseKind::RabbitMq, "RabbitMQ", "RabbitMQ Management HTTP API", {}, false, 15672},
         {DatabaseKind::Firebird, "Firebird", "Firebird 官方 fbclient · WireCrypt", {}, false, 3050},
         {DatabaseKind::DuckDb, "DuckDB", "DuckDB 官方 C API", {}, false, 0},
         {DatabaseKind::ClickHouse, "ClickHouse", "ClickHouse 官方 C++", {}, false, 9000},

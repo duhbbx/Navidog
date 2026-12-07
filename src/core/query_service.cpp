@@ -191,7 +191,9 @@ public:
                     outcome.sessionClosed=true;
                 }
             }
-            outcome.result.cancelled|=cancel->load();
+            // Preserve a confirmed write or an uncertain delivery even when Stop
+            // arrives between the driver receiving its response and reporting it.
+            outcome.result.cancelled|=cancel->load() && !outcome.result.executionUnknown && !outcome.result.affectedRows;
             outcome.result.elapsedMs=timer.elapsed();
             return outcome;
         }

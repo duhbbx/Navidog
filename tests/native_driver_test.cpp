@@ -6211,8 +6211,11 @@ private slots:
         });
         QVERIFY(vhost != vhosts.nodes.cend());
         const auto folders = loadCatalog(*db, profile, *vhost, token);
-        QCOMPARE(folders.nodes.size(), 3);
+        QCOMPARE(folders.nodes.size(), 4);
         QVERIFY(nodeActions(vhost->kind, true, profile.driver).contains(NodeAction::Preview));
+        const auto consumers=db->execute(previewSql(profile,folders.nodes.at(3)),{},token);
+        QVERIFY2(consumers.error.isEmpty(),qPrintable(consumers.error));
+        QCOMPARE(consumers.columns.value(0),"消费者标签");
         QVERIFY(!nodeActions(vhost->kind, true, profile.driver).contains(NodeAction::ServerAccounts));
         const auto firstPage = db->execute(previewSql(profile, folders.nodes.at(0)), {2}, token);
         QVERIFY2(firstPage.error.isEmpty(), qPrintable(firstPage.error));

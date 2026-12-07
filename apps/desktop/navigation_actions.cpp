@@ -20,6 +20,7 @@
 #include "redis_browser_pane.hpp"
 #include "redis_tools_dialog.hpp"
 #include "components.hpp"
+#include "navidog/rabbitmq_commands.hpp"
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
@@ -148,7 +149,8 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::ZooKeeperCommands: return Icon::Network;
   case A::KafkaCommands:
   case A::PulsarCommands:
-  case A::RocketMqCommands: return Icon::Message;
+  case A::RocketMqCommands:
+  case A::RabbitMqCommands: return Icon::Message;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
   case A::VectorCommands:
@@ -900,6 +902,30 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       draft(Icon::Export,"发布消息",publish,true);
       added=commands->menuAction();
       added->setObjectName("contextKafkaCommands");
+      break;
+    }
+    case A::RabbitMqCommands: {
+      auto *commands=addIconMenu(menu,Icon::Message,"RabbitMQ 消息");
+      const auto draft=[&](Icon icon,const QString& label,QJsonObject request,bool writes=true) {
+        request["vhost"]=node.schema;
+        auto* action=addIconAction(*commands,icon,label,this,[this,id,request] {
+          newQuery(QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Indented)),id);
+        });
+        action->setEnabled(!writes || !readOnly);
+      };
+      if (node.kind=="rabbitQueue") {
+        if (node.detail=="classic")
+          draft(Icon::Views,"预览消息并重新入队",{{"resource","messages"},{"name",node.object},{"confirm",""},{"count",10}});
+        if (node.detail=="stream" && navidog::rabbitMqStreamAvailable()) {
+          draft(Icon::Query,"订阅新消息",{{"resource","subscribe"},{"name",node.object},{"offset","next"},{"seconds",5}},false);
+          draft(Icon::Views,"按位点查看 Stream",{{"resource","subscribe"},{"name",node.object},{"offset","first"},{"count",10}},false);
+        }
+        draft(Icon::Export,"发布到队列",{{"resource","publish"},{"name",""},{"key",node.object},{"confirm",""},{"payload",""}});
+      } else {
+        draft(Icon::Export,"发布到交换机",{{"resource","publish"},{"name",node.object},{"key",""},{"confirm",""},{"payload",""}});
+      }
+      added=commands->menuAction();
+      added->setObjectName("contextRabbitMqCommands");
       break;
     }
     case A::RocketMqCommands: {

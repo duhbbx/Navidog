@@ -13,6 +13,8 @@
 #include "navidog/kafka_commands.hpp"
 #include "navidog/pulsar_commands.hpp"
 #include "navidog/rocketmq_commands.hpp"
+#include "navidog/rabbitmq_commands.hpp"
+#include "../src/drivers/rabbitmq_stomp.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/node_actions.hpp"
@@ -236,6 +238,56 @@ private slots:
         QCOMPARE(search.hits.front().node.object,"app/item");
         QCOMPARE(search.scanned,2);
         QVERIFY(search.warnings.isEmpty());
+    }
+
+    void rabbitMqMessageRequestsScopeTheVhostAndAlwaysRequeue() {
+        const auto read=parseRabbitMqMessageCommand(false,{{"resource","messages"},
+            {"vhost","team/a"},{"name","jobs/a%2F"},{"confirm","jobs/a%2F"},{"count",20},{"key","owned"}},
+            {4,4096,64});
+        QCOMPARE(read.path,QByteArray("/api/queues/team%2Fa/jobs%2Fa%252F/get"));
+        QCOMPARE(read.body.value("count").toInt(),4);
+        QCOMPARE(read.body.value("truncate").toInt(),64);
+        QCOMPARE(read.body.value("ackmode").toString(),"ack_requeue_true");
+        const auto publish=parseRabbitMqMessageCommand(false,{{"resource","publish"},{"vhost","/"},
+            {"name",""},{"key","owned-queue"},{"confirm","amq.default"},{"payload_b64","AP8="}}, {});
+        QCOMPARE(publish.path,QByteArray("/api/exchanges/%2F/amq.default/publish"));
+        QCOMPARE(publish.body.value("routing_key").toString(),"owned-queue");
+        QCOMPARE(publish.body.value("payload").toString(),"AP8=");
+        QVERIFY_EXCEPTION_THROWN(parseRabbitMqMessageCommand(true,{{"resource","messages"},{"vhost","/"},
+            {"name","owned-queue"},{"confirm","owned-queue"}},{}),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(parseRabbitMqMessageCommand(false,{{"resource","messages"},{"vhost","/"},
+            {"name","owned-queue"},{"confirm","owned-queue"},{"ackmode","ack_requeue_false"}},{}),std::runtime_error);
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::RabbitMq;
+        CatalogNode host;
+        host.kind="rabbitVhost";
+        host.schema="team/a";
+        ViewCatalog db;
+        const auto folders=loadCatalog(db,profile,host,cancellation());
+        QCOMPARE(folders.nodes.size(),4);
+        const auto entry=QJsonDocument::fromJson(previewSql(profile,folders.nodes.last()).toUtf8()).object();
+        QCOMPARE(entry.value("resource").toString(),"consumers");
+        QCOMPARE(entry.value("vhost").toString(),"team/a");
+    }
+
+    void rabbitMqStreamFramesPreserveOffsetsAndBinaryBodies() {
+        const auto sub=parseRabbitMqMessageCommand(true,{{"resource","subscribe"},{"name","my/stream"},
+            {"vhost","/team"},{"offset","offset=9007199254740993"},{"count",4}}, {});
+        QCOMPARE(sub.path,QByteArray("/api/queues/%2Fteam/my%2Fstream"));
+        QCOMPARE(sub.streamOffset,QByteArray("offset=9007199254740993"));
+        QCOMPARE(native::rabbitMqStreamDestination("my/stream"),QByteArray("/amq/queue/my%2Fstream"));
+        QVERIFY_EXCEPTION_THROWN(native::rabbitMqStreamDestination("my%2Fstream"),std::runtime_error);
+        auto bytes=QByteArray("\r\nMESSAGE\r\nsubscription:navidog\r\nx-stream-offset:9007199254740993\r\n"
+            "destination:/queue/my\\cstream\r\ncontent-length:3\r\n\r\n")+QByteArray("a\0",2);
+        QVERIFY(!native::takeStompFrame(bytes));
+        bytes+=QByteArray("b\0\n",3);
+        const auto message=native::takeStompFrame(bytes);
+        QVERIFY(message);
+        QCOMPARE(message->headers.value("destination"),QByteArray("/queue/my:stream"));
+        QCOMPARE(message->headers.value("x-stream-offset"),QByteArray("9007199254740993"));
+        QCOMPARE(message->body,QByteArray("a\0b",3));
+        QVERIFY(!native::takeStompFrame(bytes));
+        QVERIFY(bytes.isEmpty());
     }
 
     void rocketMqCommandsPreserveQueueScopeAndIntegerOffsets() {

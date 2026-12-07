@@ -768,9 +768,10 @@ QString rabbitMqCommand(const CatalogNode &node) {
     if (node.kind == "rabbitVhost") query["name"] = node.schema;
   } else if (node.kind == "rabbitQueues" || node.kind == "rabbitQueue" ||
              node.kind == "rabbitExchanges" || node.kind == "rabbitExchange" ||
-             node.kind == "rabbitBindings") {
+             node.kind == "rabbitBindings" || node.kind == "rabbitConsumers") {
     query["resource"] = node.kind == "rabbitQueue" || node.kind == "rabbitQueues" ? "queues" :
-                        node.kind == "rabbitBindings" ? "bindings" : "exchanges";
+                        node.kind == "rabbitBindings" ? "bindings" :
+                        node.kind == "rabbitConsumers" ? "consumers" : "exchanges";
     query["vhost"] = node.schema;
     if (node.kind == "rabbitQueue" || node.kind == "rabbitExchange") query["name"] = node.object;
   } else {
@@ -790,7 +791,8 @@ CatalogResult loadRabbitMqCatalog(Database &db, const CatalogNode &parent, const
   if (parent.kind == "rabbitVhost") {
     out.nodes << child(parent, "rabbitQueues", "队列")
               << child(parent, "rabbitExchanges", "交换机")
-              << child(parent, "rabbitBindings", "绑定", false);
+              << child(parent, "rabbitBindings", "绑定", false)
+              << child(parent, "rabbitConsumers", "消费者", false);
     return out;
   }
   const bool vhosts = parent.kind == "rabbitVhosts", queues = parent.kind == "rabbitQueues";
