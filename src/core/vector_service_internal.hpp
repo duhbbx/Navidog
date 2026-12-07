@@ -17,6 +17,11 @@ QueryResult decodeQdrantResult(const VectorServiceRequest&, int status, const QB
                                const Cancellation&);
 QJsonObject qdrantCommand(const CatalogNode&, bool definition);
 QVector<VectorServiceTemplate> qdrantTemplates(const CatalogNode&);
+VectorServiceRequest weaviateRequest(const ConnectionProfile&, const QJsonObject&, QueryLimits);
+QueryResult decodeWeaviateResult(const VectorServiceRequest&, int status, const QByteArray&, QueryLimits,
+                                 const Cancellation&);
+QJsonObject weaviateCommand(const CatalogNode&, bool definition);
+QVector<VectorServiceTemplate> weaviateTemplates(const CatalogNode&);
 QByteArray preserveWideJsonIntegers(const QByteArray&);
 
 QueryResult objectRows(const QJsonArray&, const QStringList& preferredFields, QueryLimits, const Cancellation&);

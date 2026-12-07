@@ -4,6 +4,7 @@
 #include "main_window.hpp"
 #include "query_snippet_controller.hpp"
 #include "connection_controller.hpp"
+#include "database_job.hpp"
 #include "navigation_pane.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/neo4j.hpp"
@@ -180,9 +181,10 @@ std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::Connection
   dialog.resize(540, 350);
   auto *form = new QFormLayout(&dialog);
   const bool qdrant = profile.driver == navidog::DatabaseKind::Qdrant;
+  const bool weaviate = profile.driver == navidog::DatabaseKind::Weaviate;
   const auto database = command.value("dbName").toString(profile.database.isEmpty() ? QString("default") : profile.database);
   const auto partition = command.value("partitionName").toString();
-  QString target = qdrant ? node.object : database + '/' + node.object;
+  QString target = qdrant || weaviate ? node.object : database + '/' + node.object;
   if (!partition.isEmpty()) target += '/' + partition;
   auto *targetLabel = new QLabel(target, &dialog);
   targetLabel->setTextFormat(Qt::PlainText);
@@ -190,13 +192,25 @@ std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::Connection
   form->addRow("目标", targetLabel);
   const bool remove = command.value("operation") == "delete";
   const bool payloadOnly = command.value("operation") == "setPayload";
+  QLineEdit *tenant = nullptr, *uuid = nullptr;
+  if (weaviate && command.contains("tenant")) {
+    tenant = new QLineEdit(command.value("tenant").toString(), &dialog);
+    tenant->setReadOnly(node.kind=="vectorTenant");
+    form->addRow("租户", tenant);
+  }
+  if (weaviate) {
+    uuid = new QLineEdit(command.value("id").toString(), &dialog);
+    form->addRow(command.value("operation")=="insert" ? "UUID（可选）" : "UUID", uuid);
+  }
   auto *value = new QPlainTextEdit(&dialog);
   value->setObjectName("vectorEntityValue");
   if (qdrant)
     value->setPlaceholderText(remove ? QString("[1, 2]") : payloadOnly ? QString(R"({"points":[1],"payload":{"tag":"example"}})") :
         QString(R"([{"id":1,"vector":[0.1,0.2],"payload":{}}])"));
+  else if (weaviate) value->setPlaceholderText(R"({"properties":{"tag":"example"}})");
   else value->setPlaceholderText(remove ? QString("id in [1, 2]") : QString("[{ ... }]"));
-  form->addRow(qdrant ? (remove ? "点 ID 或过滤条件 JSON" : payloadOnly ? "属性更新 JSON" : "点 JSON") :
+  if (weaviate && remove) value->hide();
+  else form->addRow(qdrant ? (remove ? "点 ID 或过滤条件 JSON" : payloadOnly ? "属性更新 JSON" : "点 JSON") :
       remove ? "筛选条件" : "实体 JSON", value);
   QLineEdit *confirmation = nullptr;
   if (command.contains("confirm")) {
@@ -204,6 +218,19 @@ std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::Connection
     confirmation->setObjectName("vectorEntityConfirmation");
     confirmation->setPlaceholderText(target);
     form->addRow("输入完整目标以确认", confirmation);
+    if (weaviate) {
+      const auto update = [targetLabel, confirmation, tenant, uuid, target] {
+        QStringList parts{target};
+        if (tenant && !tenant->text().isEmpty()) parts << tenant->text();
+        if (uuid && !uuid->text().isEmpty()) parts << uuid->text().toLower();
+        const auto scope = parts.join('/');
+        targetLabel->setText(scope);
+        confirmation->setPlaceholderText(scope);
+      };
+      if (tenant) QObject::connect(tenant,&QLineEdit::textChanged,&dialog,update);
+      if (uuid) QObject::connect(uuid,&QLineEdit::textChanged,&dialog,update);
+      update();
+    }
   }
   auto *errorLabel = new QLabel(&dialog);
   errorLabel->setTextFormat(Qt::PlainText);
@@ -238,6 +265,18 @@ std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::Connection
           }
         } else {
           input["points"] = document.isObject() ? QJsonValue(QJsonArray{document}) : document;
+        }
+      } else if (weaviate) {
+        if (tenant) input["tenant"] = tenant->text().trimmed();
+        if (uuid && (!uuid->text().trimmed().isEmpty() || input.value("operation")!="insert"))
+          input["id"] = uuid->text().trimmed();
+        if (!remove) {
+          const auto data = navidog::parseVectorServiceCommand(profile.driver,value->toPlainText().toUtf8());
+          for (auto field = data.constBegin(); field != data.constEnd(); ++field) {
+            if (!QStringList{"properties","vector","vectors"}.contains(field.key()))
+              throw std::runtime_error("对象内容只接受 properties、vector 或 vectors。");
+            input[field.key()] = field.value();
+          }
         }
       } else if (remove) input["filter"] = value->toPlainText();
       else {
@@ -766,11 +805,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       auto *commands = menu.addMenu("向量库操作");
       for (const auto& entry : templates) {
         const auto operation = entry.command.value("operation").toString();
-        const bool entityForm = (driver == navidog::DatabaseKind::Milvus || driver == navidog::DatabaseKind::Qdrant) &&
-            (operation == "insert" || operation == "upsert" || operation == "delete" || operation == "setPayload");
-        const auto icon = operation == "insert" ? Icon::Add : operation == "upsert" || operation == "setPayload" ? Icon::Edit :
+        const bool entityForm = operation == "insert" || operation == "upsert" || operation == "delete" ||
+            operation == "setPayload" || operation == "update";
+        const bool loadWeaviateDefinition = driver == navidog::DatabaseKind::Weaviate && operation == "updateCollection";
+        const auto icon = operation == "insert" ? Icon::Add :
+            operation == "upsert" || operation == "setPayload" || operation == "update" ? Icon::Edit :
             operation == "delete" ? Icon::Remove : entry.writes ? Icon::Settings : Icon::Search;
-        auto *command = addIconAction(*commands, icon, entry.label, this, [this, id, node, entry, entityForm] {
+        auto *command = addIconAction(*commands, icon, entry.label, this, [this, id, node, entry, entityForm, loadWeaviateDefinition] {
           if (entityForm) {
             const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto& p) { return p.id == id; });
             if (profile == profiles_.cend() || profile->readOnly) return;
@@ -778,6 +819,25 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
             if (!selected) return;
             newQuery(navidog::vectorServiceCommandText(*selected), id, node.database, navidog::WorkspaceTabKind::Query, node.schema);
             runCurrent();
+          } else if (loadWeaviateDefinition) {
+            const auto target = databaseToolProfile(id,node);
+            if (!target || target->readOnly) return;
+            const auto draft = navidog::vectorServiceCommandText({{"operation","definitionJson"},{"collectionName",node.object}});
+            runDatabaseJob(this, [profile=*target,draft] {
+              const auto db=navidog::connectDatabase(profile);
+              auto result=db->execute(draft,{2,1024*1024,256*1024},navidog::cancellation());
+              if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
+              if (result.truncated || result.cellTruncated || result.rows.size()!=1)
+                throw std::runtime_error("集合定义已截断或不存在，请刷新目录。");
+              const auto config=QJsonDocument::fromJson(result.rows.front().value(0).toString().toUtf8()).object();
+              if (config.isEmpty()) throw std::runtime_error("未能读取完整的集合定义。");
+              return config;
+            }, [this,id,node,entry](std::optional<QJsonObject> config,const QString& error) {
+              if (!config) { status_->setText(error); return; }
+              auto draft = entry.command;
+              draft["definition"] = *config;
+              newQuery(navidog::vectorServiceCommandText(draft),id,node.database,navidog::WorkspaceTabKind::Query,node.schema);
+            });
           } else {
             newQuery(navidog::vectorServiceCommandText(entry.command), id, node.database, navidog::WorkspaceTabKind::Query, node.schema);
           }

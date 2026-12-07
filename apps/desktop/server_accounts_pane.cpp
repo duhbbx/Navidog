@@ -496,6 +496,7 @@ void ServerAccountsPane::updateActions() {
         pair.first->setVisible(available);
         pair.first->setEnabled(canWrite && available);
     }
+    password_->setText(engine_==E::Weaviate ? "轮换 API 密钥" : title(A::Password));
     editor_->setEnabled(p && !busy_);
     const bool canGrant=canWrite && p && !p->fixed && scope_->count()>0;
     for (auto *button:{grant_,revoke_,deny_}) button->setEnabled(canGrant);
@@ -553,7 +554,8 @@ void ServerAccountsPane::scopeChanged() {
 void ServerAccountsPane::loadObjects() {
     const auto choice=S(scope_->currentData().toInt());
     const auto schema=schema_->currentText();
-    if (!accountScopeUsesObject(choice) || (schema.isEmpty() && engine_!=E::Mongo && engine_!=E::Spanner))
+    if (!accountScopeUsesObject(choice) || (schema.isEmpty() && engine_!=E::Mongo &&
+        engine_!=E::Spanner && engine_!=E::Weaviate))
         return;
     const auto directory=QString::number(int(choice))+QChar(0)+schema;
     if (objectDirectory_==directory) return;
@@ -580,7 +582,7 @@ void ServerAccountsPane::principalAction(A action, P kind) {
     if (action==A::Create) change.principal.kind=kind;
     else if (selected()) change.principal=*selected();
     else return;
-    if (action==A::Create || action==A::Rename || action==A::Password) {
+    if (action==A::Create || action==A::Rename || (action==A::Password && engine_!=E::Weaviate)) {
         Dialog dialog(this);
         dialog.setWindowTitle(engine_==E::SqlServerInstance && action==A::Create && kind==P::User ?
                               QString("新建登录") : title(action,change.principal.kind));
@@ -607,7 +609,10 @@ void ServerAccountsPane::principalAction(A action, P kind) {
             form->addRow("关联登录",extra);
             message->setText("填写登录名可关联现有登录。仅填写密码会创建包含用户，两项均留空则创建 WITHOUT LOGIN 用户。");
         }
-        const bool usesPassword=action==A::Password || (action==A::Create && user && engine_!=E::Informix && engine_!=E::Dremio);
+        const bool usesPassword=action==A::Password || (action==A::Create && user && engine_!=E::Informix &&
+            engine_!=E::Dremio && engine_!=E::Weaviate);
+        if (action==A::Create && user && engine_==E::Weaviate)
+            message->setText("服务器会生成 API 密钥，创建成功后可复制。");
         if (action==A::Create && user && engine_==E::Dremio)
             message->setText("创建账号后，从账号菜单单独设置密码。");
         if (action==A::Create && user && engine_==E::Informix)
@@ -772,16 +777,18 @@ void ServerAccountsPane::confirm(Change change) {
     }
     Dialog dialog(this);
     dialog.setObjectName("serverAccountPreview");
-    dialog.setWindowTitle(title(change.action,change.principal.kind));
+    const auto operationTitle=engine_==E::Weaviate && change.action==A::Password ?
+        QString("轮换 API 密钥") : title(change.action,change.principal.kind);
+    dialog.setWindowTitle(operationTitle);
     dialog.resize(560,260);
     auto *layout=new QVBoxLayout(&dialog);
-    layout->addWidget(label(title(change.action,change.principal.kind)+"  "+principalLabel(change.principal)+
+    layout->addWidget(label(operationTitle+"  "+principalLabel(change.principal)+
                            (previewProfile_.database.isEmpty() ? "" : "  /  "+previewProfile_.database)));
     auto *preview=display("serverAccountCommand");
     preview->setPlainText(command);
     layout->addWidget(preview,1);
     auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
-    buttons->button(QDialogButtonBox::Ok)->setText("确认"+title(change.action,change.principal.kind));
+    buttons->button(QDialogButtonBox::Ok)->setText("确认"+operationTitle);
     buttons->button(QDialogButtonBox::Ok)->setAutoDefault(false);
     buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
     connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
@@ -794,10 +801,10 @@ void ServerAccountsPane::confirm(Change change) {
     const auto preferred=principalKey(principal);
     change.expectedDatabase=catalog_.database;
     dispatch([change=std::move(change)](auto &db,const auto &p,const auto &cancel) mutable {
-        applyServerAccountChange(db,p,change,cancel);
+        Result out;
+        applyServerAccountChange(db,p,change,cancel,&out.issuedCredential);
         change.password.clear();
         change.currentPassword.clear();
-        Result out;
         try {
             out.catalog=readServerAccounts(db,p,cancel,change.realm);
         } catch (const std::exception &error) {
@@ -806,5 +813,21 @@ void ServerAccountsPane::confirm(Change change) {
         return out;
     },[this,preferred](const Result &out) {
         if (out.catalog) installCatalog(*out.catalog,preferred);
+        if (!out.issuedCredential.isEmpty()) {
+            Dialog dialog(this);
+            dialog.setWindowTitle("Weaviate API 密钥");
+            dialog.resize(520,130);
+            auto *form=new QFormLayout(&dialog);
+            auto *key=new TextInput;
+            key->setReadOnly(true);
+            key->setText(out.issuedCredential);
+            form->addRow("API 密钥",key);
+            form->addRow(label("请复制并保存密钥，服务器只返回这一次。"));
+            auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close,&dialog);
+            connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+            form->addRow(buttons);
+            key->selectAll();
+            dialog.exec();
+        }
     });
 }

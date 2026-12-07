@@ -14,6 +14,31 @@ using S = AccountScope;
 class ServerAccountsTest final : public QObject {
     Q_OBJECT
 private slots:
+    void weaviateUsesNativeScopedRolesAndGeneratedKeys() {
+        ConnectionProfile profile;
+        profile.driver=K::Weaviate;
+        QCOMPARE(accountEngine(profile.driver),E::Weaviate);
+        ServerAccountChange request;
+        request.principal={"reader@example.com",{},P::User,{},false};
+        QCOMPARE(previewServerAccountChange(profile,request),QString("POST /v1/users/db/reader%40example.com"));
+        request.action=A::Password;
+        QCOMPARE(previewServerAccountChange(profile,request),QString("POST /v1/users/db/reader%40example.com/rotate-key"));
+        request.action=A::Grant;
+        request.object="reporting";
+        const auto membership=previewServerAccountChange(profile,request);
+        QVERIFY(membership.startsWith("POST /v1/authz/users/reader%40example.com/assign"));
+        QVERIFY(membership.contains(R"("userType": "db")"));
+        request.principal={"reporting",{},P::Role,{},false};
+        request.scope=S::Relation;
+        request.object="Articles";
+        request.privilege="read_data";
+        const auto access=previewServerAccountChange(profile,request);
+        QVERIFY(access.startsWith("POST /v1/authz/roles/reporting/add-permissions"));
+        QVERIFY(access.contains(R"("collection": "Articles")"));
+        request.object="Article.*";
+        QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(profile,request),std::runtime_error);
+    }
+
     void milvusAccountPreviewsPreserveScopeAndHideCredentials() {
         ConnectionProfile profile;
         profile.driver=K::Milvus;

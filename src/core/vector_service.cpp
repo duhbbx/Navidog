@@ -7,7 +7,7 @@
 namespace navidog {
 
 bool supportsVectorService(DatabaseKind kind) {
-    return kind == DatabaseKind::Milvus || kind == DatabaseKind::Qdrant;
+    return kind == DatabaseKind::Milvus || kind == DatabaseKind::Qdrant || kind == DatabaseKind::Weaviate;
 }
 
 bool vectorUsesDatabaseNamespace(DatabaseKind kind) {
@@ -15,9 +15,15 @@ bool vectorUsesDatabaseNamespace(DatabaseKind kind) {
 }
 
 bool vectorCatalogWrite(DatabaseKind kind, const QString& operation) {
+    if (kind == DatabaseKind::Weaviate) {
+        static const QSet<QString> changes{"createCollection","updateCollection","dropCollection","addField",
+            "createAlias","retargetAlias","dropAlias","createTenant","updateTenant","dropTenant","upsertPropertyIndex",
+            "dropPropertyIndex","rebuildPropertyIndex","cancelPropertyIndex"};
+        return changes.contains(operation);
+    }
     if (kind == DatabaseKind::Qdrant) {
         static const QSet<QString> qdrantChanges{"createCollection","updateCollection","dropCollection",
-            "createIndex","dropIndex","createAlias","renameAlias","dropAlias","createShard","dropShard"};
+            "createIndex","dropIndex","createAlias","renameAlias","dropAlias"};
         return qdrantChanges.contains(operation);
     }
     if (kind != DatabaseKind::Milvus) return false;
@@ -30,6 +36,7 @@ bool vectorCatalogWrite(DatabaseKind kind, const QString& operation) {
 VectorServiceRequest vectorServiceRequest(const ConnectionProfile& profile, const QJsonObject& command, QueryLimits limits) {
     if (profile.driver == DatabaseKind::Milvus) return vector_service::milvusRequest(profile, command, limits);
     if (profile.driver == DatabaseKind::Qdrant) return vector_service::qdrantRequest(profile, command, limits);
+    if (profile.driver == DatabaseKind::Weaviate) return vector_service::weaviateRequest(profile, command, limits);
     native::fail("此连接类型没有向量查询工作区。");
 }
 
@@ -37,18 +44,21 @@ QueryResult decodeVectorServiceResult(DatabaseKind kind, const VectorServiceRequ
                                       const QByteArray& body, QueryLimits limits, const Cancellation& cancel) {
     if (kind == DatabaseKind::Milvus) return vector_service::decodeMilvusResult(request, status, body, limits, cancel);
     if (kind == DatabaseKind::Qdrant) return vector_service::decodeQdrantResult(request, status, body, limits, cancel);
+    if (kind == DatabaseKind::Weaviate) return vector_service::decodeWeaviateResult(request, status, body, limits, cancel);
     native::fail("此连接类型没有向量查询工作区。");
 }
 
 QJsonObject vectorServiceCommand(DatabaseKind kind, const CatalogNode& node, bool definition) {
     if (kind == DatabaseKind::Milvus) return vector_service::milvusCommand(node, definition);
     if (kind == DatabaseKind::Qdrant) return vector_service::qdrantCommand(node, definition);
+    if (kind == DatabaseKind::Weaviate) return vector_service::weaviateCommand(node, definition);
     return {{"operation", "info"}};
 }
 
 QVector<VectorServiceTemplate> vectorServiceTemplates(DatabaseKind kind, const CatalogNode& node) {
     if (kind == DatabaseKind::Milvus) return vector_service::milvusTemplates(node);
     if (kind == DatabaseKind::Qdrant) return vector_service::qdrantTemplates(node);
+    if (kind == DatabaseKind::Weaviate) return vector_service::weaviateTemplates(node);
     return {};
 }
 

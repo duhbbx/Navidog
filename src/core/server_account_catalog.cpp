@@ -449,7 +449,7 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
         for (const auto kind : {P::User, P::Role}) {
             const auto operation = kind == P::User ? "accountListUsers" : "accountListRoles";
             readSection(out.notice,cancel,kind == P::User ? "用户" : "角色", [&] {
-                for (const auto& name : firstColumn(milvusAccountResult(db, {{"operation",operation}}, cancel))) {
+                for (const auto& name : firstColumn(vectorAccountResult(db, {{"operation",operation}}, cancel))) {
                     if (name.isEmpty()) continue;
                     const bool fixed = kind == P::User ? name == "root" || name == p.user ||
                         (p.password.contains(':') && p.password.section(':',0,0) == name) :
@@ -458,6 +458,31 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
                 }
             });
         }
+        return out;
+    }
+    if (engine == E::Weaviate) {
+        QString current;
+        readSection(out.notice,cancel,"当前账号",[&] {
+            const auto result=vectorAccountResult(db,{{"operation","accountOwnInfo"}},cancel);
+            current=result.rows.value(0).value(result.columns.indexOf("username")).toString();
+        });
+        readSection(out.notice,cancel,"用户",[&] {
+            const auto result=vectorAccountResult(db,{{"operation","accountListUsers"}},cancel);
+            for (const auto& row : result.rows) {
+                const auto username=row.value(result.columns.indexOf("userId")).toString();
+                const auto type=row.value(result.columns.indexOf("dbUserType")).toString();
+                const bool active=row.value(result.columns.indexOf("active")).toBool();
+                if (username.isEmpty()) continue;
+                const auto status=active ? QString("活动") : QString("已停用");
+                out.principals << ServerPrincipal{username,{},P::User,status,username==current || type=="db_env_user"};
+            }
+        });
+        readSection(out.notice,cancel,"角色",[&] {
+            const auto result=vectorAccountResult(db,{{"operation","accountListRoles"}},cancel);
+            for (const auto& name : firstColumn(result)) {
+                if (!name.isEmpty()) out.principals << ServerPrincipal{name,{},P::Role,{},weaviateBuiltInRole(name)};
+            }
+        });
         return out;
     }
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
@@ -920,11 +945,11 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     if (engine==E::Milvus) {
         ServerAccountDetails details;
         if (principal.kind == P::User) {
-            const auto roles = milvusAccountResult(db, {{"operation","accountUser"},{"userName",principal.name}}, cancel);
+            const auto roles = vectorAccountResult(db, {{"operation","accountUser"},{"userName",principal.name}}, cancel);
             for (const auto& role : firstColumn(roles)) details.permissions << "所属角色 · " + role;
         } else {
             const auto database = p.database.isEmpty() ? QString("default") : p.database;
-            const auto grants = milvusAccountResult(db, {{"operation","accountRole"},{"roleName",principal.name},{"dbName",database}}, cancel);
+            const auto grants = vectorAccountResult(db, {{"operation","accountRole"},{"roleName",principal.name},{"dbName",database}}, cancel);
             const int privilege = grants.columns.indexOf("privilege");
             const int grantDatabase = grants.columns.indexOf("dbName");
             const int object = grants.columns.indexOf("objectName");
@@ -936,6 +961,19 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
                 if (!grantedBy.isEmpty()) label += " · " + grantedBy;
                 details.permissions << label;
             }
+        }
+        return details;
+    }
+    if (engine==E::Weaviate) {
+        ServerAccountDetails details;
+        const auto operation=principal.kind==P::User ? "accountUser" : "accountRole";
+        const auto result=vectorAccountResult(db,{{"operation",operation},{"principal",principal.name}},cancel);
+        if (principal.kind==P::User) {
+            for (const auto& role : firstColumn(result)) details.permissions << "所属角色 · " + role;
+        } else {
+            const auto raw=result.rows.value(0).value(result.columns.indexOf("permissions")).toString();
+            for (const auto& permission : QJsonDocument::fromJson(raw.toUtf8()).array())
+                details.permissions << QString::fromUtf8(QJsonDocument(permission.toObject()).toJson(QJsonDocument::Compact));
         }
         return details;
     }
@@ -1486,6 +1524,8 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
     const auto engine=accountEngine(p.driver);
     if (engine==E::Milvus && scope==S::Relation)
         return firstColumn(read(db, vectorServiceCommandText({{"operation","collections"},{"dbName",schema}}), cancel));
+    if (engine==E::Weaviate && scope==S::Relation)
+        return firstColumn(read(db, R"({"operation":"collections"})", cancel));
     if (engine==E::Mongo) {
         QStringList names;
         for (const auto &row:read(db,"{\"listCollections\":1,\"nameOnly\":true,\"authorizedCollections\":true}",cancel).rows)

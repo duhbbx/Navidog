@@ -234,6 +234,7 @@ inline QIcon objectIcon(const QString& kind, bool expandable = false) {
         {"mongoCollection", Icon::Tables}, {"mongoCollections", Icon::Tables}, {"constraints", Icon::Check},
         {"vectorDatabase", Icon::Database}, {"vectorCollection", Icon::Tables}, {"vectorField", Icon::Columns},
         {"vectorIndex", Icon::Key}, {"vectorPartition", Icon::Folder}, {"vectorAlias", Icon::Link},
+        {"vectorTenant", Icon::Users}, {"vectorPropertyIndex", Icon::Key},
         {"hivePartition", Icon::Tables}, {"hivePartitions", Icon::Tables},
         {"tdChildren", Icon::Tables}, {"tdStables", Icon::Tables},
         {"iotdbDevice", Icon::Network}, {"iotdbDevices", Icon::Network}, {"iotdbMeasurements", Icon::Bi},

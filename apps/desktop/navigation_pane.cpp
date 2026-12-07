@@ -66,7 +66,7 @@ bool isCountableCatalogFolder(const QString &kind) {
         "streamSources", "streamSinks", "neoLabels", "neoTypes", "neoIndexes", "neoConstraints", "nebulaTags", "nebulaEdges",
         "rabbitVhosts", "rabbitQueues", "rabbitExchanges", "kafkaTopics", "kafkaGroups",
         "rocketTopics", "rocketGroups", "vectorDatabases", "vectorCollections", "vectorFields",
-        "vectorIndexes", "vectorPartitions", "vectorAliases"
+        "vectorIndexes", "vectorPartitions", "vectorAliases", "vectorTenants", "vectorPropertyIndexes"
     };
     return folders.contains(kind);
 }
@@ -133,8 +133,10 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
         add("column", {"column", "parameter", "parameters", "vectorField"});
         add("columns", {"columns", "vectorFields"});
         add("key", {"index", "indexes", "keys", "primaryKey", "uniqueKey", "constraints",
-                    "redisKey", "redisKeys", "neoIndex", "neoIndexes", "neoConstraint", "neoConstraints", "vectorIndex", "vectorIndexes"});
+                    "redisKey", "redisKeys", "neoIndex", "neoIndexes", "neoConstraint", "neoConstraints", "vectorIndex", "vectorIndexes",
+                    "vectorPropertyIndex", "vectorPropertyIndexes"});
         add("folder", {"vectorPartitions", "vectorPartition"});
+        add("users", {"vectorTenants", "vectorTenant"});
         add("link", {"foreignKey", "foreignKeys", "synonym", "synonyms", "nebulaEdge", "nebulaEdges",
                      "neoType", "neoTypes", "rabbitBindings", "vectorAlias", "vectorAliases"});
         add("sequence", {"sequence", "sequences", "rocketQueues", "rocketOffsets"});
@@ -849,7 +851,8 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
                     "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketGroup", "searchIndex", "searchAlias",
                     "couchbaseCollection", "firestoreCollection", "cosmosContainer", "ravenCollection", "couchdbDatabase", "hbaseTable", "dynamoTable", "natsConsumer",
                     "timescaleAggregate", "timescaleChunk", "streamTable", "streamView", "streamSource", "streamSink", "messageResource",
-                    "serviceBusSubscription", "vectorCollection", "vectorPartition", "vectorIndex", "vectorField", "vectorAlias"}.contains(node.kind))
+                    "serviceBusSubscription", "vectorCollection", "vectorPartition", "vectorIndex", "vectorField", "vectorAlias",
+                    "vectorTenant", "vectorPropertyIndex"}.contains(node.kind))
         emit previewRequested(item);
     else if (node.kind=="trigger" && std::any_of(profiles_.cbegin(),profiles_.cend(),[&](const auto& p){return p.id==item->data(0,ProfileRole).toString() && navidog::supportsSourceDesign(p.driver,"trigger");}))
         emit sourceRequested(item);
@@ -1799,7 +1802,8 @@ void NavigationPane::queueRefresh(const QString &profileId) {
     const QStringList folders{
         "tables",  "views", "materializedViews", "functions", "procedures", "columns",
         "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "packages", "package", "mongoCollection", "tablespaces",
-        "vectorDatabases", "vectorDatabase", "vectorCollections", "vectorCollection", "vectorFields", "vectorIndexes", "vectorPartitions", "vectorAliases",
+        "vectorDatabases", "vectorDatabase", "vectorCollections", "vectorCollection", "vectorFields", "vectorIndexes", "vectorPartitions",
+        "vectorAliases", "vectorTenants", "vectorPropertyIndexes",
         "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "rocketTopics", "rocketTopic", "rocketGroups", "zooNode", "tdStables", "tdChildren", "cnosStreams", "cnosStream", "hivePartitions", "impalaPartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements", "iotdbTableDevices", "neoLabels", "neoTypes", "neoIndexes", "neoConstraints", "nebulaSpace", "nebulaTags", "nebulaEdges"};
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
         auto *item = *it;

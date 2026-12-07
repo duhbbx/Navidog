@@ -410,6 +410,18 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
             if (change.object == "*") fail("请选择目标集合。");
         }
     }
+    if (engine==E::Weaviate) {
+        checkName(change.principal.name);
+        if (change.principal.kind==P::Role && weaviateBuiltInRole(change.principal.name))
+            fail("请选择 Weaviate 自定义角色。");
+        if (permissionAction(change.action)) {
+            checkName(change.object);
+            if (change.scope==S::Relation) {
+                static const QRegularExpression collection(R"(^[A-Z][A-Za-z0-9_]{0,254}$)");
+                if (!collection.match(change.object).hasMatch()) fail("请选择一个明确的 Weaviate 集合。");
+            }
+        }
+    }
     if (engine==E::GBase8a) {
         if (change.principal.name.compare("root",Qt::CaseInsensitive)==0 ||
             (change.action!=A::Create && change.principal.kind==P::User && change.principal.name==p.user) ||
@@ -537,6 +549,32 @@ QJsonObject milvusAccountCommand(const ServerAccountChange& change) {
     return command;
 }
 
+QJsonObject weaviateAccountCommand(const ServerAccountChange& change) {
+    const bool role=change.principal.kind==P::Role;
+    QJsonObject command{{"principal",change.principal.name}};
+    switch (change.action) {
+    case A::Create: command["operation"]=role ? "accountCreateRole" : "accountCreateUser"; break;
+    case A::Drop: command["operation"]=role ? "accountDropRole" : "accountDropUser"; break;
+    case A::Password: command["operation"]="accountRotateKey"; break;
+    case A::Enable: command["operation"]="accountEnableUser"; break;
+    case A::Disable: command["operation"]="accountDisableUser"; break;
+    case A::Grant: case A::Revoke:
+        if (change.scope==S::Membership) {
+            command["operation"]=change.action==A::Grant ? "accountGrantRole" : "accountRevokeRole";
+            command["role"]=change.object;
+        } else {
+            command["operation"]=change.action==A::Grant ? "accountGrantPrivilege" : "accountRevokePrivilege";
+            QJsonObject scope{{"collection",change.object}};
+            const auto resource=change.privilege.section('_',-1);
+            if (resource=="data" || resource=="tenants") scope["tenant"]="*";
+            command["permission"]=QJsonObject{{"action",change.privilege},{resource,scope}};
+        }
+        break;
+    default: fail("此 Weaviate 账号操作不可用。");
+    }
+    return command;
+}
+
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
@@ -548,6 +586,11 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
         const auto request = vectorServiceRequest(p, command, {});
         return QString::fromLatin1(request.method) + ' ' + QString::fromLatin1(request.path) +
             "\n" + vectorServiceCommandText(request.body);
+    }
+    if (engine==E::Weaviate) {
+        const auto request=vectorServiceRequest(p,weaviateAccountCommand(change),{});
+        const auto summary=QString::fromLatin1(request.method)+' '+QString::fromLatin1(request.path);
+        return request.body.isEmpty() ? summary : summary+'\n'+vectorServiceCommandText(request.body);
     }
     if (engine==E::Derby) {
         const auto name=identifier(change.principal.name,p.driver);
@@ -1223,7 +1266,7 @@ AccountTablespaces accountTablespaces(Database& db, const ConnectionProfile& pro
 }
 
 void applyServerAccountChange(Database &db, const ConnectionProfile &p, const ServerAccountChange &change,
-                              const Cancellation &cancel) {
+                              const Cancellation &cancel, QString* issuedCredential) {
     if (p.readOnly || p.http.enabled)
         fail("账号变更需要可写的直连或 SSH 连接。");
     validate(p,change);
@@ -1232,12 +1275,12 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         const auto command = milvusAccountCommand(change);
         if (change.action != A::Create) {
             const auto kind = change.principal.kind == P::User ? "accountListUsers" : "accountListRoles";
-            if (!firstColumn(milvusAccountResult(db,{{"operation",kind}},cancel)).contains(change.principal.name))
+            if (!firstColumn(vectorAccountResult(db,{{"operation",kind}},cancel)).contains(change.principal.name))
                 fail("目标 Milvus 账号已变更，请刷新列表。");
         }
         if (permissionAction(change.action)) {
             if (change.scope == S::Membership &&
-                !firstColumn(milvusAccountResult(db,{{"operation","accountListRoles"}},cancel)).contains(change.object))
+                !firstColumn(vectorAccountResult(db,{{"operation","accountListRoles"}},cancel)).contains(change.object))
                 fail("Milvus 角色已变更，请刷新列表。");
             if (change.scope == S::Schema && !serverAccountSchemas(db,p,cancel).contains(change.schema))
                 fail("Milvus 数据库已变更，请刷新目录。");
@@ -1247,7 +1290,25 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         QVector<QVariant> parameters;
         if (change.action == A::Password) parameters << change.currentPassword << change.password;
         else if (change.action == A::Create && change.principal.kind == P::User) parameters << change.password;
-        milvusAccountResult(db, command, cancel, parameters);
+        vectorAccountResult(db, command, cancel, parameters);
+        return;
+    }
+    if (engine==E::Weaviate) {
+        const auto command=weaviateAccountCommand(change);
+        const auto operation=command.value("operation").toString();
+        const bool generatesKey=operation=="accountCreateUser" || operation=="accountRotateKey";
+        if (generatesKey && !issuedCredential) fail("请从用户与权限工作区接收新生成的 API 密钥。");
+        if (change.principal.kind==P::User && change.action!=A::Create) {
+            const auto own=vectorAccountResult(db,{{"operation","accountOwnInfo"}},cancel);
+            const auto current=own.rows.value(0).value(own.columns.indexOf("username")).toString();
+            if (current.isEmpty()) fail("无法核对当前 Weaviate 账号。");
+            if (current==change.principal.name) fail("请从其他管理员账号管理当前用户。");
+        }
+        if (permissionAction(change.action) && change.scope==S::Relation &&
+            !serverAccountObjects(db,p,change.scope,{},cancel).contains(change.object))
+            fail("Weaviate 集合已变更，请刷新目录。");
+        const auto result=vectorAccountResult(db,command,cancel);
+        if (generatesKey) *issuedCredential=result.rows.value(0).value(0).toString();
         return;
     }
     const bool secret=credentialChange(engine,change);

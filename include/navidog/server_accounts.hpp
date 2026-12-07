@@ -6,7 +6,7 @@ namespace navidog {
 
 enum class AccountEngine {
     None, File, Postgres, Cockroach, SqlServer, SqlServerInstance, Oracle, MySql, Doris, StarRocks,
-    ClickHouse, H2, Db2, Mongo, Redis, Firebird, Cassandra, Snowflake, Databricks, Hive, Impala, Manticore, Spanner, Hana, Databend, Vertica, Teradata, Exasol, GBase8a, QuestDb, Tdengine, IoTDb, CnosDb, Informix, SunDb, Oscar, XuguDb, Redshift, Trino, Dremio, HsqlDb, Derby, Milvus
+    ClickHouse, H2, Db2, Mongo, Redis, Firebird, Cassandra, Snowflake, Databricks, Hive, Impala, Manticore, Spanner, Hana, Databend, Vertica, Teradata, Exasol, GBase8a, QuestDb, Tdengine, IoTDb, CnosDb, Informix, SunDb, Oscar, XuguDb, Redshift, Trino, Dremio, HsqlDb, Derby, Milvus, Weaviate
 };
 enum class AccountRealm { Database, Instance };
 enum class PrincipalKind { User, Role };
@@ -68,6 +68,7 @@ struct AccountTablespaces {
 };
 AccountTablespaces accountTablespaces(Database&, const ConnectionProfile&, const Cancellation&);
 QString previewServerAccountChange(const ConnectionProfile &, const ServerAccountChange &);
-void applyServerAccountChange(Database &, const ConnectionProfile &, const ServerAccountChange &, const Cancellation &);
+void applyServerAccountChange(Database &, const ConnectionProfile &, const ServerAccountChange &, const Cancellation &,
+                              QString* issuedCredential = nullptr);
 
 } // namespace navidog

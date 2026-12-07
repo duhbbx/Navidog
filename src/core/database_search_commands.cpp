@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSet>
+#include <QVersionNumber>
 
 namespace navidog::search_detail {
 namespace {
@@ -49,13 +50,19 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
     };
     const bool fields = includes("vectorField");
     const bool indexes = includes("vectorIndex");
+    const bool propertyIndexes = profile.driver == DatabaseKind::Weaviate && includes("vectorPropertyIndex");
     const bool partitions = profile.driver == DatabaseKind::Milvus && includes("vectorPartition");
+    const bool tenants = profile.driver == DatabaseKind::Weaviate && includes("vectorTenant");
     const bool collections = includes("vectorCollection");
-    const bool aliases = profile.driver == DatabaseKind::Qdrant && includes("vectorAlias");
+    const bool aliases = (profile.driver == DatabaseKind::Qdrant || profile.driver == DatabaseKind::Weaviate) &&
+        includes("vectorAlias");
     const bool namespaced = vectorUsesDatabaseNamespace(profile.driver);
-    const bool needsChildren = collections || fields || indexes || partitions || aliases;
+    const bool collectionChildren = collections || fields || indexes || propertyIndexes || partitions || tenants;
+    const bool needsChildren = collectionChildren || aliases;
     const QString cacheScope = QString("navidog-vector-search") + (fields ? "-fields" : "") +
-        (indexes ? "-indexes" : "") + (partitions ? "-partitions" : "") + (aliases ? "-aliases" : "") +
+        (indexes ? "-indexes" : "") + (propertyIndexes ? "-property-indexes" : "") +
+        (partitions ? "-partitions" : "") + (tenants ? "-tenants" : "") +
+        (aliases ? "-aliases" : "") +
         (comments ? "-comments" : "");
     const auto warn = [&](const QString& message) {
         ++out.skipped;
@@ -143,6 +150,12 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
                     node.comment = object.comments;
                     node.object = node.kind == "vectorCollection" ? node.name : object.type;
                     node.expandable = node.kind == "vectorCollection";
+                    if (profile.driver==DatabaseKind::Weaviate && node.kind=="vectorCollection") {
+                        node.tableProperties["vectorTenants"] = object.type=="multiTenant";
+                        node.tableProperties["vectorAliasesEnabled"] = QVersionNumber::fromString(snapshot->serverVersion) >= QVersionNumber(1,32);
+                    }
+                    if (profile.driver==DatabaseKind::Weaviate && (node.kind=="vectorCollection" || node.kind=="vectorField"))
+                        node.tableProperties["vectorPropertyIndexes"] = QVersionNumber::fromString(snapshot->serverVersion) >= QVersionNumber(1,41);
                     if (!node.expandable) node.key = node.name;
                     match(node);
                 }
@@ -176,12 +189,14 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
                 object.kind = node.kind;
                 object.database = node.database;
                 object.name = node.name;
-                object.type = node.object;
+                if (profile.driver==DatabaseKind::Weaviate && node.kind=="vectorCollection")
+                    object.type = node.tableProperties.value("vectorTenants").toBool() ? "multiTenant" : "collection";
+                else object.type = node.object;
                 object.comments = node.comment;
                 snapshot.objects << std::move(object);
                 match(node);
             };
-            if (aliases) {
+            if (aliases && (profile.driver!=DatabaseKind::Weaviate || QVersionNumber::fromString(db.serverVersion()) >= QVersionNumber(1,32))) {
                 CatalogNode root;
                 root.kind = "vectorAliases";
                 for (const auto& alias : list(root)) {
@@ -189,10 +204,10 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
                     record(alias);
                 }
             }
-            const auto collectionNodes = collections || fields || indexes || partitions ? list(database) : QVector<CatalogNode>{};
+            const auto collectionNodes = collectionChildren ? list(database) : QVector<CatalogNode>{};
             for (auto collection : collectionNodes) {
                 if (cancel->load() || limitReached() || snapshot.objects.size() >= 20000) { complete = false; break; }
-                if (comments && collections) {
+                if (comments && collections && profile.driver!=DatabaseKind::Weaviate) {
                     const auto properties = db.execute(definitionSql(profile,collection),{512,2*1024*1024,65536},cancel);
                     if (!properties.error.isEmpty() || properties.truncated || properties.cellTruncated) {
                         complete = false;
@@ -207,11 +222,12 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
                     }
                 }
                 record(collection);
-                if (!fields && !indexes && !partitions) continue;
+                if (!fields && !indexes && !propertyIndexes && !partitions && !tenants) continue;
                 for (const auto& folder : list(collection)) {
                     if (cancel->load() || limitReached()) { complete = false; break; }
                     if ((fields && folder.kind=="vectorFields") || (indexes && folder.kind=="vectorIndexes") ||
-                        (partitions && folder.kind=="vectorPartitions")) {
+                        (partitions && folder.kind=="vectorPartitions") || (tenants && folder.kind=="vectorTenants") ||
+                        (propertyIndexes && folder.kind=="vectorPropertyIndexes")) {
                         for (const auto& child : list(folder)) {
                             if (cancel->load() || limitReached() || snapshot.objects.size() >= 20000) { complete = false; break; }
                             record(child);

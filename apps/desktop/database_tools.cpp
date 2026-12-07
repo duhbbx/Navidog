@@ -74,7 +74,8 @@ QString searchObjectKind(const QString& kind) {
         {"constraint", "约束"}, {"sequence", "序列"}, {"trigger", "触发器"}, {"event", "事件"}, {"type", "类型"},
         {"synonym", "同义词"}, {"package", "包"}, {"redisKey", "键"}, {"mongoCollection", "集合"},
         {"vectorDatabase", "数据库"}, {"vectorCollection", "集合"}, {"vectorField", "字段"},
-        {"vectorIndex", "索引"}, {"vectorPartition", "分区"}, {"vectorAlias", "别名"}};
+        {"vectorIndex", "索引"}, {"vectorPartition", "分区"}, {"vectorAlias", "别名"}, {"vectorTenant","租户"},
+        {"vectorPropertyIndex","属性索引"}};
     return labels.value(kind, kind);
 }
 
@@ -759,6 +760,7 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
 
 QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (driver==K::Qdrant) return {"vectorCollection","vectorField","vectorIndex","vectorAlias"};
+    if (driver==K::Weaviate) return {"vectorCollection","vectorField","vectorIndex","vectorPropertyIndex","vectorAlias","vectorTenant"};
     if (supportsVectorService(driver))
         return {"vectorDatabase","vectorCollection","vectorField","vectorIndex","vectorPartition"};
     if (isRedisFamily(driver)) return {"redisKey"};
@@ -1261,7 +1263,7 @@ private:
         if (supportsVectorService(driver)) {
             defaultKinds = {"vectorCollection"};
             if (vectorUsesDatabaseNamespace(driver)) defaultKinds.prepend("vectorDatabase");
-            if (driver == K::Qdrant) defaultKinds << "vectorAlias";
+            if (driver == K::Qdrant || driver == K::Weaviate) defaultKinds << "vectorAlias";
         }
         if (isMongoFamily(driver)) defaultKinds.removeAll("index");
         kinds_->setChoices(types, defaultKinds);

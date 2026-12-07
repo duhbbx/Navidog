@@ -23,6 +23,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QThread>
+#include <QVersionNumber>
 
 namespace navidog {
 namespace {
@@ -149,8 +150,9 @@ class HttpServiceDatabase final : public Database {
         const auto request = vectorServiceRequest(profile_, command, limits);
         auto headers = headers_;
         for (const auto& header : request.headers) headers << header;
-        const auto body = request.method == "GET" || request.method == "DELETE" ? QByteArray{} :
-            request.wireBody.isEmpty() ? QJsonDocument(request.body).toJson(QJsonDocument::Compact) : request.wireBody;
+        const auto body = !request.wireBody.isEmpty() ? request.wireBody :
+            request.method == "GET" || request.method == "DELETE" ? QByteArray{} :
+            QJsonDocument(request.body).toJson(QJsonDocument::Compact);
         if (body.size() > 8 * 1024 * 1024) fail("向量服务请求超过 8 MiB。");
         const auto seconds = qBound(1, profile_.advanced.readTimeout > 0 ?
             profile_.advanced.readTimeout : profile_.advanced.connectTimeout, 300);
@@ -179,6 +181,10 @@ class HttpServiceDatabase final : public Database {
         if (parent.kind == "vectorCollection") {
             QVector<QPair<const char*,const char*>> groups{{"vectorFields","字段"},{"vectorIndexes","索引"}};
             if (info_.kind == K::Milvus) groups << qMakePair("vectorPartitions","分区");
+            if (info_.kind == K::Weaviate && parent.tableProperties.value("vectorTenants").toBool())
+                groups << qMakePair("vectorTenants","租户");
+            if (info_.kind == K::Weaviate && parent.tableProperties.value("vectorPropertyIndexes").toBool())
+                groups << qMakePair("vectorPropertyIndexes","属性索引");
             for (const auto& group : groups) {
                 auto node = parent;
                 node.kind = QString::fromLatin1(group.first);
@@ -193,7 +199,9 @@ class HttpServiceDatabase final : public Database {
         else if (parent.kind == "vectorDatabase" || parent.kind == "vectorCollections") childKind = "vectorCollection";
         else if (parent.kind == "vectorFields") childKind = "vectorField";
         else if (parent.kind == "vectorIndexes") childKind = "vectorIndex";
+        else if (parent.kind == "vectorPropertyIndexes") childKind = "vectorPropertyIndex";
         else if (parent.kind == "vectorPartitions") childKind = "vectorPartition";
+        else if (parent.kind == "vectorTenants") childKind = "vectorTenant";
         else if (parent.kind == "vectorAliases") childKind = "vectorAlias";
         else return out;
         const auto result = execute(vectorServiceCommandText(vectorServiceCommand(info_.kind, parent)),
@@ -212,6 +220,13 @@ class HttpServiceDatabase final : public Database {
             else if (childKind == "vectorCollection") node.object = node.name;
             else if (childKind == "vectorAlias") node.object = row.value(1).toString();
             else node.key = node.name;
+            if (childKind == "vectorCollection" && info_.kind == K::Weaviate) {
+                node.comment = row.value(result.columns.indexOf("description")).toString();
+                node.tableProperties["vectorTenants"] = row.value(result.columns.indexOf("multiTenant")).toBool();
+                node.tableProperties["vectorAliasesEnabled"] = QVersionNumber::fromString(version_) >= QVersionNumber(1,32);
+                node.tableProperties["vectorPropertyIndexes"] = QVersionNumber::fromString(version_) >= QVersionNumber(1,41);
+            }
+            if (childKind == "vectorTenant") node.detail = row.value(result.columns.indexOf("activityStatus")).toString();
             if (childKind == "vectorField") {
                 node.detail = row.value(result.columns.indexOf("type")).toString();
                 const int description = result.columns.indexOf("description");
@@ -1235,7 +1250,7 @@ public:
     TransactionState transactionState() const override { return TransactionState::Unavailable; }
     QueryResult executeBound(const QString& sql, const QVector<QVariant>& parameters, QueryLimits limits,
                              const Cancellation& cancel) override {
-        if (info_.kind == K::Milvus) {
+        if (info_.kind == K::Milvus || info_.kind == K::Weaviate) {
             QueryResult result;
             try {
                 if (cancel->load()) throw Interrupted{};
@@ -1243,7 +1258,8 @@ public:
                 const auto action = command.value("operation").toString();
                 if (!action.startsWith("account") || command.contains("password") || command.contains("newPassword"))
                     fail("此接口只接受用户与权限工作区的参数绑定。");
-                const int count = action == "accountCreateUser" ? 1 : action == "accountPassword" ? 2 : 0;
+                const int count = info_.kind == K::Milvus ?
+                    (action == "accountCreateUser" ? 1 : action == "accountPassword" ? 2 : 0) : 0;
                 if (parameters.size() != count) fail("Milvus 账号操作缺少密码参数。");
                 if (count > 0) command["password"] = parameters.at(0).toString();
                 if (count > 1) command["newPassword"] = parameters.at(1).toString();
@@ -1308,7 +1324,8 @@ public:
             const auto command = supportsVectorService(info_.kind) ? parseVectorServiceCommand(info_.kind,script.toUtf8()) :
                 QJsonDocument::fromJson(script.toUtf8()).object();
             const auto operation=command.value("operation").toString();
-            if (info_.kind == K::Milvus && operation.startsWith("account")) fail("请从用户与权限工作区操作。");
+            if ((info_.kind == K::Milvus || info_.kind == K::Weaviate) && operation.startsWith("account"))
+                fail("请从用户与权限工作区操作。");
             if (supportsVectorService(info_.kind) && operation != "info") return vectorQuery(command, limits, cancel);
             if (info_.kind == K::InfluxDb && operation != "info") {
                 if (version_.startsWith("1.") || version_.startsWith("v1."))
@@ -1405,10 +1422,13 @@ public:
                 node.detail.clear();
                 node.expandable = true;
                 out.nodes << node;
-                node.kind = vectorUsesDatabaseNamespace(info_.kind) ? "vectorDatabases" : "vectorAliases";
-                node.name = vectorUsesDatabaseNamespace(info_.kind) ? "数据库" : "别名";
-                node.database.clear();
-                out.nodes << node;
+                if (vectorUsesDatabaseNamespace(info_.kind) || info_.kind == K::Qdrant ||
+                    (info_.kind == K::Weaviate && QVersionNumber::fromString(version_) >= QVersionNumber(1,32))) {
+                    node.kind = vectorUsesDatabaseNamespace(info_.kind) ? "vectorDatabases" : "vectorAliases";
+                    node.name = vectorUsesDatabaseNamespace(info_.kind) ? "数据库" : "别名";
+                    node.database.clear();
+                    out.nodes << node;
+                }
             }
             if (usesRemoteSqliteDialect(info_.kind)) {
                 node.schema = "main";

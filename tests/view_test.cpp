@@ -57,6 +57,82 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void weaviateUsesExactCollectionTenantAndObjectIdentity() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Weaviate;
+        CatalogNode collection;
+        collection.kind="vectorCollection";
+        collection.object="Articles";
+        collection.tableProperties["vectorTenants"]=true;
+        QCOMPARE(vectorServiceCommand(profile.driver,collection).value("operation").toString(),"tenants");
+        const auto id="ae2252de-51f8-427c-b6bb-c7ce03d38a20";
+        CatalogNode tenant=collection;
+        tenant.kind="vectorTenant";
+        tenant.key="north-1";
+        auto preview=vectorServiceCommand(profile.driver,tenant);
+        preview["after"]=id;
+        const auto list=vectorServiceRequest(profile,preview,{21});
+        QCOMPARE(list.path,QByteArray("/v1/objects?after=")+id+"&class=Articles&limit=21&tenant=north-1");
+        const auto deleteTenant=vectorServiceRequest(profile,{{"operation","dropTenant"},{"collectionName","Articles"},
+            {"tenant","north-1"},{"confirm","Articles/north-1"}},{});
+        QCOMPARE(deleteTenant.path,"/v1/schema/Articles/tenants");
+        QCOMPARE(deleteTenant.method,"DELETE");
+        QCOMPARE(deleteTenant.wireBody,R"(["north-1"])");
+        const auto update=vectorServiceRequest(profile,{{"operation","update"},{"collectionName","Articles"},{"id",id},
+            {"tenant","north-1"},{"properties",QJsonObject{{"name","new name"}}},
+            {"confirm",QString("Articles/north-1/")+id}},{});
+        QCOMPARE(update.path,QByteArray("/v1/objects/Articles/")+id);
+        QCOMPARE(update.body.value("tenant").toString(),"north-1");
+        profile.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile,{{"operation","dropTenant"},{"collectionName","Articles"},
+            {"tenant","north-1"},{"confirm","Articles/north-1"}},{}),std::runtime_error);
+    }
+
+    void weaviateGraphQlPreservesStructureAndChecksErrors() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Weaviate;
+        const auto quotedValue=QString("x") + QChar('"') + "}) {bad}";
+        QJsonObject command{{"operation","query"},{"collectionName","Articles"},{"tenant","north-1"},
+            {"properties",QJsonArray{"name"}},
+            {"nearVector",QJsonObject{{"vector",QJsonArray{0.2,0.3}}}},
+            {"where",QJsonObject{{"path",QJsonArray{"name"}},{"operator","Equal"},{"valueText",quotedValue}}}};
+        const auto request=vectorServiceRequest(profile,command,{18});
+        QCOMPARE(request.path,"/v1/graphql");
+        const auto gql=request.body.value("query").toString();
+        QVERIFY(gql.contains("limit:18"));
+        QVERIFY(gql.contains("operator:Equal"));
+        const auto json=QJsonDocument(QJsonArray{quotedValue}).toJson(QJsonDocument::Compact);
+        QVERIFY(gql.contains("valueText:" + QString::fromUtf8(json.mid(1,json.size()-2))));
+        QVERIFY(gql.contains("_additional { id distance }"));
+        command["properties"]=QJsonArray{"name} }"};
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile,command,{}),std::runtime_error);
+        const auto error=decodeVectorServiceResult(profile.driver,request,200,R"({"errors":[{"message":"tenant is inactive"}]})",{},cancellation());
+        QVERIFY(error.error.contains("tenant is inactive"));
+        const auto data=decodeVectorServiceResult(profile.driver,request,200,
+            R"({"data":{"Get":{"Articles":[{"name":"sample","_additional":{"id":"abc","distance":0.2}}]}}})",{},cancellation());
+        QCOMPARE(data.rows.size(),1);
+        QCOMPARE(data.rows.front().front().toString(),"abc");
+        QCOMPARE(filterCachedResult(data,profile.driver,"WHERE name = 'sample'",cancellation()),QVector<int>{0});
+    }
+
+    void weaviatePropertyIndexMutationsKeepTaskState() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Weaviate;
+        auto update=vectorServiceRequest(profile,{{"operation","upsertPropertyIndex"},{"collectionName","Articles"},
+            {"fieldName","name"},{"indexName","searchable"},{"config",QJsonObject{{"tokenization","word"}}},
+            {"confirm","Articles/name · searchable"}},{});
+        QCOMPARE(update.path,"/v1/schema/Articles/properties/name/index/searchable");
+        QCOMPARE(update.method,"PUT");
+        QCOMPARE(update.body.value("tokenization").toString(),"word");
+        const auto status=decodeVectorServiceResult(profile.driver,update,202,R"({"status":"STARTED","taskId":"id-ops"})",{},cancellation());
+        QVERIFY(status.error.isEmpty());
+        QCOMPARE(status.rows.front().value(status.columns.indexOf("status")).toString(),"STARTED");
+        const auto indexes=vectorServiceRequest(profile,{{"operation","propertyIndexes"},{"collectionName","Articles"}},{});
+        const auto listing=decodeVectorServiceResult(profile.driver,indexes,200,
+            R"({"properties":[{"name":"name","indexes":[{"type":"searchable","status":"indexing","progress":0.25}]}]})",{},cancellation());
+        QCOMPARE(listing.rows.front().front().toString(),"name · searchable");
+    }
+
     void qdrantUsesNativePathsAndExactUnsignedPointIds() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Qdrant;

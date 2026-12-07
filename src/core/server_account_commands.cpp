@@ -4,13 +4,13 @@
 #include <QRegularExpression>
 
 namespace navidog::accounts {
-QueryResult milvusAccountResult(Database& db, const QJsonObject& command, const Cancellation& cancel,
+QueryResult vectorAccountResult(Database& db, const QJsonObject& command, const Cancellation& cancel,
                                 const QVector<QVariant>& parameters) {
     const auto result = db.executeBound(vectorServiceCommandText(command), parameters, {5001,4*1024*1024,16384}, cancel);
-    if (result.executionUnknown) fail("Milvus 未能确认账号操作结果，请重新读取服务器状态。");
-    if (result.cancelled || cancel->load()) fail("Milvus 账号操作已停止。");
-    if (!result.error.isEmpty()) fail(parameters.isEmpty() ? result.error : QString("Milvus 拒绝密码操作。"));
-    if (result.truncated || result.cellTruncated) fail("Milvus 账号目录已达到读取上限。");
+    if (result.executionUnknown) fail("服务器未能确认账号操作结果，请重新读取服务器状态。");
+    if (result.cancelled || cancel->load()) fail("账号操作已停止。");
+    if (!result.error.isEmpty()) fail(parameters.isEmpty() ? result.error : QString("服务器拒绝密码操作。"));
+    if (result.truncated || result.cellTruncated) fail("账号目录已达到读取上限。");
     return result;
 }
 

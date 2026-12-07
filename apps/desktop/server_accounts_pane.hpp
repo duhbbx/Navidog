@@ -30,7 +30,7 @@ private:
     using Principal = navidog::ServerPrincipal;
     using Change = navidog::ServerAccountChange;
     struct Result {
-        QString error, notice;
+        QString error, notice, issuedCredential;
         std::optional<Catalog> catalog;
         std::optional<Details> details;
         QStringList choices;

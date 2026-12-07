@@ -467,11 +467,12 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     }
     if (supportsVectorService(driver)) {
         if (kind == "vectorDatabases" || kind == "vectorCollections" || kind == "vectorIndexes" ||
-            kind == "vectorPartitions" || kind == "vectorAliases")
+            kind == "vectorPartitions" || kind == "vectorAliases" || kind == "vectorTenants" || kind == "vectorPropertyIndexes")
             return {A::Preview,A::VectorCommands,A::Refresh,A::CopyName};
         if (kind == "vectorDatabase")
             return {A::Preview,A::Definition,A::VectorCommands,A::SearchDatabase,A::Refresh,A::CopyName};
-        if (kind == "vectorCollection" || kind == "vectorPartition" || kind == "vectorIndex" || kind == "vectorAlias")
+        if (kind == "vectorCollection" || kind == "vectorPartition" || kind == "vectorIndex" ||
+            kind == "vectorAlias" || kind == "vectorTenant" || kind == "vectorPropertyIndex")
             return {A::Preview,A::Definition,A::VectorCommands,A::Refresh,A::CopyName};
         if (kind == "vectorFields") return {A::Preview,A::VectorCommands,A::Refresh};
         if (kind == "vectorField") return {A::Definition,A::VectorCommands,A::CopyName};
