@@ -56,6 +56,7 @@ signals:
     void debugRequested();
     void mysqlTestCopyRequested();
     void debugQueryRequested(const QString&);
+    void traceCallRequested();
     void draftChanged();
     void formatRequested();
     void packageSplitRequested();

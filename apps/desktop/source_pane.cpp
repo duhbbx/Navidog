@@ -84,6 +84,7 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     connect(debugger,&DebugPane::activityChanged,this,[this]{setBusy(serviceBusy_);});
     connect(debugger,&DebugPane::mysqlTestCopyRequested,this,&SourcePane::mysqlTestCopyRequested);
     connect(debugger,&DebugPane::queryRequested,this,&SourcePane::debugQueryRequested);
+    connect(debugger,&DebugPane::traceCallRequested,this,&SourcePane::traceCallRequested);
     connect(debugger,&DebugPane::sourceInsertionRequested,this,[this](const QString& sql){if(debugging())return;sections_->setCurrentIndex(0);auto cursor=editor->textCursor();cursor.beginEditBlock();cursor.insertText(sql);cursor.endEditBlock();editor->setTextCursor(cursor);editor->setFocus();});
     }
     layout->addWidget(tabs,1);

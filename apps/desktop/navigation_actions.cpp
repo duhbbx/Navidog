@@ -2040,9 +2040,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         added->setEnabled(idle);
         break;
       }
-      const bool traceCall = action==A::DebugSource && driver==navidog::DatabaseKind::CockroachDb;
+      const bool traceCall = action==A::DebugSource &&
+          (driver==navidog::DatabaseKind::CockroachDb || driver==navidog::DatabaseKind::SunDb);
       const bool directCall = navidog::usesTypedPgwireValues(driver) || driver==navidog::DatabaseKind::SQLServer ||
-          driver==navidog::DatabaseKind::Db2 ||
+          driver==navidog::DatabaseKind::Db2 || driver==navidog::DatabaseKind::SunDb ||
           navidog::supportsNativeMySqlRoutineCall(driver) || navidog::usesSchemaOnlyJdbc(driver);
       added = menu.addAction(action==A::DebugSource ? (traceCall ? "跟踪例程调用" : "调试例程") :
           directCall ? "调用例程" : "生成调用 SQL",

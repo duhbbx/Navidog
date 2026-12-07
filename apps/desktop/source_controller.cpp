@@ -66,6 +66,7 @@ SourcePane *MainWindow::createSourcePane(const navidog::ConnectionProfile &profi
     });
     connect(pane, &SourcePane::stopRequested, this, [this] { service_.cancel(); });
     connect(pane, &SourcePane::callRequested, this, [this, pane] { callSource(pane); });
+    connect(pane, &SourcePane::traceCallRequested, this, [this, pane] { callSource(pane, true); });
     connect(pane, &SourcePane::queryRequested, this, [this,pane] {
         if(service_.busy() || !pane->query->isEnabled() || !navidog::isSourceRelation(pane->node.kind))return;
         newQuery("SELECT * FROM "+navidog::tableQualifiedName(pane->profile,pane->baseline.node)+";",
@@ -716,7 +717,9 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     if (sqlServer) note->setText(note->text()+" 有声明默认值的输入参数可选择默认值。");
     if (postgres) note->setText(note->text()+" 可省略末尾带默认值的参数。重载例程需要全部输入参数。");
     if (db2) note->setText(note->text()+" Db2 调用使用已选择的签名，需要填写全部输入参数。");
-    if (trace) note->setText(note->text()+" 此次调用会返回服务器会话跟踪。");
+    if (trace) note->setText(note->text()+(connection.driver==navidog::DatabaseKind::SunDb
+        ? " 此次调用将收集同一会话中由 DBMS_OUTPUT.PUT_LINE 记录的输出。"
+        : " 此次调用会返回服务器会话跟踪。"));
     note->setWordWrap(true);
     layout->addWidget(note);
     auto* form = new QWidget;
@@ -831,7 +834,7 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
             if (mysql) return navidog::executeMySqlRoutine(connection,definition,parameters,cancel);
             if (sqlServer) return navidog::executeSqlServerRoutine(connection,definition,parameters,cancel);
             if (postgres) return navidog::executePostgresRoutine(connection,definition,parameters,cancel,trace);
-            return navidog::executeJdbcRoutine(connection,definition,parameters,cancel);
+            return navidog::executeJdbcRoutine(connection,definition,parameters,cancel,trace);
         },[&](std::optional<navidog::QueryResult> result,const QString& error) {
             const bool cancelled=token && token->load();
             token.reset();
@@ -851,18 +854,19 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
             const auto append = [&](navidog::QueryResult part) {
                 clipped |= part.truncated || part.cellTruncated;
                 if (part.columns.isEmpty()) return;
+                const bool traceResult = trace && part.columns == QStringList{"会话跟踪"};
                 auto* grid = new ui::ObjectGrid;
                 auto* model = new ResultModel(grid);
                 model->setResult(std::move(part));
                 grid->setModel(model);
                 ui::configureResultGrid(grid);
-                results->addTab(grid,"结果 " + QString::number(results->count()+1));
+                results->addTab(grid, traceResult ? "会话跟踪" : "结果 " + QString::number(results->count()+1));
             };
             auto more = std::move(result->moreResults);
             append(std::move(*result));
             for (auto& part : more) append(std::move(part));
             results->setVisible(results->count() > 0);
-            if (trace && results->count())
+            if (trace && postgres && results->count())
                 results->setTabText(results->count()-1, "会话跟踪");
             status->setText(!callError.isEmpty() ? callError :
                 clipped ? "调用完成，部分结果超过缓存上限。" : "调用完成。");

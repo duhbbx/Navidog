@@ -65,6 +65,38 @@ public:
     QStringList tables() override { return {}; }
     QString serverVersion() override { return "Yashan 23.5 offline fixture"; }
 };
+class SunDbTraceDatabase final : public Database {
+  public:
+    QStringList calls;
+    int traces = 1;
+    bool callFails = false;
+    bool badStatus = false;
+    QueryResult execute(const QString&, QueryLimits, const Cancellation&) override {
+        throw std::runtime_error("trace must use JDBC callable statements");
+    }
+    QueryResult executeJdbcCall(const QString& sql, const QVector<JdbcCallParameter>& parameters,
+                                QueryLimits limits, const Cancellation&) override {
+        calls << sql;
+        if (sql == "{? = CALL \"PUBLIC\".\"TRACE_FN\"()}") {
+            if (parameters.size() != 1 || !parameters.front().output)
+                throw std::runtime_error("function result must be bound");
+            if (callFails)
+                throw std::runtime_error("SUNDB routine failed");
+            return rows({{42}});
+        }
+        if (sql == "{CALL DBMS_OUTPUT.GET_LINE(?, ?)}") {
+            if (parameters.size() != 2 || parameters[0].type != 12 || parameters[1].type != 4 ||
+                limits.maxRows != 1 || !parameters[0].output || !parameters[1].output)
+                throw std::runtime_error("malformed trace parameter");
+            return badStatus ? rows({{"line",8}}) : traces-- > 0 ? rows({{"line",0}}) : rows({{QVariant{},1}});
+        }
+        if (sql == "{CALL DBMS_OUTPUT.ENABLE(20000)}" || sql == "{CALL DBMS_OUTPUT.DISABLE()}")
+            return {};
+        throw std::runtime_error("unexpected callable statement");
+    }
+    QStringList tables() override { return {}; }
+    QString serverVersion() override { return "SUNDB 5 fixture"; }
+};
 struct Probe {
     QStringList calls;
     int continues = 0;
@@ -684,6 +716,41 @@ done
         QVERIFY(canTraceSplDefinition(definition));
         definition.creationContext["language"] = "PL/SQL";
         QVERIFY(!canTraceSplDefinition(definition));
+    }
+    void sunDbTraceCapturesOutputOnTheCallingSession() {
+        using K = DatabaseKind;
+        SourceDefinition definition;
+        definition.exists = true;
+        definition.node.kind = "function";
+        definition.node.schema = "PUBLIC";
+        definition.node.object = "TRACE_FN";
+        CatalogNode returned;
+        returned.name = "RETURN";
+        returned.detail = "RETURN INTEGER";
+        definition.parameters << returned;
+        const auto call = jdbcRoutineCall(K::SunDb, definition, {});
+        const auto cancel = cancellation();
+        for (bool fails : {false, true}) {
+            SunDbTraceDatabase database;
+            database.callFails = fails;
+            const auto result = executeSunDbRoutineTrace(database, call, cancel);
+            QCOMPARE(result.error.isEmpty(), !fails);
+            QCOMPARE(result.moreResults.size(), 1);
+            QCOMPARE(result.moreResults.front().rows.front().front().toString(), QString("line"));
+            QCOMPARE(database.calls, QStringList({"{CALL DBMS_OUTPUT.ENABLE(20000)}",
+                call.sql, "{CALL DBMS_OUTPUT.GET_LINE(?, ?)}", "{CALL DBMS_OUTPUT.GET_LINE(?, ?)}",
+                "{CALL DBMS_OUTPUT.DISABLE()}"}));
+        }
+        SunDbTraceDatabase bounded;
+        bounded.traces = 501;
+        const auto result = executeSunDbRoutineTrace(bounded, call, cancel);
+        QVERIFY(result.moreResults.front().truncated);
+        QCOMPARE(result.moreResults.front().rows.size(), 500);
+        SunDbTraceDatabase invalid;
+        invalid.badStatus = true;
+        const auto malformed = executeSunDbRoutineTrace(invalid, call, cancel);
+        QVERIFY(malformed.moreResults.front().rows.front().front().toString().contains("无效的追踪状态"));
+        QVERIFY(debugOutputSql(K::SunDb, {"p_value"}).contains("DBMS_OUTPUT.PUT_LINE"));
     }
     void discoverySkipsCommentsAndStrings() {
         auto v = discoverDebugVariables(

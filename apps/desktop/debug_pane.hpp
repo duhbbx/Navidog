@@ -44,6 +44,7 @@ class DebugPane final : public QWidget {
     void notice(const QString &);
     void activated();
     void mysqlTestCopyRequested();
+    void traceCallRequested();
 
   private:
     SqlEditor *source_, *code_;

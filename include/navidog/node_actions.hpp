@@ -190,7 +190,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (isRoutineObject(routineKind) && supportsSourceDesign(driver,routineKind)) {
         if (!isRoutineObject(kind)) return {A::NewSource,A::Separator,A::Refresh,A::CopyName};
         QVector<A> actions{A::EditSource,A::CallSource};
-        if(debugCapabilities(driver).backend!=DebugBackend::None || supportsAssistedRoutineDebug(driver) || driver==DatabaseKind::CockroachDb)actions<<A::DebugSource;
+        if(debugCapabilities(driver).backend!=DebugBackend::None || supportsAssistedRoutineDebug(driver) ||
+            driver==DatabaseKind::CockroachDb || driver==DatabaseKind::SunDb)actions<<A::DebugSource;
         if(supportsObjectCompile(driver,kind))actions<<A::CompileObject;
         actions<<A::NewSource<<A::DropSource;
         if(supportsObjectCascade(driver,kind))actions<<A::DropCascade;
