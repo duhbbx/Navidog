@@ -1077,7 +1077,7 @@ void QueryPane::applyOutcome(const navidog::QueryOutcome &outcome,
     }
     if (hasResults)
         summary->setText(summaryText);
-    messages->appendPlainText(QDateTime::currentDateTime().toString("HH:mm:ss") +
+    messages->appendPlainText(QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss") +
                               "  " + summaryText);
     if (hasResults) {
         resultExportContext = profile ? navidog::ui::exportContext(*profile, outcome.database, schema)

@@ -4144,6 +4144,68 @@ private slots:
         QVERIFY(applied.definition.exists);
     }
 
+    void oceanBaseReadsViewsAndProtectsMaterializedContainers() {
+        using namespace navidog;
+        const auto port = qEnvironmentVariableIntValue("NAVIDOG_TEST_OCEANBASE_MYSQL_PORT");
+        if (!port) QSKIP("Requires a disposable OceanBase CE fixture");
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::OceanBase;
+        profile.host="127.0.0.1";
+        profile.port=port;
+        profile.user="root@test";
+        profile.tls=false;
+        profile.credentialSource=CredentialSource::Passwordless;
+        const auto cancel=cancellation();
+        QueryService service;
+        QSignalSpy completed(&service, &QueryService::catalogCompleted);
+        for (const auto& request : {QString("first"), QString("second")}) {
+            QVERIFY(service.catalog(profile, {"connection"}, request, true));
+            QTRY_VERIFY_WITH_TIMEOUT(!completed.isEmpty(), 8000);
+            const auto result=qvariant_cast<CatalogResult>(completed.takeFirst().at(1));
+            QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+            QVERIFY(!result.nodes.isEmpty());
+        }
+        auto server=connectDatabase(profile);
+        const auto name="navidog_owned_"+QUuid::createUuid().toString(QUuid::Id128);
+        const auto sqlName=quoteIdentifier(name,profile.driver);
+        const auto created=server->execute("CREATE DATABASE "+sqlName,{},cancel);
+        QVERIFY2(created.error.isEmpty(),qPrintable(created.error));
+        const auto cleanup=qScopeGuard([&] { server->execute("DROP DATABASE "+sqlName,{},cancellation()); });
+        profile.database=name;
+        auto database=connectDatabase(profile);
+        for (const QString& statement : QStringList{
+                "CREATE TABLE parent(id INT PRIMARY KEY)",
+                "CREATE VIEW visible_view AS SELECT id FROM parent",
+                "CREATE MATERIALIZED VIEW materialized_test AS SELECT id FROM parent"}) {
+            const auto result=database->execute(statement,{},cancel);
+            QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
+        }
+        const auto viewDetails=readCatalogObjectDetails(*database,profile,{"view","visible_view",name,{},"visible_view"},cancel);
+        QVERIFY2(viewDetails.warning.isEmpty(),qPrintable(viewDetails.warning));
+        QVERIFY(viewDetails.sql.contains("CREATE VIEW"));
+        const auto containers=oceanBaseMaterializedContainers(*database,name,cancel);
+        const auto container=containers.key("materialized_test");
+        QVERIFY(!container.isEmpty());
+        const auto table=readTableDefinition(*database,profile,{"table",container,name,{},container},cancel);
+        QCOMPARE(table.node.tableProperties.value("oceanbaseContainerView").toString(),QString("materialized_test"));
+        QVERIFY_EXCEPTION_THROWN(tableChangeSql(profile,table,table),std::exception);
+        const auto trigger=normalizeOceanBaseTriggerDefiner(
+            "CREATE DEFINER = root@% TRIGGER owned_trigger BEFORE INSERT ON parent FOR EACH ROW SET @seen=1");
+        QVERIFY(trigger.contains("'root'@'%'"));
+        const auto createdTrigger=database->executeDefinition(trigger,{},cancel);
+        QVERIFY2(createdTrigger.error.isEmpty(),qPrintable(createdTrigger.error));
+        const auto createdSequence=database->execute("CREATE SEQUENCE new_sequence",{},cancel);
+        QVERIFY2(createdSequence.error.isEmpty(),qPrintable(createdSequence.error));
+        CatalogNode sequence{"sequence","new_sequence",name,{},"new_sequence"};
+        const auto oldSequence=readSequenceDefinition(*database,profile,sequence,cancel);
+        const auto updated=applySequenceChanges(*database,profile,oldSequence,sequence,
+            "ALTER SEQUENCE "+sqlName+".`new_sequence` INCREMENT BY 1 MINVALUE 1 "
+            "MAXVALUE 9223372036854775807 CACHE 20 NOCYCLE",false,cancel);
+        QVERIFY2(updated.applied && updated.error.isEmpty(),qPrintable(updated.error));
+        const auto recycle=database->execute("SHOW RECYCLEBIN",{},cancel);
+        QVERIFY2(recycle.error.isEmpty(),qPrintable(recycle.error));
+    }
+
     void oceanBaseOracleProfilesChooseOracleSql() {
         using namespace navidog;
         using K = DatabaseKind;

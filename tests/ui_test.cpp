@@ -5152,7 +5152,12 @@ private slots:
       const auto mark=editor.diagnostics().front();auto cursor=editor.textCursor();cursor.setPosition(mark.begin);editor.setTextCursor(cursor);
       const auto caret=editor.cursorRect(cursor);QHelpEvent help(QEvent::ToolTip,caret.center(),editor.viewport()->mapToGlobal(caret.center()));
       QApplication::sendEvent(editor.viewport(),&help);auto *card=editor.findChild<QFrame*>("sqlDiagnosticCard");QVERIFY(card);QVERIFY(card->isVisible());
-      QVERIFY(card->testAttribute(Qt::WA_ShowWithoutActivating));QVERIFY(card->testAttribute(Qt::WA_TransparentForMouseEvents));QVERIFY(editor.hasFocus());
+      QVERIFY(card->testAttribute(Qt::WA_ShowWithoutActivating));QVERIFY(editor.hasFocus());
+      QEvent leaving(QEvent::Leave);QApplication::sendEvent(editor.viewport(),&leaving);
+      QVERIFY(card->isVisible());
+      auto* copy=card->findChild<QPushButton*>("copySqlDiagnostic");QVERIFY(copy);
+      QTest::mouseClick(copy,Qt::LeftButton);
+      QVERIFY(QApplication::clipboard()->text().contains(mark.message));
       auto *title=card->findChild<QLabel*>("diagnosticCardTitle"),*body=card->findChild<QLabel*>("diagnosticCardBody"),*footer=card->findChild<QLabel*>("diagnosticCardFooter");
       QVERIFY(title && body && footer);QVERIFY(title->text().contains("SQL"));QVERIFY(footer->text().contains("第 1 行"));QCOMPARE(body->textFormat(),Qt::PlainText);QVERIFY(card->width()<=440);
       const auto screenshot=qEnvironmentVariable("NAVIDOG_TEST_HOVER_SCREENSHOT");if(!screenshot.isEmpty())QVERIFY(card->grab().save(screenshot));
@@ -7242,7 +7247,7 @@ a
         using namespace navidog;QTemporaryDir dir;ConnectionProfile p;p.id="owned-close-edit";p.name="Owned edit";p.database=ensureDemoDatabase(dir.path());ProfileStore store(dir.filePath("navidog.sqlite"));store.save({p});MainWindow window(dir.path());window.show();
         auto* tree=window.findChild<QTreeWidget*>("connectionTree");auto* root=tree->topLevelItem(1);auto* tabs=window.findChild<QTabWidget*>("queryTabs");QPointer<QWidget> unrelated=tabs->widget(0);tree->setCurrentItem(root);window.findChild<QToolButton*>("newQuery")->click();auto* query=dynamic_cast<QueryPane*>(tabs->currentWidget());QVERIFY(query);QPointer<QueryPane> target=query;
         query->editor->setPlainText("SELECT 'draft retained'");query->editor->document()->setModified(true);
-        root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);tree->setCurrentItem(database);QVERIFY(window.findChild<QAction*>("menuNewTable")->isEnabled());window.findChild<QAction*>("menuNewTable")->trigger();auto* table=dynamic_cast<TablePane*>(tabs->currentWidget());QVERIFY(table);QPointer<TablePane> draft=table;QVERIFY(table->dirty());tree->setCurrentItem(root);
+        root->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(root->childCount(),1,3000);auto* database=root->child(0);database->setExpanded(true);QTRY_COMPARE_WITH_TIMEOUT(database->childCount(),5,3000);tree->setCurrentItem(database);QVERIFY(window.findChild<QAction*>("menuNewTable")->isEnabled());window.findChild<QAction*>("menuNewTable")->trigger();auto* table=dynamic_cast<TablePane*>(tabs->currentWidget());QVERIFY(table);QPointer<TablePane> draft=table;table->name->setText("owned draft");QVERIFY(table->dirty());tree->setCurrentItem(root);
         int mode=0;bool sawPrompt=false,edited=false;QTimer prompts;prompts.setInterval(5);connect(&prompts,&QTimer::timeout,&window,[&]{
             auto* active = QApplication::activeModalWidget();
             if (active && active->objectName()=="connectionCloseTabsPrompt") {
@@ -7541,6 +7546,10 @@ a
         auto* root = database->child(0);
         QVERIFY(root);
         QCOMPARE(root->text(0), QString("查询库"));
+        QCOMPARE(root->childCount(), 2);
+        QCOMPARE(root->child(0)->text(0), QString("报表"));
+        QCOMPARE(root->child(1)->data(0, Qt::UserRole + 2).value<CatalogNode>().kind, QString("queryLibraryFile"));
+        QCOMPARE(root->child(1)->text(0), QString("Shared"));
 
         tree->setCurrentItem(database);
         window.findChild<QToolButton*>("browse_queries")->click();
@@ -9619,9 +9628,9 @@ a
         navidog::CatalogNode node;node.kind="database";node.name=node.database="owned";auto* database=new QTreeWidgetItem(parent,{node.name});database->setData(0,Qt::UserRole,pg.id);database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
         // Mark the parent loaded before expanding to avoid fixture network access.
         parent->setData(0,Qt::UserRole+3,true);parent->setExpanded(true);
-        inspect(database,{"打开数据库","---","编辑数据库","新建数据库","新建 Schema","级联删除数据库","数据库属性","---","新建查询","---","命令列","执行 SQL 文件","转储 SQL 文件","数据库字典","逆向到 ER 图","在数据库中查找","---","清空所有表数据","删除所有表","---","刷新","复制名称"},false);
+        inspect(database,{"打开数据库","---","编辑数据库","新建数据库","新建 Schema","级联删除数据库","属性","---","新建查询","---","命令列","执行 SQL 文件","转储 SQL 文件","数据库字典","逆向到 ER 图","在数据库中查找","---","清空所有表数据","删除所有表","---","刷新","复制名称"},false);
         node.kind="schema";node.name=node.schema="draft";database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
-        inspect(database,{"打开 Schema","---","新建数据库","新建 Schema","删除 Schema","级联删除Schema","Schema 属性","---","新建查询","新建表","新建对象","---","命令列","执行 SQL 文件","转储 SQL 文件","数据库字典","逆向到 ER 图","在 Schema 中查找","---","清空所有表数据","删除所有表","---","刷新","复制名称"},false);
+        inspect(database,{"打开 Schema","---","新建数据库","新建 Schema","删除 Schema","级联删除Schema","属性","---","新建查询","新建表","新建对象","---","命令列","执行 SQL 文件","转储 SQL 文件","数据库字典","逆向到 ER 图","在 Schema 中查找","---","清空所有表数据","删除所有表","---","刷新","复制名称"},false);
     }
     void bulkTableMenusRequireExactConfirmation() {
         QTemporaryDir directory;
@@ -10948,6 +10957,78 @@ a
         QVERIFY(!tabs->currentWidget()->findChild<QToolButton*>("runQuery")->icon().isNull());
         auto* table=restored.findChild<QTableView*>("resultTable");QCOMPARE(table->model()->rowCount(),0);
     }
+    void freshTableAndSourceDraftsHaveNoChanges() {
+        using namespace navidog;
+        QTemporaryDir directory;
+        MainWindow window(directory.path());
+        window.show();
+        auto* tree = window.findChild<QTreeWidget*>("connectionTree");
+        auto* tabs = window.findChild<QTabWidget*>("queryTabs");
+        auto* root = tree->topLevelItem(0);
+        root->setExpanded(true);
+        QTRY_VERIFY(root->childCount()>0);
+        auto* database = root->child(0);
+        database->setExpanded(true);
+        QTRY_VERIFY(database->childCount()>0);
+        tree->setCurrentItem(database);
+        auto* create = window.findChild<QAction*>("menuNewTable");
+        QVERIFY(create && create->isEnabled());
+        create->trigger();
+        auto* table = dynamic_cast<TablePane*>(tabs->currentWidget());
+        QVERIFY(table);
+        QTRY_VERIFY(table->name->hasFocus());
+        QVERIFY(!table->dirty());
+        QVERIFY(!table->tabTitle().endsWith('*'));
+        QPointer<TablePane> fresh(table);
+        QTimer dismissUnexpectedPrompt;
+        connect(&dismissUnexpectedPrompt, &QTimer::timeout, &window, [] {
+            if (auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget())) dialog->reject();
+        });
+        dismissUnexpectedPrompt.start(50);
+        emit tabs->tabCloseRequested(tabs->currentIndex());
+        QTRY_VERIFY(!fresh);
+        dismissUnexpectedPrompt.stop();
+
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::MySQL;
+        CatalogNode object;
+        object.kind="view";
+        object.database="owned";
+        SourcePane source(profile, object, false);
+        QVERIFY(!source.dirty());
+        source.name->setText("owned_view");
+        QVERIFY(source.dirty());
+
+        TableColumnModel columns(DatabaseKind::MySQL);
+        columns.resetColumns({{.name="label",.type="VARCHAR(255)"},{.name="amount",.type="DECIMAL(12,2)"}});
+        auto scale=columns.index(0,12);
+        QVERIFY(!(columns.flags(scale)&Qt::ItemIsEnabled));
+        QVERIFY(!columns.setData(scale,"34",Qt::EditRole));
+        QVERIFY(columns.setData(columns.index(0,11),"2000",Qt::EditRole));
+        QCOMPARE(columns.columns[0].type,QString("VARCHAR(2000)"));
+        QVERIFY(columns.setData(columns.index(1,12),"4",Qt::EditRole));
+        QCOMPARE(columns.columns[1].type,QString("DECIMAL(12,4)"));
+    }
+
+    void chineseInputKeepsSqlLineSpacing() {
+        SqlEditor editor;
+        editor.setPlainText("SELECT 1\nSELECT 2\nSELECT 3");
+        editor.resize(700,400);
+        editor.show();
+        auto* layout=editor.document()->documentLayout();
+        const auto block=editor.document()->firstBlock();
+        const auto height=layout->blockBoundingRect(block).height();
+        editor.moveCursor(QTextCursor::StartOfLine);
+        QInputMethodEvent preedit("中文输入",{});
+        QApplication::sendEvent(&editor,&preedit);
+        QCOMPARE(layout->blockBoundingRect(block).height(),height);
+        QInputMethodEvent commit;
+        commit.setCommitString("中文输入");
+        QApplication::sendEvent(&editor,&commit);
+        QVERIFY(editor.toPlainText().contains("中文输入"));
+        QCOMPARE(layout->blockBoundingRect(block).height(),height);
+    }
+
     void tableDesignerPrimaryKeyOrderIsIndependentOfColumnOrder() {
         using namespace navidog;
         TableColumnModel model(DatabaseKind::SQLite);
@@ -11044,6 +11125,16 @@ a
         auto* engine = pane.findChild<QLineEdit*>("tableOption_engine");
         auto* charset = pane.findChild<QLineEdit*>("tableOption_charset");
         QVERIFY(engine && charset && engine->isVisible() && charset->isVisible());
+        QVERIFY(engine->isReadOnly() && charset->isReadOnly());
+        auto* enginePicker=pane.findChild<navidog::ui::ContextSelect*>("tablePicker_engine");
+        QVERIFY(enginePicker && enginePicker->opening);
+        pane.setReferenceLoader([](QObject*, const navidog::CatalogNode& node, TablePane::ReferenceChoices complete) {
+            if (node.kind=="tableChoice_engine") complete({"InnoDB", "MEMORY"}, {});
+        });
+        enginePicker->opening();
+        QVERIFY(enginePicker->findText("InnoDB")>0);
+        const auto* rowFormat=pane.findChild<QComboBox*>("tablePicker_rowFormat");
+        QVERIFY(rowFormat && rowFormat->findText("DYNAMIC")>0);
         QVERIFY(engine->mapTo(options, QPoint{}).y() < charset->mapTo(options, QPoint{}).y());
         QCOMPARE(pane.message->text(), QString("请填写表名"));
         QCOMPARE(pane.message->property("level").toString(), QString("error"));

@@ -1,4 +1,6 @@
 #include "navigation_pane.hpp"
+#include <QDir>
+#include <QFileInfo>
 #include "components.hpp"
 #include "hover_details.hpp"
 #include "database_job.hpp"
@@ -142,7 +144,7 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
         add("sequence", {"sequence", "sequences", "rocketQueues", "rocketOffsets"});
         add("network", {"neoLabel", "neoLabels", "nebulaSpace", "nebulaTag", "nebulaTags",
                         "kafkaBrokers", "rocketBrokers", "zooNode", "iotdbDevice", "iotdbDevices", "iotdbTableDevices"});
-        add("query", {"querySnippet"});
+        add("query", {"querySnippet", "queryLibraryFile"});
         return result;
     }();
     using Icon = navidog::ui::QuickActionIcon;
@@ -842,6 +844,10 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         return;
     }
     if (node.kind == "querySnippet") { emit snippetRequested(node.key); return; }
+    if (node.kind == "queryLibraryFile") {
+        emit queryLibraryFileRequested(item->data(0, ProfileRole).toString(), node.database, node.schema, node.key);
+        return;
+    }
     if (node.kind == "querySnippets" || node.kind == "queryLibrary" || node.kind == "snippetGroup") {
         emit queryLibraryRequested(item->data(0, ProfileRole).toString(), node.database, node.schema, node.key);
         return;
@@ -1612,7 +1618,7 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
         query.expandable = false;
         addCatalogItem(item, id, query);
     }
-    if (node.kind == "querySnippets" || node.kind == "snippetGroup") {
+    if (node.kind == "querySnippets" || node.kind == "queryLibrary" || node.kind == "snippetGroup") {
         item->setData(0,LoadedRole,true);
         renderSnippetChildren(item,node.kind == "snippetGroup" ? node.key : QString{});
     }
@@ -2783,20 +2789,45 @@ void NavigationPane::searchCachedObjects() {
 
 void NavigationPane::setSnippetLibrary(navidog::QuerySnippetLibrary library) {
     snippets_ = std::move(library);
+    refreshQueryLibraryTree();
+}
+void NavigationPane::refreshQueryLibraryTree() {
     if (menuOpen_) { snippetRefreshPending_ = true; return; }
     refreshSnippetNodes();
 }
 void NavigationPane::renderSnippetChildren(QTreeWidgetItem *parent, const QString &groupId) {
     const auto profile = parent->data(0,ProfileRole).toString();
     const auto context = parent->data(0,CatalogRole).value<navidog::CatalogNode>();
-    for (const auto &g : snippets_.groups) if (g.profileId == profile && g.database == context.database && g.parentId == groupId) {
+    const auto connection = std::find_if(profiles_.cbegin(), profiles_.cend(),
+        [&](const auto& candidate) { return candidate.id == profile; });
+    const bool sqlite = connection != profiles_.cend() && connection->driver == navidog::DatabaseKind::SQLite;
+    const auto database = sqlite ? QString{} : context.database;
+    const auto schema = sqlite ? QString{} : context.schema;
+    for (const auto &g : snippets_.groups) if (g.profileId == profile && g.database == database && g.parentId == groupId) {
         navidog::CatalogNode node;
-        node.kind = "snippetGroup"; node.name = g.name; node.key = g.id; node.database = context.database; node.expandable = true;
+        node.kind = "snippetGroup"; node.name = g.name; node.key = g.id; node.database = database;
+        node.schema = schema; node.expandable = true;
         addCatalogItem(parent,profile,node);
     }
     for (const auto &s : snippets_.snippets) if (!s.archived && s.profileId == profile && s.database == context.database && s.groupId == groupId) {
         navidog::CatalogNode node;
         node.expandable = false; node.kind = "querySnippet"; node.name = s.name; node.key = s.id; node.database = context.database; node.detail = s.description;
+        addCatalogItem(parent,profile,node);
+    }
+    const QDir folder(navidog::queryLibraryDirectory(QFileInfo(metadataPath_).absolutePath(), profile, database, schema));
+    QHash<QString, QString> groups;
+    for (const auto& file : snippets_.files)
+        if (file.profileId==profile && file.database==database && file.schema==schema)
+            groups.insert(file.fileName,file.groupId);
+    for (const auto& file : folder.entryInfoList({"*.sql"}, QDir::Files|QDir::NoSymLinks, QDir::Name|QDir::IgnoreCase)) {
+        if (groups.value(file.fileName()) != groupId) continue;
+        navidog::CatalogNode node;
+        node.kind = "queryLibraryFile";
+        node.name = file.completeBaseName();
+        node.key = file.fileName();
+        node.database = database;
+        node.schema = schema;
+        node.expandable = false;
         addCatalogItem(parent,profile,node);
     }
 }
@@ -2809,7 +2840,7 @@ void NavigationPane::refreshSnippetNodes() {
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
         const auto node = (*it)->data(0,CatalogRole).value<navidog::CatalogNode>();
         if (node.kind == "snippetGroup" && (*it)->isExpanded()) expanded.insert(node.key);
-        if (node.kind == "querySnippets") roots << *it;
+        if (node.kind == "querySnippets" || node.kind == "queryLibrary") roots << *it;
         if (node.kind == "database" && (*it)->data(0,LoadedRole).toBool()) {
             const auto id = (*it)->data(0,ProfileRole).toString();
             if (std::any_of(profiles_.cbegin(),profiles_.cend(),[&](const auto &p){return p.id==id && navidog::isMySqlFamily(p.driver);}))

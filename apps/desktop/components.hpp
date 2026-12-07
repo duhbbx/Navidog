@@ -69,15 +69,22 @@ inline bool placeEditorHint(QWidget *hint,const QRect &caret,int gap) {
 class DiagnosticCard final : public QFrame {
     QLabel *title_,*body_,*footer_;
     QTimer expiry_;
+    QString fullMessage_;
 public:
-    explicit DiagnosticCard(QWidget *owner):QFrame(owner,Qt::ToolTip|Qt::FramelessWindowHint|Qt::WindowTransparentForInput) {
+    explicit DiagnosticCard(QWidget *owner):QFrame(owner,Qt::Tool|Qt::FramelessWindowHint|Qt::WindowDoesNotAcceptFocus) {
         setObjectName("sqlDiagnosticCard");setFocusPolicy(Qt::NoFocus);
-        setAttribute(Qt::WA_ShowWithoutActivating);setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_ShowWithoutActivating);
         auto *layout=new QVBoxLayout(this);layout->setContentsMargins(15,12,15,11);layout->setSpacing(7);
         title_=new QLabel(this);title_->setObjectName("diagnosticCardTitle");
         body_=new QLabel(this);body_->setObjectName("diagnosticCardBody");body_->setWordWrap(true);
         footer_=new QLabel(this);footer_->setObjectName("diagnosticCardFooter");footer_->setWordWrap(true);
-        for(auto *label:{title_,body_,footer_}){label->setTextFormat(Qt::PlainText);label->setTextInteractionFlags(Qt::NoTextInteraction);layout->addWidget(label);}
+        for(auto *label:{title_,body_,footer_}){label->setTextFormat(Qt::PlainText);layout->addWidget(label);}
+        body_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        auto* copy = new QPushButton("复制详情",this);
+        copy->setObjectName("copySqlDiagnostic");
+        copy->setFocusPolicy(Qt::NoFocus);
+        layout->addWidget(copy,0,Qt::AlignRight);
+        connect(copy,&QPushButton::clicked,this,[this] { QApplication::clipboard()->setText(fullMessage_); });
         setStyleSheet("QFrame#sqlDiagnosticCard{background:#ffffff;border:1px solid #d8e1ea;border-radius:9px;}"
             "QLabel{background:transparent;border:0;color:#263b50;font-size:12px;}"
             "QLabel#diagnosticCardTitle{font-size:13px;font-weight:600;}"
@@ -87,11 +94,22 @@ public:
     void present(const QString &title,const QString &body,const QString &footer,bool error,const QRect &caret) {
         title_->setText((error?QString::fromUtf8("●  "):QString::fromUtf8("ℹ  "))+title);
         title_->setStyleSheet(error?"color:#c03948":"color:#a56a24");
-        body_->setText(body.left(1600));footer_->setText(footer);
+        fullMessage_=body.left(32768);
+        body_->setText(body.size()<=1600 ? body : body.left(1600)+"…");
+        footer_->setText(footer);
         auto *screen=QGuiApplication::screenAt(caret.center());
         const int width=qMax(160,qMin(440,screen?screen->availableGeometry().width()-32:440));
         setFixedWidth(width);adjustSize();
-        if(placeEditorHint(this,caret,14)){show();expiry_.start(12000);}
+        if(placeEditorHint(this,caret,10)){show();expiry_.start(12000);}
+    }
+    void leaveEditor() {
+        if (isVisible() && !underMouse()) expiry_.start(450);
+    }
+protected:
+    bool event(QEvent* event) override {
+        if (event->type()==QEvent::Enter) expiry_.stop();
+        if (event->type()==QEvent::Leave) expiry_.start(450);
+        return QFrame::event(event);
     }
 };
 inline QIcon databaseIcon(navidog::DatabaseKind kind){

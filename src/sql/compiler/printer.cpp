@@ -7967,6 +7967,9 @@ void Printer::sequence(const ModelStatement &q, const ModelDdl &d) {
   const bool maria = dialect == Dialect::MariaDB;
   if ((maria || program.sourceDialect == Dialect::MariaDB) && dialect != program.sourceDialect)
     fail("MariaDB sequences require native storage and allocation semantics");
+  const bool oceanBase = dialect == Dialect::OceanBase;
+  if ((oceanBase || program.sourceDialect == Dialect::OceanBase) && dialect != program.sourceDialect)
+    fail("OceanBase sequences require native storage and allocation semantics");
   if (d.mariaDbSequenceType) {
     if (!maria) fail("MariaDB typed sequences require native integer bounds");
     put(" AS ");
@@ -7999,18 +8002,18 @@ void Printer::sequence(const ModelStatement &q, const ModelDdl &d) {
       put("CYCLE");
       break;
     case SequenceOptionKind::NoMinimum:
-      put(oracle() || maria ? "NOMINVALUE" : "NO MINVALUE");
+      put(oracle() || maria || oceanBase ? "NOMINVALUE" : "NO MINVALUE");
       break;
     case SequenceOptionKind::NoMaximum:
-      put(oracle() || maria ? "NOMAXVALUE" : "NO MAXVALUE");
+      put(oracle() || maria || oceanBase ? "NOMAXVALUE" : "NO MAXVALUE");
       break;
     case SequenceOptionKind::NoCache:
-      if (!oracle() && !mssql() && !maria)
+      if (!oracle() && !mssql() && !maria && !oceanBase)
         fail("target cannot preserve sequence NO CACHE");
-      put(oracle() || maria ? "NOCACHE" : "NO CACHE");
+      put(oracle() || maria || oceanBase ? "NOCACHE" : "NO CACHE");
       break;
     case SequenceOptionKind::NoCycle:
-      put(oracle() || maria ? "NOCYCLE" : "NO CYCLE");
+      put(oracle() || maria || oceanBase ? "NOCYCLE" : "NO CYCLE");
       break;
     case SequenceOptionKind::Restart:
       if (targetExtension == SqlExtension::OceanBaseOracle && q.kind == StatementKind::Alter && !opt.second) {

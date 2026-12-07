@@ -11,6 +11,13 @@ Parser::DdlGrammar OceanBaseParser::ddlGrammar() const {
 }
 
 Statement OceanBaseParser::inspectionStatement() {
+  if (at("SHOW") && at("RECYCLEBIN", 1)) {
+    take(); take();
+    Statement statement;
+    statement.kind = StatementKind::Inspect;
+    statement.inspection.emplace().kind = InspectionKind::OceanBaseRecycleBin;
+    return statement;
+  }
   const bool list = at("SHOW") && at("TABLEGROUPS", 1);
   const bool definition = at("SHOW") && at("CREATE", 1) && at("TABLEGROUP", 2);
   if ((!list && !definition) ||

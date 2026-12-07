@@ -74,6 +74,7 @@ class NavigationPane final : public QWidget {
     void removeTableSettings(const QString &, const QVector<navidog::CatalogNode> &);
     void rebuild();
     void setSnippetLibrary(navidog::QuerySnippetLibrary);
+    void refreshQueryLibraryTree();
     int refreshConnectionStates(const QString &disconnectingProfile);
     void updateConnectionTooltip(const navidog::ConnectionProfile &profile);
     void clearConnectionCatalog(QTreeWidgetItem *);
@@ -103,6 +104,8 @@ class NavigationPane final : public QWidget {
     void selectionChanged();
     void sshRequested(const QString &id);
     void snippetRequested(const QString &id);
+    void queryLibraryFileRequested(const QString& profile, const QString& database,
+                                   const QString& schema, const QString& file);
     void queryLibraryRequested(const QString &profile, const QString &database,
                                const QString &schema, const QString &group);
     void treeRebuilt();

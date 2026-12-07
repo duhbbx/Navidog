@@ -812,12 +812,16 @@ TablespaceFamily tablespaceFamily(DatabaseKind kind) {
     }
 }
 
-QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, const CatalogNode& node) {
-    const auto family = tablespaceFamily(profile.driver);
-    if (family == Family::OceanBaseMySql &&
+bool oceanBaseTablespaceDdlLimited(const ConnectionProfile& profile, const CatalogNode& node) {
+    return profile.driver == DatabaseKind::OceanBase &&
         (node.kind == "tablespaces" || node.kind == "tablespace") &&
         (node.tableProperties.value("tablespaceDdlUnavailable").toBool() ||
-         oceanBaseCommunity.match(profile.serverVersion).hasMatch()))
+         oceanBaseCommunity.match(profile.serverVersion).hasMatch());
+}
+
+QVector<TablespaceAction> tablespaceActions(const ConnectionProfile& profile, const CatalogNode& node) {
+    const auto family = tablespaceFamily(profile.driver);
+    if (oceanBaseTablespaceDdlLimited(profile, node))
         return {};
     if (family == Family::Unsupported || family == Family::MariaDb || family == Family::GoldenDb || profile.readOnly || profile.http.enabled ||
         profile.driver == DatabaseKind::PolarDbXStandard)
@@ -1416,16 +1420,23 @@ QString readMariaDbTableTablespace(Database& db, const CatalogNode& node, const 
 
 QString readMySqlTableTablespace(Database& db, const CatalogNode& node, const Cancellation& cancel) {
     const bool modern = mysqlVersion(db.serverVersion()) >= QVersionNumber(8, 0);
-    const QString tables = modern ? "INNODB_TABLES" : "INNODB_SYS_TABLES";
-    const QString storage = modern ? "INNODB_TABLESPACES" : "INNODB_SYS_TABLESPACES";
-    const auto result = read(db, "SELECT DISTINCT t.SPACE,s.NAME,s.SPACE_TYPE "
-        "FROM information_schema." + tables + " t LEFT JOIN information_schema." + storage + " s ON s.SPACE=t.SPACE "
-        "CROSS JOIN (SELECT CONCAT(CAST(CONVERT(? USING filename) AS BINARY),"
-        "'/',CAST(CONVERT(? USING filename) AS BINARY)) AS target) n "
-        "WHERE BINARY t.NAME=n.target OR (LEFT(BINARY t.NAME,LENGTH(n.target))=n.target "
-        "AND LOWER(SUBSTRING(t.NAME,LENGTH(n.target)+1,3))='#p#') "
-        "ORDER BY t.SPACE",
-        cancel, {node.database,node.object}, 250);
+    const QString target = "CAST(CONCAT(IF(@@lower_case_table_names=0,?,LOWER(?)),"
+        "'/',IF(@@lower_case_table_names=0,?,LOWER(?))) AS BINARY)";
+    // MySQL 8 exposes decoded names here, including multibyte names and partitions.
+    // The internal filename character set is unavailable to SQL expressions.
+    const auto result = read(db, modern
+        ? "SELECT SPACE,NAME,SPACE_TYPE FROM information_schema.INNODB_TABLESPACES "
+          "CROSS JOIN (SELECT " + target + " AS target) n "
+          "WHERE BINARY NAME=n.target OR (SPACE_TYPE='Single' AND "
+          "LEFT(BINARY NAME,LENGTH(n.target))=n.target "
+          "AND LOWER(SUBSTRING(BINARY NAME,LENGTH(n.target)+1,3))='#p#') "
+          "ORDER BY SPACE"
+        : "SELECT DISTINCT t.SPACE,s.NAME,s.SPACE_TYPE FROM information_schema.INNODB_SYS_TABLES t "
+          "LEFT JOIN information_schema.INNODB_SYS_TABLESPACES s ON s.SPACE=t.SPACE "
+          "CROSS JOIN (SELECT " + target + " AS target) n "
+          "WHERE BINARY t.NAME=n.target OR (LEFT(BINARY t.NAME,LENGTH(n.target))=n.target "
+          "AND LOWER(SUBSTRING(BINARY t.NAME,LENGTH(n.target)+1,3))='#p#') ORDER BY t.SPACE",
+        cancel, {node.database,node.database,node.object,node.object}, 250);
     if (result.truncated || result.cellTruncated) fail("未能完整确认 MySQL 表所属表空间");
     QStringList spaces;
     for (const auto& row : result.rows) {

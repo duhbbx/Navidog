@@ -1,4 +1,5 @@
 #pragma once
+#include <QHash>
 #include "catalog.hpp"
 #include <QJsonObject>
 namespace navidog {
@@ -42,6 +43,8 @@ struct EditableQuerySnapshot {
     TableDefinition table;
     QVector<QString> versions;
 };
+QHash<QString, QString> oceanBaseMaterializedContainers(Database&, const QString& database, const Cancellation&,
+                                                        const QString& table = {});
 bool sameTableStructure(const TableDefinition&,const TableDefinition&);
 void readTableDetails(Database&,const ConnectionProfile&,TableDefinition&,const Cancellation&);
 QStringList tableObjectDrops(const ConnectionProfile&,const TableDefinition&,const TableDefinition&);

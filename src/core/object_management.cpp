@@ -121,7 +121,7 @@ QString keyword(const QString& kind) {
 }
 
 void add(QVector<QPair<QString, QString>>& properties, const QString& name, const QString& value) {
-    if (!value.isEmpty()) properties.push_back(qMakePair(name, value));
+    properties.push_back(qMakePair(name, value));
 }
 void addRow(CatalogObjectDetails& details, const QueryResult& rows) {
     if (rows.rows.size() != 1) return;
@@ -727,7 +727,7 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         auto storage = definition.tablespace;
         if ((usesStandardMySqlDialect(profile.driver) || profile.driver == K::PolarDbMySql || profile.driver == K::PolarDbXStandard ||
              profile.driver == K::GreatSql || (profile.driver == K::MariaDB && storage.isEmpty())) &&
-            definition.engine.compare("InnoDB", Qt::CaseInsensitive) == 0) {
+            storage.isEmpty() && definition.engine.compare("InnoDB", Qt::CaseInsensitive) == 0) {
             try {
                 const auto actual = profile.driver == K::MariaDB
                     ? readMariaDbTableTablespace(db, node, cancel)
@@ -2246,8 +2246,8 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             details.incompleteDefinition=d.creationContext.contains("whenInternal");
             return details;
         }
-        if (supportsObjectCompile(profile.driver, node.kind) && !usesTypedPgwireValues(profile.driver) &&
-            !isInterSystems(profile.driver) && profile.driver!=K::SQLServer && !usesGaussJdbc(profile.driver)) {
+        if (supportsObjectCompile(profile.driver, node.kind) && profile.driver != K::OceanBase &&
+            !usesTypedPgwireValues(profile.driver) && !isInterSystems(profile.driver) && profile.driver!=K::SQLServer && !usesGaussJdbc(profile.driver)) {
             addRow(details, read(db, "SELECT status AS \"状态\", created AS \"创建时间\", "
                 "last_ddl_time AS \"最近 DDL\" FROM all_objects WHERE" +
                 oraclePredicate(profile, node, "object_name", "object_type") + " AND subobject_name IS NULL", cancel, 2));

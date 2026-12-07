@@ -106,11 +106,18 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
             : "当前定义页编辑所属包的完整包体；保存和编译会作用于整个包体。参数页仅显示当前成员。成员增删请同时维护包规范和包体。");
     if(n.kind=="view")message->setText(existing?"编辑完整视图定义后保存；查看数据和查询使用服务器上已保存的视图。":"填写视图名称并编辑 CREATE VIEW 定义，保存后可查看数据和查询。");
     if(p.http.enabled)message->setText("HTTP 连接可读取定义。保存对象请使用直连或 SSH 连接。");
-    if(!existing){try{editor->setPlainText(navidog::sourceTemplate(p,n));}catch(const std::exception& error){message->setText(QString::fromUtf8(error.what()));}}
+    if(!existing){try{baseline.sql=navidog::sourceTemplate(p,n);editor->setPlainText(baseline.sql);}catch(const std::exception& error){message->setText(QString::fromUtf8(error.what()));}}
     if(debugger)debugger->setContext(profile,baseline);
     connect(save,&QToolButton::clicked,this,&SourcePane::saveRequested);connect(reload,&QToolButton::clicked,this,&SourcePane::reloadRequested);connect(stop,&QToolButton::clicked,this,&SourcePane::stopRequested);connect(run,&QToolButton::clicked,this,&SourcePane::callRequested);connect(copy,&QToolButton::clicked,this,[this]{QApplication::clipboard()->setText(node.kind=="sequence" && baseline.exists && !dirty()?baseline.sql:editor->toPlainText());});connect(editor,&QPlainTextEdit::textChanged,this,[this]{setBusy(false);emit draftChanged();});connect(name,&QLineEdit::textChanged,this,[this]{node.object=node.name=name->text().trimmed();if(!baseline.exists){try{auto text=navidog::rewriteSourceTarget(editor->toPlainText(),profile,node);QSignalBlocker blocker(editor);editor->setPlainText(text);}catch(...){} }setBusy(false);emit draftChanged();});setBusy(false);
 }
-bool SourcePane::dirty()const{return !baseline.exists?!editor->toPlainText().trimmed().isEmpty():editor->toPlainText()!=(node.kind=="sequence"?navidog::sequenceEditSql(baseline):baseline.sql);}
+bool SourcePane::dirty() const {
+    const auto sql = editor->toPlainText();
+    if (baseline.exists)
+        return sql != (node.kind=="sequence" ? navidog::sequenceEditSql(baseline) : baseline.sql);
+    return baseline.creationContext.value("packageRecovery").toBool() ||
+        baseline.creationContext.value("packageCreateOutcomeUncertain").toBool() ||
+        name->text().trimmed() != baseline.node.object || sql != baseline.sql;
+}
 bool SourcePane::sqlToolsAvailable()const{
     return !(navidog::isPackageObject(node.kind) && baseline.creationContext.value("wrapped").toBool()) &&
         !(navidog::isInterSystems(profile.driver) && baseline.creationContext.value("sourceFormat").toString()!="iris-query");
@@ -154,7 +161,7 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     const bool debugSupported=!navidog::isPackageMember(node) && navidog::isRoutineObject(node.kind) &&
         supportedAtelierSource && (backend!=navidog::DebugBackend::None || navidog::supportsAssistedRoutineDebug(profile.driver));
     debug->setVisible(debugSupported);debug->setEnabled(debugSupported && ready && parameterMetadataLoaded_ && baseline.exists && !dirty());
-    save->setEnabled(writable && ready && dirty());reload->setEnabled(!activeDebug && !busy && (baseline.exists || baseline.creationContext.value("packageRecovery").toBool() || baseline.creationContext.value("packageCreateOutcomeUncertain").toBool()));
+    save->setEnabled(writable && ready && (baseline.exists ? dirty() : !editor->toPlainText().trimmed().isEmpty()));reload->setEnabled(!activeDebug && !busy && (baseline.exists || baseline.creationContext.value("packageRecovery").toBool() || baseline.creationContext.value("packageCreateOutcomeUncertain").toBool()));
     stop->setEnabled(busy && (loading || saving));
     const bool overloadChoice=(profile.driver==navidog::DatabaseKind::H2 || profile.driver==navidog::DatabaseKind::H2Legacy || profile.driver==navidog::DatabaseKind::DuckDb) && baseline.creationContext.value("overloads").toInt()>1;
     run->setEnabled(!overloadChoice && ready && (!navidog::isRoutineObject(node.kind) || parameterMetadataLoaded_) && baseline.exists && !dirty());
@@ -185,6 +192,10 @@ void SourcePane::restoreState(const QJsonObject& state) {
     if(debugger)debugger->restoreState(state["debugger"].toObject());
     node=readNode(state["node"].toObject());baseline.node=readNode(state["baselineNode"].toObject());
     baseline.exists=state["exists"].toBool();baseline.sql=state["baselineSql"].toString();baseline.sqlMode=state["sqlMode"].toString();baseline.debugSql=state["debugSql"].toString();baseline.creationContext=state["creationContext"].toObject();
+    if (!baseline.exists && baseline.sql.isEmpty()) {
+        try { baseline.sql = navidog::sourceTemplate(profile,baseline.node); }
+        catch (const std::exception&) {}
+    }
     baseline.parameters.clear();parameters->removeRows(0,parameters->rowCount());
     parameterMetadataLoaded_=state["parameters"].isArray();
     for(const auto& value:state["parameters"].toArray()) {

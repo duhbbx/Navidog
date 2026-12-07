@@ -26,6 +26,7 @@ bool supportsSourceDesign(DatabaseKind,const CatalogNode&);
 DatabaseKind genericJdbcViewDialect(const CatalogNode&);
 QString genericJdbcViewSaveSql(const CatalogNode&,const QString&,bool existing);
 QString sourceTemplate(const ConnectionProfile&,const CatalogNode&);
+QString normalizeOceanBaseTriggerDefiner(QString sql);
 QString rewriteSourceTarget(const QString&,const ConnectionProfile&,const CatalogNode&);
 QString sourceCallSql(const ConnectionProfile&,const SourceDefinition&);
 bool oracleRoutineInput(const CatalogNode& parameter);

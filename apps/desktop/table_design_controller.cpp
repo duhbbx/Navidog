@@ -31,6 +31,29 @@ TableDesignController::TableDesignController(TablePane &pane, navidog::QueryServ
         connect(owner, &QObject::destroyed, this, [token] { token->store(true); });
         runDatabaseJob(owner, [target, request, token] {
             const auto database = navidog::connectDatabase(target);
+            if (request.kind.startsWith("tableChoice_")) {
+                using K = navidog::DatabaseKind;
+                const auto key = request.kind.mid(12);
+                QString sql;
+                if (key == "engine") sql = "SELECT ENGINE FROM information_schema.ENGINES WHERE SUPPORT IN ('YES','DEFAULT') ORDER BY ENGINE";
+                else if (key == "charset") sql = "SHOW CHARACTER SET";
+                else if (target.driver == K::SQLServer) sql = "SELECT name FROM sys.fn_helpcollations() ORDER BY name";
+                else if (navidog::usesPostgresCompatibleSql(target.driver))
+                    sql = "SELECT DISTINCT collname FROM pg_catalog.pg_collation "
+                          "WHERE collencoding IN (-1, pg_char_to_encoding(current_setting('server_encoding'))) "
+                          "AND pg_collation_is_visible(oid) ORDER BY collname";
+                else
+                    sql = "SHOW COLLATION";
+                const auto rows = database->execute(sql, {12000, 2 * 1024 * 1024, 1024}, token);
+                QStringList choices;
+                for (const auto& row : rows.rows)
+                    if (!row.value(0).toString().isEmpty() &&
+                        (request.key.isEmpty() || row.value(1).toString().compare(request.key, Qt::CaseInsensitive)==0))
+                        choices << row.value(0).toString();
+                choices.removeDuplicates();
+                choices.sort(Qt::CaseInsensitive);
+                return qMakePair(choices, rows.error);
+            }
             const auto result = navidog::loadCatalog(*database, target, request, token);
             QStringList choices;
             for (const auto& node : result.nodes) {

@@ -835,10 +835,12 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     }
     case A::NewTablespace:
       if (profile != profiles_.cend() &&
-          navidog::tablespaceActions(*profile, node).contains(navidog::TablespaceAction::Create)) {
+          (navidog::tablespaceActions(*profile, node).contains(navidog::TablespaceAction::Create) ||
+           navidog::oceanBaseTablespaceDdlLimited(*profile, node))) {
         added = menu.addAction("新建表空间", this, [this, id, node] {
           tablespaceDialog(id, node, navidog::TablespaceAction::Create);
         });
+        added->setObjectName("contextNewTablespace");
         added->setEnabled(idle);
       }
       break;
@@ -869,8 +871,9 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       }
       break;
     case A::OpenQueryLibrary:
-      added = menu.addAction("打开查询库", this, [this, id, node] {
-          openQueryLibrary(id, node.database, node.schema, node.key);
+      added = menu.addAction(node.kind=="queryLibraryFile" ? "打开查询" : "打开查询库", this, [this, id, node] {
+          if (node.kind=="queryLibraryFile") openQueryLibraryFile(id, node.database, node.schema, node.key);
+          else openQueryLibrary(id, node.database, node.schema, node.key);
       });
       added->setObjectName("contextOpenQueryLibrary");
       break;
@@ -1198,12 +1201,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         added->setObjectName("contextRedisDatabaseProperties");
         break;
       }
-      added =
-          menu.addAction(driver==navidog::DatabaseKind::Kylin && kind=="database" ? "项目属性"
-                         : navidog::isCqlFamily(driver) ? "键空间属性"
-                         : kind == "database" ? "数据库属性" : "Schema 属性",
-                         this, [this, item] { showNamespaceProperties(item); });
-      added->setObjectName("contextNamespaceProperties");
+      added = menu.addAction("属性", this, [this, id, node] { showObjectProperties(id, node); });
+      added->setObjectName("contextObjectProperties");
       break;
     case A::NewQuery: {
       const auto draft = navidog::isSourceRelation(node.kind) && profile!=profiles_.cend()

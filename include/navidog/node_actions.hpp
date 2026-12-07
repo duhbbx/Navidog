@@ -99,7 +99,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(supportsObjectCompile(driver,kind))actions<<A::CompileObject;
         return actions<<A::Separator<<A::Definition<<A::ObjectProperties<<A::Refresh<<A::CopyName;
     }
-    if (kind == "queryLibrary") return {A::OpenQueryLibrary};
+    if (kind == "queryLibrary" || kind == "queryLibraryFile") return {A::OpenQueryLibrary};
     if(isMySqlFamily(driver)) {
         if(kind=="querySnippets") return {A::OpenQueryLibrary,A::Separator,A::NewSnippet,A::NewSnippetGroup,A::ArchivedSnippets};
         if(kind=="snippetGroup") return {A::OpenQueryLibrary,A::Separator,A::NewSnippet,A::NewSnippetGroup,A::RenameSnippetGroup,A::RemoveSnippetGroup,A::ArchivedSnippets};

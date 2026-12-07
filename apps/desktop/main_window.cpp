@@ -520,6 +520,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connect(quickEntries_, &QuickEntryBar::queryLibraryRequested, this,
             [this] { openQueryLibrary(); });
     connect(navigation_, &NavigationPane::queryLibraryRequested, this, &MainWindow::openQueryLibrary);
+    connect(navigation_, &NavigationPane::queryLibraryFileRequested, this, &MainWindow::openQueryLibraryFile);
     connect(quickEntries_, &QuickEntryBar::backupRequested, this,
             &MainWindow::showQuickBackup);
     connect(quickEntries_, &QuickEntryBar::automationRequested, this,
@@ -1740,11 +1741,6 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
                : kind == navidog::NamespaceKind::Schema       ? "Schema"
                                                               : "数据库") +
                   QString("已创建：") + draft.name);
-}
-void MainWindow::showNamespaceProperties(QTreeWidgetItem *item) {
-    if (!item) return;
-    showObjectProperties(item->data(0, Qt::UserRole).toString(),
-        item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>());
 }
 void MainWindow::dropNamespaceDialog(QTreeWidgetItem *item, bool cascade) {
     if (!item || service_.busy() || namespaceDeletion_)

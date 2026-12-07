@@ -1,6 +1,7 @@
 #include "main_window.hpp"
 #include "database_action_form.hpp"
 #include "data_pane.hpp"
+#include "message_dialog.hpp"
 #include "navigation_pane.hpp"
 #include "query_session_controller.hpp"
 #include "table_pane.hpp"
@@ -118,6 +119,15 @@ void MainWindow::tablespaceDialog(const QString& id, const navidog::CatalogNode&
         return;
     if (action == Action::DropWithContents && hasConnectionDrafts(id)) {
         status_->setText("请先处理此连接的对象草稿和未提交事务");
+        return;
+    }
+    const auto current = std::find_if(profiles_.cbegin(), profiles_.cend(),
+        [&](const auto& profile) { return profile.id == id; });
+    if (action == Action::Create && current != profiles_.cend() &&
+        navidog::oceanBaseTablespaceDdlLimited(*current, node)) {
+        ui::MessageDialog::information(this, "新建表空间",
+            "当前租户使用 OceanBase 社区版，支持浏览表空间目录，创建表空间需要支持此功能的版本。"
+            + (current->serverVersion.isEmpty() ? QString{} : "\n\n服务器版本 " + current->serverVersion));
         return;
     }
     const auto target = databaseToolProfile(id, node);

@@ -846,8 +846,8 @@ void SqlEditor::requestCompletionForText(const QString &inserted) {
 }
 
 bool SqlEditor::eventFilter(QObject *watched, QEvent *event) {
-  if (event->type() == QEvent::KeyPress || event->type() == QEvent::FocusOut ||
-      event->type() == QEvent::Hide)
+  if (event->type() == QEvent::KeyPress || event->type() == QEvent::Hide ||
+      (event->type() == QEvent::FocusOut && !diagnosticCard_->underMouse()))
     diagnosticCard_->hide();
   if (event->type() == QEvent::FocusOut || event->type() == QEvent::WindowDeactivate)
     dismissCompletion();
@@ -1042,7 +1042,7 @@ bool SqlEditor::viewportEvent(QEvent *event) {
       QStringList messages;bool error=false,metadata=false,safety=false;
       for(const auto &mark:diagnostics_)if(mark.begin<=pos && pos<mark.end) {
         error|=mark.error;metadata|=mark.metadata;safety|=mark.safety;
-        if(!messages.contains(mark.message))messages<<mark.message.left(500);
+        if(!messages.contains(mark.message))messages<<mark.message;
         if(messages.size()==3)break;
       }
       const auto title=metadata?QString("对象与元数据检查"):error?QString("SQL 语法与语义错误"):safety?QString("写入风险"):QString("SQL 检查说明");
@@ -1055,8 +1055,12 @@ bool SqlEditor::viewportEvent(QEvent *event) {
     return true;
   }
   if (event->type()==QEvent::Leave || event->type()==QEvent::Wheel || event->type()==QEvent::MouseButtonPress) {
-    QToolTip::hideText();diagnosticCard_->hide();
-    if (event->type() != QEvent::Leave) dismissCompletion();
+    QToolTip::hideText();
+    if (event->type() == QEvent::Leave) diagnosticCard_->leaveEditor();
+    else {
+      diagnosticCard_->hide();
+      dismissCompletion();
+    }
   }
   return QPlainTextEdit::viewportEvent(event);
 }

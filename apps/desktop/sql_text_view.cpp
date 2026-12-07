@@ -11,6 +11,7 @@
 #include "navidog/sql/compiler/worker_stack.hpp"
 #include <QThreadPool>
 #include <QToolTip>
+#include <QtMath>
 #include <algorithm>
 #include <chrono>
 #include <map>
@@ -22,6 +23,33 @@ namespace {
 constexpr int maxFoldBytes = 1024 * 1024;
 constexpr int maxFoldLines = 50000;
 constexpr int foldColumnWidth = 15;
+
+class SqlDocumentLayout final : public QPlainTextDocumentLayout {
+public:
+    explicit SqlDocumentLayout(QTextDocument* document) : QPlainTextDocumentLayout(document) {}
+
+    QRectF blockBoundingRect(const QTextBlock& block) const override {
+        auto rect = QPlainTextDocumentLayout::blockBoundingRect(block);
+        if (!block.isValid() || !block.isVisible() || block.layout()->lineCount()!=1) return rect;
+        const auto font = document()->defaultFont();
+        if (font != font_ || lineHeight_==0) {
+            // Measure the actual fallback glyphs used for CJK input at this editor font size.
+            QTextLayout metrics(QStringLiteral("SELECT 中文"),font);
+            metrics.beginLayout();
+            auto line = metrics.createLine();
+            line.setLineWidth(4096);
+            metrics.endLayout();
+            lineHeight_ = qCeil(line.height());
+            font_ = font;
+        }
+        const auto margin = block.next().isValid() ? 0 : document()->documentMargin();
+        rect.setHeight(qMax(rect.height(), lineHeight_+margin));
+        return rect;
+    }
+private:
+    mutable QFont font_;
+    mutable qreal lineHeight_=0;
+};
 
 QThreadPool &foldPool() {
     static auto pool = [] {
@@ -185,6 +213,9 @@ private:
 
 SqlTextView::SqlTextView(QWidget *parent)
     : QPlainTextEdit(parent), gutter_(new SqlLineGutter(*this)) {
+    auto* sqlDocument = new QTextDocument(this);
+    sqlDocument->setDocumentLayout(new SqlDocumentLayout(sqlDocument));
+    setDocument(sqlDocument);
     foldTimer_.setSingleShot(true);
     connect(&foldTimer_, &QTimer::timeout, this, &SqlTextView::computeFolds);
     connect(this, &QPlainTextEdit::updateRequest, this, [this](const QRect &rect, int dy) {

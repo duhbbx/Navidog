@@ -30,7 +30,7 @@ QueryMessages::QueryMessages(SqlEditor& editor) : editor_(editor) {
 void QueryMessages::appendSql(const QString& heading, const QString& displaySql,
                               const QueryMessageSource& source, int begin, int end) {
     const bool linked = source.document && begin >= 0 && end > begin && end <= source.length;
-    auto label = QDateTime::currentDateTime().toString("HH:mm:ss") + "  " + heading;
+    auto label = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss") + "  " + heading;
     if (linked) {
         if (source.document == editor_.document() && source.revision == editor_.document()->revision()) {
             const auto block = editor_.document()->findBlock(source.start + begin);

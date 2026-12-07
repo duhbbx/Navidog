@@ -483,7 +483,6 @@ void createLibraryQuery(QueryLibrary& library, const ApplicationSettings& settin
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 
     QString savedName;
-    bool grouped = false;
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
         const auto filename = queryFileName(name->text());
         try {
@@ -509,7 +508,6 @@ void createLibraryQuery(QueryLibrary& library, const ApplicationSettings& settin
                 try {
                     navidog::updateQuerySnippets(storePath,
                         [&](auto& data) { library.assignFileGroup(filename, group, data); });
-                    grouped = true;
                 } catch (...) {
                     if (!file.rename(staging.filePath("statement.sql")))
                         throw std::runtime_error("分组未保存，SQL 文件已保存在查询库的未分组列表中。");
@@ -525,12 +523,10 @@ void createLibraryQuery(QueryLibrary& library, const ApplicationSettings& settin
     });
     name->setFocus();
     if (dialog.exec() != QDialog::Accepted) return;
-    if (grouped) {
-        try {
-            library.controller.reload();
-        } catch (const std::exception& e) {
-            navidog::ui::MessageDialog::warning(&library, "刷新查询库失败", QString::fromUtf8(e.what()));
-        }
+    try {
+        library.controller.reload();
+    } catch (const std::exception& e) {
+        navidog::ui::MessageDialog::warning(&library, "刷新查询库失败", QString::fromUtf8(e.what()));
     }
     library.showFile(savedName);
 }
@@ -620,6 +616,28 @@ navidog::CatalogNode MainWindow::quickEntryContext(QString& profileId) const {
         context.schema.clear();
     }
     return context;
+}
+
+void MainWindow::openQueryLibraryFile(const QString& id, const QString& database, const QString& schema,
+                                      const QString& file) {
+    const QDir directory(navidog::queryLibraryDirectory(dataDirectory_, id, database, schema));
+    const QFileInfo info(directory.filePath(file));
+    if (file!=info.fileName() || !info.isFile() || info.isSymLink()) {
+        status_->setText("查询文件已不可用，请刷新查询库。");
+        return;
+    }
+    const auto canonical = info.canonicalFilePath();
+    if (canonical.isEmpty()) {
+        status_->setText("查询文件已不可用，请刷新查询库。");
+        return;
+    }
+    for (int i=0; i<tabs_->count(); ++i)
+        if (auto* query=dynamic_cast<QueryPane*>(tabs_->widget(i)); query && query->script.path==canonical) {
+            tabs_->setCurrentIndex(i);
+            return;
+        }
+    newQuery({}, id, database, navidog::WorkspaceTabKind::Query, schema, true);
+    currentPane()->openScriptFile(canonical);
 }
 
 void MainWindow::openQueryLibrary(const QString& requestedId, const QString& requestedDb,
@@ -728,16 +746,7 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
             snippets_->edit(id, db, {}, {}, selected.key);
             return;
         }
-        try {
-            const auto path = pane->folder.filePath(selected.key);
-            const auto canonical = QFileInfo(path).canonicalFilePath();
-            for (int i = 0; i < tabs_->count(); ++i)
-                if (auto* query = dynamic_cast<QueryPane*>(tabs_->widget(i)); query && !canonical.isEmpty() && query->script.path == canonical) {
-                    tabs_->setCurrentIndex(i); return;
-                }
-            newQuery({}, id, db, navidog::WorkspaceTabKind::Query, schema, true);
-            currentPane()->openScriptFile(canonical.isEmpty() ? path : canonical);
-        } catch (const std::exception& e) { showError("打开查询失败", QString::fromUtf8(e.what())); }
+        openQueryLibraryFile(id, db, schema, selected.key);
     };
     const auto editableSelection = [this, pane] {
         const auto selected = pane->selection();
@@ -834,6 +843,7 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
             const auto target = pane->folder.filePath(name);
             if (QFileInfo::exists(target)) throw std::runtime_error("查询库中已有同名文件");
             navidog::writeScriptDocument(document, target, document.text, false);
+            navigation_->refreshQueryLibraryTree();
             pane->showFile(name);
         } catch (const std::exception& e) { showError("导入查询失败", QString::fromUtf8(e.what())); }
     });
@@ -904,6 +914,7 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
                 (restored ? QString{} : QString("\n查询文件已移到废纸篓。")));
         }
 #endif
+        navigation_->refreshQueryLibraryTree();
         pane->refresh();
     });
     refresh();
@@ -940,6 +951,7 @@ void MainWindow::saveQueryInLibrary(QueryPane* query) {
             if (auto* library = dynamic_cast<QueryLibrary*>(tabs_->widget(i));
                 library && library->profileId == query->profileId && library->database == database &&
                 library->schema == schema) library->refresh();
+        navigation_->refreshQueryLibraryTree();
         status_->setText("已保存到查询库");
     } catch (const std::exception& e) { showError("保存到查询库失败", QString::fromUtf8(e.what())); }
 }

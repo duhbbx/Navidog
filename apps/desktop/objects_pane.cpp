@@ -488,12 +488,14 @@ void ObjectsPane::updateProperties() {
   inspectorScope_->setText(kindTitle(node.kind));
   QSet<QString> shown;
   const auto add = [&](const QString &title, const QString &value) {
-    if (value.isEmpty() || shown.contains(title)) return;
+    if (shown.contains(title)) return;
     shown.insert(title);
     auto *key = inspectionLabel("objectPropertyKey");
     key->setText(title);
     auto *text = inspectionLabel("objectPropertyValue");
-    text->setText(value);
+    const auto detail = std::find_if(inspectedDetails_.properties.cbegin(), inspectedDetails_.properties.cend(),
+        [&](const auto& property) { return property.first==title && !property.second.isEmpty(); });
+    text->setText(value.isEmpty() && detail!=inspectedDetails_.properties.cend() ? detail->second : value);
     text->setTextInteractionFlags(Qt::TextSelectableByMouse);
     if (title == "目录行数")
       text->setToolTip("来自数据库目录的统计，InnoDB 等引擎可能返回估算值。");
@@ -501,8 +503,9 @@ void ObjectsPane::updateProperties() {
   };
   add("连接", connectionName_);
   add("数据库", node.database);
-  if (node.schema != node.database) add("Schema", node.schema);
-  if (node.kind == "table" && !node.tableProperties.isEmpty()) {
+  if (node.schema.isEmpty() || node.schema != node.database) add("Schema", node.schema);
+  if (node.kind != "table") add("注释", node.comment);
+  if (node.kind == "table") {
     auto *heading = inspectionLabel("objectPropertySection");
     heading->setText("表统计与存储");
     properties_->addRow(heading);

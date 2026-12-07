@@ -103,7 +103,6 @@ class MainWindow final : public QMainWindow {
     std::optional<NamespaceDeletion> namespaceDeletion_;
     void dropNamespaceDialog(QTreeWidgetItem *, bool cascade = false);
     void startPendingNamespaceDrop();
-    void showNamespaceProperties(QTreeWidgetItem *);
     std::optional<navidog::ConnectionProfile>
     databaseToolProfile(const QString &, const navidog::CatalogNode &);
     void editDatabaseProperties(const QString &, const navidog::CatalogNode &);
@@ -168,6 +167,7 @@ class MainWindow final : public QMainWindow {
     void restoreSession();
     void setupMenus();
     navidog::CatalogNode quickEntryContext(QString &profileId) const;
+    void openQueryLibraryFile(const QString& id, const QString& database, const QString& schema, const QString& file);
     void openQueryLibrary(const QString &id = {}, const QString &database = {},
                           const QString &schema = {}, const QString &group = {});
     void saveQueryInLibrary(QueryPane *);

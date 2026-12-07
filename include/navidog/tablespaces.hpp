@@ -61,6 +61,7 @@ bool oceanBaseCommunityTablespaceDdlUnavailable(Database&, const Cancellation&);
 ConnectionProfile databaseTablespaceAdmin(ConnectionProfile, const CatalogNode&);
 CatalogObjectDetails readDatabaseTablespaceSettings(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
 TablespaceFamily tablespaceFamily(DatabaseKind);
+bool oceanBaseTablespaceDdlLimited(const ConnectionProfile&, const CatalogNode&);
 QVector<TablespaceAction> tablespaceActions(const ConnectionProfile&, const CatalogNode&);
 QString tablespaceActionName(TablespaceAction);
 QStringList tablespacePlannerOptions(DatabaseKind);

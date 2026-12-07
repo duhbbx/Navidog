@@ -1352,9 +1352,11 @@ ExprId Parser::sequenceIntegerLiteral(bool allowSign) {
 void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
   const auto g = ddlGrammar();
   const bool oceanBaseOracle = context_.options.extension == SqlExtension::OceanBaseOracle;
-  if (oceanBaseOracle && d.name.size() > 2)
-    fail("OceanBase Oracle sequence names allow at most one schema qualifier");
-  if (g.sqlite || (g.mysql && context_.dialect != Dialect::MariaDB))
+  const bool oceanBaseMySql = context_.dialect == Dialect::OceanBase;
+  const bool compactOptions = g.oracle || oceanBaseMySql;
+  if ((oceanBaseOracle || oceanBaseMySql) && d.name.size() > 2)
+    fail("OceanBase sequence names allow at most one namespace qualifier");
+  if (g.sqlite || (g.mysql && !oceanBaseMySql && context_.dialect != Dialect::MariaDB))
     fail("sequences are unavailable in this dialect",
          DiagnosticCode::UnsupportedSyntax);
   if (g.sqlserver && featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerSequence) != FeatureStatus::Available)
@@ -1384,14 +1386,14 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
       if (!used(Option::Start) && !(g.sqlserver && alter)) choices.emplace_back("START WITH");
       if (!used(Option::Increment)) choices.emplace_back("INCREMENT BY");
       if (!used(Option::Minimum))
-        choices.insert(choices.end(), {"MINVALUE", g.oracle ? "NOMINVALUE" : "NO MINVALUE"});
+        choices.insert(choices.end(), {"MINVALUE", compactOptions ? "NOMINVALUE" : "NO MINVALUE"});
       if (!used(Option::Maximum))
-        choices.insert(choices.end(), {"MAXVALUE", g.oracle ? "NOMAXVALUE" : "NO MAXVALUE"});
+        choices.insert(choices.end(), {"MAXVALUE", compactOptions ? "NOMAXVALUE" : "NO MAXVALUE"});
       if (!used(Option::Cycle))
-        choices.insert(choices.end(), {"CYCLE", g.oracle ? "NOCYCLE" : "NO CYCLE"});
+        choices.insert(choices.end(), {"CYCLE", compactOptions ? "NOCYCLE" : "NO CYCLE"});
       if (!used(Option::Cache)) {
         choices.emplace_back("CACHE");
-        if (g.oracle || g.sqlserver) choices.emplace_back(g.oracle ? "NOCACHE" : "NO CACHE");
+        if (compactOptions || g.sqlserver) choices.emplace_back(compactOptions ? "NOCACHE" : "NO CACHE");
       }
       if (g.h2 && alter && !used(Option::Restart)) choices.emplace_back("RESTART");
       if (oceanBaseOracle) {
@@ -1420,7 +1422,7 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
       kind = SequenceOptionKind::Cycle;
       value = false;
     } else if (eat("NO")) {
-      if (g.oracle) fail("Oracle sequences use the single-word NOMINVALUE, NOMAXVALUE, NOCYCLE and NOCACHE options");
+      if (compactOptions) fail("This sequence syntax uses the single-word NOMINVALUE, NOMAXVALUE, NOCYCLE and NOCACHE options");
       if (g.sqlserver) offer({"MINVALUE", "MAXVALUE", "CYCLE", "CACHE"});
       else offer({"MINVALUE", "MAXVALUE", "CYCLE"});
       value = false;
@@ -1434,16 +1436,16 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
         expect("CYCLE");
         kind = SequenceOptionKind::NoCycle;
       }
-    } else if ((g.oracle || g.h2) && eat("NOCACHE")) {
+    } else if ((compactOptions || g.h2) && eat("NOCACHE")) {
       kind = SequenceOptionKind::NoCache;
       value = false;
-    } else if ((g.oracle || g.h2) && eat("NOCYCLE")) {
+    } else if ((compactOptions || g.h2) && eat("NOCYCLE")) {
       kind = SequenceOptionKind::NoCycle;
       value = false;
-    } else if ((g.oracle || g.h2) && eat("NOMINVALUE")) {
+    } else if ((compactOptions || g.h2) && eat("NOMINVALUE")) {
       kind = SequenceOptionKind::NoMinimum;
       value = false;
-    } else if ((g.oracle || g.h2) && eat("NOMAXVALUE")) {
+    } else if ((compactOptions || g.h2) && eat("NOMAXVALUE")) {
       kind = SequenceOptionKind::NoMaximum;
       value = false;
     } else if (oceanBaseOracle && (at("ORDER") || at("NOORDER"))) {
@@ -1462,14 +1464,14 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
       value = false;
     } else
       break;
-    if ((g.sqlserver || g.postgres || g.oracle || g.h2) ? used(kind) :
+    if ((g.sqlserver || g.postgres || compactOptions || g.h2) ? used(kind) :
         std::any_of(d.sequenceOptions.begin(), d.sequenceOptions.end(), [&](const auto &option) { return option.first == kind; }))
       fail("duplicate sequence option");
     if (g.sqlserver && kind==SequenceOptionKind::Cache &&
         current().kind!=TokenKind::Number && !at("+") && !at("-")) value=false;
-    d.sequenceOptions.push_back({kind, value ? (oceanBaseOracle ? sequenceIntegerLiteral(true) : expression()) : 0});
+    d.sequenceOptions.push_back({kind, value ? ((oceanBaseOracle || oceanBaseMySql) ? sequenceIntegerLiteral(true) : expression()) : 0});
   }
-  if (oceanBaseOracle && alter && !completionNameAhead()) {
+  if ((oceanBaseOracle || oceanBaseMySql) && alter && !completionNameAhead()) {
     if (d.sequenceOptions.empty()) fail("ALTER SEQUENCE requires an option");
     if (used(Option::Start) && !used(Option::Restart)) fail("ALTER SEQUENCE START WITH requires RESTART");
   }

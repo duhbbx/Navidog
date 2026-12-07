@@ -6,6 +6,7 @@
 namespace navidog::sql::compiler {
 const char *inspectionKindName(InspectionKind kind) {
   switch (kind) {
+  case InspectionKind::OceanBaseRecycleBin: return "RECYCLEBIN";
   case InspectionKind::TableGroups: return "TABLEGROUPS";
   case InspectionKind::DdlStatus: return "ADMIN SHOW DDL";
   case InspectionKind::DdlJobs: return "ADMIN SHOW DDL JOBS";
@@ -491,6 +492,9 @@ TableDefinition inspectionOutput(const ModelInspection &inspection,
     break;
   case InspectionKind::ProcessList:
     for (auto name : {"Id", "User", "Host", "db", "Command", "Time", "State", "Info"}) add(name, ValueType::Unknown);
+    break;
+  case InspectionKind::OceanBaseRecycleBin:
+    add("OBJECT_NAME"); add("ORIGINAL_NAME"); add("TYPE"); add("CREATETIME", ValueType::Unknown);
     break;
   case InspectionKind::TableGroups:
     add("Tablegroup_name"); add("Table_name"); add("Database_name"); add("Sharding");

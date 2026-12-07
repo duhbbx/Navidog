@@ -615,6 +615,17 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
     if(usesOracleSql(p.driver))return n.kind=="function"?"CREATE FUNCTION "+name+"(p_value IN NUMBER)\nRETURN NUMBER AS\nBEGIN\n    RETURN p_value;\nEND;":"CREATE PROCEDURE "+name+"(p_value IN NUMBER) AS\nBEGIN\n    NULL;\nEND;";
     return n.kind=="function"?"CREATE FUNCTION "+name+"(@p_value int)\nRETURNS int AS\nBEGIN\n    RETURN @p_value;\nEND":"CREATE PROCEDURE "+name+" @p_value int AS\nBEGIN\n    SELECT @p_value AS result;\nEND";
 }
+QString normalizeOceanBaseTriggerDefiner(QString sql) {
+    static const QRegularExpression account(
+        R"(^([ \t\r\n]*CREATE\s+DEFINER\s*=\s*)([A-Za-z_][A-Za-z0-9_$]*)\s*@\s*([A-Za-z0-9%_.:-]+)(?=\s+TRIGGER\b))",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto match = account.match(sql);
+    if (match.hasMatch())
+        sql.replace(match.capturedStart(), match.capturedLength(),
+                    match.captured(1)+"'"+match.captured(2)+"'@'"+match.captured(3)+"'");
+    return sql;
+}
+
 QString rewriteSourceTarget(const QString& sql,const ConnectionProfile& original,const CatalogNode& node){
     if (isGenericJdbc(original.driver)) {
         auto syntax=original;
@@ -635,7 +646,8 @@ QString rewriteSourceTarget(const QString& sql,const ConnectionProfile& original
 
     if(node.kind=="sequence")return rewriteSequenceTarget(sql,p,node);
     if(node.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return rewriteTriggerTarget(sql,p,node);
-    auto bytes=sql.toUtf8();
+    auto bytes=(original.driver==K::OceanBase && node.kind=="trigger"
+        ? normalizeOceanBaseTriggerDefiner(sql) : sql).toUtf8();
     const auto span=definitionSpan(bytes,p.driver);
     const auto found=target(bytes.mid(span.begin,span.end-span.begin),p.driver);
     if (usesInformixObjectCatalog(p.driver) && found.kind!=node.kind)

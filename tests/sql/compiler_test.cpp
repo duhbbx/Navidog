@@ -11271,6 +11271,9 @@ void mysqlInspectionStatements() {
     CHECK(has(*compile(d, "SHOW TABLES;"), DiagnosticCode::UnsupportedSyntax));
   success(*compile(Dialect::MariaDB, "SHOW TABLES;"));
   success(*compile(Dialect::OceanBase, "SHOW COLUMNS FROM t;"));
+  success(*compile(Dialect::OceanBase, "SHOW RECYCLEBIN;"));
+  success(*compile(Dialect::OceanBase,
+      "ALTER SEQUENCE `test`.`new_sequence` INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 CACHE 20 NOCYCLE;"));
   auto recovered = compile(Dialect::MySQL, "SHOW TABLES LIKE 1; SELECT 2;");
   CHECK(!recovered->ok()); CHECK(recovered->model.empty());
   CHECK(recovered->statements.size() == 1);

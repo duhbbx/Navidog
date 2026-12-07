@@ -1859,6 +1859,8 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
         for (const auto& item : relations.rows)
           if (item.value(1).toString()=="materializedView") materialized.insert(item.value(0).toString());
       }
+      const auto containers = p.driver==DatabaseKind::OceanBase
+          ? oceanBaseMaterializedContainers(db, n.database, cancel) : QHash<QString, QString>{};
       for (const auto& row : rows.rows) {
         if (materialized.contains(row.value(name).toString())) continue;
         auto table = child(n, "table", row.value(name).toString(), true, "BASE TABLE");
@@ -1866,6 +1868,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
           const auto value = row.value(field.first);
           if (value.isValid() && !value.isNull()) table.tableProperties.insert(field.second, value);
         }
+        if (containers.contains(table.name)) table.tableProperties["oceanbaseContainerView"] = containers.value(table.name);
         out.nodes.push_back(std::move(table));
       }
     } else if (p.driver == DatabaseKind::PolarDbX &&

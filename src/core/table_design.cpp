@@ -105,6 +105,10 @@ void validate(const TableColumn& c,K k) {
     if(depth)fail("默认值括号不匹配");
 }
 QString columnSql(const TableColumn& c,K k,bool attributes=true) {
+    static const QRegularExpression invalidLength(R"(^\s*(?:CHAR|VARCHAR|NCHAR|NVARCHAR|VARCHAR2|NVARCHAR2|BINARY|VARBINARY)\s*\(\s*(?:[0-9]+|MAX)\s*,)",
+                                                  QRegularExpression::CaseInsensitiveOption);
+    if (invalidLength.match(c.type).hasMatch())
+        fail(QString("字段 %1 的类型只接受一个长度参数，不能指定小数位。").arg(c.name));
     auto out=quoteIdentifier(c.name,k)+" "+c.type.trimmed();
     if((usesHiveFieldDdl(k) || usesSparkObjectDialect(k) || k==K::Impala) && (c.autoIncrement || !c.generatedExpression.isEmpty() || !c.collation.isEmpty()))
         fail("此存储引擎的通用表设计不支持标识、生成列或列排序规则。");
@@ -172,7 +176,7 @@ int mySqlIntegerWidth(const QString& type) {
     return 0;
 }
 
-void validateMySqlForeignKeys(Database& db, const TableDefinition& before,
+void validateMySqlForeignKeys(Database& db, const ConnectionProfile& profile, const TableDefinition& before,
                               const TableDefinition& after, const Cancellation& cancel) {
     const auto localColumn = [&](const QString& name) -> const TableColumn* {
         for (const auto& field : after.columns)
@@ -184,6 +188,13 @@ void validateMySqlForeignKeys(Database& db, const TableDefinition& before,
         const auto database = key.referenceSchema.isEmpty() ? after.node.database : key.referenceSchema;
         if (database.isEmpty() || key.referenceTable.isEmpty()) continue;
         const bool self = database == after.node.database && key.referenceTable == after.node.object;
+        if (profile.driver == K::OceanBase && !self) {
+            const auto container = oceanBaseMaterializedContainers(db, database, cancel, key.referenceTable)
+                .value(key.referenceTable);
+            if (!container.isEmpty())
+                fail(QString("外键 %1 不能引用物化视图 %2 的内部容器表 %3.%4。请选择有主键或相应索引的普通表。")
+                     .arg(key.name, container, database, key.referenceTable));
+        }
         QHash<QString, QPair<QString, QString>> parentColumns;
         if (self) {
             for (const auto& field : after.columns)
@@ -203,6 +214,32 @@ void validateMySqlForeignKeys(Database& db, const TableDefinition& before,
             for (const auto& row : metadata.rows)
                 parentColumns.insert(row.value(0).toString().toCaseFolded(),
                                      {row.value(1).toString(), row.value(2).toString()});
+        }
+        if (!self && !key.referenceColumns.isEmpty()) {
+            QueryResult indexes;
+            try {
+                indexes = db.executeBound("SELECT INDEX_NAME,SEQ_IN_INDEX,COLUMN_NAME,SUB_PART "
+                    "FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=? AND TABLE_NAME=? "
+                    "ORDER BY INDEX_NAME,SEQ_IN_INDEX", {database, key.referenceTable},
+                    {4096, 2 * 1024 * 1024, 1024}, cancel);
+            } catch (const std::exception&) {
+                // When catalog access is denied, leave the decision to the server.
+                indexes.error = "索引目录不可读取";
+            }
+            if (indexes.cancelled || cancel->load()) fail("保存已停止");
+            if (indexes.error.isEmpty() && !indexes.truncated && !indexes.cellTruncated) {
+                QHash<QString, int> matched;
+                for (const auto& row : indexes.rows) {
+                    const int position = row.value(1).toInt() - 1;
+                    if (position >= 0 && position < key.referenceColumns.size() &&
+                        matched.value(row.value(0).toString()) == position && row.value(3).isNull() &&
+                        row.value(2).toString().compare(key.referenceColumns[position], Qt::CaseInsensitive) == 0)
+                        ++matched[row.value(0).toString()];
+                }
+                if (!matched.values().contains(key.referenceColumns.size()))
+                    fail(QString("外键 %1 引用 %2.%3 (%4)，父表没有按该顺序起始的完整字段索引。")
+                         .arg(key.name, database, key.referenceTable, key.referenceColumns.join("、")));
+            }
         }
         for (int i = 0; i < key.columns.size() && i < key.referenceColumns.size(); ++i) {
             const auto* from = localColumn(key.columns[i]);
@@ -236,6 +273,9 @@ void executeTableDdl(Database& db, const ConnectionProfile& profile, const Catal
         if (response.cancelled) fail("保存已停止");
         if (!response.error.isEmpty()) {
             auto error = response.error;
+            if (profile.driver == K::OceanBase &&
+                error.contains("Alter mv container table not supported", Qt::CaseInsensitive))
+                error += "\n该表由物化视图管理，修改主键或字段请在普通基表上操作。";
             if (isMySqlFamily(profile.driver) && sql.contains("FOREIGN KEY", Qt::CaseInsensitive) &&
                 error.contains("foreign key", Qt::CaseInsensitive))
                 error += "\n请核对引用表和字段、两端类型与字符排序规则、父表索引及现有数据是否存在孤立引用。";
@@ -300,6 +340,28 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     }
     parts<<n.object;for(auto& part:parts)part=quoteIdentifier(part,p.driver);return parts.join('.');
 }
+QHash<QString, QString> oceanBaseMaterializedContainers(Database& db, const QString& database,
+                                                        const Cancellation& cancel, const QString& table) {
+    QHash<QString, QString> containers;
+    if (database.isEmpty()) return containers;
+    QString sql = "SELECT CONTAINER_NAME,MVIEW_NAME FROM oceanbase.DBA_MVIEWS WHERE BINARY OWNER=BINARY ?";
+    QVector<QVariant> bindings{database};
+    if (!table.isEmpty()) {
+        sql += " AND BINARY CONTAINER_NAME=BINARY ?";
+        bindings << table;
+    }
+    try {
+        const auto result = db.executeBound(sql, bindings, {4096, 2*1024*1024, 1024}, cancel);
+        if (result.error.isEmpty() && !result.cancelled && !result.truncated && !result.cellTruncated)
+            for (const auto& row : result.rows)
+                if (!row.value(0).toString().isEmpty() && !row.value(1).toString().isEmpty())
+                    containers.insert(row.value(0).toString(), row.value(1).toString());
+    } catch (const std::exception&) {
+        // Optional catalog access on versions and tenants without materialized views.
+    }
+    return containers;
+}
+
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
     if (isGenericJdbc(p.driver)) {
         auto table=readGenericJdbcTable(db,node,cancel,details);
@@ -500,6 +562,10 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
         }
         for(auto row:r.rows) {TableColumn c;c.originalName=c.name=row[0].toString();c.type=row[1].toString();if(c.type.isEmpty())c.type="BLOB";c.nullable=!row[2].toBool();c.defaultExpression=row[3].toString();c.primaryKey=row[4].toInt();if(c.primaryKey)c.nullable=false;if(row[5].toInt())c.protectedReason="生成字段请使用 SQL 修改";out.columns<<c;}
     } else if(mysql(k)) {
+        if (k==K::OceanBase && node.kind=="table" && details) {
+            const auto view = oceanBaseMaterializedContainers(db, node.database, cancel, node.object).value(node.object);
+            if (!view.isEmpty()) out.node.tableProperties["oceanbaseContainerView"] = view;
+        }
         if(k==K::MariaDB){auto mode=checked(db,"SELECT @@SESSION.sql_mode",cancel);if(!mode.rows.isEmpty())out.sqlMode=mode.rows[0][0].toString();}
         filter=" WHERE table_schema="+lit(node.database)+" AND table_name="+lit(node.object);
         r=checked(db,"SELECT column_name,column_type,is_nullable,column_default,column_key,extra,collation_name,column_comment,generation_expression FROM information_schema.columns"+filter+" ORDER BY ordinal_position",cancel);
@@ -851,6 +917,11 @@ TableDesignResult applyGenericJdbcTableChanges(const ConnectionProfile& profile,
 }
 
 QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& input) {
+    if (p.driver==K::OceanBase && before.exists) {
+        const auto view = before.node.tableProperties.value("oceanbaseContainerView").toString();
+        if (!view.isEmpty())
+            fail(QString("此表是物化视图 %1 的内部容器。可查看结构，修改字段或约束请使用其普通基表。").arg(view));
+    }
     if (isGenericJdbc(p.driver)) return genericJdbcTableChangeSql(before,input);
     if (usesInformixObjectCatalog(p.driver)) {
         const auto kind=p.driver;
@@ -1894,6 +1965,8 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if (before.exists) {
             if (!before.detailsLoaded) fail("请重新读取完整表结构后再保存。");
             const auto current=readTableDefinition(*db,p,before.node,cancel);
+            if (p.driver==K::OceanBase && current.node.tableProperties.contains("oceanbaseContainerView"))
+                fail("此表是物化视图的内部容器。请在对应的普通基表上修改字段或约束。");
             if (isInterSystems(p.driver) && (current.node.key!=before.node.key ||
                 !current.node.tableProperties.value("interSystemsDdlAllowed").toBool()))
                 fail("InterSystems 表身份或 DDL 权限已变化，请重新读取。");
@@ -1936,7 +2009,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             }
         }
         if (isMySqlFamily(p.driver))
-            validateMySqlForeignKeys(*db, before, after, cancel);
+            validateMySqlForeignKeys(*db, p, before, after, cancel);
         QString mysqlMode;
         if(mysql(p.driver)){auto mode=checked(*db,"SELECT @@SESSION.sql_mode",cancel);mysqlMode=mode.rows.isEmpty()?QString{}:mode.rows[0][0].toString();}
         for(auto sql:statements) {if(cancel->load())fail("保存已停止");
