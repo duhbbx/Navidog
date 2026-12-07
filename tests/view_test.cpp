@@ -16,6 +16,7 @@
 #include "navidog/rabbitmq_commands.hpp"
 #include "navidog/nats_commands.hpp"
 #include "navidog/artemis_commands.hpp"
+#include "navidog/sqs_commands.hpp"
 #include "../src/drivers/rabbitmq_stomp.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
@@ -270,6 +271,34 @@ private slots:
         const auto entry=QJsonDocument::fromJson(previewSql(profile,folders.nodes.last()).toUtf8()).object();
         QCOMPARE(entry.value("resource").toString(),"consumers");
         QCOMPARE(entry.value("vhost").toString(),"team/a");
+    }
+
+    void sqsRequestsUseTheConfiguredEndpointAndZeroVisibility() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Sqs;
+        profile.host="sqs.us-east-1.amazonaws.com";
+        profile.port=443;
+        const QString queue="https://sqs.us-east-1.amazonaws.com/123456789012/jobs.fifo";
+        const QJsonObject preview{{"operation","subscribe"},{"resource",queue},{"confirm","jobs.fifo"},
+            {"count",10},{"messageId","known-id"}};
+        const auto read=parseSqsMessageCommand(profile,preview,{4,4096,256});
+        QCOMPARE(read.request.value("QueueUrl").toString(),queue);
+        QCOMPARE(read.request.value("VisibilityTimeout").toInt(-1),0);
+        QCOMPARE(read.request.value("WaitTimeSeconds").toInt(),10);
+        QCOMPARE(read.request.value("MaxNumberOfMessages").toInt(),4);
+        QCOMPARE(read.messageId,"known-id");
+        QVERIFY_EXCEPTION_THROWN(sqsQueueUrl(profile,"https://other.example/123456789012/jobs.fifo"),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(sqsQueueUrl(profile,queue+"?redirect=1"),std::runtime_error);
+        const QJsonObject publish{{"operation","publish"},{"resource",queue},{"confirm","jobs.fifo"},
+            {"body","测试"},{"groupId","owned"},{"deduplicationId","dedup-1"}};
+        const auto write=parseSqsMessageCommand(profile,publish,{});
+        QCOMPARE(write.request.value("MessageGroupId").toString(),"owned");
+        QCOMPARE(write.request.value("MessageDeduplicationId").toString(),"dedup-1");
+        auto malformed=publish;
+        malformed["delay"]=0;
+        QVERIFY_EXCEPTION_THROWN(parseSqsMessageCommand(profile,malformed,{}),std::runtime_error);
+        profile.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(parseSqsMessageCommand(profile,preview,{}),std::runtime_error);
     }
 
     void artemisCommandsUseExactManagementTargets() {

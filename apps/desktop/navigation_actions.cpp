@@ -153,7 +153,8 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::RocketMqCommands:
   case A::RabbitMqCommands:
   case A::NatsCommands:
-  case A::ArtemisCommands: return Icon::Message;
+  case A::ArtemisCommands:
+  case A::SqsCommands: return Icon::Message;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
   case A::VectorCommands:
@@ -905,6 +906,27 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       draft(Icon::Export,"发布消息",publish,true);
       added=commands->menuAction();
       added->setObjectName("contextKafkaCommands");
+      break;
+    }
+    case A::SqsCommands: {
+      auto* commands=addIconMenu(menu,Icon::Message,"SQS 消息");
+      const auto draft=[&](Icon icon,const QString& label,QJsonObject request) {
+        request["resource"]=node.object;
+        request["confirm"]="";
+        auto* action=addIconAction(*commands,icon,label,this,[this,id,request] {
+          newQuery(QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Indented)),id);
+        });
+        action->setEnabled(!readOnly);
+        if (request.value("operation")!="publish") action->setToolTip("接收会增加消息的接收次数。");
+      };
+      draft(Icon::Views,"接收预览",{{"operation","preview"},{"count",5}});
+      draft(Icon::Search,"按消息 ID 过滤接收结果",{{"operation","preview"},{"messageId",""},{"count",10}});
+      draft(Icon::Query,"等待并接收一批消息",{{"operation","subscribe"},{"wait",10},{"count",5}});
+      QJsonObject publish{{"operation","publish"},{"body",""}};
+      if (node.name.endsWith(".fifo")) publish["groupId"]="";
+      draft(Icon::Export,"发布消息",publish);
+      added=commands->menuAction();
+      added->setObjectName("contextSqsCommands");
       break;
     }
     case A::ArtemisCommands: {

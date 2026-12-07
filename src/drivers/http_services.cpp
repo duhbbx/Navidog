@@ -1,3 +1,4 @@
+#include "navidog/sqs_commands.hpp"
 #include "navidog/artemis_commands.hpp"
 #include "rabbitmq_stomp.hpp"
 #include "pulsar_websocket.hpp"
@@ -824,6 +825,93 @@ class HttpServiceDatabase final : public Database {
         result.truncated|=recordsPage.size()>=pageSize;
     }
 
+    QJsonObject sqsRequest(const QByteArray& operation,const QJsonObject& request,int wait,const Cancellation& cancel,
+                           QueryResult* effect=nullptr) {
+        const auto body=QJsonDocument(request).toJson(QJsonDocument::Compact);
+        const auto headers=native::awsJsonHeaders(profile_,body,"sqs","AmazonSQS."+operation);
+        native::HttpResponse response;
+        try {
+            response=transport_.request("POST","/",body,headers,cancel,qMax(timeout_,(wait+3)*1000));
+        } catch (...) {
+            if (!effect) throw;
+            effect->executionUnknown=true;
+            effect->error="SQS 请求状态未知，请先核对队列。";
+            return {};
+        }
+        const auto document=QJsonDocument::fromJson(response.body);
+        if (effect && (response.status>=500 || response.cancelled || (response.status==200 && !document.isObject()))) {
+            effect->executionUnknown=true;
+            effect->error="SQS 请求状态未知，请先核对队列。";
+            return {};
+        }
+        if (response.cancelled) throw Interrupted{};
+        if (response.status!=200 || !document.isObject())
+            fail(QString("SQS 请求失败（HTTP %1），请检查队列及 IAM 权限。").arg(response.status));
+        return document.object();
+    }
+
+    void sqsMessageOperation(const QJsonObject& input,native::Collector& out,const Cancellation& cancel) {
+        using O=SqsMessageCommand::Operation;
+        const auto operation=parseSqsMessageCommand(profile_,input,out.limits);
+        auto& result=out.result;
+        const auto url=operation.request.value("QueueUrl");
+        const auto attributes=sqsRequest("GetQueueAttributes",{{"QueueUrl",url},{"AttributeNames",QJsonArray{"All"}}},0,cancel)
+                                  .value("Attributes").toObject();
+        const auto arn=attributes.value("QueueArn").toString();
+        const auto name=operation.queue.path().section('/',-1);
+        if (arn.isEmpty() || !arn.endsWith(":"+operation.queue.path().section('/',1,1)+":"+name))
+            fail("SQS 未确认队列标识。");
+        if (cancel->load()) throw Interrupted{};
+        const auto clip=[&](const QString& text) {
+            const auto limit=qMax(1,out.limits.maxCellBytes/int(sizeof(QChar)));
+            result.cellTruncated|=text.size()>limit;
+            return text.left(limit);
+        };
+        if (operation.operation==O::Publish) {
+            const auto limits=attributes.value("MaximumMessageSize").toVariant().toInt();
+            const auto body=operation.request.value("MessageBody").toString();
+            if (limits>0 && body.toUtf8().size()>limits) fail("正文超过队列允许的最大消息大小。");
+            if (name.endsWith(".fifo") && !operation.request.contains("MessageDeduplicationId") &&
+                attributes.value("ContentBasedDeduplication").toString()!="true")
+                fail("该 FIFO 队列需要 deduplicationId。");
+            const auto response=sqsRequest("SendMessage",operation.request,0,cancel,&result);
+            if (result.executionUnknown) return;
+            const auto id=response.value("MessageId").toString();
+            const auto md5=QCryptographicHash::hash(body.toUtf8(),QCryptographicHash::Md5).toHex();
+            if (id.isEmpty() || response.value("MD5OfMessageBody").toString().toLatin1()!=md5) {
+                result.executionUnknown=true;
+                result.error="SQS 未返回可验证的发布确认，请核对目标队列。";
+                return;
+            }
+            result.affectedRows=1;
+            result.columns=QStringList{"队列","消息 ID","序号","正文 MD5"};
+            out.add({clip(name),clip(id),clip(response.value("SequenceNumber").toString()),QString::fromLatin1(md5)});
+            return;
+        }
+        // ReceiveMessage increments receive counts even with zero visibility.
+        // Disallow a source queue with a redrive policy to avoid advancing it
+        // towards an automated dead-letter transfer.
+        if (!attributes.value("RedrivePolicy").toString().isEmpty())
+            fail("队列启用了死信转移策略，预览会增加接收次数，可能触发转移。请使用专用检查队列。");
+        const auto response=sqsRequest("ReceiveMessage",operation.request,operation.wait,cancel,&result);
+        if (result.executionUnknown) return;
+        const auto messages=response.value("Messages");
+        if (!messages.isUndefined() && !messages.isArray()) fail("SQS 返回的消息列表格式无效。");
+        result.columns=QStringList{"消息 ID","序号","消息组","接收次数","发送时间","正文","消息属性"};
+        const auto rows=messages.toArray();
+        for (const auto& entry:rows) {
+            if (cancel->load()) break;
+            const auto message=entry.toObject(), system=message.value("Attributes").toObject();
+            const auto id=message.value("MessageId").toString();
+            if (id.isEmpty()) fail("SQS 响应缺少消息 ID。");
+            if (!operation.messageId.isEmpty() && id!=operation.messageId) continue;
+            if (!out.add({clip(id),clip(system.value("SequenceNumber").toString()),clip(system.value("MessageGroupId").toString()),
+                system.value("ApproximateReceiveCount").toString(),system.value("SentTimestamp").toString(),
+                clip(message.value("Body").toString()),documentText(out,message.value("MessageAttributes").toObject())})) break;
+        }
+        result.truncated|=rows.size()>=operation.request.value("MaxNumberOfMessages").toInt();
+    }
+
     void messageOperation(const QJsonObject &command, native::Collector &out, const Cancellation &cancel) {
         const auto op = command.value("operation").toString();
         const auto resource = command.value("resource").toString();
@@ -834,29 +922,22 @@ class HttpServiceDatabase final : public Database {
         QJsonArray items;
         QString next;
         QString idKey = "name";
-        if (info_.kind == K::Sqs && op == "queues") {
-            QJsonObject request;
-            auto target = QByteArray("AmazonSQS.ListQueues");
-            if (resource.isEmpty()) {
-                request["MaxResults"] = count;
-                if (!token.isEmpty()) request["NextToken"] = token;
-            } else {
-                const auto queueUrl = QUrl(resource, QUrl::StrictMode);
-                if (!queueUrl.isValid() || queueUrl.host().isEmpty() || resource.size() > 2048)
-                    fail("SQS Queue URL 无效");
-                target = "AmazonSQS.GetQueueAttributes";
-                request = {{"QueueUrl", resource}, {"AttributeNames", QJsonArray{"All"}}};
+        if (info_.kind==K::Sqs) {
+            if (op!="queues") {
+                sqsMessageOperation(command,out,cancel);
+                return;
             }
-            const auto payload = QJsonDocument(request).toJson(QJsonDocument::Compact);
-            const auto response = transport_.request("POST", "/", payload, native::awsJsonHeaders(profile_, payload,"sqs",target),
-                                                       cancel, timeout_);
-            if (response.cancelled) throw Interrupted{};
-            if (response.status != 200) fail(QString("SQS 返回 HTTP %1").arg(response.status));
-            const auto data = QJsonDocument::fromJson(response.body).object();
-            if (!resource.isEmpty()) items.append(QJsonObject{{"name", resource}, {"attributes",data.value("Attributes")}});
-            else {
-                for (const auto &url : data.value("QueueUrls").toArray()) items.append(QJsonObject{{"name",url}});
-                next = data.value("NextToken").toString();
+            if (resource.isEmpty()) {
+                QJsonObject request{{"MaxResults",count}};
+                if (!token.isEmpty()) request["NextToken"]=token;
+                const auto data=sqsRequest("ListQueues",request,0,cancel);
+                for (const auto& url:data.value("QueueUrls").toArray())
+                    items.append(QJsonObject{{"name",url}});
+                next=data.value("NextToken").toString();
+            } else {
+                const auto url=sqsQueueUrl(profile_,resource).toString(QUrl::FullyEncoded);
+                const auto data=sqsRequest("GetQueueAttributes",{{"QueueUrl",url},{"AttributeNames",QJsonArray{"All"}}},0,cancel);
+                items.append(QJsonObject{{"name",url},{"attributes",data.value("Attributes")}});
             }
         } else if (info_.kind == K::PubSub && (op == "topics" || op == "subscriptions")) {
             auto path = "/v1/projects/" + resourceId(profile_.database) + "/" + op.toLatin1();
@@ -2130,6 +2211,7 @@ public:
                     node.schema=metadata.value("address").toString();
                     node.detail=metadata.value("routingType").toString();
                 }
+                if (info_.kind==K::Sqs) node.kind="sqsQueue";
                 node.expandable = false;
                 if (info_.kind == K::ServiceBus && parent.key == "topics" && parent.kind == "messageGroup") {
                     node.kind = "serviceBusTopic";
