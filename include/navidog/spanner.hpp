@@ -15,4 +15,5 @@ QString readSpannerObjectDdl(Database&,const ConnectionProfile&,const CatalogNod
 TableDefinition readSpannerTable(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&,bool details);
 QStringList spannerTableChanges(const ConnectionProfile&,const TableDefinition&,const TableDefinition&);
 bool spannerScalarColumn(const TableColumn&);
+bool spannerPostgresScalarColumn(const TableColumn&);
 }

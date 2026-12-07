@@ -340,6 +340,28 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(profile,change),std::runtime_error);
     }
 
+    void spannerPostgresRoleDdlPreservesDialect() {
+        ConnectionProfile profile;
+        profile.driver=K::SpannerPostgres;
+        profile.database="projects/test/instances/test/databases/test";
+        QCOMPARE(accountEngine(profile.driver),E::Spanner);
+        ServerAccountChange change;
+        change.principal={"reader",{},P::Role,{},false};
+        QCOMPARE(previewServerAccountChange(profile,change),QString("CREATE ROLE \"reader\""));
+        change.action=A::Grant;
+        change.scope=S::Membership;
+        change.object="reviewer";
+        QCOMPARE(previewServerAccountChange(profile,change),QString("GRANT \"reviewer\" TO \"reader\""));
+        change.action=A::Revoke;
+        change.scope=S::Relation;
+        change.privilege="SELECT";
+        change.schema="public";
+        change.object="orders";
+        QCOMPARE(previewServerAccountChange(profile,change),QString("REVOKE SELECT ON TABLE \"public\".\"orders\" FROM \"reader\""));
+        change.principal.name="pg_reserved";
+        QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(profile,change),std::runtime_error);
+    }
+
     void previewsUseNativeScopesAndHidePasswords() {
         ConnectionProfile p;
         p.database="owned";

@@ -407,7 +407,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
         target->driver == DatabaseKind::Teradata || target->driver == DatabaseKind::Vertica || target->driver == DatabaseKind::Exasol ||
         target->driver == DatabaseKind::GBase8a || target->driver == DatabaseKind::Phoenix ||
         target->driver == DatabaseKind::ClickHouse || target->driver == DatabaseKind::Dolt ||
-        target->driver == DatabaseKind::Snowflake || target->driver==DatabaseKind::DatabricksSql || target->driver==DatabaseKind::Hive || usesTranswarpWarehouse(target->driver) || navidog::usesSparkObjectDialect(target->driver) || target->driver==DatabaseKind::Impala || target->driver==DatabaseKind::BigQuery || target->driver==DatabaseKind::Spanner || target->driver==DatabaseKind::SapHana || cql) {
+        target->driver == DatabaseKind::Snowflake || target->driver==DatabaseKind::DatabricksSql || target->driver==DatabaseKind::Hive || usesTranswarpWarehouse(target->driver) || navidog::usesSparkObjectDialect(target->driver) || target->driver==DatabaseKind::Impala || target->driver==DatabaseKind::BigQuery || navidog::isSpanner(target->driver) || target->driver==DatabaseKind::SapHana || cql) {
         if (target->http.enabled) return;
         if (target->driver == DatabaseKind::Db2 && target->readOnly) {
             showError("无法导出 Db2 Schema", "Db2 使用服务端临时目录结果，需要允许生成和清理结构导出记录的连接。");
@@ -436,7 +436,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             : target->driver==DatabaseKind::Impala ? "Impala 数据库结构"
             : target->driver==DatabaseKind::BigQuery ? "BigQuery 数据集结构"
             : target->driver==DatabaseKind::SapHana ? "SAP HANA Schema 结构"
-            : target->driver==DatabaseKind::Spanner ? "Spanner Schema 结构"
+            : navidog::isSpanner(target->driver) ? "Spanner Schema 结构"
             : target->driver == DatabaseKind::Dolt ? (withData ? "Dolt 数据库结构和数据" : "Dolt 数据库结构")
             : target->driver == DatabaseKind::TimescaleDb ? (withData ? "TimescaleDB 结构和数据" : "TimescaleDB 结构")
             : target->driver == DatabaseKind::CockroachDb ? (withData ? "CockroachDB 结构和数据" : "CockroachDB 结构")
@@ -488,7 +488,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
                     return navidog::exportSparkSchema(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::SapHana)
                     return navidog::exportHanaSchema(profile,node,destination,task);
-                if (profile.driver==DatabaseKind::Spanner)
+                if (navidog::isSpanner(profile.driver))
                     return navidog::exportSpannerSchema(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::BigQuery)
                     return navidog::exportBigQueryDataset(profile,node,destination,task);

@@ -100,13 +100,13 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         QVector<A> a={opened?A::Disconnect:A::Connect,A::Separator,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::Separator};
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
         if(usesOracleSql(driver) || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss ||
-           supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Ignite3)a<<A::NewSchema;
+           supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana || driver==DatabaseKind::Ignite3)a<<A::NewSchema;
         if (driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::NewDatabase;
         a<<A::NewQuery;
         if (supportsVectorService(driver)) a<<A::VectorCommands<<A::SearchDatabase;
         if (isEtcd(driver) || driver==DatabaseKind::ZooKeeper || driver==DatabaseKind::Consul || driver==DatabaseKind::Nacos) a<<A::SearchDatabase;
         if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access || driver==DatabaseKind::QuestDb || driver==DatabaseKind::KwDb || driver==DatabaseKind::Tdengine || driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
-        if (driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
+        if (driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) a<<A::DatabaseConsole<<A::SearchDatabase;
         if (driver==DatabaseKind::NebulaGraph) a<<A::DesignGraphObject;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
@@ -639,7 +639,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             return {A::ObjectProperties,A::EditTableChild,A::DeleteTableChild,A::Refresh,A::CopyName};
         return {A::Refresh,A::CopyName};
     }
-    if (driver==DatabaseKind::Spanner) {
+    if (isSpanner(driver)) {
         if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
             A::DropNamespace,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::NewTable,A::NewSourceList,
             A::SearchDatabase,A::DumpDatabaseSql,A::Refresh,A::CopyName};
@@ -1126,7 +1126,8 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
         actions.removeAll(NodeAction::DropCascade);
         actions.removeAll(NodeAction::DumpDatabaseSql);
     }
-    if (driver==DatabaseKind::Spanner && n.kind=="schema" && n.schema.isEmpty())
+    if (isSpanner(driver) && n.kind=="schema" && (n.schema.isEmpty() ||
+        (driver==DatabaseKind::SpannerPostgres && n.schema=="public")))
         actions.removeAll(NodeAction::DropNamespace);
     if (driver==DatabaseKind::BigQuery && n.kind=="table" && !n.detail.isEmpty() && n.detail!="TABLE")
         return {NodeAction::Preview,NodeAction::Definition,NodeAction::ObjectProperties,NodeAction::NewQuery,

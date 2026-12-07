@@ -123,6 +123,7 @@ public:
         else if(kind==K::Databend)options= QStringList{"BIGINT","STRING","INT","BOOLEAN","DOUBLE","DECIMAL(18,2)","DATE","TIMESTAMP","VARIANT","BINARY"};
         else if(kind==K::ClickHouse)options= QStringList{"UInt64","Int64","String","Float64","Date","DateTime","Bool","UUID","Decimal(18,2)","Array(String)"};
         else if(kind==K::SapHana)options= QStringList{"INTEGER","BIGINT","NVARCHAR(255)","DECIMAL(18,2)","DOUBLE","BOOLEAN","DATE","TIME","TIMESTAMP","VARBINARY(255)","CLOB","NCLOB","BLOB"};
+        else if(kind==K::SpannerPostgres)options=QStringList{"bigint","text","varchar(255)","bytea","boolean","numeric","real","double precision","date","timestamptz","uuid","jsonb","text[]"};
         else if(kind==K::Spanner)options=QStringList{"INT64","STRING(MAX)","BYTES(MAX)","BOOL","NUMERIC","FLOAT64","FLOAT32","DATE","TIMESTAMP","UUID","JSON","ARRAY<STRING(MAX)>","ARRAY<FLOAT64>"};
         else if(kind==K::BigQuery)options=QStringList{"STRING","INT64","FLOAT64","NUMERIC","BIGNUMERIC","BOOL","BYTES","DATE","TIME","DATETIME","TIMESTAMP","JSON","GEOGRAPHY","ARRAY<STRING>","ARRAY<FLOAT64>"};
         else if(kind==K::ManticoreSearch)options=QStringList{"TEXT","STRING","INT","BIGINT","FLOAT","BOOL","JSON","MULTI","MULTI64","TIMESTAMP","UUID"};
@@ -617,7 +618,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
                 if (auto* widget=item->widget()) widget->hide();
         }
     }
-    if (p.driver==K::Spanner) {
+    if (isSpanner(p.driver)) {
         identity->hide();
         fields->setColumnHidden(6,true);
     }
@@ -916,7 +917,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         if ((p.driver==K::Hive || usesTranswarpWarehouse(p.driver)) && type==O::Trigger) sections->setTabVisible(tab,false);
         if (usesTranswarpWarehouse(p.driver) && type==O::Check) sections->setTabVisible(tab,false);
         if (p.driver==K::Impala || (p.driver==K::BigQuery && (type==O::Check || type==O::Trigger)) ||
-            ((p.driver==K::Spanner || p.driver==K::SapHana) && type==O::Trigger))
+            ((isSpanner(p.driver) || p.driver==K::SapHana) && type==O::Trigger))
             sections->setTabVisible(tab,false);
         if (p.driver==K::KwDb && (type==O::Trigger || navidog::kwdbTimeSeries(n))) sections->setTabVisible(tab,false);
         if (p.driver==K::Ignite3 || p.driver==K::Ignite2) {
@@ -1318,7 +1319,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     }
     menu.execAt(fields->viewport()->mapToGlobal(at),fields);});
     if (p.driver == K::TdSql) baseline.tdSqlLayout = "single";
-    if(!existing){navidog::TableColumn c;c.name="id";c.type=(p.driver==K::BigQuery || p.driver==K::Spanner)?"INT64":p.driver==K::Access?"LONG":navidog::usesOracleSql(p.driver)?"NUMBER":p.driver==K::ManticoreSearch?"BIGINT":p.driver==K::ClickHouse?"UInt64":"INTEGER";c.primaryKey=(p.driver==K::Databend || p.driver==K::GBase8a || p.driver==K::QuestDb)?0:1;c.nullable=false;
+    if(!existing){navidog::TableColumn c;c.name="id";c.type=p.driver==K::SpannerPostgres?"bigint":(p.driver==K::BigQuery || p.driver==K::Spanner)?"INT64":p.driver==K::Access?"LONG":navidog::usesOracleSql(p.driver)?"NUMBER":p.driver==K::ManticoreSearch?"BIGINT":p.driver==K::ClickHouse?"UInt64":"INTEGER";c.primaryKey=(p.driver==K::Databend || p.driver==K::GBase8a || p.driver==K::QuestDb)?0:1;c.nullable=false;
         if (p.driver==K::QuestDb) {
             c.name="ts";
             c.type="TIMESTAMP";

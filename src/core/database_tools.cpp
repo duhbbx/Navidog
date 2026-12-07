@@ -132,10 +132,11 @@ QString qualified(const CatalogNode& node, K driver) {
 
 bool searchable(const QString& declaredType, K driver) {
     const auto type = declaredType.toUpper();
-    if (driver==K::Spanner) {
+    if (isSpanner(driver)) {
         TableColumn column;
         column.type=declaredType;
-        return spannerScalarColumn(column) && !type.startsWith("BYTES");
+        return driver==K::SpannerPostgres ? spannerPostgresScalarColumn(column) && type!="BYTEA" :
+            spannerScalarColumn(column) && !type.startsWith("BYTES");
     }
     if (driver==K::BigQuery) return !type.startsWith("ARRAY<") && !type.startsWith("STRUCT<") && type!="BYTES";
     if (driver==K::Access) return !QStringList{"OLE","BLOB","COMPLEX_TYPE","ATTACHMENT","OTHER"}.contains(type.section('(',0,0));
@@ -237,7 +238,7 @@ bool isSystemSchema(K driver, const QString& schema) {
     if (driver==K::SunDb) return QStringList{"definition_schema", "dictionary_schema", "fixed_table_schema",
         "information_schema", "performance_view_schema", "sys", "system"}.contains(name);
     if (driver==K::BigQuery) return name=="information_schema" || name.startsWith("_script") || name.startsWith("_session");
-    if (isSpanner(driver)) return name=="information_schema" || name=="spanner_sys";
+    if (isSpanner(driver)) return name=="information_schema" || name=="spanner_sys" || (driver==K::SpannerPostgres && name=="pg_catalog");
     if (driver==K::Phoenix) return name=="system" || name=="hbase" || name=="information_schema";
     if (driver==K::Exasol) return name=="sys" || name=="exa_statistics" || name=="information_schema";
     if (driver==K::Vertica) return name=="v_catalog" || name=="v_monitor" || name=="v_internal" || name=="information_schema";
@@ -423,7 +424,7 @@ bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
     if (kind==K::HsqlDb || kind==K::Derby) return schema && !withData;
     if (kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || kind==K::Firebird) return !schema;
     if (kind==K::Neo4j || kind==K::Teradata || kind==K::GBase8a || hasOlapWorkbench(kind)) return !schema && !withData;
-    if (isTrinoFamily(kind) || kind==K::Vertica || kind==K::Exasol || kind==K::Phoenix || kind==K::BigQuery || kind==K::Spanner || kind==K::SapHana) return schema && !withData;
+    if (isTrinoFamily(kind) || kind==K::Vertica || kind==K::Exasol || kind==K::Phoenix || kind==K::BigQuery || isSpanner(kind) || kind==K::SapHana) return schema && !withData;
     if (kind==K::Snowflake || kind==K::DatabricksSql) return !withData;
     if (kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind)) return schema && !withData;
     if (kind==K::Impala) return !schema && !withData;
@@ -773,7 +774,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool flatServer=manticore || quest;
     const bool access=profile.driver==K::Access;
     const bool bigquery=profile.driver==K::BigQuery;
-    const bool spanner=profile.driver==K::Spanner;
+    const bool spanner=isSpanner(profile.driver);
     const auto project=bigquery ? profile.database.section('.',0,0) : QString{};
     const auto kindHasCode=[&](const QString& kind) {
         if (access) return kind=="view" || kind=="accessSavedQuery";

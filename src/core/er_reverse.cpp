@@ -451,7 +451,7 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
         }
         return result;
     }
-    if (kind==K::Dremio || hasAnalyticalJdbcWorkbench(kind) || kind==K::Spanner || kind==K::SapHana) {
+    if (kind==K::Dremio || hasAnalyticalJdbcWorkbench(kind) || isSpanner(kind) || kind==K::SapHana) {
         project.schema=options.schema;
         project.title=(options.schema.isEmpty()?QString("默认 Schema"):options.schema)+" · ER 图";
         const QSet<QString> filter(options.exactNames.cbegin(),options.exactNames.cend());

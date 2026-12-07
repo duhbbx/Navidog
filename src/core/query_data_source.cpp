@@ -401,7 +401,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 bool supportsCachedQueryEditing(DatabaseKind driver) {
     if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) return true;
     return isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby || driver==DatabaseKind::Dremio || isTrinoFamily(driver) || usesInformixObjectCatalog(driver) || usesVerifiedJdbcBaseTables(driver) || driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
-        driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Phoenix ||
+        driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Phoenix ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
@@ -1252,14 +1252,14 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
             source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(table),{}});
             return source;
         }
-        if (kind==K::BigQuery || kind==K::Spanner) {
+        if (kind==K::BigQuery || isSpanner(kind)) {
             const bool bigquery=kind==K::BigQuery;
             CatalogNode node;
             node.kind="table";
             node.database=bigquery ? profile.database.section('.',0,0) : profile.database;
             if (relation->names.size()==3 && relation->names.front()!=node.database) return {};
             node.schema=relation->names.size()>=2 ? relation->names[relation->names.size()-2] :
-                bigquery ? profile.database.section('.',1,1) : QString{};
+                bigquery ? profile.database.section('.',1,1) : kind==K::SpannerPostgres ? QString("public") : QString{};
             node.name=node.object=relation->names.last();
             if (bigquery && node.schema.isEmpty()) return {};
             auto table=bigquery ? readBigQueryTable(database,profile,node,cancel,false) :
@@ -1271,7 +1271,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 (!bigquery && table.node.detail!="BASE TABLE") ||
                 keys.isEmpty() || snapshot->truncated || snapshot->cellTruncated || snapshot->cancelled ||
                 !snapshot->error.isEmpty() || !std::all_of(table.columns.cbegin(),table.columns.cend(),
-                    bigquery ? bigQueryScalarColumn : spannerScalarColumn))
+                    bigquery ? bigQueryScalarColumn : kind==K::SpannerPostgres ? spannerPostgresScalarColumn : spannerScalarColumn))
                 return source;
             QStringList fields;
             for (const auto& column : table.columns) fields<<column.name;

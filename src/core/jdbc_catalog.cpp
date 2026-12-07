@@ -562,7 +562,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             add("foreignKeys","外键");
             if (profile.driver==DatabaseKind::Vertica) add("checks","检查");
         }
-        if ((hasJdbcTableObjects(profile.driver) || profile.driver==DatabaseKind::SapHana || profile.driver==DatabaseKind::Spanner || profile.driver==DatabaseKind::Snowflake) && parent.kind == "table") {
+        if ((hasJdbcTableObjects(profile.driver) || profile.driver==DatabaseKind::SapHana || isSpanner(profile.driver) || profile.driver==DatabaseKind::Snowflake) && parent.kind == "table") {
             add("indexes", "索引");
             add("foreignKeys", "外键");
             add("checks", "检查");
@@ -602,12 +602,12 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         const auto kind=parent.kind=="foreignKeys"?TableObjectKind::ForeignKey:TableObjectKind::Check;
         for (const auto& object:definition.objects)
             if (object.kind==kind) add(tableObjectKindKey(kind),object.name,object.expression,false);
-    } else if ((hasJdbcTableObjects(profile.driver) || profile.driver==DatabaseKind::SapHana || profile.driver==DatabaseKind::Spanner || profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql) &&
+    } else if ((hasJdbcTableObjects(profile.driver) || profile.driver==DatabaseKind::SapHana || isSpanner(profile.driver) || profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql) &&
                (parent.kind == "indexes" || parent.kind == "foreignKeys" || parent.kind == "checks")) {
         auto relation=parent;
         relation.kind="table";
         const auto table = readTableDefinition(db, profile,
-            (profile.driver==DatabaseKind::SapHana || profile.driver==DatabaseKind::Spanner || profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql) ? relation : parent, cancel);
+            (profile.driver==DatabaseKind::SapHana || isSpanner(profile.driver) || profile.driver==DatabaseKind::Snowflake || profile.driver==DatabaseKind::DatabricksSql) ? relation : parent, cancel);
         const auto kind = parent.kind == "indexes" ? TableObjectKind::Index :
                           parent.kind == "foreignKeys" ? TableObjectKind::ForeignKey : TableObjectKind::Check;
         if (kind == TableObjectKind::Index && !table.primaryKeyName.isEmpty())

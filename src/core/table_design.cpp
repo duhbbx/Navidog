@@ -276,7 +276,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     if (p.driver==K::Databend) return databendTableName(p,n);
     if (p.driver==K::ClickHouse) return clickHouseTableName(p,n);
     if (p.driver==K::BigQuery) return bigQueryRelationName(p,n);
-    if (p.driver==K::Spanner) return spannerObjectName(p,n);
+    if (isSpanner(p.driver)) return spannerObjectName(p,n);
     if (p.driver==K::ManticoreSearch) return manticoreTableName(n);
     if (p.driver==K::Access) return accessTableName(n);
     if (p.driver==K::Kylin) return kylinQualifiedName(n);
@@ -378,7 +378,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     if (p.driver==K::Databend) return readDatabendTable(db,p,node,cancel,details);
     if (p.driver==K::ClickHouse) return readClickHouseTable(db,p,node,cancel,details);
     if (p.driver==K::SapHana) return readHanaTable(db,p,node,cancel,details);
-    if (p.driver==K::Spanner) return readSpannerTable(db,p,node,cancel,details);
+    if (isSpanner(p.driver)) return readSpannerTable(db,p,node,cancel,details);
     if (p.driver==K::BigQuery) return readBigQueryTable(db,p,node,cancel,details);
     if (p.driver==K::ManticoreSearch) return readManticoreTable(db,node,cancel,details);
     if (p.driver==K::Access) return readAccessTable(db,node,cancel,details);
@@ -588,7 +588,7 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
     if (p.driver==K::Databend) return databendTableChanges(p,{},after).value(0);
     if (p.driver==K::ClickHouse) return clickHouseTableChanges(p,{},after).value(0);
     if (p.driver==K::BigQuery) return bigQueryTableChanges(p,{},after).value(0);
-    if (p.driver==K::Spanner) return spannerTableChanges(p,{},after).value(0);
+    if (isSpanner(p.driver)) return spannerTableChanges(p,{},after).value(0);
     if (p.driver==K::ManticoreSearch) return manticoreCreateTable(after);
     if (p.driver==K::Access) return accessTableDdl(after).value(0);
     if (p.driver == K::TdSql) validateTdSqlTableDesign({},after);
@@ -780,7 +780,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     if (p.driver==K::Databend) return databendTableChanges(p,before,input);
     if (p.driver==K::ClickHouse) return clickHouseTableChanges(p,before,input);
     if (p.driver==K::BigQuery) return bigQueryTableChanges(p,before,input);
-    if (p.driver==K::Spanner) return spannerTableChanges(p,before,input);
+    if (isSpanner(p.driver)) return spannerTableChanges(p,before,input);
     if (p.driver==K::SapHana) {
         const auto kind=p.driver;
         if (input.node.schema.isEmpty() || input.node.object.trimmed().isEmpty() || input.columns.isEmpty() ||

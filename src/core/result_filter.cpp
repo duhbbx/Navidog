@@ -374,7 +374,7 @@ QVector<int> filterCachedDocuments(const QueryResult& result, const QString& fil
 bool supportsCachedSqlWhere(DatabaseKind driver) {
     if (supportsVectorService(driver) || isEtcd(driver) || driver==DatabaseKind::ZooKeeper || driver==DatabaseKind::Consul || driver==DatabaseKind::Nacos) return true;
     if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) return true;
-    return isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby || driver==DatabaseKind::Dremio || isTrinoFamily(driver) || usesInformixObjectCatalog(driver) || driver==DatabaseKind::SunDb || driver==DatabaseKind::Oscar || driver==DatabaseKind::XuguDb || driver==DatabaseKind::Redshift || driver==DatabaseKind::Firebird || driver==DatabaseKind::KwDb || usesTimeSeriesHttpQuery(driver) || driver==DatabaseKind::CnosDb || driver==DatabaseKind::IoTDb || driver==DatabaseKind::QuestDb || driver==DatabaseKind::Tdengine || isGraphDatabase(driver) || driver==DatabaseKind::Phoenix || driver==DatabaseKind::SapHana || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
+    return isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby || driver==DatabaseKind::Dremio || isTrinoFamily(driver) || usesInformixObjectCatalog(driver) || driver==DatabaseKind::SunDb || driver==DatabaseKind::Oscar || driver==DatabaseKind::XuguDb || driver==DatabaseKind::Redshift || driver==DatabaseKind::Firebird || driver==DatabaseKind::KwDb || usesTimeSeriesHttpQuery(driver) || driver==DatabaseKind::CnosDb || driver==DatabaseKind::IoTDb || driver==DatabaseKind::QuestDb || driver==DatabaseKind::Tdengine || isGraphDatabase(driver) || driver==DatabaseKind::Phoenix || driver==DatabaseKind::SapHana || driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
 }
 
 QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, const QString& where,
@@ -389,7 +389,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     const bool mysql = isMySqlFamily(driver) || driver==DatabaseKind::ManticoreSearch;
     const bool sqlServer = driver == DatabaseKind::SQLServer;
     const bool spark=driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
-    const bool postgres = usesPostgresResultValues(driver) || driver==DatabaseKind::KwDb;
+    const bool postgres = driver==DatabaseKind::SpannerPostgres || usesPostgresResultValues(driver) || driver==DatabaseKind::KwDb;
     const bool cql = isCqlFamily(driver);
     const bool bigquery=driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner;
     const bool foldedNames = isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby || driver==DatabaseKind::Dremio || isTrinoFamily(driver) || isGraphDatabase(driver) || usesTimeSeriesHttpQuery(driver) || driver==DatabaseKind::QuestDb || driver==DatabaseKind::Tdengine;
@@ -429,6 +429,11 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
             if (base=="INT64" || base=="FLOAT64" || base=="FLOAT32" || base=="BIGNUMERIC") declared="NUMERIC";
             else if (base=="BOOL") declared="BOOLEAN";
             else if (base=="BYTES" || base.startsWith("ARRAY<") || base.startsWith("STRUCT<")) declared="BLOB";
+        }
+        if (driver==DatabaseKind::SpannerPostgres) {
+            const auto jdbcType=declared.trimmed().toUpper();
+            if (jdbcType=="INT8" || jdbcType=="FLOAT4" || jdbcType=="FLOAT8") declared="NUMERIC";
+            else if (jdbcType=="BOOL") declared="BOOLEAN";
         }
         const auto type = cachedType(declared, mysql, sqlServer, postgres, cql);
         auto name = result.columns.at(i);

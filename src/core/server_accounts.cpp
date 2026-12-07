@@ -52,7 +52,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::Tdengine: return E::Tdengine;
     case K::IoTDb: return E::IoTDb;
     case K::CnosDb: return E::CnosDb;
-    case K::Spanner: return E::Spanner;
+    case K::Spanner: case K::SpannerPostgres: return E::Spanner;
     case K::SapHana: return E::Hana;
     case K::Vertica: return E::Vertica;
     case K::Teradata: return E::Teradata;

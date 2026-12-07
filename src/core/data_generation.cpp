@@ -182,7 +182,7 @@ QueryResult execute(Database& db, const QString& sql, const Cancellation& cancel
 
 QString dbCharset(Database& db, K driver, const TableDefinition& table, const Cancellation& cancel) {
     if (!table.charset.isEmpty()) return table.charset.toLower();
-    if (driver==K::ManticoreSearch || driver==K::BigQuery || driver==K::Spanner) return "utf8";
+    if (driver==K::ManticoreSearch || driver==K::BigQuery || isSpanner(driver)) return "utf8";
     QString sql;
     if (driver == K::SQLite) sql = "PRAGMA encoding";
     else if (usesNativePostgres(driver)) sql = "SHOW server_encoding";
@@ -871,7 +871,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             fail("枚举候选值数量不足，无法满足字段唯一约束：" + field.definition->name);
     }
 
-    if (driver==K::Spanner && (count>10000 || insertIndices.isEmpty() || count*insertIndices.size()>20000))
+    if (isSpanner(driver) && (count>10000 || insertIndices.isEmpty() || count*insertIndices.size()>20000))
         fail("Spanner 单次生成最多 10000 行和 20000 个显式值。");
     const bool trino=isTrinoFamily(driver) || driver==K::Dremio;
     const bool warehouse=hasOlapWorkbench(driver) || driver==K::ClickHouse || driver==K::Databend || driver==K::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==K::Impala;
@@ -1050,7 +1050,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 if (value.userType()==QMetaType::QByteArray || fields[index].definition->type=="BINARY")
                     fail("QuestDB 的 PGWire 不能生成二进制字段");
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
-            } else if (trino || isH2Family(driver) || driver==K::HsqlDb || driver==K::Derby || driver==K::Ignite3 || driver==K::Ignite2 || driver==K::KwDb || driver==K::Access || driver==K::Spanner || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a) {
+            } else if (trino || isH2Family(driver) || driver==K::HsqlDb || driver==K::Derby || driver==K::Ignite3 || driver==K::Ignite2 || driver==K::KwDb || driver==K::Access || isSpanner(driver) || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a) {
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
             } else if (driver == K::SQLServer) {
                 markers << literal(value, driver);

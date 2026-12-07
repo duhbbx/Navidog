@@ -693,12 +693,18 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
             if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::Role,"角色",fixed(name)};
         break;
     }
-    case E::Spanner:
-        for (const auto& row : read(db,"SELECT ROLE_NAME,IS_SYSTEM FROM INFORMATION_SCHEMA.ROLES ORDER BY ROLE_NAME",cancel).rows)
-            if (!row.value(0).toString().isEmpty())
-                out.principals<<ServerPrincipal{row[0].toString(),{},P::Role,
-                    row.value(1).toBool()?"系统角色":"数据库角色",row.value(1).toBool()};
+    case E::Spanner: {
+        const bool postgres=p.driver==DatabaseKind::SpannerPostgres;
+        const auto sql=postgres ? "SELECT ROLE_NAME,SPANNER_IS_SYSTEM FROM INFORMATION_SCHEMA.ENABLED_ROLES ORDER BY ROLE_NAME" :
+            "SELECT ROLE_NAME,IS_SYSTEM FROM INFORMATION_SCHEMA.ROLES ORDER BY ROLE_NAME";
+        for (const auto& row : read(db,sql,cancel).rows) {
+            const auto name=row.value(0).toString();
+            if (name.isEmpty()) continue;
+            const bool fixed=postgres ? row.value(1).toString()=="YES" || name=="public" : row.value(1).toBool();
+            out.principals<<ServerPrincipal{name,{},P::Role,fixed ? "系统角色" : "数据库角色",fixed};
+        }
         break;
+    }
     case E::Manticore:
         for (const auto& name : firstColumn(read(db,"SHOW USERS",cancel)))
             if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::User,"用户",name==p.user};
@@ -1180,6 +1186,20 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
         appendRows(details,read(db,"SELECT PRIVILEGE,SCHEMA_NAME,OBJECT_NAME,IS_GRANTABLE FROM SYS.GRANTED_PRIVILEGES WHERE GRANTEE="+key,cancel),"直接授权");
         break;
     case E::Spanner: {
+        if (p.driver==DatabaseKind::SpannerPostgres) {
+            const auto grantee=literal(principal.name);
+            readSection(details.notice,cancel,"角色关系",[&] {
+                appendRows(details,read(db,"SELECT ROLE_NAME FROM INFORMATION_SCHEMA.APPLICABLE_ROLES WHERE GRANTEE="+grantee,cancel),"所属角色");
+                appendRows(details,read(db,"SELECT GRANTEE FROM INFORMATION_SCHEMA.APPLICABLE_ROLES WHERE ROLE_NAME="+grantee,cancel),"成员");
+            });
+            readSection(details.notice,cancel,"关系权限",[&] {
+                appendRows(details,read(db,"SELECT PRIVILEGE_TYPE,TABLE_SCHEMA,TABLE_NAME FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES WHERE GRANTEE="+grantee,cancel),"关系权限");
+            });
+            readSection(details.notice,cancel,"字段权限",[&] {
+                appendRows(details,read(db,"SELECT PRIVILEGE_TYPE,TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMN_PRIVILEGES WHERE GRANTEE="+grantee,cancel),"字段权限");
+            });
+            break;
+        }
         const auto grantee=bigQueryString(principal.name);
         appendRows(details,read(db,"SELECT ROLE_NAME FROM INFORMATION_SCHEMA.ROLE_GRANTEES WHERE GRANTEE="+grantee,cancel),"所属角色");
         appendRows(details,read(db,"SELECT GRANTEE FROM INFORMATION_SCHEMA.ROLE_GRANTEES WHERE ROLE_NAME="+grantee,cancel),"成员");
@@ -1680,6 +1700,11 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return firstColumn(read(db,"SELECT TABLE_NAME FROM SYS.TABLES"+filter+
             " UNION SELECT VIEW_NAME FROM SYS.VIEWS"+filter,cancel));
     }
+    if (engine==E::Spanner && p.driver==DatabaseKind::SpannerPostgres)
+        return firstColumn(read(db,scope==S::Sequence ?
+            "SELECT SEQUENCE_NAME FROM INFORMATION_SCHEMA.SEQUENCES WHERE SEQUENCE_SCHEMA="+literal(schema)+" ORDER BY SEQUENCE_NAME" :
+            "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_TYPE IN ('BASE TABLE','VIEW') AND TABLE_SCHEMA="+
+                literal(schema)+" ORDER BY TABLE_NAME",cancel));
     if (engine==E::Spanner)
         return firstColumn(read(db,scope==S::Sequence ?
             "SELECT SEQUENCE_NAME FROM INFORMATION_SCHEMA.SEQUENCES WHERE SEQUENCE_SCHEMA="+bigQueryString(schema)+" ORDER BY SEQUENCE_NAME" :

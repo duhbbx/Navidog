@@ -266,7 +266,7 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
         const bool quest=p.driver==navidog::DatabaseKind::QuestDb;
         const bool manticore=p.driver==navidog::DatabaseKind::ManticoreSearch;
         const bool bigquery=p.driver==navidog::DatabaseKind::BigQuery;
-        const bool spanner=p.driver==navidog::DatabaseKind::Spanner;
+        const bool spanner=navidog::isSpanner(p.driver);
         const bool cql=navidog::isCqlFamily(p.driver);
         const bool hive=p.driver==navidog::DatabaseKind::Hive || usesTranswarpWarehouse(p.driver);
         if (bigquery) grantee_->setPlaceholderText("user:name@example.com");

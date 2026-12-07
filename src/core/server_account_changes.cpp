@@ -1202,18 +1202,20 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
         target.object=change.principal.name;
         const auto role=spannerObjectName(p,target);
         if (target.object.compare("public",Qt::CaseInsensitive)==0 ||
-            target.object.startsWith("spanner_",Qt::CaseInsensitive))
+            target.object.startsWith("spanner_",Qt::CaseInsensitive) ||
+            (p.driver==DatabaseKind::SpannerPostgres && target.object.startsWith("pg_",Qt::CaseInsensitive)))
             fail("请选择用户定义的 Spanner 数据库角色。");
         if (change.action==A::Create) return "CREATE ROLE "+role;
         if (change.action==A::Drop) return "DROP ROLE "+role;
         const bool revoke=change.action==A::Revoke;
         const auto verb=QString(revoke?"REVOKE ":"GRANT ");
-        const auto recipient=(revoke?" FROM ROLE ":" TO ROLE ")+role;
+        const bool postgres=p.driver==DatabaseKind::SpannerPostgres;
+        const auto recipient=(postgres ? (revoke?" FROM ":" TO ") : (revoke?" FROM ROLE ":" TO ROLE "))+role;
         if (change.scope==S::Membership) {
             target.object=change.object;
             if (target.object.compare(change.principal.name,Qt::CaseInsensitive)==0)
                 fail("角色不能加入自身。");
-            return verb+"ROLE "+spannerObjectName(p,target)+recipient;
+            return verb+(postgres ? "" : "ROLE ")+spannerObjectName(p,target)+recipient;
         }
         target.kind="schema";
         target.schema=change.schema;
@@ -1221,7 +1223,7 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
         if (change.scope==S::Schema) {
             target.object=change.schema;
             target.schema.clear();
-            return verb+"USAGE ON SCHEMA "+(target.object.isEmpty()?"DEFAULT":spannerObjectName(p,target))+recipient;
+            return verb+"USAGE ON SCHEMA "+(target.object.isEmpty() && !postgres ? "DEFAULT" : spannerObjectName(p,target))+recipient;
         }
         target.object=change.object;
         return verb+change.privilege+(change.scope==S::Sequence?" ON SEQUENCE ":" ON TABLE ")+

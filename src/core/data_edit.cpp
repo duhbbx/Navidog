@@ -50,7 +50,7 @@ namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
     if (kind==K::Ignite2) return true;
-    return usesInformixObjectCatalog(kind) || usesVerifiedJdbcBaseTables(kind) || kind == K::Firebird || kind==K::HsqlDb || kind==K::Derby || kind==K::Ignite3 || isH2Family(kind) || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a || kind==K::Phoenix || usesSchemaOnlyJdbc(kind) ||
+    return usesInformixObjectCatalog(kind) || usesVerifiedJdbcBaseTables(kind) || kind == K::Firebird || kind==K::HsqlDb || kind==K::Derby || kind==K::Ignite3 || isH2Family(kind) || kind == K::Db2 || isSpanner(kind) || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a || kind==K::Phoenix || usesSchemaOnlyJdbc(kind) ||
         usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) ||
         usesPostgresCoordinator(kind) || kind==K::Snowflake || kind==K::DatabricksSql;
 }
@@ -85,6 +85,21 @@ QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const Table
         static const QRegularExpression valid(R"(\A[A-Z][A-Z0-9]*(?:\([0-9]+(?:,\s*[0-9]+)?\))?\z)");
         if (!valid.match(type).hasMatch()) fail("无法验证 SAP HANA 字段类型。");
         if (type.startsWith("BINARY") || type.startsWith("VARBINARY")) return marker;
+        return "CAST("+marker+" AS "+type+")";
+    }
+    if (k==K::SpannerPostgres) {
+        if (!spannerPostgresScalarColumn(column)) fail("请选择可绑定的 Spanner PostgreSQL 标量字段。");
+        const auto type=column.type.simplified().toLower().section('(',0,0);
+        if (type=="bytea") {
+            if (!isNull(value) && value.userType()!=QMetaType::QByteArray) {
+                const auto hex=value.toString().trimmed();
+                static const QRegularExpression bytes(R"(\A(?:[0-9A-Fa-f]{2})*\z)");
+                if (!bytes.match(hex).hasMatch()) fail("二进制字段请输入十六进制值。");
+                args.last()=QByteArray::fromHex(hex.toLatin1());
+            }
+            return marker;
+        }
+        if (type=="text" || type=="varchar" || type=="character varying") return marker;
         return "CAST("+marker+" AS "+type+")";
     }
     if (k==K::Spanner) {
@@ -1057,6 +1072,13 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
             return condition==DataFilter::Contains ? "STRPOS("+expression+", "+text+") > 0" :
                 "STARTS_WITH("+expression+", "+text+")";
         }
+        if (kind==K::SpannerPostgres) {
+            if (!spannerPostgresScalarColumn(info) || info.type.compare("bytea",Qt::CaseInsensitive)==0)
+                fail("请选择可转换为文本的 Spanner PostgreSQL 字段。");
+            const auto text=bind(args,value.toString(),kind);
+            return "STRPOS(CAST("+column+" AS TEXT), "+text+")"+
+                (condition==DataFilter::Contains ? " > 0" : " = 1");
+        }
         if (kind==K::Access) {
             const auto text=bind(args,value.toString(),kind);
             return "InStr(1, CStr("+column+"), "+text+", 1)"+
@@ -1237,11 +1259,11 @@ QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, co
         if (identity.isEmpty() || table.key!=identity) return "请刷新 SAP HANA 普通用户表的目录身份。";
         return {};
     }
-    if (kind==K::Spanner) {
+    if (isSpanner(kind)) {
         if (table.kind!="table" || isSystemCatalogNode(kind,table)) return "Spanner 系统目录和视图仅供读取。";
         const auto result=check(db,
             "SELECT TABLE_TYPE, SPANNER_STATE FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=?",
-            {table.schema,table.object},cancel,{2,8192,1024});
+            {kind==K::SpannerPostgres && table.schema.isEmpty() ? QString("public") : table.schema,table.object},cancel,{2,8192,1024});
         if (result.rows.size()!=1 || result.rows.front().value(0)!="BASE TABLE" ||
             result.rows.front().value(1)!="COMMITTED")
             return "Spanner 需要状态已提交的原生表。";
@@ -2220,8 +2242,9 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             if (k==K::SapHana && std::any_of(definition.columns.cbegin(),definition.columns.cend(),
                                             [](const auto& column){return !hanaScalarColumn(column);}))
                 restriction="SAP HANA 数据编辑需要完整的标量字段快照。";
-            if (k==K::Spanner && std::any_of(definition.columns.cbegin(),definition.columns.cend(),
-                                            [](const auto& column){return !spannerScalarColumn(column);}))
+            if (isSpanner(k) && std::any_of(definition.columns.cbegin(),definition.columns.cend(),
+                                            [k](const auto& column){return k==K::SpannerPostgres ?
+                                                !spannerPostgresScalarColumn(column) : !spannerScalarColumn(column);}))
                 restriction="Spanner 编辑需要完整的标量字段快照。";
             cached.schema = std::move(definition);
             cached.requestedNode = node;
@@ -2531,7 +2554,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             else sql="SELECT * FROM ("+sql+") WHERE ROWNUM <= "+upper;
         } else if (k==K::Hive) {
             sql+=QString(" LIMIT %1,%2").arg(request.offset).arg(request.pageSize+1);
-        } else if (hasAnalyticalJdbcWorkbench(k) || k==K::Kylin || k==K::Spanner || k==K::SapHana || k==K::Snowflake || k==K::DatabricksSql || k==K::Impala || usesTranswarpWarehouse(k)) {
+        } else if (hasAnalyticalJdbcWorkbench(k) || k==K::Kylin || isSpanner(k) || k==K::SapHana || k==K::Snowflake || k==K::DatabricksSql || k==K::Impala || usesTranswarpWarehouse(k)) {
             if (k==K::Impala && request.offset && order.isEmpty()) fail("请选择可排序字段以继续翻页。");
             sql+=QString(" LIMIT %1").arg(request.pageSize+1);
             if (!out.keyset && request.offset) sql+=QString(" OFFSET %1").arg(request.offset);
@@ -2861,6 +2884,13 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (!connection.database.contains('/')) fail("请重新加载数据以确认 Dolt 分支。");
             connection.advanced.initialSql.clear();
         }
+        if (isSpanner(p.driver)) {
+            if ((!schema.node.database.isEmpty() && schema.node.database!=p.database) ||
+                !std::all_of(schema.columns.cbegin(),schema.columns.cend(),
+                    p.driver==K::SpannerPostgres ? spannerPostgresScalarColumn : spannerScalarColumn))
+                fail("Spanner 提交需要同一数据库内完整的标量字段快照。");
+            connection.advanced.initialSql.clear();
+        }
         db=connectDatabase(connection);
         if (p.driver == K::Dolt) prepareDoltWrite(*db,connection.database,cancel);
         if (p.driver==K::Doltgres) prepareDoltgresWrite(*db,connection.database,cancel);
@@ -3018,7 +3048,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 })) fail("通过表数据页修改 Holodesk Rowkey 可能覆盖其他行。请先迁移键值。");
             const bool transwarp=usesTranswarpWarehouse(p.driver);
             for (const auto index:change.defaulted)
-                if ((!databricks && !transwarp && !isH2Family(p.driver) && p.driver!=K::HsqlDb && p.driver!=K::Derby && !usesVerifiedJdbcBaseTables(p.driver) && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol && p.driver!=K::GBase8a && p.driver!=K::Phoenix && p.driver!=K::KwDb && !usesInformixObjectCatalog(p.driver)) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
+                if ((!databricks && !transwarp && !isH2Family(p.driver) && p.driver!=K::HsqlDb && p.driver!=K::Derby && !usesVerifiedJdbcBaseTables(p.driver) && !isSpanner(p.driver) && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol && p.driver!=K::GBase8a && p.driver!=K::Phoenix && p.driver!=K::KwDb && !usesInformixObjectCatalog(p.driver)) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
                     schema.columns.value(index).defaultExpression.isEmpty())
                     fail("待提交行的默认值选项无效。");
             if (databricks)
@@ -3053,7 +3083,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (p.driver==K::GBase8a && change.state==DataRowState::Modified &&
                 std::any_of(touched.cbegin(),touched.cend(),[&](int field){return schema.columns[field].primaryKey>0;}))
                 fail("GBase 8a 全局 HASH 主键值不可更新。");
-            if (p.driver==K::Spanner && change.state==DataRowState::Modified &&
+            if (isSpanner(p.driver) && change.state==DataRowState::Modified &&
                 std::any_of(touched.cbegin(),touched.cend(),[&](int field){return schema.columns[field].primaryKey>0;}))
                 fail("Spanner 不能在 UPDATE 中修改主键。");
             if (p.driver==K::Redshift) {
@@ -3143,7 +3173,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     values<<"DEFAULT";
                 }
                 if (fields.isEmpty() && (usesVerifiedJdbcBaseTables(p.driver) || usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::Db2 ||
-                    (p.driver==K::Snowflake || p.driver==K::Spanner || p.driver==K::Vertica || p.driver==K::Teradata || p.driver==K::Exasol || p.driver==K::GBase8a || databricks))) {
+                    (p.driver==K::Snowflake || isSpanner(p.driver) || p.driver==K::Vertica || p.driver==K::Teradata || p.driver==K::Exasol || p.driver==K::GBase8a || databricks))) {
                     for (int i = 0; i < schema.columns.size(); ++i) {
                         const auto& column = schema.columns[i];
                         if (column.protectedReason.isEmpty() && column.generatedExpression.isEmpty()) {

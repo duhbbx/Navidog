@@ -505,7 +505,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const bool quest=kind==DatabaseKind::QuestDb;
         const bool access=kind==DatabaseKind::Access;
         const bool bigquery=kind==DatabaseKind::BigQuery;
-        const bool spanner=kind==DatabaseKind::Spanner;
+        const bool spanner=isSpanner(kind);
         const bool clickhouse=kind==DatabaseKind::ClickHouse;
         const bool databend=kind==DatabaseKind::Databend;
         const bool olap=hasOlapWorkbench(kind);
@@ -521,7 +521,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             if (typed) {
                 const auto folded = manticore ? manticoreCreatedName(name) :
                     kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) ? QString::fromUtf8(name.toUtf8().toLower()) :
-                    usesPostgresResultValues(kind) || usesInformixObjectCatalog(kind) || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || kind==DatabaseKind::Firebird || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || kind==DatabaseKind::Ignite3 || kind==DatabaseKind::Ignite2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
+                    usesPostgresResultValues(kind) || kind==DatabaseKind::SpannerPostgres || usesInformixObjectCatalog(kind) || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || kind==DatabaseKind::Firebird || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || kind==DatabaseKind::Ignite3 || kind==DatabaseKind::Ignite2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
@@ -646,6 +646,19 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields<<phoenixScalarSql(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::SapHana) {
                     fields<<hanaValueSql(value,result.columnTypes.value(column));
+                } else if (kind==DatabaseKind::SpannerPostgres) {
+                    auto type=result.columnTypes.value(column).simplified().toLower();
+                    if (type=="int8") type="bigint";
+                    else if (type=="float4") type="real";
+                    else if (type=="float8" || type=="double") type="double precision";
+                    else if (type=="bool") type="boolean";
+                    if (!value.isNull() && value.userType()==QMetaType::QByteArray) {
+                        if (type!="bytea" && type!="varbinary")
+                            fail("Spanner PostgreSQL 未知二进制类型无法生成可还原的 INSERT。");
+                        fields<<"'\\x"+QString::fromLatin1(value.toByteArray().toHex())+"'::bytea";
+                    } else {
+                        fields<<postgresInsertValue(value,type);
+                    }
                 } else if (kind==DatabaseKind::Spanner) {
                     auto type=result.columnTypes.value(column).section('(',0,0).trimmed().toUpper();
                     if (type=="FLOAT32" || type=="REAL")

@@ -542,7 +542,7 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
         return "CREATE VIEW "+name+" AS\nSELECT * FROM "+
             (n.schema.isEmpty()?QString{}:quoteIdentifier(n.schema,p.driver)+".")+quoteIdentifier("BASE_TABLE",p.driver)+";";
     if (p.driver==K::SapHana && n.kind=="view") return "CREATE VIEW "+name+" AS\nSELECT 1 AS value FROM DUMMY;";
-    if (p.driver==K::Spanner && n.kind=="view")
+    if (isSpanner(p.driver) && n.kind=="view")
         return "CREATE VIEW "+spannerObjectName(p,n)+" SQL SECURITY INVOKER AS\nSELECT 1 AS value;";
     if (n.kind == "materializedView" && (usesStandardMySqlDialect(p.driver) || p.driver == K::OceanBase || p.driver == K::PolarDbMySql))
         return "CREATE MATERIALIZED VIEW " + name +
@@ -894,7 +894,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         definition.sql=readHanaViewDefinition(db,original,node,cancel);
         return definition;
     }
-    if (original.driver==K::Spanner && node.kind=="view") {
+    if (isSpanner(original.driver) && node.kind=="view") {
         SourceDefinition definition;
         definition.node=node;
         definition.exists=true;
@@ -1369,6 +1369,10 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     if(node.kind=="trigger" && before.exists && !before.creationContext["charset"].toString().isEmpty())connection.advanced.charset=before.creationContext["charset"].toString();
     if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && mysql(p.driver) && before.exists && !before.creationContext["character_set_client"].toString().isEmpty())connection.advanced.charset=before.creationContext["character_set_client"].toString();
     try{if(!supportsSourceDesign(original.driver,node.kind))fail("不支持此对象类型");if(p.readOnly)fail("只读连接不能修改对象");if(p.http.enabled)fail("HTTP 隧道不支持对象设计会话，请使用直连或 SSH");if(!supportsSourceDesign(p.driver,node.kind))fail("不支持此对象类型");if(remove && !before.exists)fail("对象尚未创建");
+        if (isSpanner(p.driver)) {
+            if (isSystemCatalogNode(p.driver,node)) fail("Spanner 系统对象仅供查看。");
+            connection.advanced.initialSql.clear();
+        }
         if (p.driver==K::Ignite2) {
             if (node.kind!="view" || node.schema.isEmpty() || isSystemCatalogNode(p.driver,node))
                 fail("请选择 Ignite 2 用户 Schema 下的普通视图。");

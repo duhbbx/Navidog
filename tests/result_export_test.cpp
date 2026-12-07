@@ -3506,6 +3506,75 @@ private slots:
         QVERIFY(actions.contains(NodeAction::TablePermissions));
     }
 
+    void spannerPostgresUsesNativeObjectAndEditableDataSyntax() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::SpannerPostgres;
+        profile.database="projects/test/instances/test/databases/test";
+        TableDefinition table;
+        table.node.kind="table";
+        table.node.database=profile.database;
+        table.node.schema="inventory";
+        table.node.name=table.node.object="orders";
+        TableColumn id;
+        id.name="id";
+        id.type="bigint";
+        id.primaryKey=1;
+        id.nullable=false;
+        TableColumn amount;
+        amount.name="amount";
+        amount.type="varchar(12)";
+        amount.nullable=false;
+        table.columns={id,amount};
+        const auto create=tableChangeSql(profile,{},table);
+        QCOMPARE(create.size(),1);
+        QVERIFY(create.front().startsWith("CREATE TABLE \"inventory\".\"orders\""));
+        QVERIFY(create.front().contains("PRIMARY KEY (\"id\")\n)"));
+        table.exists=true;
+        table.columns[0].originalName=id.name;
+        table.columns[1].originalName=amount.name;
+        auto changed=table;
+        changed.columns[1].nullable=true;
+        changed.columns[1].type="varchar(32)";
+        QCOMPARE(spannerTableChanges(profile,table,changed),
+                 QStringList{"ALTER TABLE \"inventory\".\"orders\" ALTER COLUMN \"amount\" TYPE varchar(32), ALTER COLUMN \"amount\" DROP NOT NULL"});
+        NamespaceDraft draft;
+        draft.kind=NamespaceKind::Schema;
+        draft.name="inventory";
+        QCOMPARE(namespaceSql(profile,draft),QString("CREATE SCHEMA \"inventory\";"));
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Schema,"public",false),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Schema,"inventory",true),std::runtime_error);
+        QVERIFY(supportsDataEditing(profile.driver));
+        QVector<QVariant> bindings;
+        TableColumn numeric;
+        numeric.type="numeric";
+        QCOMPARE(bindDataColumn(bindings,"123456789.01",profile.driver,numeric),QString("CAST(? AS numeric)"));
+        QCOMPARE(bindings.first().toString(),"123456789.01");
+        QueryResult cached;
+        cached.columns={"id","ready"};
+        cached.columnTypes={"int8","bool"};
+        cached.rows={{8,true},{12,true},{19,false}};
+        QCOMPARE(filterCachedResult(cached,profile.driver,"id > 9 AND ready = TRUE",cancellation()),QVector<int>{1});
+        QueryResult binary;
+        binary.columns={"payload"};
+        binary.columnTypes={"bytea"};
+        binary.rows={{QByteArray::fromHex("00ff")}};
+        QVERIFY(exportInsertRows(binary,profile.driver,"inventory","orders",cancellation())
+                    .contains("'\\x00ff'::bytea"));
+        auto view=table.node;
+        view.kind="view";
+        QCOMPARE(sourceTemplate(profile,view),QString("CREATE VIEW \"inventory\".\"orders\" SQL SECURITY INVOKER AS\nSELECT 1 AS value;"));
+        QVERIFY(nodeActions("table",true,profile.driver).contains(NodeAction::AlterTable));
+        QVERIFY(nodeActions("schema",true,profile.driver).contains(NodeAction::DumpDatabaseSql));
+        auto destination=table.node;
+        destination.object="orders_copy";
+        const auto copy=spannerTableCopySql(profile,table.node,destination,
+            {"CREATE TABLE inventory.orders (id bigint PRIMARY KEY)",
+             "CREATE INDEX index_owned ON inventory.orders (id)"});
+        QVERIFY(copy.first().contains("\"inventory\".\"orders_copy\""));
+        QVERIFY(copy.last().startsWith("CREATE INDEX \"orders_copy_index_"));
+        QVERIFY(copy.last().contains(" ON \"inventory\".\"orders_copy\" (id)"));
+    }
+
     void spannerCatalogPreservesManagedAndSpecialIndexes() {
         class SpannerCatalog final : public Database {
         public:
