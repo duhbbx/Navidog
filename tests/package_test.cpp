@@ -2188,6 +2188,15 @@ class PackageTest : public QObject {
         QCOMPARE(db.definitions.size(),2);
         QVERIFY(db.definitions.at(0).startsWith("ALTER PACKAGE"));
         QVERIFY(db.definitions.at(1).startsWith("RECREATE PACKAGE BODY"));
+        auto header=root;
+        header.kind="packageSpec";
+        db.actions.clear();
+        db.definitions.clear();
+        recompileFirebirdPackage(db,p,header,cancellation());
+        QCOMPARE(db.actions,(QVector<TransactionAction>{TransactionAction::Begin,TransactionAction::Commit}));
+        QCOMPARE(db.definitions.size(),2);
+        QVERIFY(db.definitions.at(0).startsWith("ALTER PACKAGE"));
+        QVERIFY(db.definitions.at(1).startsWith("RECREATE PACKAGE BODY"));
         db.actions.clear();
         valid=false;
         QVERIFY_EXCEPTION_THROWN(recompileFirebirdPackage(db,p,root,cancellation()),std::runtime_error);
