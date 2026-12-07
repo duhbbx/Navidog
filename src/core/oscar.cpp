@@ -179,7 +179,7 @@ SourceDefinition readOscarView(Database& db, const ConnectionProfile& profile,
         definition.creationContext["oscarMaterializedJob"]=row.value(4).toString();
         definition.creationContext["oscarMaterializedRefreshMode"]=row.value(1).toString();
         const auto query=db.executeBound("SELECT SYS_GET_VIEWDEF(C.OID) FROM INFO_SCHEM.V_SYS_CLASS C WHERE C.OID=?",
-            {oid.toLongLong()},{2,4*1024*1024,2*1024*1024},cancel);
+            {oid.toLongLong()},{2,4*1024*1024,1024*1024},cancel);
         if (cancel->load() || query.cancelled) fail("操作已停止");
         const auto text=query.rows.value(0).value(0).toString().trimmed();
         static const QRegularExpression queryStart(R"(^(SELECT|WITH)\b)", QRegularExpression::CaseInsensitiveOption);
@@ -207,7 +207,7 @@ SourceDefinition readOscarView(Database& db, const ConnectionProfile& profile,
         "JOIN SYS_NAMESPACE N ON N.OID=C.RELNAMESPACE JOIN INFO_SCHEM.V_SYS_VIEWS V "
         "ON V.SCHEMANAME=N.NSPNAME AND V.VIEWNAME=C.RELNAME "
         "WHERE N.NSPNAME=? AND C.RELNAME=? AND C.RELKIND='v'",
-        {node.schema,node.object},{2,4*1024*1024,2*1024*1024},cancel);
+        {node.schema,node.object},{2,4*1024*1024,1024*1024},cancel);
     if (cancel->load() || result.cancelled) fail("操作已停止");
     if (!complete(result) || result.rows.size()!=1) fail("未能唯一读取神通视图定义。");
     const auto& row=result.rows.front();
