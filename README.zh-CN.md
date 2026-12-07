@@ -6,6 +6,8 @@
 
 Navidog 是使用 C++ 和 Qt Widgets 开发的原生数据库工作台。可以在一个桌面应用里管理数据库连接、编写和执行 SQL、查看执行计划，以及设计关系数据库结构。
 
+[0.58.39 Consul 键值浏览、编辑与搜索](docs/release-0.58.39.md)
+
 [0.58.38 ZooKeeper 节点编辑、ACL 与搜索](docs/release-0.58.38.md)
 
 [0.58.37 etcd v2 层级键与角色权限](docs/release-0.58.37.md)

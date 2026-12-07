@@ -5,6 +5,8 @@
 #include "../src/core/ignite2_objects.hpp"
 #include "../src/core/database_search_internal.hpp"
 #include "navidog/etcd_commands.hpp"
+#include "navidog/consul_commands.hpp"
+#include "navidog/consul_acl.hpp"
 #include "navidog/zookeeper_commands.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
@@ -60,6 +62,102 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void consulAclReadsOmitSecretsAndWritesRequireScopedInputs() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Consul;
+        const auto token=consulAclRequest(profile,{{"operation","aclSelf"}});
+        QCOMPARE(token.path,QByteArray("/v1/acl/token/self"));
+        const QByteArray response=R"json({"AccessorID":"dba15a1a-91a9-47bd-b0f6-418aed024b37",
+            "Description":"owned fixture","SecretID":"hidden fixture","Hash":"old hash","Local":false,
+            "Roles":[{"ID":"b9356457-d5fc-4d77-bbb4-ddc281248ac0","Name":"owned"}]})json";
+        QString secret;
+        const auto reply=decodeConsulAcl(token,200,response,{},cancellation(),&secret);
+        QCOMPARE(reply.rows.size(),1);
+        QVERIFY(secret.isEmpty());
+        QVERIFY(!reply.rows.first().last().toString().contains("SecretID"));
+        QVERIFY(reply.rows.first().last().toString().contains("owned"));
+        const auto create=consulAclRequest(profile,{{"operation","aclCreate"},{"resource","token"},
+            {"properties",QJsonObject{{"Description","owned fixture"},{"Local",false}}}});
+        QCOMPARE(create.path,QByteArray("/v1/acl/token"));
+        QCOMPARE(decodeConsulAcl(create,200,response,{},cancellation(),&secret).affectedRows,1);
+        QCOMPARE(secret,"hidden fixture");
+        const auto policies=consulAclRequest(profile,{{"operation","aclList"},{"resource","policy"}});
+        QCOMPARE(policies.path,QByteArray("/v1/acl/policies"));
+        QVERIFY(!decodeConsulAcl(policies,403,"forbidden",{},cancellation()).error.isEmpty());
+        const QJsonObject invalid{{"operation","aclCreate"},{"resource","token"},
+            {"properties",QJsonObject{{"SecretID","unsupported"}}}};
+        QVERIFY_EXCEPTION_THROWN(consulAclRequest(profile,invalid),std::runtime_error);
+        profile.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(consulAclRequest(profile,{{"operation","aclCreate"},{"resource","token"},
+            {"properties",QJsonObject{{"Description","owned fixture"}}}}),std::runtime_error);
+    }
+
+    void consulCasKeepsBinaryAndUnsignedValuesExact() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Consul;
+        profile.database="app/";
+        const auto keys=consulKvRequest(profile,{{"operation","keys"}});
+        QCOMPARE(keys.path,QByteArray("/v1/kv/app/?keys=true&separator=%2F&consistent"));
+        const auto change=consulKvRequest(profile,{{"operation","update"},{"key","app/a?b"},
+            {"modifyIndex","18446744073709551615"},{"flags","18446744073709551614"},{"value_b64","AP8="}});
+        QCOMPARE(change.method,QByteArray("PUT"));
+        QCOMPARE(change.path,QByteArray("/v1/kv/app/a%3Fb?cas=18446744073709551615&flags=18446744073709551614"));
+        QCOMPARE(change.body,QByteArray::fromHex("00ff"));
+        const auto cancel=cancellation();
+        QVERIFY(!decodeConsulKv(change,200,"false",{},cancel).error.isEmpty());
+        QCOMPARE(decodeConsulKv(change,200,"true",{},cancel).affectedRows,1);
+        QVERIFY(decodeConsulKv(change,200,"null",{},cancel).executionUnknown);
+        const auto read=consulKvRequest(profile,{{"operation","list"}});
+        const auto result=decodeConsulKv(read,200,R"json([
+            {"Key":"app/123","Value":"AP8=","ModifyIndex":18446744073709551615,
+             "CreateIndex":9007199254740993,"Flags":18446744073709551614,"LockIndex":0},
+            {"Key":"app/456","Value":null,"ModifyIndex":18446744073709551614,
+             "CreateIndex":9007199254740993,"Flags":0,"LockIndex":0}
+        ])json",{},cancel);
+        QCOMPARE(result.cachedRecordKind,CachedRecordKind::ConsulKey);
+        QCOMPARE(result.rows.at(0).at(0).toString(),"app/123");
+        QCOMPARE(result.rows.at(0).at(1).toByteArray(),QByteArray::fromHex("00ff"));
+        QCOMPARE(result.rows.at(0).at(2).toString(),"18446744073709551615");
+        QVERIFY(result.rows.at(1).at(1).isNull());
+        QCOMPARE(filterCachedResult(result,profile.driver,
+            QString::fromUtf8("\"修改索引\" = '18446744073709551615'"),cancel),QVector<int>{0});
+        QVERIFY_EXCEPTION_THROWN(consulKvRequest(profile,{{"operation","get"},{"key","app/../x"}}),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(consulKvRequest(profile,{{"operation","delete"},{"key","app/123"},
+            {"modifyIndex","1"},{"confirm","app/456"}}),std::runtime_error);
+        profile.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(consulKvRequest(profile,{{"operation","create"},{"key","app/123"},{"value","x"}}),std::runtime_error);
+    }
+
+    void consulCatalogAndSearchUseBoundedPrefixReads() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Consul;
+        profile.database="app/";
+        ViewCatalog db;
+        db.answer=[](const QString& sql) {
+            const auto command=QJsonDocument::fromJson(sql.toUtf8()).object();
+            if (command.value("operation")=="keys") return rows({{"app/folder/"},{"app/folder/"},{"app/item"}},{"键"});
+            if (command.value("operation")=="scanKeys") return rows({{"app/item"},{"app/name"}},{"键"});
+            return rows({{command.value("key").toString(),QByteArray("fixture payload")}},{"键","值"});
+        };
+        CatalogNode root;
+        root.kind="consulKeys";
+        root.object="app/";
+        const auto catalog=consulKvCatalog(db,root,cancellation());
+        QCOMPARE(catalog.nodes.size(),2);
+        QCOMPARE(catalog.nodes.at(0).kind,"consulPrefix");
+        QCOMPARE(catalog.nodes.at(1).kind,"consulKey");
+        DatabaseSearchRequest request;
+        request.text="payload";
+        request.scope=DatabaseSearchScope::Data;
+        int streamed=0;
+        const auto search=search_detail::consulObjects(db,profile,request,cancellation(),[&](const auto&) { ++streamed; });
+        QCOMPARE(streamed,2);
+        QCOMPARE(search.hits.size(),2);
+        QCOMPARE(search.hits.front().node.object,"app/item");
+        QCOMPARE(search.scanned,2);
+        QVERIFY(search.warnings.isEmpty());
+    }
+
     void zooKeeperRequiresExactVersionsAndPreservesPayloadEncoding() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::ZooKeeper;

@@ -29,6 +29,8 @@ DatabaseSearchResult etcdObjects(Database&, const ConnectionProfile&, const Data
                                  const Cancellation&, const DatabaseSearchHitSink&);
 DatabaseSearchResult zooKeeperObjects(Database&, const ConnectionProfile&, const DatabaseSearchRequest&,
                                       const Cancellation&, const DatabaseSearchHitSink&);
+DatabaseSearchResult consulObjects(Database&, const ConnectionProfile&, const DatabaseSearchRequest&,
+                                   const Cancellation&, const DatabaseSearchHitSink&);
 DatabaseSearchResult vectorObjects(const ConnectionProfile&, const QString&, const DatabaseSearchRequest&,
                                    const QString& cachePath, bool canRefresh, const Cancellation&, const DatabaseSearchHitSink&);
 }

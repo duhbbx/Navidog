@@ -118,7 +118,7 @@ struct QueryLimits {
     int maxCellBytes = 64 * 1024;
     bool rejectInvalidTextEncoding = false;
 };
-enum class CachedRecordKind { None, EtcdKey, EtcdV2Key, ZooKeeperNode };
+enum class CachedRecordKind { None, EtcdKey, EtcdV2Key, ZooKeeperNode, ConsulKey };
 
 struct QueryResult {
     QVector<QueryResult> moreResults;

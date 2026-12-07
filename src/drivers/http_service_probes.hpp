@@ -2,6 +2,7 @@
 #include "navidog/remote_sqlite.hpp"
 #include "dynamo_sigv4.hpp"
 #include "collector.hpp"
+#include "navidog/consul_commands.hpp"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -22,11 +23,15 @@ public:
         : transport_(transport),headers_(headers),cancel_(cancel),timeout_(timeout) {}
 
     HttpResponse call(const QByteArray &method,const QByteArray &path,const QByteArray &data = {},
-                      const HttpHeaders &headers = {}) {
+                      const HttpHeaders &headers = {}, bool allowAclDenial = false, bool allowNotFound = false) {
         const auto sentHeaders = headers.isEmpty() ? headers_ : headers;
         const auto response = transport_.request(method,path,data,sentHeaders,cancel_,timeout_);
         if (response.cancelled) throw ServiceProbeCancelled{};
-        if (response.status == 401 || response.status == 403) fail("服务端拒绝凭据或探测权限");
+        if (response.status == 401 || response.status == 403) {
+            if (allowAclDenial) return response;
+            fail("服务端拒绝凭据或探测权限");
+        }
+        if (allowNotFound && response.status == 404) return response;
         if (response.status < 200 || response.status >= 300)
             fail(QString("探测接口返回 HTTP %1").arg(response.status));
         return response;
@@ -123,8 +128,18 @@ inline QString probeHttpService(const ConnectionProfile &profile,HttpJsonTranspo
     }
     case K::Pulsar:
         return probe.get("/admin/v2/clusters").isArray() ? QString("Admin-v2") : QString{};
-    case K::Consul:
-        return probe.get("/v1/agent/self").object().value("Config").toObject().value("Version").toString();
+    case K::Consul: {
+        const auto self=probe.call("GET","/v1/agent/self",{},{},true);
+        if (self.status==200)
+            return QJsonDocument::fromJson(self.body).object().value("Config").toObject().value("Version").toString();
+        const auto leader=probe.call("GET","/v1/status/leader");
+        const auto address=QJsonDocument::fromJson('['+leader.body+']').array();
+        if (address.size()!=1 || !address.first().isString()) return {};
+        // A KV-only token may lack agent:read. Verify it on its configured starting prefix.
+        const auto request=consulKvRequest(profile,{{"operation","keys"}});
+        const auto keys=probe.call(request.method,request.path,{},{},false,true);
+        return (keys.status==404 || QJsonDocument::fromJson(keys.body).isArray()) ? QString("Consul-KV") : QString{};
+    }
     case K::VictoriaMetrics: {
         static const QRegularExpression metric(
             R"re((?m)^vm_app_version\{[^\r\n}]*short_version="([^"]{1,127})")re");

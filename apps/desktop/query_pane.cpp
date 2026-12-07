@@ -507,7 +507,8 @@ void QueryPane::prepareResultGrid(navidog::ui::ObjectGrid* grid) {
         const auto records=source->result().cachedRecordKind;
         const bool legacy=records==CachedRecordKind::EtcdV2Key;
         if (recordResultProfile_.isEmpty() || recordResultProfile_!=profileId || executing || previewing_ ||
-            (records!=CachedRecordKind::EtcdKey && !legacy && records!=CachedRecordKind::ZooKeeperNode)) return;
+            (records!=CachedRecordKind::EtcdKey && !legacy && records!=CachedRecordKind::ZooKeeperNode &&
+             records!=CachedRecordKind::ConsulKey)) return;
         if (!menu.isEmpty()) menu.addSeparator();
         const auto add=[&](Icon icon,const QString& label,const QString& operation,const CatalogNode& node) {
             ui::addIconAction(menu,icon,label,grid,[this,operation,node] {
@@ -528,6 +529,22 @@ void QueryPane::prepareResultGrid(navidog::ui::ObjectGrid* grid) {
             add(Icon::Edit,"编辑节点数据","set",node);
             if (node.object!="/" && !node.tableProperties.value("zooChildCount").toInt())
                 add(Icon::Remove,"删除空节点","delete",node);
+            return;
+        }
+        if (records==CachedRecordKind::ConsulKey) {
+            CatalogNode node;
+            node.kind="consulKeys";
+            add(Icon::Add,"新增键","create",node);
+            if (!index.isValid()) return;
+            node.kind="consulKey";
+            node.name=node.object=source->index(index.row(),0).data(Qt::UserRole).toString();
+            const auto version=source->index(index.row(),2).data(Qt::UserRole).toString();
+            if (node.object.isEmpty() || !version.toULongLong()) return;
+            node.tableProperties["configurationRevision"]=version;
+            node.tableProperties["configurationValue"]=source->index(index.row(),1).data(Qt::UserRole);
+            node.tableProperties["consulFlags"]=source->index(index.row(),4).data(Qt::UserRole);
+            add(Icon::Edit,"编辑此键","update",node);
+            add(Icon::Remove,"删除此键","delete",node);
             return;
         }
         CatalogNode folder;
@@ -553,8 +570,8 @@ void QueryPane::prepareResultGrid(navidog::ui::ObjectGrid* grid) {
             if (node.object!="/") add(Icon::Remove,"删除空目录","deleteDirectory",node);
             return;
         }
-        node.tableProperties["etcdRevision"]=revision;
-        node.tableProperties["etcdValue"]=source->index(index.row(),1).data(Qt::UserRole);
+        node.tableProperties["configurationRevision"]=revision;
+        node.tableProperties["configurationValue"]=source->index(index.row(),1).data(Qt::UserRole);
         if (legacy) {
             const auto ttl=source->index(index.row(),6).data(Qt::UserRole).toLongLong();
             if (ttl>0) node.tableProperties["etcdTtl"]=ttl;

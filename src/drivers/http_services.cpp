@@ -24,6 +24,8 @@
 #include <QSet>
 #include <QThread>
 #include <QVersionNumber>
+#include "navidog/consul_commands.hpp"
+#include "navidog/consul_acl.hpp"
 
 namespace navidog {
 namespace {
@@ -60,7 +62,7 @@ const QVector<HttpServiceInfo> services{
      "https://learn.microsoft.com/en-us/rest/api/servicebus/","订阅 ID / 资源组 / 命名空间："},
     {K::PubSub,"pubsub","Google Cloud Pub/Sub",443,Auth::Bearer,
      "https://docs.cloud.google.com/pubsub/docs/reference/rest","项目 ID："},
-    {K::Consul,"consul","Consul",8500,Auth::ConsulToken,"https://developer.hashicorp.com/consul/api-docs/agent"},
+    {K::Consul,"consul","Consul",8500,Auth::ConsulToken,"https://developer.hashicorp.com/consul/api-docs/kv","起始键前缀："},
     {K::VictoriaMetrics,"victoriametrics","VictoriaMetrics",8428,Auth::Basic,"https://docs.victoriametrics.com/victoriametrics/url-examples/","租户 ID："},
     {K::Nacos,"nacos","Nacos",8848,Auth::Nacos,"https://nacos.io/en/docs/latest/manual/admin/admin-api/"},
     {K::InfluxDb,"influxdb","InfluxDB",8086,Auth::Influx,"https://docs.influxdata.com/influxdb/v2/api/query/","组织 / 数据库："},
@@ -182,6 +184,72 @@ class HttpServiceDatabase final : public Database {
         auto result = decodeVectorServiceResult(info_.kind, request, response.status, response.body, limits, cancel);
         result.executionUnknown = request.writes && (result.cancelled || (response.status >= 500 && !result.error.isEmpty()));
         return result;
+    }
+
+    QueryResult consulQuery(const QJsonObject& command,QueryLimits limits,const Cancellation& cancel) {
+        const auto request=consulKvRequest(profile_,command);
+        auto headers=headers_;
+        if (request.method=="PUT") headers << qMakePair(QByteArray("Content-Type"),QByteArray("application/octet-stream"));
+        QueryResult out;
+        try {
+            if (cancel->load()) { out.cancelled=true; return out; }
+            out.executionUnknown=request.writes;
+            const auto reply=transport_.request(request.method,request.path,request.body,headers,cancel,timeout_);
+            if (reply.cancelled || cancel->load()) { out.cancelled=true; return out; }
+            auto result=decodeConsulKv(request,reply.status,reply.body,limits,cancel);
+            if (reply.header("X-Consul-Results-Filtered-By-ACLs")=="true") result.truncated=true;
+            return result;
+        } catch (const std::exception& error) {
+            out.error=QString::fromUtf8(error.what());
+            return out;
+        }
+    }
+
+    QueryResult consulAclQuery(const QJsonObject& command,QueryLimits limits,const Cancellation& cancel,bool editor) {
+        const auto request=consulAclRequest(profile_,command);
+        if (request.writes && !editor) fail("请从 Consul ACL 目录编辑对象。");
+        const auto send=[&](const ConsulKvRequest& action) {
+            auto headers=headers_;
+            if (action.method=="PUT") headers << qMakePair(QByteArray("Content-Type"),QByteArray("application/json"));
+            return transport_.request(action.method,action.path,action.body,headers,cancel,timeout_);
+        };
+        QueryResult out;
+        try {
+            if (request.operation=="aclDelete" || request.operation=="aclUpdate") {
+                const auto id=command.value("id").toString();
+                if (request.key=="token") {
+                    const auto self=consulAclRequest(profile_,{{"operation","aclSelf"}});
+                    const auto reply=send(self);
+                    const auto current=decodeConsulAcl(self,reply.status,reply.body,{1,1024*1024,262144},cancel);
+                    if (!current.error.isEmpty() || current.cancelled) return current;
+                    if (current.rows.value(0).value(0).toString()==id)
+                        fail("请用其他管理员令牌管理当前连接令牌。");
+                }
+                const auto get=consulAclRequest(profile_,{{"operation","aclGet"},{"resource",request.key},{"id",id}});
+                const auto current=send(get);
+                const auto snapshot=decodeConsulAcl(get,current.status,current.body,{1,1024*1024,262144},cancel);
+                if (!snapshot.error.isEmpty() || snapshot.cancelled) return snapshot;
+                if (snapshot.rows.value(0).value(0).toString()!=id ||
+                    snapshot.rows.value(0).value(3).toString()!=command.value("expectedHash").toString())
+                    fail("ACL 对象已变化，请重新读取再提交。");
+            }
+            if (cancel->load()) { out.cancelled=true; return out; }
+            out.executionUnknown=request.writes;
+            const auto reply=send(request);
+            if (reply.cancelled || cancel->load()) { out.cancelled=true; return out; }
+            QString newToken;
+            auto result=decodeConsulAcl(request,reply.status,reply.body,limits,cancel,editor ? &newToken : nullptr);
+            if (reply.header("X-Consul-Results-Filtered-By-ACLs")=="true") result.truncated=true;
+            if (!newToken.isEmpty()) {
+                result.columns={"新令牌"};
+                result.columnTypes={"TEXT"};
+                result.rows={{std::move(newToken)}};
+            }
+            return result;
+        } catch (const std::exception& error) {
+            out.error=QString::fromUtf8(error.what());
+            return out;
+        }
     }
 
     CatalogResult vectorCatalog(const CatalogNode& parent, const Cancellation& cancel) {
@@ -1269,6 +1337,18 @@ public:
     TransactionState transactionState() const override { return TransactionState::Unavailable; }
     QueryResult executeBound(const QString& sql, const QVector<QVariant>& parameters, QueryLimits limits,
                              const Cancellation& cancel) override {
+        if (info_.kind==K::Consul) {
+            QueryResult out;
+            try {
+                const auto command=QJsonDocument::fromJson(sql.toUtf8()).object();
+                if (!parameters.isEmpty() || !isConsulAclMutation(command.value("operation").toString()))
+                    fail("当前绑定接口仅用于 Consul ACL 编辑器。");
+                return consulAclQuery(command,limits,cancel,true);
+            } catch (const std::exception& error) {
+                out.error=QString::fromUtf8(error.what());
+                return out;
+            }
+        }
         if (info_.kind == K::Milvus || info_.kind == K::Weaviate) {
             QueryResult result;
             try {
@@ -1346,6 +1426,8 @@ public:
             if ((info_.kind == K::Milvus || info_.kind == K::Weaviate) && operation.startsWith("account"))
                 fail("请从用户与权限工作区操作。");
             if (supportsVectorService(info_.kind) && operation != "info") return vectorQuery(command, limits, cancel);
+            if (info_.kind==K::Consul && operation.startsWith("acl")) return consulAclQuery(command,limits,cancel,false);
+            if (info_.kind==K::Consul && operation!="info") return consulQuery(command,limits,cancel);
             if (info_.kind == K::InfluxDb && operation != "info") {
                 if (version_.startsWith("1.") || version_.startsWith("v1."))
                     return timeSeriesQuery(native::influxQlV1Query(script, profile_.database), limits, cancel,
@@ -1426,6 +1508,11 @@ public:
             return remoteSqliteCatalog(parent, cancel);
         if (supportsVectorService(info_.kind) && !out.cancelled && parent.kind != "connection")
             return vectorCatalog(parent, cancel);
+        if (info_.kind==K::Consul && !out.cancelled && parent.kind!="connection") {
+            if (parent.kind=="consulAcl" || !consulAclResource(parent).isEmpty())
+                return consulAclCatalog(*this,parent,cancel);
+            return consulKvCatalog(*this,parent,cancel);
+        }
         if (!out.cancelled && parent.kind == "connection") {
             auto node = parent;
             node.kind = "httpServiceInfo";
@@ -1433,6 +1520,19 @@ public:
             node.detail = version_;
             node.expandable = false;
             out.nodes << node;
+            if (info_.kind==K::Consul) {
+                auto keys=parent;
+                keys.kind="consulKeys";
+                keys.name="KV 键";
+                keys.object=profile_.database;
+                keys.expandable=true;
+                out.nodes << keys;
+                auto acl=parent;
+                acl.kind="consulAcl";
+                acl.name="访问控制 (ACL)";
+                acl.expandable=true;
+                out.nodes << acl;
+            }
             if (supportsVectorService(info_.kind)) {
                 node.kind = "vectorCollections";
                 node.name = "集合";

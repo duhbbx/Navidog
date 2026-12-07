@@ -58,7 +58,7 @@ QString siteName(const ConnectionProfile& profile, const CatalogNode& node) {
 }
 
 QString relationName(const CatalogNode& node) {
-    if (node.kind=="etcdKey" || node.kind=="etcdDirectory" || node.kind=="zooNode") return node.name;
+    if (node.kind=="etcdKey" || node.kind=="etcdDirectory" || node.kind=="zooNode" || node.kind=="consulKey") return node.name;
     if (node.kind == "column") {
         const auto prefix = node.schema.isEmpty() || node.schema == "main" ? QString{} : node.schema + ".";
         return prefix + node.object + "." + node.name;
@@ -74,7 +74,7 @@ QString searchObjectKind(const QString& kind) {
         {"procedure", "存储过程"}, {"database", "数据库"}, {"schema", "Schema"}, {"index", "索引"},
         {"constraint", "约束"}, {"sequence", "序列"}, {"trigger", "触发器"}, {"event", "事件"}, {"type", "类型"},
         {"synonym", "同义词"}, {"package", "包"}, {"redisKey", "键"}, {"etcdKey","键"},
-        {"etcdDirectory","目录"}, {"zooNode","节点"}, {"mongoCollection", "集合"},
+        {"etcdDirectory","目录"}, {"zooNode","节点"}, {"consulKey","键"}, {"mongoCollection", "集合"},
         {"vectorDatabase", "数据库"}, {"vectorCollection", "集合"}, {"vectorField", "字段"},
         {"vectorIndex", "索引"}, {"vectorPartition", "分区"}, {"vectorAlias", "别名"}, {"vectorTenant","租户"},
         {"vectorPropertyIndex","属性索引"}};
@@ -764,6 +764,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (driver==K::Etcd) return {"etcdKey"};
     if (driver==K::EtcdV2) return {"etcdDirectory","etcdKey"};
     if (driver==K::ZooKeeper) return {"zooNode"};
+    if (driver==K::Consul) return {"consulKey"};
     if (driver==K::Qdrant) return {"vectorCollection","vectorField","vectorIndex","vectorAlias"};
     if (driver==K::Weaviate) return {"vectorCollection","vectorField","vectorIndex","vectorPropertyIndex","vectorAlias","vectorTenant"};
     if (driver==K::ChromaDb) return {"vectorDatabase","vectorCollection","vectorField","vectorIndex"};
@@ -1045,7 +1046,9 @@ public:
             setCriteriaCollapsed(!criteriaScroll_->isHidden());
         });
 
-        const auto startingPath=drivers_.value(profileId)==K::ZooKeeper && !node.object.isEmpty() ? node.object : node.schema;
+        const auto startDriver=drivers_.value(profileId);
+        const auto startingPath=(startDriver==K::ZooKeeper || startDriver==K::Consul) && !node.object.isEmpty() ?
+            node.object : node.schema;
         loadScope(node.database, startingPath);
         updateControls();
         connect(connection_, QOverload<int>::of(&QComboBox::currentIndexChanged),
@@ -1115,7 +1118,8 @@ public:
     }
     QJsonObject sessionState() const override {
         const auto driver=drivers_.value(profileId);
-        const auto selectedScope=driver==K::EtcdV2 || driver==K::ZooKeeper ? pathSearchRoot_ : schema_->currentText();
+        const auto selectedScope=driver==K::EtcdV2 || driver==K::ZooKeeper || driver==K::Consul ?
+            pathSearchRoot_ : schema_->currentText();
         return {{"kind","databaseSearch"},{"profileId",profileId},{"database",database},
                 {"schema",selectedScope},{"criteriaWidth",criteriaWidth_},
                 {"criteriaCollapsed",criteriaScroll_->isHidden()},
@@ -1264,7 +1268,7 @@ private:
         updateDatabases(namespaces.database ? selected : QString{});
         updateSchemas(namespaces.schema ? schema : QString{});
         const auto driver = drivers_.value(profileId);
-        pathSearchRoot_ = driver==K::EtcdV2 || driver==K::ZooKeeper ? schema : QString{};
+        pathSearchRoot_ = driver==K::EtcdV2 || driver==K::ZooKeeper || driver==K::Consul ? schema : QString{};
         const auto supported = searchKinds(driver, namespaces);
         QList<QPair<QString, QString>> types;
         for (const auto& kind : supported) types.append({kind, searchObjectKind(kind)});
@@ -1279,7 +1283,7 @@ private:
         kinds_->setChoices(types, defaultKinds);
         if (supportsVectorService(driver)) {
             scope_->setChoices({{"names", "名称"}, {"comments", "注释"}}, {"names", "comments"});
-        } else if (isRedisFamily(driver) || isEtcd(driver) || driver==K::ZooKeeper) {
+        } else if (isRedisFamily(driver) || isEtcd(driver) || driver==K::ZooKeeper || driver==K::Consul) {
             scope_->setChoices({{"names", "名称"}, {"data", "数据"}}, {"names"});
         } else {
             QList<QPair<QString, QString>> scopes{{"names", "名称"}, {"comments", "注释"}};
@@ -1343,6 +1347,9 @@ private:
         else if (drivers_.value(profileId)==K::ZooKeeper) hint = slowSearch ?
             "节点数据搜索可能较慢，可从目标节点右键发起。" : pathSearchRoot_.isEmpty() ?
             "从连接的起始节点搜索。" : "搜索节点 " + pathSearchRoot_;
+        else if (drivers_.value(profileId)==K::Consul) hint=slowSearch ?
+            "键值搜索可能较慢，可从目标前缀右键发起。" : pathSearchRoot_.isEmpty() ?
+            "从连接的起始键前缀搜索。" : "搜索键前缀 " + pathSearchRoot_;
         else if (slowSearch) hint = "搜索可能较慢，可缩小搜索范围。";
         else if (hasDatabase && database_->currentText().trimmed().isEmpty())
             hint = databricks ? "将搜索连接下的 Catalog，可选择单个 Catalog 缩小范围。" :
@@ -1398,7 +1405,7 @@ private:
             if (!profile || !pane) return;
         }
         resetResults();
-        const DatabaseSearchRequest request{kind==K::EtcdV2 || kind==K::ZooKeeper ? pathSearchRoot_ :
+        const DatabaseSearchRequest request{kind==K::EtcdV2 || kind==K::ZooKeeper || kind==K::Consul ? pathSearchRoot_ :
             namespaces.schema ? schema_->currentText().trimmed() : QString{},
             term_->text(), scopes, DatabaseSearchMode(modes_->checkedId()),
             kinds_->selected(), false, excludeSystem_->isChecked(), true, std::exchange(refreshVectorCatalog_, false)};

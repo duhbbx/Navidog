@@ -900,6 +900,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     const auto defaultSql =
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::ZooKeeper ? R"({"operation":"children"})" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Kafka ? R"({"operation":"topics"})" :
+        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Consul ? R"({"operation":"keys"})" :
         profile != profiles_.end() && navidog::isEtcd(profile->driver) ? R"({"operation":"prefix"})" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::RabbitMq ? R"({"resource":"overview"})" :
         profile != profiles_.end() && navidog::isRedisFamily(profile->driver) ? "PING" :

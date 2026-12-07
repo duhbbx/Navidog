@@ -7,6 +7,7 @@
 #include "database_job.hpp"
 #include "navigation_pane.hpp"
 #include "navidog/node_actions.hpp"
+#include "navidog/consul_acl.hpp"
 #include "navidog/neo4j.hpp"
 #include "navidog/nebula_design.hpp"
 #include "navidog/document_commands.hpp"
@@ -868,6 +869,21 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setObjectName("contextVectorCommands");
       break;
     }
+    case A::ConsulAclCommands: {
+      const auto add=[&](Icon icon,const QString& label,const QString& operation) {
+        auto* action=addIconAction(menu,icon,label,this,[this,id,node,operation] {
+          openConsulAclEditor(id,node,operation);
+        });
+        action->setEnabled(idle && !readOnly);
+        return action;
+      };
+      if (node.object.isEmpty()) added=add(Icon::Add,"创建 ACL 对象","aclCreate");
+      else {
+        add(Icon::Edit,"编辑 ACL 对象","aclUpdate");
+        added=add(Icon::Remove,"删除 ACL 对象","aclDelete");
+      }
+      break;
+    }
     case A::EtcdKeyCommands: {
       auto *commands = addIconMenu(menu,Icon::Key,node.kind=="etcdStatus" ? "服务状态" : "键操作");
       const auto openCommand = [this,id,node](const QJsonObject& command) {
@@ -875,7 +891,28 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                  navidog::WorkspaceTabKind::Query,node.schema);
         runCurrent();
       };
-      if (node.kind=="etcdStatus") {
+      if (driver==navidog::DatabaseKind::Consul) {
+        const auto edit=[&](Icon icon,const QString& label,const QString& operation) {
+          auto* entry=addIconAction(*commands,icon,label,this,[this,id,node,operation,refreshSearch] {
+            openEtcdKeyEditor(id,node,operation,refreshSearch);
+          });
+          entry->setEnabled(idle && !readOnly);
+        };
+        if (node.kind=="consulKey") {
+          edit(Icon::Edit,"编辑键","update");
+          edit(Icon::Remove,"删除键","delete");
+        } else {
+          edit(Icon::Add,"新增键","create");
+          addIconAction(*commands,Icon::Views,"查看前缀键值",this,[openCommand,node] {
+            openCommand({{"operation","list"},{"prefix",node.object}});
+          });
+          if (node.kind=="consulPrefix" && !node.object.isEmpty()) {
+            addIconAction(*commands,Icon::Info,"读取同名键",this,[openCommand,node] {
+              openCommand({{"operation","get"},{"key",node.object}});
+            });
+          }
+        }
+      } else if (node.kind=="etcdStatus") {
         addIconAction(*commands,Icon::Info,"查看成员状态",this,[openCommand] { openCommand({{"operation","memberStatus"}}); });
         addIconAction(*commands,Icon::Check,"检查健康状态",this,[openCommand] { openCommand({{"operation","health"}}); });
       } else {

@@ -1,6 +1,7 @@
 #include "database_search_internal.hpp"
 #include "navidog/document_commands.hpp"
 #include "navidog/etcd_commands.hpp"
+#include "navidog/consul_commands.hpp"
 #include "navidog/redis_commands.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/vector_service.hpp"
@@ -289,6 +290,65 @@ DatabaseSearchResult zooKeeperObjects(Database& service,const ConnectionProfile&
         }
     }
     if (!pending.isEmpty() && !cancel->load() && out.scanned>=scanLimit) warn("搜索达到节点扫描上限。");
+    return out;
+}
+
+DatabaseSearchResult consulObjects(Database& service,const ConnectionProfile& profile,
+                                   const DatabaseSearchRequest& request,const Cancellation& cancel,
+                                   const DatabaseSearchHitSink& onHit) {
+    DatabaseSearchResult out;
+    const bool names=request.scope.testFlag(DatabaseSearchScope::ObjectNames);
+    const bool values=request.scope.testFlag(DatabaseSearchScope::Data);
+    if ((!names && !values) || (!request.objectKinds.isEmpty() && !request.objectKinds.contains("consulKey"))) return out;
+    const auto scope=request.schema.isEmpty() ? profile.database : request.schema;
+    const auto warn=[&](const QString& message) {
+        ++out.skipped;
+        if (out.warnings.size()<10) out.warnings << message.left(500);
+    };
+    ++out.refreshedScopes;
+    const auto keys=service.execute(json({{"operation","scanKeys"},{"prefix",scope}}),{20000,8*1024*1024,8192},cancel);
+    if (keys.cancelled || cancel->load()) return out;
+    if (!keys.error.isEmpty()) { warn(keys.error); return out; }
+    if (keys.truncated || keys.cellTruncated) warn("目录达到读取上限或部分键不可见。");
+    const TextMatcher match(request);
+    qint64 bytes=0;
+    for (const auto& record : keys.rows) {
+        if (cancel->load()) break;
+        if (out.scanned>=(values ? 2000 : 20000)) { warn("搜索达到读取上限，请缩小键前缀。"); break; }
+        const auto key=record.value(0).toString();
+        if (key.isEmpty() || !key.startsWith(scope)) continue;
+        ++out.scanned;
+        CatalogNode node;
+        node.kind="consulKey";
+        node.name=node.object=key;
+        node.expandable=false;
+        const auto preview=previewSql(profile,node);
+        QStringList matched;
+        if (names && match.matches(key)) matched << "名称";
+        DatabaseSearchSnippet sample;
+        if (values) {
+            const auto result=service.execute(preview,{1,256*1024,65536},cancel);
+            if (result.cancelled || cancel->load()) break;
+            if (!result.error.isEmpty()) warn(result.error);
+            else {
+                if (result.cellTruncated) warn("键值达到读取上限。");
+                const auto value=result.rows.value(0).value(1);
+                const auto text=readableBytes(value.toByteArray());
+                if (!value.isNull() && match.matches(text)) {
+                    matched << "键值";
+                    sample=match.snippet(text,"键值");
+                }
+            }
+        }
+        if (matched.isEmpty()) continue;
+        bytes+=2LL*(preview.size()+sample.text.size()+key.size());
+        if (out.hits.size()>=5000 || bytes>8*1024*1024) { warn("搜索结果达到显示上限。"); break; }
+        DatabaseSearchHit hit{node,matched.size(),preview,{},matched.join("、"),sample.text};
+        if (matched.contains("名称")) hit.nameHighlights=match.ranges(key);
+        hit.matchPreview=sample;
+        out.hits << hit;
+        if (onHit) onHit(hit);
+    }
     return out;
 }
 

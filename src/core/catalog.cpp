@@ -11,6 +11,8 @@
 #include "navidog/kyuubi_backend.hpp"
 #include <QUrl>
 #include "navidog/cql_indexes.hpp"
+#include "navidog/consul_commands.hpp"
+#include "navidog/consul_acl.hpp"
 #include "navidog/cql_views.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
 #include "navidog/package_members.hpp"
@@ -831,6 +833,11 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (supportsVectorService(p.driver))
     return vectorServiceCommandText(vectorServiceCommand(p.driver, node));
+  if (p.driver==DatabaseKind::Consul) {
+    const auto command=node.kind=="consulAcl" || !consulAclResource(node).isEmpty() ?
+        consulAclCommand(node) : consulKvCommand(node);
+    return QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Compact));
+  }
   if (usesInformixObjectCatalog(p.driver) && (node.kind=="table" || isSourceRelation(node.kind)))
     return "SELECT FIRST 100 * FROM "+tableQualifiedName(p,node);
   if (p.driver == DatabaseKind::QuestDb) {

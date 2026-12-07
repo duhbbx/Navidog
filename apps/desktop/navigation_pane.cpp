@@ -74,7 +74,7 @@ bool isCountableCatalogFolder(const QString &kind) {
 bool isCatalogObjectCollection(const QString &kind) {
     static const QSet<QString> folders{
         "tableGroup", "users", "events", "jobs", "synonyms", "packages", "keys",
-        "mongoCollections", "redisKeys", "timescaleChunks", "etcdKeys", "natsStreams",
+        "mongoCollections", "redisKeys", "timescaleChunks", "etcdKeys", "consulKeys", "natsStreams",
         "messageGroup", "firestoreCollections", "couchbaseBuckets", "cosmosDatabases",
         "ravenCollections", "couchdbDatabases", "hbaseTables", "searchIndexes", "searchAliases", "dynamoTables", "kylinLogicalViews", "kylinInternalTables",
         "kylinProjectAccess", "kylinUsers", "kylinGroups"
@@ -120,7 +120,7 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
         add("folder", {"tablespaces"});
         add("database-inactive", {"inactiveDatabase"});
         add("schema", {"schema"});
-        add("folder", {"redisQuery", "connectionGroup", "tableGroup", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory"});
+        add("folder", {"redisQuery", "connectionGroup", "tableGroup", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory", "consulPrefix"});
         add("table", {"table", "tables", "dynamoTable", "dynamoTables", "hbaseTable", "hbaseTables", "couchdbDatabase", "mongoCollection", "mongoCollections", "tdChildren", "tdStables", "cnosStreams", "cnosStream", "vectorCollection", "vectorCollections"});
         add("view", {"view", "views", "kylinLogicalViews", "kylinLogicalView"});
         add("materialized-view", {"materializedView", "materializedViews", "kylinInternalTables", "kylinInternalTable"});
@@ -847,7 +847,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         return;
     }
     if (node.kind == "table" || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection" ||
-        QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "etcdStatus", "etcdKey", "zooStatus", "kafkaBrokers", "kafkaGroup",
+        QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "etcdStatus", "etcdKey", "consulKey", "consulToken", "consulRole", "consulPolicy", "zooStatus", "kafkaBrokers", "kafkaGroup",
                     "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketGroup", "searchIndex", "searchAlias",
                     "couchbaseCollection", "firestoreCollection", "cosmosContainer", "ravenCollection", "couchdbDatabase", "hbaseTable", "dynamoTable", "natsConsumer",
                     "timescaleAggregate", "timescaleChunk", "streamTable", "streamView", "streamSource", "streamSink", "messageResource",
@@ -1803,7 +1803,7 @@ void NavigationPane::queueRefresh(const QString &profileId) {
         "tables",  "views", "materializedViews", "functions", "procedures", "columns",
         "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "packages", "package", "mongoCollection", "tablespaces",
         "vectorDatabases", "vectorDatabase", "vectorCollections", "vectorCollection", "vectorFields", "vectorIndexes", "vectorPartitions",
-        "vectorAliases", "vectorTenants", "vectorPropertyIndexes",
+        "vectorAliases", "vectorTenants", "vectorPropertyIndexes", "consulKeys", "consulPrefix", "consulAcl", "consulTokens", "consulRoles", "consulPolicies",
         "rabbitVhosts", "rabbitVhost", "rabbitQueues", "rabbitExchanges", "etcdKeys", "etcdDirectory", "kafkaTopics", "kafkaTopic", "kafkaGroups", "rocketTopics", "rocketTopic", "rocketGroups", "zooNode", "tdStables", "tdChildren", "cnosStreams", "cnosStream", "hivePartitions", "impalaPartitions", "iotdbDevices", "iotdbDevice", "iotdbMeasurements", "iotdbTableDevices", "neoLabels", "neoTypes", "neoIndexes", "neoConstraints", "nebulaSpace", "nebulaTags", "nebulaEdges"};
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
         auto *item = *it;
