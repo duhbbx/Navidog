@@ -1,3 +1,4 @@
+#include "quesail/agent_review.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/kylin_catalog.hpp"
 #include "quesail/kyuubi_backend.hpp"
@@ -232,6 +233,23 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
         emit statusChanged("请先选择或新建数据库连接");
         return;
     }
+    const auto review = pane.property("aiReviewId").toString();
+    if (!review.isEmpty() && mode == Mode::Run && action == quesail::TransactionAction::None) {
+        const auto workspace = pane.property("aiReviewWorkspace").toString();
+        bool allowed = false;
+        try {
+            allowed = connections_.sshEnvironment(*profile) != quesail::SshEnvironment::Production &&
+                quesail::canExecuteAgentReview(workspace, review, sql, *profile,
+                    quesail::metadataDatabase(*profile, pane.database), pane.schema);
+            if (!allowed)
+                quesail::updateAgentReviewResult(workspace, review, "edited");
+        } catch (const std::exception &) {}
+        if (!allowed) {
+            pane.setProperty("aiReviewId", QString());
+            emit statusChanged("审核 SQL 或连接范围已变化。请重新审核，或手动检查再执行。");
+            return;
+        }
+    }
     const bool analyzeOnly = mode == Mode::Analyze;
     const QPointer<QueryPane> alive(&pane);
     auto target = *profile;
@@ -433,6 +451,17 @@ void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
                                   ? profileFor(outcome.profileId) : nullptr;
         const bool hasPreview = request.pane->hasQueryPreview();
         request.pane->applyOutcome(outcome, message, profile, request.source);
+        const auto review = request.pane->property("aiReviewId").toString();
+        if (!review.isEmpty() && !outcome.analyzedOnly && !outcome.explained &&
+            outcome.transactionAction == quesail::TransactionAction::None) {
+            const auto state = outcome.result.cancelled ? "cancelled" :
+                !outcome.result.error.isEmpty() ? "failed" :
+                outcome.transactionState == quesail::TransactionState::Active ? "transaction_open" : "executed";
+            try {
+                quesail::updateAgentReviewResult(request.pane->property("aiReviewWorkspace").toString(), review, state);
+            } catch (const std::exception &) {}
+            request.pane->setProperty("aiReviewId", QString());
+        }
         if (!hasPreview && request.submitted.isValid() && !result.cancelled && result.error.isEmpty()) {
             for (const auto &part : outcome.results)
                 if (!part.rows.isEmpty()) {

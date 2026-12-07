@@ -65,6 +65,7 @@ class MainWindow final : public QMainWindow {
                         StartupTiming *startup = nullptr, bool autoConnectOnStartup = true);
     ~MainWindow() override;
     void runCurrent();
+    bool openAgentTarget(const QJsonObject &request);
     void analyzeCurrent();
     void scheduleUpdateCheck();
     bool restoredSession() const { return restoredSession_; }

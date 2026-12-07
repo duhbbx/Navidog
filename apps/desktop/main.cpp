@@ -3,6 +3,10 @@
 #include "startup_timing.hpp"
 #include "quesail/brand_compatibility.hpp"
 #include "quesail/agent_access.hpp"
+#include "quesail/agent_desktop.hpp"
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QJsonDocument>
 #include "quesail/local_store.hpp"
 #include <QSettings>
 #include <QApplication>
@@ -89,6 +93,36 @@ int main(int argc, char** argv) {
     const bool autoConnectOnStartup = !parser.isSet("no-auto-connect");
     OperationMonitor operations(data);
     MainWindow window(data, nullptr, &startup, autoConnectOnStartup);
+    QLocalServer agentBridge;
+    agentBridge.setSocketOptions(QLocalServer::UserAccessOption);
+    const auto agentEndpoint = quesail::agentDesktopServerName(quesail::localStorePath(data));
+    if (!agentBridge.listen(agentEndpoint)) {
+        QLocalServer::removeServer(agentEndpoint);
+        agentBridge.listen(agentEndpoint);
+    }
+    QObject::connect(&agentBridge, &QLocalServer::newConnection, &window, [&] {
+        while (agentBridge.hasPendingConnections()) {
+            auto *peer = agentBridge.nextPendingConnection();
+            peer->setReadBufferSize(96 * 1024);
+            QObject::connect(peer, &QLocalSocket::disconnected, peer, &QObject::deleteLater);
+            const auto process = [peer, &window] {
+                if (peer->bytesAvailable() >= 96 * 1024) {
+                    peer->abort();
+                    return;
+                }
+                if (!peer->canReadLine())
+                    return;
+                const auto request = QJsonDocument::fromJson(peer->readLine(96 * 1024)).object();
+                const bool opened = window.openAgentTarget(request);
+                peer->write(opened ? "{\"opened\":true}\n" : "{\"opened\":false}\n");
+                peer->disconnectFromServer();
+            };
+            QObject::connect(peer, &QLocalSocket::readyRead, peer, process);
+            QTimer::singleShot(5000, peer, [peer] { peer->disconnectFromServer(); });
+            if (peer->canReadLine())
+                process();
+        }
+    });
     startup.mark("window_ready_to_show");
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &window, [&] { startup.write(data); });
     window.show();

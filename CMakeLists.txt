@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(Quesail VERSION 0.58.85 LANGUAGES C CXX)
+project(Quesail VERSION 0.58.86 LANGUAGES C CXX)
 if(PROJECT_VERSION_PATCH GREATER_EQUAL 100)
     math(EXPR quesail_next_minor "${PROJECT_VERSION_MINOR} + ${PROJECT_VERSION_PATCH} / 100")
     math(EXPR quesail_next_patch "${PROJECT_VERSION_PATCH} % 100")
@@ -88,8 +88,10 @@ else()
 endif()
 find_package(PkgConfig QUIET)
 add_library(quesail_core
-    src/core/mysql_accounts.cpp src/core/agent_access.cpp src/core/agent_sample.cpp
-    include/quesail/ai_completion.hpp src/core/ai_completion.cpp resources/agent/quesail_agent.qrc
+    src/core/mysql_accounts.cpp src/core/agent_access.cpp src/core/agent_sample.cpp src/core/agent_server_query.cpp src/core/agent_management.cpp src/core/agent_review.cpp src/core/agent_desktop.cpp src/core/agent_documents.cpp
+    include/quesail/ai_agent.hpp src/core/ai_agent.cpp
+    include/quesail/ai_local_cli.hpp src/core/ai_local_cli.cpp
+    include/quesail/ai_completion.hpp src/core/ai_completion.cpp src/core/ai_protocol.cpp src/core/ai_profiles.cpp src/core/ai_skills.cpp resources/agent/quesail_agent.qrc
     src/core/server_accounts.cpp src/core/server_account_catalog.cpp src/core/server_account_changes.cpp src/core/server_account_commands.cpp src/core/risingwave.cpp src/core/materialize.cpp src/core/intersystems.cpp
     src/core/debugger.cpp src/core/mysql_routine_debugger.cpp src/core/dameng_debugger.cpp src/core/yashan_debugger.cpp src/core/intersystems_debugger.cpp
     src/core/jdbc_catalog.cpp src/core/informix.cpp src/core/sundb.cpp src/core/oscar.cpp src/core/metadata_store.cpp src/core/metadata_collect.cpp src/core/metadata_catalog.cpp
@@ -293,7 +295,7 @@ else()
     target_compile_options(quesail_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 set(quesail_desktop_sources
-    apps/desktop/ai_assistant.cpp
+    apps/desktop/ai_assistant.cpp apps/desktop/ai_model_dialog.cpp apps/desktop/agent_mcp_settings.cpp
     apps/desktop/main.cpp apps/desktop/main_window.cpp apps/desktop/navigation_pane.cpp apps/desktop/navigation_actions.cpp apps/desktop/dynamodb_dialog.cpp apps/desktop/document_editor.cpp apps/desktop/etcd_key_editor.cpp apps/desktop/consul_acl_editor.cpp apps/desktop/nacos_editor.cpp apps/desktop/zookeeper_editor.cpp apps/desktop/kylin_actions.cpp apps/desktop/query_snippet_controller.cpp apps/desktop/database_tools.cpp apps/desktop/sql_file_dialog.cpp apps/desktop/workspace_lifecycle.cpp apps/desktop/workspace_session_store.cpp apps/desktop/workspace_tabs.cpp apps/desktop/query_session_controller.cpp apps/desktop/query_safety_controller.cpp apps/desktop/query_parameter_dialog.cpp apps/desktop/editor_sql_tools.cpp apps/desktop/query_context_controller.cpp apps/desktop/context_select.cpp apps/desktop/quick_action_icons.cpp apps/desktop/metadata_controller.cpp apps/desktop/sql_formatting.cpp apps/desktop/sql_conversion.cpp apps/desktop/sql_optimization.cpp apps/desktop/application_settings.cpp apps/desktop/export_paths.cpp apps/desktop/application_help.cpp apps/desktop/driver_manager_pane.cpp apps/desktop/java_launch_dialog.cpp apps/desktop/operation_monitor.cpp apps/desktop/query_pane.cpp apps/desktop/neo4j_graph_view.cpp apps/desktop/query_messages.cpp apps/desktop/sql_ast_view.cpp apps/desktop/sql_outline.cpp apps/desktop/estimated_plan_view.cpp apps/desktop/objects_pane.cpp apps/desktop/objects_controller.cpp apps/desktop/statement_controller.cpp apps/desktop/source_pane.cpp apps/desktop/debug_controller.cpp apps/desktop/debug_pane.cpp apps/desktop/source_controller.cpp apps/desktop/object_dialogs.cpp apps/desktop/batch_object_controller.cpp apps/desktop/bulk_table_dialog.cpp apps/desktop/connection_controller.cpp apps/desktop/connection_transfer.cpp apps/desktop/connection_dialog.cpp apps/desktop/connection_options_editor.cpp apps/desktop/sequence_dialog.cpp apps/desktop/namespace_dialog.cpp apps/desktop/tablespace_dialog.cpp apps/desktop/cql_index_dialog.cpp apps/desktop/cql_view_dialog.cpp apps/desktop/cql_table_dialog.cpp apps/desktop/sqlserver_indexed_view_dialog.cpp apps/desktop/db2_mqt_dialog.cpp apps/desktop/table_task_dialog.cpp apps/desktop/task_center.cpp apps/desktop/table_report_dialog.cpp apps/desktop/table_design_controller.cpp apps/desktop/table_pane.cpp apps/desktop/table_object_model.cpp apps/desktop/data_pane.cpp
     apps/desktop/editor.cpp apps/desktop/sql_text_view.cpp apps/desktop/editor_completion.cpp apps/desktop/editor_diagnostics.cpp apps/desktop/editor_search.cpp apps/desktop/editor_commands.cpp apps/desktop/result_model.cpp apps/desktop/result_grid.cpp)
 if(QUESAIL_HARMONYOS)
@@ -447,7 +449,7 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
         add_dependencies(quesail-tests quesail-jdbc)
     endif()
     add_test(NAME quesail-core COMMAND quesail-tests)
-    add_executable(quesail-ui-tests tests/ui_test.cpp apps/desktop/ai_assistant.cpp
+    add_executable(quesail-ui-tests tests/ui_test.cpp apps/desktop/ai_assistant.cpp apps/desktop/ai_model_dialog.cpp apps/desktop/agent_mcp_settings.cpp
         apps/desktop/main_window.cpp apps/desktop/navigation_pane.cpp apps/desktop/navigation_actions.cpp apps/desktop/dynamodb_dialog.cpp apps/desktop/document_editor.cpp apps/desktop/etcd_key_editor.cpp apps/desktop/consul_acl_editor.cpp apps/desktop/nacos_editor.cpp apps/desktop/zookeeper_editor.cpp apps/desktop/kylin_actions.cpp apps/desktop/query_snippet_controller.cpp apps/desktop/database_tools.cpp apps/desktop/sql_file_dialog.cpp apps/desktop/workspace_lifecycle.cpp apps/desktop/workspace_session_store.cpp apps/desktop/workspace_tabs.cpp apps/desktop/query_session_controller.cpp apps/desktop/query_safety_controller.cpp apps/desktop/query_parameter_dialog.cpp apps/desktop/editor_sql_tools.cpp apps/desktop/query_context_controller.cpp apps/desktop/context_select.cpp apps/desktop/quick_action_icons.cpp apps/desktop/metadata_controller.cpp apps/desktop/sql_formatting.cpp apps/desktop/sql_conversion.cpp apps/desktop/sql_optimization.cpp apps/desktop/application_settings.cpp apps/desktop/export_paths.cpp apps/desktop/application_help.cpp apps/desktop/driver_manager_pane.cpp apps/desktop/java_launch_dialog.cpp apps/desktop/operation_monitor.cpp apps/desktop/query_pane.cpp apps/desktop/neo4j_graph_view.cpp apps/desktop/query_messages.cpp apps/desktop/sql_ast_view.cpp apps/desktop/sql_outline.cpp apps/desktop/estimated_plan_view.cpp apps/desktop/objects_pane.cpp apps/desktop/objects_controller.cpp apps/desktop/statement_controller.cpp apps/desktop/source_pane.cpp apps/desktop/debug_controller.cpp apps/desktop/debug_pane.cpp apps/desktop/source_controller.cpp apps/desktop/object_dialogs.cpp apps/desktop/batch_object_controller.cpp apps/desktop/bulk_table_dialog.cpp apps/desktop/connection_controller.cpp apps/desktop/connection_transfer.cpp apps/desktop/connection_dialog.cpp apps/desktop/connection_options_editor.cpp apps/desktop/sequence_dialog.cpp apps/desktop/namespace_dialog.cpp apps/desktop/tablespace_dialog.cpp apps/desktop/cql_index_dialog.cpp apps/desktop/cql_view_dialog.cpp apps/desktop/cql_table_dialog.cpp apps/desktop/sqlserver_indexed_view_dialog.cpp apps/desktop/db2_mqt_dialog.cpp apps/desktop/table_task_dialog.cpp apps/desktop/task_center.cpp apps/desktop/table_report_dialog.cpp apps/desktop/table_design_controller.cpp apps/desktop/table_pane.cpp apps/desktop/table_object_model.cpp apps/desktop/data_pane.cpp apps/desktop/editor.cpp apps/desktop/sql_text_view.cpp apps/desktop/editor_completion.cpp apps/desktop/editor_diagnostics.cpp apps/desktop/editor_search.cpp apps/desktop/editor_commands.cpp apps/desktop/result_model.cpp apps/desktop/result_grid.cpp)
     target_include_directories(quesail-ui-tests PRIVATE apps/desktop)
     target_link_libraries(quesail-ui-tests PRIVATE quesail_core ${QUESAIL_QT}::Widgets ${QUESAIL_QT}::Test)
@@ -523,7 +525,7 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     set_tests_properties(quesail-ui PROPERTIES TIMEOUT 120)
 endif()
 if(NOT QUESAIL_HARMONYOS)
-    add_executable(quesail-cli apps/tools/agent_cli.cpp)
+    add_executable(quesail-cli apps/tools/agent_cli.cpp apps/tools/agent_mcp.cpp)
     target_link_libraries(quesail-cli PRIVATE quesail_core)
     if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
         add_executable(quesail-agent-tests tests/agent_access_test.cpp)

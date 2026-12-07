@@ -3,6 +3,7 @@
 #include "quesail/metadata_cache.hpp"
 #include "secret_crypto.hpp"
 #include <QFile>
+#include <QCryptographicHash>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -172,6 +173,42 @@ void loadConnectionSecrets(ConnectionProfile &p) {
     p.http.proxyPassword = root["proxyPassword"].toString();
   }
   p.secretsLoaded = true;
+}
+QByteArray readWorkspaceSecret(const QString &workspace, const QString &name) {
+  LocalStore store(workspace);
+  ConnectionProfile owner;
+  owner.id = "ai-vault:" + QString::fromLatin1(QCryptographicHash::hash(name.toUtf8(), QCryptographicHash::Sha256).toHex());
+  owner.credentialStorePath = workspace;
+  const auto value = store.document(owner.id);
+  return value && !value->isEmpty() ? crypt(*value, owner, false, store) : QByteArray{};
+}
+void mutateWorkspaceSecret(const QString &workspace, const QString &name,
+                           const std::function<QByteArray (const QByteArray &)> &update) {
+  LocalStore store(workspace);
+  ConnectionProfile owner;
+  owner.id = "ai-vault:" + QString::fromLatin1(QCryptographicHash::hash(name.toUtf8(), QCryptographicHash::Sha256).toHex());
+  owner.credentialStorePath = workspace;
+  store.transaction([&] {
+    const auto saved = store.document(owner.id);
+    auto plain = saved && !saved->isEmpty() ? crypt(*saved, owner, false, store) : QByteArray{};
+    auto value = update(plain);
+    plain.fill('\0');
+    if (value.size() > 60000)
+      fail();
+    store.putDocument(owner.id, value.isEmpty() ? QByteArray("") : crypt(value, owner, true, store));
+    value.fill('\0');
+  });
+}
+void writeWorkspaceSecret(const QString &workspace, const QString &name, const QByteArray &value) {
+  if (value.size() > 60000)
+    fail();
+  LocalStore store(workspace);
+  ConnectionProfile owner;
+  owner.id = "ai-vault:" + QString::fromLatin1(QCryptographicHash::hash(name.toUtf8(), QCryptographicHash::Sha256).toHex());
+  owner.credentialStorePath = workspace;
+  store.transaction([&] {
+    store.putDocument(owner.id, value.isEmpty() ? QByteArray("") : crypt(value, owner, true, store));
+  });
 }
 void removeConnectionSecrets(
     const QString &) { /* Legacy API cannot address a workspace; no OS access.

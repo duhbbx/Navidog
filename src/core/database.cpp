@@ -144,7 +144,10 @@ class SQLiteDatabase final : public Database {
         case SQLITE_RECURSIVE:
             return SQLITE_OK;
         case SQLITE_READ:
-            return database && std::strcmp(database, "main") == 0 ? SQLITE_OK : SQLITE_DENY;
+            // SQLite omits the schema for some implicit reads such as COUNT(*).
+            // These connections start with no attached databases and the same
+            // authorizer denies ATTACH and every operation on temp.
+            return !database || std::strcmp(database, "main") == 0 ? SQLITE_OK : SQLITE_DENY;
         case SQLITE_FUNCTION: {
             static const QSet<QByteArray> allowed{
                 "abs", "avg", "cast", "char", "coalesce", "concat", "concat_ws",
@@ -179,7 +182,8 @@ public:
     QString serverVersion() override { return QString::fromUtf8(sqlite3_libversion()); }
     ~SQLiteDatabase() override { if (db_) sqlite3_close(db_); }
     QueryResult execute(const QString& query, QueryLimits limits, const Cancellation& cancel) override { return executeBound(query,{},limits,cancel); }
-    QueryResult executeAgentRead(const QString &query, QueryLimits limits, const Cancellation &cancel) override {
+    QueryResult executeAgentRead(const QString &query, QueryLimits limits, const Cancellation &cancel,
+                                 const QVector<QVariant> &parameters) override {
         if (sqlite3_db_readonly(db_, "main") != 1)
             fail("The SQLite connection must be opened read-only.");
         const auto bytes = query.toUtf8();
@@ -201,7 +205,7 @@ public:
             agentRead_ = false;
             sqlite3_set_authorizer(db_, nullptr, nullptr);
         });
-        return executeBound(query, {}, limits, cancel);
+        return executeBound(query, parameters, limits, cancel);
     }
     QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel) override {
         validate(query, sql::Dialect::SQLite,definitionMode_); Collector c(limits); c.preview = &preview_;
@@ -949,8 +953,9 @@ public:
             return database_->executeWithPreview(sql, &values, limits, cancel, preview_);
         return database_->executeBound(sql, values, limits, cancel);
     }
-    QueryResult executeAgentRead(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
-        return database_->executeAgentRead(sql, limits, cancel);
+    QueryResult executeAgentRead(const QString &sql, QueryLimits limits, const Cancellation &cancel,
+                                 const QVector<QVariant> &parameters) override {
+        return database_->executeAgentRead(sql, limits, cancel, parameters);
     }
     QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
         return database_->readPreparedPlan(sql, limits, cancel);

@@ -84,6 +84,12 @@ class QueryPane : public WorkspacePane {
     bool safetyReviewPending_ = false;
 public:
     const quesail::QueryResult& primaryCachedResult() const { return model->result(); }
+    struct AiEvidence {
+        QString profile, database, schema, error;
+        int revision = -1;
+        bool hasRows = false;
+    };
+    const AiEvidence &aiEvidence() const { return aiEvidence_; }
     void invalidateResultEditing();
     quesail::ScriptDocument script;
     bool dirty()const;
@@ -298,6 +304,8 @@ public:
         resultSplitter->setSizes(horizontal ? QList<int>{600,600} : QList<int>{360,350});
     }
     QJsonObject sessionState() const override;
+private:
+    AiEvidence aiEvidence_;
 protected:
     void showEvent(QShowEvent *) override;
 signals:

@@ -1,0 +1,34 @@
+#pragma once
+#include "ai_completion.hpp"
+#include "ai_local_cli.hpp"
+
+namespace quesail {
+
+enum class AiProviderKind { Api, Codex, ClaudeCode };
+
+struct AiProfile {
+    QString id, name, endpoint, model, executable, reasoning, proxy;
+    AiProviderKind provider = AiProviderKind::Api;
+    AiApi api = AiApi::ChatCompletions;
+    int rounds = 8;
+};
+
+struct AiProfileCatalog {
+    QVector<AiProfile> entries;
+    QString current;
+};
+
+struct AiProfileSecrets {
+    QByteArray key;
+    QMap<QByteArray, QByteArray> headers;
+};
+
+AiProfileCatalog loadAiProfiles(const QString &workspace);
+void saveAiProfiles(const QString &workspace, const AiProfileCatalog &catalog);
+const AiProfile *activeAiProfile(const AiProfileCatalog &catalog);
+AiProfileSecrets loadAiProfileSecrets(const QString &workspace, const AiProfile &profile);
+void saveAiProfileSecrets(const QString &workspace, const AiProfile &profile, const AiProfileSecrets &secrets);
+AiModelRequest aiModelRequest(const AiProfile &profile, const AiProfileSecrets &secrets);
+AiCliKind aiCliKind(AiProviderKind provider);
+
+}

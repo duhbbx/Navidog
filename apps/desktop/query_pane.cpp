@@ -435,6 +435,7 @@ bool QueryPane::hasActiveTransaction() const {
 }
 
 void QueryPane::resetSession() {
+    aiEvidence_ = {};
     sessionId = QUuid::createUuid().toString(QUuid::Id128);
     sessionDatabase.clear();
     redisSessionDatabase->clear();
@@ -1097,6 +1098,13 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
     }
 
     const bool hasResults = outcome.transactionAction == quesail::TransactionAction::None;
+    if (hasResults && !outcome.explained && !outcome.result.cancelled && outcome.sessionId == sessionId &&
+        source.document == editor->document() && source.revision == editor->document()->revision()) {
+        aiEvidence_ = {profileId, database, schema, outcome.result.error.left(2500),
+                       source.revision, !outcome.result.columns.isEmpty() || !outcome.results.isEmpty()};
+    } else {
+        aiEvidence_ = {};
+    }
     const bool query = kind == quesail::WorkspaceTabKind::Query;
     if (query) {
         for (const auto& statement : outcome.statementTrace)

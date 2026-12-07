@@ -1,208 +1,53 @@
-#include "quesail/agent_access.hpp"
+#include "agent_mcp.hpp"
+#include "quesail/agent_management.hpp"
+#include "quesail/agent_desktop.hpp"
 #include "quesail/ai_completion.hpp"
+#include "quesail/ai_local_cli.hpp"
+#include "quesail/ai_agent.hpp"
+#include "quesail/ai_profiles.hpp"
 #include "quesail/local_store.hpp"
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
-#include <QFile>
 #include <QEventLoop>
-#include <QSettings>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
-#include <QHash>
-#include <condition_variable>
-#include <deque>
-#include <mutex>
-#include <thread>
-#include <cstdio>
+#include <algorithm>
 #include <stdexcept>
 
 using namespace quesail;
 
 namespace {
-constexpr int maxMessageBytes = 256 * 1024;
-
-void writeJson(FILE *stream, const QJsonObject &object) {
-    static std::mutex output;
-    const std::lock_guard<std::mutex> lock(output);
-    auto bytes = QJsonDocument(object).toJson(QJsonDocument::Compact);
-    bytes.append('\n');
-    std::fwrite(bytes.constData(), 1, size_t(bytes.size()), stream);
-    std::fflush(stream);
-}
-
-QJsonObject rpcError(const QJsonValue &id, int code, const QString &message) {
-    return {{"jsonrpc", "2.0"}, {"id", id},
-            {"error", QJsonObject{{"code", code}, {"message", message}}}};
-}
-
-QJsonObject rpcResult(const QJsonValue &id, const QJsonObject &result) {
-    return {{"jsonrpc", "2.0"}, {"id", id}, {"result", result}};
-}
-
-class McpServer {
-public:
-    explicit McpServer(QString workspace)
-        : workspace_(std::move(workspace)), workers_{std::thread([this] { work(); }), std::thread([this] { work(); })} {}
-    ~McpServer() {
-        {
-            const std::lock_guard<std::mutex> lock(mutex_);
-            stopping_ = true;
-        }
-        available_.notify_all();
-        for (auto &worker : workers_)
-            worker.join();
-    }
-
-    QJsonObject request(const QByteArray &bytes) {
-        QJsonParseError error;
-        const auto document = QJsonDocument::fromJson(bytes, &error);
-        if (error.error != QJsonParseError::NoError)
-            return rpcError(QJsonValue::Null, -32700, "Parse error");
-        if (!document.isObject())
-            return rpcError(QJsonValue::Null, -32600, "Invalid request");
-
-        const auto object = document.object();
-        const auto id = object.value("id");
-        const auto method = object.value("method");
-        if (object.value("jsonrpc").toString() != "2.0" || !method.isString() ||
-            (!id.isUndefined() && !id.isString() && !id.isDouble()))
-            return rpcError(QJsonValue::Null, -32600, "Invalid request");
-        if (id.isUndefined()) {
-            if (method.toString() == "notifications/initialized" && phase_ == Phase::Negotiated)
-                phase_ = Phase::Ready;
-            else if (method.toString() == "notifications/cancelled")
-                cancel(object.value("params").toObject().value("requestId"));
-            return {};
-        }
-
-        const auto params = object.value("params");
-        if (!params.isUndefined() && !params.isObject())
-            return rpcError(id, -32602, "Expected named parameters");
-        if (method.toString() == "initialize")
-            return initialize(id, params.toObject());
-        if (method.toString() == "ping")
-            return rpcResult(id, {});
-        if (phase_ != Phase::Ready)
-            return rpcError(id, -32002, "Server is not initialized");
-        if (method.toString() == "tools/list") {
-            if (params.toObject().contains("cursor"))
-                return rpcError(id, -32602, "There is no next page");
-            return rpcResult(id, {{"tools", agentToolDefinitions()}});
-        }
-        if (method.toString() == "tools/call") {
-            const auto name = params.toObject().value("name");
-            const auto args = params.toObject().value("arguments");
-            if (!name.isString() || (!args.isUndefined() && !args.isObject()))
-                return rpcError(id, -32602, "Expected a tool name and arguments object");
-            return enqueue(id, name.toString(), args.toObject());
-        }
-        return rpcError(id, -32601, "Method not found");
-    }
-
-private:
-    enum class Phase { New, Negotiated, Ready };
-    Phase phase_ = Phase::New;
-    QString workspace_;
-
-    struct State {
-        const Cancellation token = std::make_shared<std::atomic_bool>(false);
-        bool cancelled = false;
-    };
-    struct Call {
-        QByteArray key;
-        QJsonValue id;
-        QString name;
-        QJsonObject arguments;
-        std::shared_ptr<State> state;
-    };
-    std::mutex mutex_;
-    std::condition_variable available_;
-    std::deque<Call> queue_;
-    QHash<QByteArray, std::shared_ptr<State>> inFlight_;
-    bool stopping_ = false;
-    std::thread workers_[2];
-
-    static QByteArray requestKey(const QJsonValue &id) {
-        return QJsonDocument(QJsonArray{id}).toJson(QJsonDocument::Compact);
-    }
-
-    QJsonObject enqueue(const QJsonValue &id, const QString &name, QJsonObject args) {
-        const auto key = requestKey(id);
-        {
-            const std::lock_guard<std::mutex> lock(mutex_);
-            if (inFlight_.contains(key))
-                return rpcError(id, -32600, "A request with this ID is already running");
-            if (inFlight_.size() >= 8)
-                return rpcError(id, -32000, "Too many concurrent Quesail tool requests");
-            const auto state = std::make_shared<State>();
-            queue_.push_back({key, id, name, std::move(args), state});
-            inFlight_.insert(key, state);
-        }
-        available_.notify_one();
-        return {};
-    }
-
-    void cancel(const QJsonValue &id) {
-        if (!id.isString() && !id.isDouble())
-            return;
-        const std::lock_guard<std::mutex> lock(mutex_);
-        if (const auto state = inFlight_.value(requestKey(id))) {
-            state->cancelled = true;
-            state->token->store(true);
-        }
-    }
-
-    void work() {
-        while (true) {
-            Call call;
-            {
-                std::unique_lock<std::mutex> lock(mutex_);
-                available_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
-                if (queue_.empty())
-                    return;
-                call = std::move(queue_.front());
-                queue_.pop_front();
+bool writeCsv(const QJsonObject &result) {
+    if (!result.value("columns").isArray() || !result.value("rows").isArray())
+        return false;
+    const auto writeRow = [](const QJsonArray &row) {
+        QByteArray line;
+        bool first = true;
+        for (const auto &value : row) {
+            if (!first)
+                line += ',';
+            first = false;
+            QString field = value.isString() ? value.toString() : value.isNull() ? QString() : value.toVariant().toString();
+            if (value.isObject() || value.isArray()) {
+                const auto json = value.isObject() ? QJsonDocument(value.toObject()) : QJsonDocument(value.toArray());
+                field = QString::fromUtf8(json.toJson(QJsonDocument::Compact));
             }
-            QJsonObject response;
-            try {
-                const auto result = runAgentTool(workspace_, call.name, call.arguments, call.state->token);
-                if (result.code == "UNKNOWN_TOOL") {
-                    response = rpcError(call.id, -32602, result.message);
-                } else {
-                    const auto data = result.json();
-                    const auto content = QString::fromUtf8(QJsonDocument(data).toJson(QJsonDocument::Compact));
-                    response = rpcResult(call.id, {{"structuredContent", data}, {"isError", !result},
-                        {"content", QJsonArray{QJsonObject{{"type", "text"}, {"text", content}}}}});
-                }
-            } catch (const std::exception &) {
-                response = rpcError(call.id, -32603, "Quesail tool failed unexpectedly");
-            }
-            const std::lock_guard<std::mutex> lock(mutex_);
-            inFlight_.remove(call.key);
-            if (!call.state->cancelled)
-                writeJson(stdout, response);
+            line += '"' + field.toUtf8().replace("\"", "\"\"") + '"';
         }
-    }
-
-    QJsonObject initialize(const QJsonValue &id, const QJsonObject &params) {
-        if (phase_ != Phase::New)
-            return rpcError(id, -32600, "The connection has already initialized");
-        const auto requested = params.value("protocolVersion");
-        if (!requested.isString())
-            return rpcError(id, -32602, "Missing protocolVersion");
-        phase_ = Phase::Negotiated;
-        const QString latest = "2025-11-25";
-        const QStringList supported{latest, "2025-06-18", "2025-03-26", "2024-11-05"};
-        return rpcResult(id, {{"protocolVersion", supported.contains(requested.toString()) ? requested : QJsonValue(latest)},
-            {"serverInfo", QJsonObject{{"name", "quesail"}, {"version", QUESAIL_VERSION}}},
-            {"capabilities", QJsonObject{{"tools", QJsonObject{}}}},
-            {"instructions", "List explicitly shared connections first. Inspect schema before drafting SQL."}});
-    }
-};
-
-QString readInput() {
-    QFile input;
-    if (!input.open(stdin, QIODevice::ReadOnly))
+        line += '\n';
+        return std::fwrite(line.constData(), 1, size_t(line.size()), stdout) == size_t(line.size());
+    };
+    bool good = writeRow(result.value("columns").toArray());
+    for (const auto &row : result.value("rows").toArray())
+        good = writeRow(row.toArray()) && good;
+    std::fflush(stdout);
+    return good;
+}
+QString readInput(const QString &file = {}) {
+    QFile input(file);
+    if (!(file.isEmpty() ? input.open(stdin, QIODevice::ReadOnly) : input.open(QIODevice::ReadOnly)))
         throw std::runtime_error("Could not open standard input.");
     const auto bytes = input.read(64 * 1024 + 1);
     if (bytes.size() > 64 * 1024)
@@ -213,69 +58,97 @@ QString readInput() {
     return text;
 }
 
-AgentToolResult askModel(const QString &endpoint, const QString &model, const QString &dialect) {
-    const auto question = readInput().trimmed();
+AgentToolResult askModel(const QCommandLineParser &parser, const QString &directory, const AgentScope &scope) {
+    const auto question = readInput(parser.value("file")).trimmed();
+    const auto dialect = parser.value("dialect");
     if (question.isEmpty() || question.size() > 10000 || dialect.size() > 200)
         return {{}, "INVALID_QUESTION", "Provide a question of 1 to 10,000 characters on stdin."};
     QJsonObject input{{"question", question}};
     if (!dialect.isEmpty())
         input.insert("dialect", dialect);
 
-    QSettings settings;
-    auto url = aiCompletionEndpoint(endpoint.isEmpty() ? settings.value("ai/endpoint").toString() : endpoint);
-    const auto modelName = model.isEmpty() ? settings.value("ai/model").toString() : model;
-    if (url.isEmpty() || modelName.trimmed().isEmpty())
-        return {{}, "MODEL_NOT_CONFIGURED", "Configure a model in Quesail or pass --endpoint and --model."};
-
-    AiCompletion client;
+    const auto workspace = localStorePath(directory);
+    const auto catalog = loadAiProfiles(workspace);
+    const auto *selected = activeAiProfile(catalog);
+    if (parser.isSet("profile")) {
+        const auto name = parser.value("profile");
+        const auto found = std::find_if(catalog.entries.cbegin(), catalog.entries.cend(), [&name](const auto &entry) {
+            return entry.id == name || entry.name == name;
+        });
+        if (found == catalog.entries.cend())
+            return {{}, "MODEL_PROFILE_NOT_FOUND", "Choose a model profile configured in Quesail."};
+        selected = &*found;
+    }
+    QString provider = parser.value("provider");
+    if (selected && !parser.isSet("provider") && !parser.isSet("endpoint")) {
+        provider = selected->provider == AiProviderKind::Codex ? "codex" :
+                   selected->provider == AiProviderKind::ClaudeCode ? "claude" : "api";
+    }
+    const auto messages = aiAssistantMessages(input, !scope.connection.isEmpty());
     QEventLoop waiting;
     bool done = false;
     AgentToolResult result;
-    QObject::connect(&client, &AiCompletion::completed, &waiting, [&](const QString &answer) {
+    const auto success = [&](const QString &answer) {
         result.data = {{"answer", answer}, {"sqlDraft", aiSqlDraft(answer)}};
         done = true;
         waiting.quit();
-    });
-    QObject::connect(&client, &AiCompletion::failed, &waiting, [&](const QString &message) {
+    };
+    const auto failure = [&](const QString &message) {
         result = {{}, "MODEL_REQUEST_FAILED", message};
         done = true;
         waiting.quit();
-    });
-    client.send(url, modelName.trimmed(), qgetenv("QUESAIL_AI_API_KEY"), aiAssistantMessages(input));
+    };
+    AiCompletion client;
+    AiLocalCli local;
+    AiAgent agent;
+    if (provider == "codex" || provider == "claude") {
+        QObject::connect(&local, &AiLocalCli::completed, &waiting, success);
+        QObject::connect(&local, &AiLocalCli::failed, &waiting, failure);
+        QString prompt;
+        for (const auto &entry : messages)
+            prompt += entry.toObject().value("content").toString() + "\n\n";
+        local.run(provider == "codex" ? AiCliKind::Codex : AiCliKind::ClaudeCode,
+                  parser.isSet("executable") || !selected ? parser.value("executable") : selected->executable,
+                  parser.isSet("model") || !selected ? parser.value("model") : selected->model,
+                  prompt, directory, scope);
+    } else if (provider == "api") {
+        AiProfile use = selected ? *selected : AiProfile{};
+        if (parser.isSet("api")) {
+            const auto style = parser.value("api");
+            if (!QStringList{"chat", "responses", "anthropic"}.contains(style))
+                return {{}, "INVALID_API", "Choose chat, responses, or anthropic for --api."};
+            use.api = aiApiFromKey(style);
+        }
+        if (parser.isSet("endpoint"))
+            use.endpoint = aiCompletionEndpoint(parser.value("endpoint"), use.api).toString();
+        if (parser.isSet("model"))
+            use.model = parser.value("model");
+        if (use.endpoint.isEmpty() || use.model.trimmed().isEmpty())
+            return {{}, "MODEL_NOT_CONFIGURED", "Configure a model in Quesail or pass --endpoint and --model."};
+        auto credentials = selected && use.api == selected->api && use.endpoint == selected->endpoint ?
+            loadAiProfileSecrets(workspace, *selected) : AiProfileSecrets{};
+        if (credentials.key.isEmpty())
+            credentials.key = qgetenv("QUESAIL_AI_API_KEY");
+        const auto options = aiModelRequest(use, credentials);
+        if (scope.connection.isEmpty()) {
+            QObject::connect(&client, &AiCompletion::completed, &waiting, success);
+            QObject::connect(&client, &AiCompletion::failed, &waiting, failure);
+            client.send(options, messages);
+        } else {
+            QObject::connect(&agent, &AiAgent::completed, &waiting, success);
+            QObject::connect(&agent, &AiAgent::failed, &waiting, failure);
+            agent.start(localStorePath(directory), scope, options, messages);
+        }
+    } else {
+        return {{}, "INVALID_PROVIDER", "Choose api, codex, or claude for --provider."};
+    }
     if (!done)
         waiting.exec();
     return result;
 }
 
-int runMcp(const QString &workspace) {
-    QFile input;
-    if (!input.open(stdin, QIODevice::ReadOnly))
-        return 1;
-    McpServer server(workspace);
-    QByteArray message;
-    bool overflow = false;
-    while (true) {
-        const auto chunk = input.readLine(maxMessageBytes + 2);
-        if (chunk.isEmpty())
-            break;
-        if (message.size() + chunk.size() > maxMessageBytes)
-            overflow = true;
-        if (!overflow)
-            message += chunk;
-        if (!chunk.endsWith('\n'))
-            continue;
-        const auto response = overflow ? rpcError(QJsonValue::Null, -32600, "Message exceeds 256 KiB") :
-            server.request(message);
-        if (!response.isEmpty())
-            writeJson(stdout, response);
-        overflow = false;
-        message.clear();
-    }
-    return 0;
-}
-
 int fail(const QString &code, const QString &message) {
-    writeJson(stderr, AgentToolResult{{}, code, message}.json());
+    writeAgentJson(stderr, AgentToolResult{{}, code, message}.json());
     return 1;
 }
 }
@@ -292,17 +165,27 @@ int main(int argc, char **argv) {
     parser.addVersionOption();
     parser.addOption({"endpoint", "OpenAI-compatible endpoint for ask.", "url"});
     parser.addOption({"model", "Model name for ask.", "name"});
+    parser.addOption({"api", "API style for ask (chat, responses, anthropic).", "style", "chat"});
+    parser.addOption({"profile", "Saved Quesail model profile ID or name for ask.", "profile"});
+    parser.addOption({"provider", "Provider for ask (api, codex, claude).", "provider", "api"});
+    parser.addOption({"executable", "Override the local Codex or Claude Code executable.", "path"});
+    parser.addOption({"file", "Read SQL, structured select JSON, or a prompt from this file.", "path"});
     parser.addOption({"dialect", "SQL dialect to include with ask.", "name"});
-    parser.addOption({"format", "Client configuration format (json or codex).", "format", "json"});
+    parser.addOption({"port", "Loopback HTTP MCP port (0 chooses a free port).", "port", "5225"});
+    parser.addOption({"transport", "MCP configuration transport (stdio or http).", "transport", "stdio"});
+    parser.addOption({"rotate", "Rotate the stored HTTP MCP token."});
+    parser.addOption({"format", "Output format (json, csv for row results, or codex for configuration).", "format", "json"});
     parser.addOption({"data-dir", "Use this Quesail workspace directory.", "path"});
     parser.addOption({"connection", "ID from the connections command.", "id"});
+    parser.addOption({"database", "Bind tools to the selected database name.", "name"});
+    parser.addOption({"read-only", "Restrict this MCP invocation to read-only tools."});
     parser.addOption({"schema", "Restrict discovery to one schema.", "name"});
     parser.addOption({"filter", "Search object names for this substring.", "text"});
     parser.addOption({"columns", "One exact column name per --columns option for sample.", "name"});
     parser.addOption({"object", "Exact object name for describe.", "name"});
     parser.addOption({"limit", "Maximum number of objects or query rows.", "count"});
     parser.addOption({"skills-dir", "Parent directory for the Quesail Skill.", "path"});
-    parser.addPositionalArgument("command", "connections, objects, describe, sample, query (SQL on stdin), ask (question on stdin), mcp, config, or agent setup.");
+    parser.addPositionalArgument("command", "connections, objects, describe, sample, select, query, ask, doctor, capabilities, context, open, open-sql, mcp, serve, config, agent setup, agent status, or agent http-token.");
     parser.process(app);
 
     const auto words = parser.positionalArguments();
@@ -315,35 +198,79 @@ int main(int argc, char **argv) {
     const auto launcher = agentExecutable();
     const auto executable = launcher.isEmpty() ? app.applicationFilePath() : launcher;
     try {
-        if (command == "agent" && words == QStringList{"agent", "setup"}) {
-            const auto skills = parser.isSet("skills-dir") ? QDir(parser.value("skills-dir")).absolutePath() :
-                QDir(QDir::homePath()).filePath(".agents/skills");
-            const auto path = installAgentSkill(skills);
-            writeJson(stdout, {{"skill", path}, {"mcp", agentClientConfig(executable, directory)}});
+        bool validPort = false;
+        const auto port = parser.value("port").toInt(&validPort);
+        if (!validPort || port < 0 || port > 65535)
+            return fail("INVALID_PORT", "Use a port between 0 and 65535.");
+        if (words == QStringList{"agent", "http-token"}) {
+            if (!QFileInfo(workspace).isFile())
+                return fail("WORKSPACE_UNAVAILABLE", "Open Quesail to initialize this workspace.");
+            auto token = agentHttpToken(workspace);
+            if (token.isEmpty() || parser.isSet("rotate"))
+                token = rotateAgentHttpToken(workspace);
+            writeAgentJson(stdout, {{"token", QString::fromLatin1(token)}});
             return 0;
         }
-        if (words.size() != 1 || !QStringList{"mcp", "config", "connections", "objects", "describe", "sample", "query", "ask"}.contains(command))
+        if (command == "agent" && words.size() == 2 && (words.at(1) == "setup" || words.at(1) == "status")) {
+            const auto skills = parser.isSet("skills-dir") ? QDir(parser.value("skills-dir")).absolutePath() :
+                QDir(QDir::homePath()).filePath(".agents/skills");
+            if (words.at(1) == "status") {
+                writeAgentJson(stdout, agentSkillStatus(skills));
+                return 0;
+            }
+            const auto path = installAgentSkill(skills);
+            writeAgentJson(stdout, {{"skill", path}, {"mcp", agentClientConfig(executable, directory)}});
+            return 0;
+        }
+        if (words.size() != 1 || !QStringList{"mcp", "config", "connections", "objects", "describe", "sample", "select", "query", "ask", "doctor", "capabilities", "context", "serve", "open", "open-sql"}.contains(command))
             return fail("INVALID_COMMAND", "Run quesail-cli --help for supported commands.");
-        if (command == "mcp")
-            return runMcp(workspace);
+        const AgentScope scope{parser.value("connection"), parser.value("database"), parser.value("schema")};
+        if (command == "mcp" || command == "serve") {
+            if (scope.connection.isEmpty() && (!scope.database.isEmpty() || !scope.schema.isEmpty()))
+                return fail("INVALID_SCOPE", "A database or schema binding requires --connection.");
+            return command == "serve" ? runAgentHttpMcp(workspace, scope, port, parser.isSet("read-only")) :
+                                      runAgentStdioMcp(workspace, scope, parser.isSet("read-only"));
+        }
+        if (command == "doctor" || command == "capabilities") {
+            const auto connections = runAgentTool(workspace, "quesail_connections", {});
+            if (!connections)
+                return fail(connections.code, connections.message);
+            QJsonObject info{{"version", QUESAIL_VERSION}, {"workspaceExists", QFileInfo(workspace).isFile()},
+                             {"authorizedConnections", connections.data.value("connections").toArray().size()},
+                             {"codexAvailable", !aiCliExecutable(AiCliKind::Codex).isEmpty()},
+                             {"claudeCodeAvailable", !aiCliExecutable(AiCliKind::ClaudeCode).isEmpty()}};
+            if (command == "capabilities") {
+                info.insert("connections", connections.data.value("connections"));
+                info.insert("tools", agentToolDefinitions());
+            }
+            writeAgentJson(stdout, info);
+            return 0;
+        }
         if (command == "config") {
             const auto format = parser.value("format");
+            const auto transport = parser.value("transport");
+            if (transport != "stdio" && transport != "http")
+                return fail("INVALID_TRANSPORT", "Choose stdio or http.");
+            const auto token = transport == "http" ? agentHttpToken(workspace) : QByteArray{};
+            if (transport == "http" && (!validAgentHttpToken(token) || port == 0))
+                return fail("HTTP_CONFIG_UNAVAILABLE", "Set up the HTTP token and specify the service port.");
             if (format == "json")
-                writeJson(stdout, agentClientConfig(executable, directory));
+                writeAgentJson(stdout, transport == "http" ? agentHttpConfig(port, token) : agentClientConfig(executable, directory));
             else if (format == "codex") {
-                const auto config = agentCodexConfig(executable, directory).toUtf8();
+                const auto config = (transport == "http" ? agentHttpCodexConfig(port, token) :
+                                                          agentCodexConfig(executable, directory)).toUtf8();
                 std::fwrite(config.constData(), 1, size_t(config.size()), stdout);
             } else
                 return fail("INVALID_FORMAT", "Choose json or codex.");
             return 0;
         }
         if (command == "ask") {
-            const auto result = askModel(parser.value("endpoint"), parser.value("model"), parser.value("dialect"));
-            writeJson(result ? stdout : stderr, result.json());
+            const auto result = askModel(parser, directory, scope);
+            writeAgentJson(result ? stdout : stderr, result.json());
             return result ? 0 : 1;
         }
         QJsonObject arguments;
-        for (const auto &option : {QString("connection"), QString("schema"), QString("object"), QString("filter")})
+        for (const auto &option : {QString("connection"), QString("database"), QString("schema"), QString("object"), QString("filter")})
             if (parser.isSet(option))
                 arguments.insert(option, parser.value(option));
         if (parser.isSet("columns"))
@@ -356,9 +283,31 @@ int main(int argc, char **argv) {
             arguments.insert("limit", limit);
         }
         if (command == "query")
-            arguments.insert("sql", readInput());
+            arguments.insert("sql", readInput(parser.value("file")));
+        if (command == "select") {
+            const auto request = QJsonDocument::fromJson(readInput(parser.value("file")).toUtf8());
+            if (!request.isObject())
+                return fail("INVALID_SELECT", "Pass a structured select JSON object on stdin or with --file.");
+            auto spec = request.object();
+            for (auto it = arguments.begin(); it != arguments.end(); ++it)
+                spec.insert(it.key(), it.value());
+            arguments = std::move(spec);
+        }
+        if (command == "open" || command == "open-sql") {
+            if (command == "open-sql")
+                arguments.insert("sql", readInput(parser.value("file")));
+            const auto result = requestAgentDesktop(workspace,
+                command == "open" ? QString("quesail_open_object") : QString("quesail_open_sql_draft"), arguments);
+            writeAgentJson(result ? stdout : stderr, result.json());
+            return result ? 0 : 1;
+        }
         const auto result = runAgentTool(workspace, "quesail_" + command, arguments);
-        writeJson(result ? stdout : stderr, result.json());
+        if (result && parser.value("format") == "csv") {
+            if (!writeCsv(result.data))
+                return fail("CSV_UNAVAILABLE", "CSV output requires a row-producing tool.");
+        } else {
+            writeAgentJson(result ? stdout : stderr, result.json());
+        }
         return result ? 0 : 1;
     } catch (const std::exception &error) {
         return fail("LOCAL_ERROR", QString::fromUtf8(error.what()).left(600));

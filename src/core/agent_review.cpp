@@ -1,0 +1,274 @@
+#include "quesail/agent_review.hpp"
+#include "quesail/agent_management.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/profile_store.hpp"
+#include "quesail/secret_store.hpp"
+#include <QDateTime>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QUuid>
+#include <algorithm>
+
+namespace quesail {
+namespace {
+constexpr auto reviewStore = "agent-sql-review-v2";
+constexpr int queueLimit = 24;
+constexpr qint64 lifetime = 60 * 60 * 1000;
+
+AgentToolResult failure(const QString &code, const QString &message) {
+    return {{}, code, message};
+}
+
+bool expires(const QJsonObject &row) {
+    return (row.value("state") == "pending" || row.value("state") == "approved") &&
+           QDateTime::currentMSecsSinceEpoch() - qint64(row.value("created").toDouble()) > lifetime;
+}
+
+bool proposedStatement(DatabaseKind driver, const QString &database, const QString &schema, const QString &text) {
+    const auto dialect = compilerProfileFor(driver);
+    if (!dialect || text.contains(QChar::Null) || text.trimmed().isEmpty() || text.toUtf8().size() > 12000)
+        return false;
+    const auto bytes = text.toUtf8();
+    std::string scriptError;
+    if (!sql::isSingleStatement(bytes.toStdString(), scriptDialect(driver), scriptError))
+        return false;
+    const auto parsed = sql::compiler::compile(dialect->dialect, bytes.toStdString());
+    if (!parsed->syntaxValid || parsed->statements.size() != 1)
+        return false;
+    const auto expected = driver == DatabaseKind::PostgreSQL ? (schema.isEmpty() ? QString("public") : schema) :
+                          driver == DatabaseKind::SQLite ? QString("main") : database;
+    const auto qualified = [&](const sql::compiler::QualifiedName &name) {
+        if (name.size() > 2)
+            return false;
+        if (name.size() < 2)
+            return true;
+        const auto &part = name.front();
+        return QString::fromStdString(sql::compiler::canonicalIdentifier(dialect->dialect,
+                   parsed->ast.identifier(part.identifier), part.quoted)) == expected;
+    };
+    using Kind = sql::compiler::StatementKind;
+    const auto &statement = parsed->statements.front();
+    const auto checkTables = [&](const sql::compiler::Statement &query) {
+        for (const auto &source : query.tables)
+            if (!qualified(source.name))
+                return false;
+        for (const auto &target : query.deleteTargets)
+            if (!qualified(target))
+                return false;
+        return !query.target || qualified(query.target->name);
+    };
+    if (!checkTables(statement))
+        return false;
+    for (std::size_t id = 1; id <= parsed->ast.queryCount(); ++id)
+        if (!checkTables(parsed->ast.query(sql::compiler::QueryId(id))))
+            return false;
+    switch (statement.kind) {
+    case Kind::Insert:
+    case Kind::Update:
+    case Kind::Delete:
+    case Kind::Merge:
+        return statement.target.has_value();
+    case Kind::Create:
+    case Kind::Alter:
+    case Kind::Drop:
+    case Kind::Truncate:
+    case Kind::Rename: {
+        using Object = sql::compiler::ObjectKind;
+        if (!statement.ddl)
+            return false;
+        const auto &ddl = *statement.ddl;
+        if ((ddl.object != Object::Table && ddl.object != Object::View && ddl.object != Object::Index) ||
+            !qualified(ddl.name) || !qualified(ddl.indexedTable) || !qualified(ddl.likeTable))
+            return false;
+        for (const auto &name : ddl.names)
+            if (!qualified(name))
+                return false;
+        for (const auto &pair : ddl.renames)
+            if (!qualified(pair.first) || !qualified(pair.second))
+                return false;
+        for (const auto &constraint : ddl.constraints)
+            if (!qualified(constraint.referencedTable))
+                return false;
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+bool scopeAllows(const QJsonObject &policy, const ConnectionProfile &profile, const QString &database) {
+    const auto scopes = agentDatabaseScopes(policy, profile);
+    return scopes.isEmpty() ? database == profile.database : scopes.value(database) == "read-only";
+}
+
+QJsonObject definition(const QString &name, const QString &description, const QJsonObject &properties,
+                       const QJsonArray &required, bool readOnly) {
+    return {{"name", name}, {"description", description},
+            {"inputSchema", QJsonObject{{"type", "object"}, {"properties", properties}, {"required", required},
+                                        {"additionalProperties", false}}},
+            {"annotations", QJsonObject{{"readOnlyHint", readOnly}}}};
+}
+
+QJsonObject text(const QString &description, int limit) {
+    return {{"type", "string"}, {"description", description}, {"maxLength", limit}};
+}
+}
+
+QJsonArray agentReviewTools() {
+    return {
+        definition("quesail_propose_sql", "Submit one DML or DDL statement to a human in Quesail. A proposal never executes SQL.",
+            {{"connection", text("Authorized connection ID", 256)}, {"database", text("Authorized database", 256)},
+             {"schema", text("Selected schema", 256)}, {"sql", text("Exact SQL for human review", 12000)},
+             {"reason", text("Why this change is requested", 1024)}}, {"connection", "sql"}, false),
+        definition("quesail_review_status", "Read the status of an earlier SQL review request.",
+            {{"id", text("Review ID", 64)}}, {"id"}, true)
+    };
+}
+
+bool isAgentReviewTool(const QString &name) {
+    return name == "quesail_propose_sql" || name == "quesail_review_status";
+}
+
+QJsonArray agentReviews(const QString &workspace) {
+    if (!QFileInfo(workspace).isFile())
+        return {};
+    auto rows = QJsonDocument::fromJson(readWorkspaceSecret(workspace, reviewStore)).array();
+    for (int i = 0; i < rows.size(); ++i) {
+        auto row = rows.at(i).toObject();
+        if (expires(row)) {
+            row.insert("state", "expired");
+            rows.replace(i, row);
+        }
+    }
+    return rows;
+}
+
+AgentToolResult runAgentReviewTool(const QString &workspace, const QString &name, const QJsonObject &arguments) {
+    if (!QFileInfo(workspace).isFile())
+        return failure("WORKSPACE_UNAVAILABLE", "Open Quesail first to create the workspace.");
+    if (loadAgentPreferences(workspace).disabledTools.contains(name))
+        return failure("TOOL_DISABLED", "The workspace disabled SQL review tools.");
+    const auto validFields = name == "quesail_review_status" ? QStringList{"id"} :
+        QStringList{"connection", "database", "schema", "sql", "reason"};
+    for (auto it = arguments.constBegin(); it != arguments.constEnd(); ++it)
+        if (!validFields.contains(it.key()) || !it.value().isString() || it.value().toString().contains(QChar::Null))
+            return failure("INVALID_ARGUMENTS", "Invalid SQL review arguments.");
+    if (name == "quesail_review_status") {
+        for (const auto &entry : agentReviews(workspace)) {
+            const auto row = entry.toObject();
+            if (row.value("id") == arguments.value("id"))
+                return {QJsonObject{{"id", row.value("id")}, {"state", row.value("state")}}, {}, {}};
+        }
+        return failure("REVIEW_NOT_FOUND", "This review request no longer exists.");
+    }
+    const auto id = arguments.value("connection").toString();
+    const auto policy = loadAgentPolicy(workspace);
+    const auto profiles = ProfileStore(workspace).load();
+    const auto profile = std::find_if(profiles.cbegin(), profiles.cend(), [&id](const auto &p) { return p.id == id; });
+    if (profile == profiles.cend() || !agentWriteReviewAllowed(policy, *profile))
+        return failure("ACCESS_DENIED", "This connection does not accept SQL review requests.");
+    const auto database = arguments.value("database").toString(profile->database);
+    if (!scopeAllows(policy, *profile, database))
+        return failure("DATABASE_OUT_OF_SCOPE", "This database scope does not accept SQL review requests.");
+    const auto sql = arguments.value("sql").toString();
+    if (!proposedStatement(profile->driver, database, arguments.value("schema").toString(), sql))
+        return failure("INVALID_SQL", "Submit one supported DML or table, view or index change in the authorized namespace.");
+    const auto review = QUuid::createUuid().toString(QUuid::Id128);
+    const QJsonObject record{{"id", review}, {"connection", id}, {"identity", agentProfileIdentity(*profile)},
+        {"name", profile->name}, {"database", database}, {"schema", arguments.value("schema").toString().left(256)},
+        {"sql", sql}, {"reason", arguments.value("reason").toString().left(1024)}, {"state", "pending"},
+        {"created", double(QDateTime::currentMSecsSinceEpoch())}};
+    bool appended = false;
+    mutateWorkspaceSecret(workspace, reviewStore, [&](const QByteArray &old) {
+        auto rows = QJsonDocument::fromJson(old).array();
+        rows.append(record);
+        QByteArray next;
+        while (true) {
+            next = QJsonDocument(rows).toJson(QJsonDocument::Compact);
+            if (rows.size() <= queueLimit && next.size() <= 54000)
+                break;
+            int removable = -1;
+            for (int index = 0; index < rows.size() - 1; ++index) {
+                const auto item = rows.at(index).toObject();
+                if (expires(item) || (item.value("state") != "pending" && item.value("state") != "approved")) {
+                    removable = index;
+                    break;
+                }
+            }
+            if (removable < 0)
+                return old;
+            rows.removeAt(removable);
+        }
+        appended = true;
+        return next;
+    });
+    if (!appended)
+        return failure("REVIEW_QUEUE_FULL", "Resolve pending SQL reviews in Quesail before submitting another.");
+    return {QJsonObject{{"id", review}, {"state", "pending"}}, {}, {}};
+}
+
+QJsonObject authorizeAgentReview(const QString &workspace, const QString &id, const QString &expectedSql, bool approve) {
+    if (approve && loadAgentPreferences(workspace).disabledTools.contains("quesail_propose_sql"))
+        return {};
+    const auto profiles = ProfileStore(workspace).load();
+    const auto policy = loadAgentPolicy(workspace);
+    QJsonObject authorized;
+    mutateWorkspaceSecret(workspace, reviewStore, [&](const QByteArray &old) {
+        auto rows = QJsonDocument::fromJson(old).array();
+        for (int index = 0; index < rows.size(); ++index) {
+            auto record = rows.at(index).toObject();
+            if (record.value("id") != id || record.value("sql") != expectedSql ||
+                record.value("state") != "pending" || expires(record))
+                continue;
+            if (approve) {
+                const auto connection = record.value("connection").toString();
+                const auto profile = std::find_if(profiles.cbegin(), profiles.cend(),
+                    [&connection](const auto &p) { return p.id == connection; });
+                if (profile == profiles.cend() || agentProfileIdentity(*profile) != record.value("identity").toString() ||
+                    !agentWriteReviewAllowed(policy, *profile) || !scopeAllows(policy, *profile, record.value("database").toString()))
+                    return old;
+            }
+            record.insert("state", approve ? "approved" : "rejected");
+            rows.replace(index, record);
+            authorized = record;
+            return QJsonDocument(rows).toJson(QJsonDocument::Compact);
+        }
+        return old;
+    });
+    return authorized;
+}
+
+bool canExecuteAgentReview(const QString &workspace, const QString &id, const QString &sql,
+                           const ConnectionProfile &profile, const QString &database, const QString &schema) {
+    if (loadAgentPreferences(workspace).disabledTools.contains("quesail_propose_sql"))
+        return false;
+    const auto policy = loadAgentPolicy(workspace);
+    if (!agentWriteReviewAllowed(policy, profile) || !scopeAllows(policy, profile, database))
+        return false;
+    for (const auto &entry : agentReviews(workspace)) {
+        const auto row = entry.toObject();
+        if (row.value("id") == id && row.value("state") == "approved" &&
+            row.value("connection") == profile.id && row.value("identity") == agentProfileIdentity(profile) &&
+            row.value("sql") == sql && row.value("database") == database && row.value("schema") == schema)
+            return true;
+    }
+    return false;
+}
+
+void updateAgentReviewResult(const QString &workspace, const QString &id, const QString &state) {
+    if (!QStringList{"executed", "transaction_open", "failed", "cancelled", "edited"}.contains(state))
+        return;
+    mutateWorkspaceSecret(workspace, reviewStore, [&](const QByteArray &old) {
+        auto rows = QJsonDocument::fromJson(old).array();
+        for (int i = 0; i < rows.size(); ++i) {
+            auto row = rows.at(i).toObject();
+            if (row.value("id") == id && row.value("state") == "approved") {
+                row.insert("state", state);
+                rows.replace(i, row);
+                return QJsonDocument(rows).toJson(QJsonDocument::Compact);
+            }
+        }
+        return old;
+    });
+}
+}

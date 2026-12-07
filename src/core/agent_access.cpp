@@ -1,5 +1,7 @@
 #include "quesail/agent_access.hpp"
+#include "quesail/agent_management.hpp"
 #include "agent_sample.hpp"
+#include "agent_documents.hpp"
 #include "quesail/brand_compatibility.hpp"
 #include "quesail/credentials.hpp"
 #include "quesail/database.hpp"
@@ -140,17 +142,40 @@ QString databaseError(const std::exception &error) {
 }
 }
 
+AgentReadSession::AgentReadSession() = default;
+AgentReadSession::~AgentReadSession() = default;
+
+QJsonArray agentSessionTools() {
+    return {
+        toolDefinition("quesail_open_session", "Open a pinned read-only database snapshot. Use its session ID on queries and close it when finished.",
+            {{"connection", textProperty("Authorized connection ID", maxScope)},
+             {"database", textProperty("Exact authorized database name", maxScope)},
+             {"schema", textProperty("Optional schema binding", maxScope)}}, {"connection"}),
+        toolDefinition("quesail_close_session", "Release a read-only database snapshot.",
+            {{"session", textProperty("Read-only session ID", maxScope)}}, {"session"})
+    };
+}
+
 bool agentSupportsSchema(const ConnectionProfile &p) {
-    if (p.http.enabled || p.ssh.enabled)
+    if (p.http.enabled || (p.ssh.enabled && p.driver == DatabaseKind::SQLite))
         return false;
-    return (p.driver == DatabaseKind::SQLite && !p.ssh.enabled) ||
+    return p.driver == DatabaseKind::SQLite ||
            isMySqlFamily(p.driver) || usesUpstreamPostgres(p.driver) ||
            isDistributedPostgres(p.driver) || usesOracleSql(p.driver) ||
-           p.driver == DatabaseKind::SQLServer || p.driver == DatabaseKind::Dameng;
+           p.driver == DatabaseKind::SQLServer || p.driver == DatabaseKind::Dameng ||
+           p.driver == DatabaseKind::Db2 || p.driver == DatabaseKind::Kingbase ||
+           p.driver == DatabaseKind::GaussDb || p.driver == DatabaseKind::UxDb ||
+           p.driver == DatabaseKind::DuckDb ||
+           p.driver == DatabaseKind::Firebird || isRedisFamily(p.driver) || isMongoFamily(p.driver);
 }
 
 bool agentSupportsQuery(const ConnectionProfile &p) {
-    return agentSupportsSample(p.driver) && agentSupportsSchema(p);
+    return (agentSupportsSample(p.driver) || isRedisFamily(p.driver) || isMongoFamily(p.driver)) && agentSupportsSchema(p);
+}
+
+bool agentSupportsWriteReview(const ConnectionProfile &profile) {
+    return agentSupportsSample(profile.driver) && agentSupportsSchema(profile) && !profile.readOnly &&
+           profile.ssh.environment != SshEnvironment::Production;
 }
 
 QString agentPermissionKey(AgentPermission permission) {
@@ -173,14 +198,76 @@ AgentPermission agentPermission(const QJsonObject &policy, const ConnectionProfi
     return AgentPermission::Disabled;
 }
 
+QString agentProfileIdentity(const ConnectionProfile &profile) { return profileIdentity(profile); }
+
+bool agentRemoteSqlAllowed(const QJsonObject &policy, const ConnectionProfile &profile) {
+    return agentSupportsSample(profile.driver) && profile.driver != DatabaseKind::SQLite &&
+           agentPermission(policy, profile) == AgentPermission::ReadOnly &&
+           policy.value(profile.id).toObject().value("remoteSql").toBool();
+}
+
+void setAgentRemoteSql(QJsonObject &policy, const ConnectionProfile &profile, bool enabled) {
+    if (!agentSupportsSample(profile.driver) || profile.driver == DatabaseKind::SQLite ||
+        agentPermission(policy, profile) != AgentPermission::ReadOnly)
+        return;
+    auto grant = policy.value(profile.id).toObject();
+    grant.insert("remoteSql", enabled);
+    policy.insert(profile.id, grant);
+}
+
+bool agentWriteReviewAllowed(const QJsonObject &policy, const ConnectionProfile &profile) {
+    return agentSupportsWriteReview(profile) && agentPermission(policy, profile) == AgentPermission::ReadOnly &&
+           policy.value(profile.id).toObject().value("writeReview").toBool();
+}
+
+void setAgentWriteReview(QJsonObject &policy, const ConnectionProfile &profile, bool enabled) {
+    if (!agentSupportsSample(profile.driver) || agentPermission(policy, profile) != AgentPermission::ReadOnly)
+        return;
+    auto grant = policy.value(profile.id).toObject();
+    grant.insert("writeReview", enabled && agentSupportsWriteReview(profile));
+    policy.insert(profile.id, grant);
+}
+
+bool agentSupportsDatabaseScopes(DatabaseKind kind) {
+    return isMySqlFamily(kind) || usesUpstreamPostgres(kind) || isDistributedPostgres(kind) ||
+           kind == DatabaseKind::SQLServer;
+}
+
+QJsonObject agentDatabaseScopes(const QJsonObject &policy, const ConnectionProfile &profile) {
+    if (!agentSupportsDatabaseScopes(profile.driver) || agentPermission(policy, profile) == AgentPermission::Disabled)
+        return {};
+    return policy.value(profile.id).toObject().value("databases").toObject();
+}
+
 void setAgentPermission(QJsonObject &policy, const ConnectionProfile &profile, AgentPermission permission) {
     if (permission == AgentPermission::Disabled || !agentSupportsSchema(profile) ||
         (permission == AgentPermission::ReadOnly && !agentSupportsQuery(profile))) {
         policy.remove(profile.id);
         return;
     }
-    policy.insert(profile.id, QJsonObject{{"permission", agentPermissionKey(permission)},
-                                         {"identity", profileIdentity(profile)}});
+    auto grant = policy.value(profile.id).toObject();
+    const auto identity = profileIdentity(profile);
+    if (grant.value("identity").toString() != identity)
+        grant = {};
+    grant.insert("permission", agentPermissionKey(permission));
+    grant.insert("identity", identity);
+    policy.insert(profile.id, grant);
+}
+
+void setAgentDatabaseScopes(QJsonObject &policy, const ConnectionProfile &profile, const QJsonObject &databases) {
+    if (!agentSupportsDatabaseScopes(profile.driver) || agentPermission(policy, profile) == AgentPermission::Disabled)
+        return;
+    auto grant = policy.value(profile.id).toObject();
+    QJsonObject validated;
+    for (auto it = databases.begin(); it != databases.end() && validated.size() < 64; ++it) {
+        if (validText(it.key(), maxScope) && (it.value() == "schema" || it.value() == "read-only"))
+            validated.insert(it.key(), it.value());
+    }
+    if (validated.isEmpty())
+        grant.remove("databases");
+    else
+        grant.insert("databases", validated);
+    policy.insert(profile.id, grant);
 }
 
 QJsonObject loadAgentPolicy(const QString &workspace) {
@@ -251,30 +338,72 @@ QString agentCodexConfig(const QString &executable, const QString &directory) {
         .arg(QString::fromUtf8(quoted.mid(1, quoted.size() - 2)), QString::fromUtf8(args));
 }
 
+namespace {
+QByteArray bundledAgentSkill() {
+    initAgentResource();
+    QFile builtIn(":/quesail/agent/SKILL.md");
+    if (!builtIn.open(QIODevice::ReadOnly))
+        throw std::runtime_error("Bundled Quesail Skill could not be opened.");
+    return builtIn.readAll();
+}
+
+QByteArray skillHash(const QByteArray &bytes) {
+    return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
+}
+
+QByteArray installedHash(const QString &path) {
+    QFile file(path);
+    if (QFileInfo(path).isSymLink() || !file.open(QIODevice::ReadOnly) || file.size() > 128 * 1024)
+        return {};
+    return skillHash(file.readAll());
+}
+
+bool managedAgentSkill(const QString &directory, const QByteArray &hash) {
+    // The first Quesail release installed the original Skill without a manifest.
+    if (hash == "78356328768776662a2818ceed240bbbde735af3082eb27fa077524f5af5dfab")
+        return true;
+    const auto path = QDir(directory).filePath(".quesail-skill.sha256");
+    QFile manifest(path);
+    return !hash.isEmpty() && !QFileInfo(path).isSymLink() && manifest.open(QIODevice::ReadOnly) &&
+           manifest.size() <= 80 && manifest.readAll().trimmed() == hash;
+}
+
+void saveSkillFile(const QString &path, const QByteArray &content) {
+    QSaveFile output(path);
+    if (QFileInfo(path).isSymLink() || !output.open(QIODevice::WriteOnly) ||
+        output.write(content) != content.size() || !output.commit())
+        throw std::runtime_error("Could not save the Quesail Skill.");
+}
+}
+
+QJsonObject agentSkillStatus(const QString &directory) {
+    const auto skillDirectory = QDir(directory).filePath("quesail");
+    const auto path = QDir(skillDirectory).filePath("SKILL.md");
+    const auto current = installedHash(path);
+    const auto version = skillHash(bundledAgentSkill());
+    const bool installed = !current.isEmpty() && !QFileInfo(skillDirectory).isSymLink();
+    return {{"path", path}, {"installed", installed}, {"current", installed && current == version},
+            {"managed", installed && (current == version || managedAgentSkill(skillDirectory, current))}};
+}
+
 QString installAgentSkill(const QString &directory) {
     const QDir root(directory);
     const auto skillDirectory = root.filePath("quesail");
     const auto target = QDir(skillDirectory).filePath("SKILL.md");
-    initAgentResource();
-    QFile source(":/quesail/agent/SKILL.md");
-    if (!source.open(QIODevice::ReadOnly))
-        throw std::runtime_error("Bundled Quesail Skill could not be opened.");
-    const auto content = source.readAll();
+    const auto content = bundledAgentSkill();
     if (QFileInfo(skillDirectory).isSymLink() || QFileInfo(target).isSymLink() ||
         !QDir().mkpath(skillDirectory))
         throw std::runtime_error("The Quesail Skill directory is unavailable or is a symbolic link.");
     QLockFile lock(QDir(skillDirectory).filePath(".install.lock"));
     if (!lock.tryLock(1500))
         throw std::runtime_error("Another Quesail Skill installation is in progress.");
-    QFile existing(target);
-    if (existing.exists()) {
-        if (existing.open(QIODevice::ReadOnly) && existing.size() == content.size() && existing.readAll() == content)
-            return target;
-        throw std::runtime_error("The installed Quesail Skill has different content. Move it aside before installing.");
-    }
-    QSaveFile output(target);
-    if (!output.open(QIODevice::WriteOnly) || output.write(content) != content.size() || !output.commit())
-        throw std::runtime_error("Could not save the Quesail Skill.");
+    const auto current = installedHash(target);
+    const auto hash = skillHash(content);
+    if (QFileInfo::exists(target) && current != hash && !managedAgentSkill(skillDirectory, current))
+        throw std::runtime_error("The installed Quesail Skill has local changes. Move it aside before upgrading.");
+    if (current != hash)
+        saveSkillFile(target, content);
+    saveSkillFile(QDir(skillDirectory).filePath(".quesail-skill.sha256"), hash + '\n');
     return target;
 }
 
@@ -285,26 +414,87 @@ QJsonObject AgentToolResult::json() const {
 QJsonArray agentToolDefinitions() {
     const auto profile = textProperty("Connection ID returned by quesail_connections", maxScope);
     const auto schema = textProperty("Optional schema filter within the authorized database", maxScope);
-    return {
+    const auto database = textProperty("Exact database from the connection's authorized databases list", maxScope);
+    auto select = agentSelectProperties();
+    select.insert("connection", profile);
+    select.insert("schema", schema);
+    select.insert("database", database);
+    select.insert("object", textProperty("Exact base table name returned by quesail_objects", maxScope));
+    select.insert("limit", integerProperty(100, 20));
+    QJsonArray tools{
         toolDefinition("quesail_connections", "List connections explicitly shared with local AI tools.", {}, {}),
         toolDefinition("quesail_objects", "List tables and views in the authorized database or connection scope.",
-            {{"connection", profile}, {"schema", schema}, {"filter", textProperty("Optional name substring", maxScope)},
+            {{"connection", profile}, {"database", database}, {"schema", schema}, {"filter", textProperty("Optional name substring", maxScope)},
              {"limit", integerProperty(maxMetadataRows, 50)}},
             {"connection"}),
+        toolDefinition("quesail_context", "Get a compact schema context with columns for up to 12 matching tables or views in one database.",
+            {{"connection", profile}, {"database", database}, {"schema", schema},
+             {"filter", textProperty("Optional object name substring", maxScope)}, {"limit", integerProperty(12, 12)}},
+            {"connection"}),
         toolDefinition("quesail_describe", "Read columns, comments and known primary keys for an exact table or view.",
-            {{"connection", profile}, {"schema", schema},
+            {{"connection", profile}, {"database", database}, {"schema", schema},
              {"object", textProperty("Exact table or view name returned by quesail_objects", maxScope)}},
             {"connection", "object"}),
-        toolDefinition("quesail_query", "Run one SQLite SELECT or read-only WITH on a connection shared for queries. Results may contain private data.",
-            {{"connection", profile}, {"sql", textProperty("Single SQLite SELECT or read-only WITH", 16000)},
+        toolDefinition("quesail_query", "Run one SQLite SELECT or read-only WITH, or a restricted server SELECT when the connection explicitly enables it.",
+            {{"connection", profile}, {"database", database}, {"schema", schema},
+             {"sql", textProperty("One approved read-only SELECT statement", 16000)},
              {"limit", integerProperty(maxQueryRows, 50)}}, {"connection", "sql"}),
         toolDefinition("quesail_sample", "Sample selected columns from one ordinary SQLite, PostgreSQL, MySQL or MariaDB table. A read-only grant is required.",
-            {{"connection", profile}, {"schema", schema},
+            {{"connection", profile}, {"database", database}, {"schema", schema},
              {"object", textProperty("Exact table name returned by quesail_objects", maxScope)},
              {"columns", QJsonObject{{"type", "array"}, {"items", textProperty("Exact column name", maxScope)},
                 {"minItems", 1}, {"maxItems", 32}, {"uniqueItems", true}}},
-             {"limit", integerProperty(100, 20)}}, {"connection", "object", "columns"})
+             {"limit", integerProperty(100, 20)}}, {"connection", "object", "columns"}),
+        toolDefinition("quesail_select", "Filter, sort, group by date, and compute count, sum, average, min or max within one authorized base table. Provide columns or metrics. Dates and filter values are bound parameters.",
+            select, {"connection", "object"})
     };
+    for (const auto &entry : agentDocumentTools())
+        tools.append(entry);
+    return tools;
+}
+
+QJsonArray scopedAgentToolDefinitions(const AgentScope &scope) {
+    QJsonArray definitions;
+    if (scope.connection.isEmpty())
+        return definitions;
+    for (const auto &entry : agentToolDefinitions()) {
+        auto definition = entry.toObject();
+        if (definition.value("name") == "quesail_connections")
+            continue;
+        auto input = definition.value("inputSchema").toObject();
+        auto properties = input.value("properties").toObject();
+        properties.remove("connection");
+        properties.remove("database");
+        if (!scope.schema.isEmpty())
+            properties.remove("schema");
+        input.insert("properties", properties);
+        QJsonArray required;
+        for (const auto &key : input.value("required").toArray())
+            if (key != "connection")
+                required.append(key);
+        input.insert("required", required);
+        definition.insert("inputSchema", input);
+        definitions.append(definition);
+    }
+    return definitions;
+}
+
+AgentToolResult runScopedAgentTool(const QString &workspace, const AgentScope &scope, const QString &name,
+                                   QJsonObject arguments, const Cancellation &cancellation, AgentReadSession *session, const ConnectionProfile *runtime) {
+    if (scope.connection.isEmpty() || name == "quesail_connections")
+        return failure("SCOPE_DENIED", "The active conversation has no authorized connection for this tool.");
+    if ((arguments.contains("connection") && arguments.value("connection").toString() != scope.connection) ||
+        (arguments.contains("database") && arguments.value("database").toString() != scope.database) ||
+        (arguments.contains("schema") && !scope.schema.isEmpty() && arguments.value("schema").toString() != scope.schema))
+        return failure("SCOPE_DENIED", "The request does not match the conversation's bound database scope.");
+    // A query without a schema argument runs against the saved connection scope.
+    // The structured select tools qualify their source by the bound schema.
+    arguments.insert("connection", scope.connection);
+    if (!scope.schema.isEmpty() && !isAgentDocumentTool(name))
+        arguments.insert("schema", scope.schema);
+    if (!scope.database.isEmpty())
+        arguments.insert("database", scope.database);
+    return runAgentTool(workspace, name, arguments, cancellation, session, runtime);
 }
 
 QJsonObject agentMetadataObject(const MetadataObject &object, bool includeColumns) {
@@ -344,35 +534,54 @@ QJsonObject agentResultData(const QueryResult &result) {
 }
 
 AgentToolResult runAgentTool(const QString &workspace, const QString &name, const QJsonObject &args,
-                             const Cancellation &cancellation) {
+                             const Cancellation &cancellation, AgentReadSession *session, const ConnectionProfile *runtime) {
     if (cancellation && cancellation->load())
         return failure("CANCELLED", "The client cancelled the tool request.");
+    try {
+        if (loadAgentPreferences(workspace).disabledTools.contains(name))
+            return failure("TOOL_DISABLED", "This tool is disabled in the workspace MCP permissions.");
+    } catch (const std::exception &) {
+        return failure("POLICY_UNAVAILABLE", "Quesail could not read the workspace tool policy.");
+    }
+    if (isAgentDocumentTool(name)) {
+        if (session)
+            return failure("SESSION_UNSUPPORTED", "This document tool uses its own read-only connection.");
+        return runAgentDocumentTool(workspace, name, args, cancellation, runtime);
+    }
     const bool list = name == "quesail_connections";
     const bool describe = name == "quesail_describe";
     const bool query = name == "quesail_query";
-    const bool sample = name == "quesail_sample";
-    const bool objects = name == "quesail_objects";
-    if (!list && !describe && !query && !sample && !objects)
+    const bool opening = name == "quesail_open_session" && session && !session->handle;
+    const bool structuredSelect = name == "quesail_select";
+    const bool sample = name == "quesail_sample" || structuredSelect;
+    const bool context = name == "quesail_context";
+    const bool objects = name == "quesail_objects" || context;
+    if (!list && !describe && !query && !sample && !objects && !opening)
         return failure("UNKNOWN_TOOL", "Unknown Quesail tool.");
     QStringList allowed;
     if (!list)
-        allowed << "connection" << (query ? "sql" : "schema") << (describe ? "object" : "limit");
+        allowed << "connection" << "database" << "schema" << (describe ? "object" : "limit");
+    if (query)
+        allowed << "sql";
     if (objects)
         allowed << "filter";
     if (sample)
         allowed << "object" << "columns";
+    if (structuredSelect)
+        allowed << "metrics" << "groupBy" << "where" << "orderBy";
     for (auto it = args.begin(); it != args.end(); ++it)
         if (!allowed.contains(it.key()))
             return failure("INVALID_ARGUMENTS", "The tool received an unrecognized argument.");
     if ((!list && !validText(args.value("connection"), maxScope)) ||
         !validText(args.value("schema"), maxScope, true) ||
+        !validText(args.value("database"), 4096, true) ||
         ((describe || sample) && !validText(args.value("object"), maxScope)) ||
         !validText(args.value("filter"), maxScope, true) ||
         (query && !validText(args.value("sql"), 16000)) ||
-        !validLimit(args.value("limit"), query ? maxQueryRows : maxMetadataRows))
+        !validLimit(args.value("limit"), context ? 12 : query ? maxQueryRows : maxMetadataRows))
         return failure("INVALID_ARGUMENTS", "Check required arguments and the tool's input limits.");
 
-    if (sample) {
+    if (sample && !structuredSelect) {
         const auto columns = args.value("columns").toArray();
         QSet<QString> seen;
         if (columns.isEmpty() || columns.size() > 32)
@@ -397,11 +606,29 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
         QJsonArray connections;
         for (const auto &profile : profiles) {
             const auto permission = agentPermission(policy, profile);
-            if (permission != AgentPermission::Disabled && !isProtectedSqliteFile(profile, workspace))
-                connections.append(QJsonObject{{"id", profile.id}, {"name", profile.name},
-                    {"driver", databaseKindKey(profile.driver)}, {"permission", agentPermissionKey(permission)},
-                    {"reads", permission != AgentPermission::ReadOnly ? QString("schema") :
-                        profile.driver == DatabaseKind::SQLite ? QString("sqlite-query-and-sample") : QString("table-sample")}});
+            if (permission == AgentPermission::Disabled || isProtectedSqliteFile(profile, workspace))
+                continue;
+            QJsonArray scopes;
+            const auto configured = agentDatabaseScopes(policy, profile);
+            if (!configured.isEmpty()) {
+                for (auto it = configured.begin(); it != configured.end(); ++it)
+                    scopes.append(QJsonObject{{"database", it.key()}, {"permission",
+                        agentPermissionKey(permission == AgentPermission::ReadOnly && it.value() == "read-only" ?
+                                           AgentPermission::ReadOnly : AgentPermission::Schema)}});
+            } else if (!profile.database.isEmpty() && !isFileDatabase(profile.driver)) {
+                scopes.append(QJsonObject{{"database", profile.database}, {"permission", agentPermissionKey(permission)}});
+            }
+            QString reads = "schema";
+            if (permission == AgentPermission::ReadOnly) {
+                if (isRedisFamily(profile.driver)) reads = "redis-keys";
+                else if (isMongoFamily(profile.driver)) reads = "mongo-documents";
+                else if (profile.driver == DatabaseKind::SQLite) reads = "sqlite-query-and-sample";
+                else if (agentRemoteSqlAllowed(policy, profile)) reads = "server-query-and-sample";
+                else reads = "table-select";
+            }
+            connections.append(QJsonObject{{"id", profile.id}, {"name", profile.name},
+                {"driver", databaseKindKey(profile.driver)}, {"permission", agentPermissionKey(permission)},
+                {"databases", scopes}, {"reads", reads}});
         }
         return {QJsonObject{{"connections", connections}}, {}, {}};
     }
@@ -411,23 +638,55 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
     if (selected == profiles.cend() || agentPermission(policy, *selected) == AgentPermission::Disabled ||
         isProtectedSqliteFile(*selected, workspace))
         return failure("ACCESS_DENIED", "Share this connection in Quesail under AI Assistant → Local tools.");
-    if ((query || sample) && agentPermission(policy, *selected) != AgentPermission::ReadOnly)
-        return failure("QUERY_NOT_ALLOWED", "This connection is shared for schema inspection only.");
-    if (query && selected->driver != DatabaseKind::SQLite)
-        return failure("QUERY_UNSUPPORTED", "Raw SQL is available for SQLite. Use quesail_sample to read selected columns of this database.");
-    if (selected->driver != DatabaseKind::SQLite &&
+    const auto requestedDatabase = args.value("database").toString();
+    auto resolvedDatabase = requestedDatabase.isEmpty() ? selected->database : requestedDatabase;
+    auto permission = agentPermission(policy, *selected);
+    const auto configuredDatabases = agentDatabaseScopes(policy, *selected);
+    if (configuredDatabases.isEmpty()) {
+        if (!requestedDatabase.isEmpty() && requestedDatabase != selected->database)
+            return failure("DATABASE_OUT_OF_SCOPE", "This tool is authorized for the saved connection's initial database.");
+    } else {
+        if (requestedDatabase.isEmpty() && !configuredDatabases.contains(resolvedDatabase) &&
+            configuredDatabases.size() == 1)
+            resolvedDatabase = configuredDatabases.keys().front();
+        const auto scopedGrant = configuredDatabases.value(resolvedDatabase).toString();
+        if (scopedGrant != "schema" && scopedGrant != "read-only")
+            return failure("DATABASE_OUT_OF_SCOPE", "Specify a database explicitly allowed for this connection.");
+        if (scopedGrant == "schema")
+            permission = AgentPermission::Schema;
+    }
+    if ((query || sample || opening || session) && permission != AgentPermission::ReadOnly)
+        return failure("QUERY_NOT_ALLOWED", "This database scope is shared for schema inspection only.");
+    if (opening && !agentSupportsSample(selected->driver))
+        return failure("SESSION_UNSUPPORTED", "Read-only sessions are available on SQLite, PostgreSQL, MySQL and MariaDB.");
+    const auto requestedSchema = args.value("schema").toString();
+    if (session && session->handle &&
+        (session->connection != id || session->identity != profileIdentity(*selected) ||
+         session->database != resolvedDatabase || (!session->schema.isEmpty() && !query && requestedSchema != session->schema)))
+        return failure("SESSION_SCOPE_CHANGED", "The read-only session's original connection, database or schema changed.");
+    if (query && selected->driver != DatabaseKind::SQLite && !agentRemoteSqlAllowed(policy, *selected))
+        return failure("QUERY_UNSUPPORTED", "Enable restricted remote SELECT in the connection grant, or use quesail_select.");
+    if (query && selected->driver == DatabaseKind::SQLite && !requestedSchema.isEmpty() && requestedSchema != "main")
+        return failure("SCOPE_DENIED", "SQLite read-only tools only allow the main database.");
+    const bool runtimeReady = runtime && runtime->id == selected->id &&
+        agentProfileIdentity(*runtime) == agentProfileIdentity(*selected);
+    if (selected->ssh.enabled && !selected->ssh.jumpIds.isEmpty() && !runtimeReady)
+        return failure("SSH_RUNTIME_REQUIRED", "Open the jump-host connection in Quesail's desktop Agent first.");
+    if (selected->driver != DatabaseKind::SQLite && selected->driver != DatabaseKind::DuckDb && !runtimeReady &&
         (selected->credentialSource == CredentialSource::Prompt ||
          selected->credentialSource == CredentialSource::SystemStore ||
          selected->credentialSource == CredentialSource::LocalDocker ||
          (selected->credentialSource == CredentialSource::LocalEncrypted && !selected->savePassword)))
         return failure("CREDENTIALS_REQUIRED", "This connection uses a session-only password. Save encrypted credentials or configure passwordless authentication in Quesail.");
 
-    auto profile = *selected;
+    auto profile = runtimeReady ? *runtime : *selected;
+    if (agentSupportsDatabaseScopes(profile.driver))
+        profile.database = resolvedDatabase;
     profile.advanced.initialSql.clear();
     profile.advanced.connectTimeout = std::clamp(profile.advanced.connectTimeout, 1, 5);
     profile.advanced.readTimeout = 10;
     profile.advanced.writeTimeout = 10;
-    if (sample)
+    if (sample || opening || query || profile.driver == DatabaseKind::DuckDb)
         profile.readOnly = true;
     if (profile.driver == DatabaseKind::SQLite) {
         profile.readOnly = true;
@@ -439,11 +698,49 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
     }
 
     Deadline deadline(cancellation);
-    if (query) {
+    if (opening) {
         try {
             auto db = connectDatabase(profile);
+            const bool postgres = profile.driver == DatabaseKind::PostgreSQL;
+            const bool sqlite = profile.driver == DatabaseKind::SQLite;
+            const auto begin = db->execute(postgres ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" :
+                sqlite ? "BEGIN" : "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY", {}, deadline.token);
+            if (begin.cancelled || !begin.error.isEmpty())
+                return failure("READ_ONLY_REQUIRED", "Could not open a read-only snapshot.");
+            if (postgres) {
+                const auto scope = db->execute("SET LOCAL search_path = pg_catalog", {}, deadline.token);
+                if (scope.cancelled || !scope.error.isEmpty())
+                    return failure("READ_ONLY_REQUIRED", "Could not restrict the PostgreSQL snapshot's search path.");
+            }
+            if (postgres || sqlite) {
+                const auto prime = db->execute(postgres ? "SELECT 1 FROM pg_catalog.pg_class LIMIT 1" :
+                    "SELECT 1 FROM main.sqlite_schema LIMIT 1", {1, 4096, 128}, deadline.token);
+                if (!prime.error.isEmpty() || prime.cancelled)
+                    return failure("READ_ONLY_REQUIRED", "Could not read the initial database snapshot.");
+            }
+            if (deadline.token->load())
+                return failure("TIMEOUT", "Opening the read-only snapshot exceeded its time limit.");
+            session->connection = id;
+            session->identity = profileIdentity(*selected);
+            session->database = resolvedDatabase;
+            session->schema = requestedSchema;
+            session->handle = std::move(db);
+            return {QJsonObject{{"state", "read-only snapshot"}}, {}, {}};
+        } catch (const std::exception &error) {
+            return failure("DATABASE_ERROR", databaseError(error));
+        }
+    }
+
+    const auto pin = session && session->handle;
+    if (query) {
+        try {
+            auto owned = pin ? nullptr : connectDatabase(profile);
+            auto *db = pin ? session->handle.get() : owned.get();
+            const auto limit = args.value("limit").toInt(50);
+            if (profile.driver != DatabaseKind::SQLite)
+                return queryAgentServer(*db, profile, requestedSchema, args.value("sql").toString(), limit, deadline.token, pin);
             const auto result = db->executeAgentRead(args.value("sql").toString(),
-                {args.value("limit").toInt(50), 128 * 1024, 4096}, deadline.token);
+                {limit, 128 * 1024, 4096}, deadline.token);
             if (result.cancelled || deadline.token->load())
                 return failure("TIMEOUT", "The read-only query exceeded its time limit.");
             if (!result.error.isEmpty())
@@ -457,15 +754,17 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
     }
 
     try {
-        auto db = connectDatabase(profile);
+        auto owned = pin ? nullptr : connectDatabase(profile);
+        auto *db = pin ? session->handle.get() : owned.get();
         if (sample)
-            return sampleAgentTable(*db, profile, args, deadline.token);
+            return sampleAgentTable(*db, profile, args, deadline.token, pin);
         const auto schema = args.value("schema").toString();
         const auto filter = args.value("filter").toString();
         const auto snapshot = collectMetadata(*db, profile, schema, deadline.token);
         if (deadline.token->load())
             return failure("TIMEOUT", "Schema inspection exceeded its time limit.");
-        const auto limit = args.value("limit").toInt(50);
+        const auto limit = args.value("limit").toInt(context ? 12 : 50);
+        int budget = 96000;
         const auto objectName = args.value("object").toString();
         const MetadataObject *match = nullptr;
         QJsonArray objects;
@@ -481,7 +780,16 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
                     return failure("AMBIGUOUS_OBJECT", "More than one schema has this name. Specify the schema returned by quesail_objects.");
                 match = &object;
             } else if (objects.size() < limit) {
-                objects.append(agentMetadataObject(object, false));
+                auto item = agentMetadataObject(object, context);
+                if (context) {
+                    const auto size = QJsonDocument(item).toJson(QJsonDocument::Compact).size();
+                    if (size > budget) {
+                        truncated = true;
+                        break;
+                    }
+                    budget -= size;
+                }
+                objects.append(item);
             } else {
                 truncated = true;
                 break;
@@ -494,7 +802,8 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
             object.insert("columnsComplete", snapshot.columnsComplete);
             return {object, {}, {}};
         }
-        return {QJsonObject{{"objects", objects}, {"truncated", truncated || !snapshot.tablesComplete}}, {}, {}};
+        return {QJsonObject{{context ? "context" : "objects", objects}, {"truncated",
+                    truncated || !snapshot.tablesComplete || (context && !snapshot.columnsComplete)}}, {}, {}};
     } catch (const std::exception &error) {
         if (deadline.token->load())
             return failure("TIMEOUT", "Database inspection exceeded its time limit.");

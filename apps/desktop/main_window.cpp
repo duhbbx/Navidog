@@ -5,6 +5,8 @@
 #include "quesail/vector_service.hpp"
 #include "main_window.hpp"
 #include "ai_assistant.hpp"
+#include "quesail/agent_review.hpp"
+#include "quesail/agent_management.hpp"
 #include "quesail/query_data_source.hpp"
 #include "query_snippet_controller.hpp"
 #include "mysql_accounts_pane.hpp"
@@ -809,25 +811,105 @@ int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title, const
     refreshSqlTextAppearances(*pane);
     return index;
 }
+bool MainWindow::openAgentTarget(const QJsonObject &request) {
+    const auto action = request.value("action").toString();
+    if (action != "quesail_open_object" && action != "quesail_open_sql_draft")
+        return false;
+    const auto workspace = quesail::localStorePath(dataDirectory_);
+    const auto id = request.value("connection").toString();
+    const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&id](const auto &p) { return p.id == id; });
+    if (profile == profiles_.cend() || quesail::agentProfileIdentity(*profile) != request.value("identity").toString())
+        return false;
+    const auto database = request.value("database").toString();
+    const auto schema = request.value("schema").toString();
+    try {
+        const auto prefs = quesail::loadAgentPreferences(workspace);
+        const auto policy = quesail::loadAgentPolicy(workspace);
+        if (!prefs.desktopControls || prefs.disabledTools.contains(action) ||
+            quesail::agentPermission(policy, *profile) == quesail::AgentPermission::Disabled)
+            return false;
+        const auto scopes = quesail::agentDatabaseScopes(policy, *profile);
+        if (scopes.isEmpty() ? database != profile->database : !scopes.contains(database))
+            return false;
+    } catch (const std::exception &) {
+        return false;
+    }
+    if (action == "quesail_open_sql_draft") {
+        const auto sql = request.value("sql").toString();
+        if (sql.trimmed().isEmpty() || sql.size() > 16000)
+            return false;
+        newQuery(sql, id, database, quesail::WorkspaceTabKind::Query, schema, true, false);
+        raise();
+        return true;
+    }
+    quesail::CatalogNode node;
+    const auto kind = request.value("objectKind").toString();
+    const auto object = request.value("object").toString();
+    if ((kind != "table" && kind != "view" && kind != "materializedView" && kind != "materialized_view") ||
+        object.isEmpty() || object.size() > 256)
+        return false;
+    node.kind = kind == "materialized_view" ? QString("materializedView") : kind;
+    node.name = node.object = object;
+    node.database = database;
+    node.schema = schema;
+    if (kind == "table")
+        createTablePane(*profile, node, true);
+    else
+        createSourcePane(*profile, node, true);
+    raise();
+    return true;
+}
+
 void MainWindow::openAiAssistant() {
     if (!aiAssistant_) {
         auto context = [this] {
             AiQueryContext result;
             const auto *pane = currentPane();
-            if (!pane || pane->kind != quesail::WorkspaceTabKind::Query)
+            const auto *tab = dynamic_cast<WorkspacePane *>(tabs_->currentWidget());
+            if (!tab)
                 return result;
             const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
-                [pane](const auto &p) { return p.id == pane->profileId; });
+                [tab](const auto &p) { return p.id == tab->profileId; });
             if (profile != profiles_.cend()) {
-                if (quesail::isCommandDatabase(profile->driver) || profile->driver == quesail::DatabaseKind::Ssh)
+                const bool document = quesail::isRedisFamily(profile->driver) || quesail::isMongoFamily(profile->driver);
+                if (!document && (!pane || pane->kind != quesail::WorkspaceTabKind::Query ||
+                                  quesail::isCommandDatabase(profile->driver) || profile->driver == quesail::DatabaseKind::Ssh))
                     return result;
                 result.profileId = profile->id;
                 result.profileName = profile->name;
                 result.identity = quesail::metadataIdentity(*profile) + QChar::Null + profile->database;
                 result.driver = profile->driver;
-                result.database = quesail::metadataDatabase(*profile, pane->database);
-                result.schema = pane->schema;
-                result.metadata = metadata_->snapshot(*profile, result.database, result.schema);
+                result.database = quesail::metadataDatabase(*profile, tab->database);
+                if (!document && pane) {
+                    result.schema = pane->schema;
+                    result.metadata = metadata_->snapshot(*profile, result.database, result.schema);
+                }
+            }
+            if (!pane)
+                return result;
+            const auto &evidence = pane->aiEvidence();
+            if (evidence.profile == pane->profileId && evidence.database == pane->database &&
+                evidence.schema == pane->schema && evidence.revision == pane->editor->document()->revision()) {
+                result.error = evidence.error;
+                const auto &cached = pane->primaryCachedResult();
+                if (evidence.hasRows && !cached.columns.isEmpty()) {
+                    QJsonArray columns, rows;
+                    const int width = std::min<int>(cached.columns.size(), 12);
+                    for (int index = 0; index < width; ++index)
+                        columns.append(cached.columns.at(index).left(120));
+                    for (int index = 0; index < cached.rows.size() && index < 8; ++index) {
+                        QJsonArray row;
+                        for (int column = 0; column < width; ++column) {
+                            const auto cell = cached.rows.at(index).value(column);
+                            row.append(!cell.isValid() || cell.isNull() ? QJsonValue(QJsonValue::Null) :
+                                QJsonValue(cell.userType() == QMetaType::QByteArray ? QString("[binary]") :
+                                                                                     cell.toString().left(140)));
+                        }
+                        rows.append(row);
+                    }
+                    result.result = {{"columns", columns}, {"rows", rows}, {"truncated",
+                        cached.truncated || cached.cellTruncated || cached.rows.size() > 8 || cached.columns.size() > width}};
+                }
             }
             const auto cursor = pane->editor->textCursor();
             if (cursor.hasSelection())
@@ -846,7 +928,38 @@ void MainWindow::openAiAssistant() {
                      context.schema, true, false);
             return true;
         };
-        aiAssistant_ = new AiAssistant(dataDirectory_, context, [this] { return profiles_; }, openDraft, this);
+        auto executeReview = [this](const QJsonObject &draft) {
+            const auto id = draft.value("connection").toString();
+            const auto selected = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                [&id](const auto &profile) { return profile.id == id; });
+            if (selected == profiles_.cend() || selected->readOnly ||
+                connectionController_->sshEnvironment(*selected) == quesail::SshEnvironment::Production)
+                return false;
+            const auto sql = draft.value("sql").toString();
+            const auto reviewId = draft.value("id").toString();
+            const auto workspace = quesail::localStorePath(dataDirectory_);
+            try {
+                const auto authorized = quesail::authorizeAgentReview(workspace, reviewId, sql, true);
+                if (authorized.isEmpty())
+                    return false;
+                const auto database = authorized.value("database").toString();
+                const auto schema = authorized.value("schema").toString();
+                newQuery(sql, id, database, quesail::WorkspaceTabKind::Query, schema, true, false);
+                auto *pane = currentPane();
+                if (!pane || pane->profileId != id || pane->editor->toPlainText() != sql) {
+                    quesail::updateAgentReviewResult(workspace, reviewId, "cancelled");
+                    return false;
+                }
+                pane->setProperty("aiReviewWorkspace", workspace);
+                pane->setProperty("aiReviewId", reviewId);
+                querySessions_->run(*pane, sql, 0);
+                return true;
+            } catch (const std::exception &) {
+                return false;
+            }
+        };
+        aiAssistant_ = new AiAssistant(dataDirectory_, context, [this] { return profiles_; }, openDraft, executeReview,
+            [this](const QString &id) { return connectionController_->authenticatedProfile(id); }, this);
         addDockWidget(Qt::RightDockWidgetArea, aiAssistant_);
         resizeDocks({aiAssistant_}, {405}, Qt::Horizontal);
         connect(tabs_, &QTabWidget::currentChanged, aiAssistant_, [this] { aiAssistant_->refreshContext(); });
@@ -2688,6 +2801,10 @@ void MainWindow::setupMenus() {
     auto *assistant = addIconAction(*tools, Icon::Message, "AI 助手", this, &MainWindow::openAiAssistant);
     assistant->setObjectName("menuAiAssistant");
     assistant->setShortcut(QKeySequence("Ctrl+Shift+I"));
+    addIconAction(*query, Icon::Message, "发送 SQL 选区给 AI", this, [this] {
+        openAiAssistant();
+        aiAssistant_->includeEditorSelection();
+    })->setObjectName("menuSendSelectionToAi");
     addIconAction(*tools, Icon::Plug, "驱动与运行时", this, [this] { openDriverManager(); })
         ->setObjectName("menuDriverStatus");
     updateNodeActions();

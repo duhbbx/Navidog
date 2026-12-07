@@ -1,18 +1,29 @@
 #include "ai_assistant.hpp"
+#include "ai_model_dialog.hpp"
+#include "agent_mcp_settings.hpp"
+#include "quesail/ai_agent.hpp"
+#include "quesail/agent_review.hpp"
 #include "components.hpp"
 #include "quesail/agent_access.hpp"
 #include "quesail/ai_completion.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/secret_store.hpp"
+#include "quesail/ai_skills.hpp"
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
 #include <QDir>
+#include <QDateTime>
+#include <QFileDialog>
+#include <QRegularExpression>
+#include <QUuid>
 #include <QFormLayout>
 #include <QJsonDocument>
 #include <QKeySequence>
 #include <QLabel>
 #include <QProcess>
 #include <QSignalBlocker>
+#include <QSaveFile>
 #include <QScrollArea>
 #include <QSettings>
 #include <QTabWidget>
@@ -39,7 +50,8 @@ QString contextTitle(const AiQueryContext &context) {
     return parts.join(" / ");
 }
 
-QJsonObject schemaContext(const MetadataSnapshotPtr &metadata, const QString &schema) {
+QJsonObject schemaContext(const MetadataSnapshotPtr &metadata, const QString &schema,
+                          const QStringList &mentions) {
     QJsonArray objects;
     bool truncated = false;
     int charactersLeft = 18000;
@@ -48,7 +60,9 @@ QJsonObject schemaContext(const MetadataSnapshotPtr &metadata, const QString &sc
     for (const auto &object : metadata->objects) {
         if ((object.kind != "table" && object.kind != "view" && object.kind != "materializedView" &&
              object.kind != "materialized_view" && object.kind != "foreignTable") ||
-            (!schema.isEmpty() && schema != object.schema))
+            (!schema.isEmpty() && schema != object.schema) ||
+            (!mentions.isEmpty() && !mentions.contains(object.name, Qt::CaseInsensitive) &&
+             !mentions.contains(object.schema + '.' + object.name, Qt::CaseInsensitive)))
             continue;
         const auto json = agentMetadataObject(object, true);
         const auto size = QJsonDocument(json).toJson(QJsonDocument::Compact).size();
@@ -68,9 +82,11 @@ void setPrimary(QPushButton *button) {
 }
 
 AiAssistant::AiAssistant(const QString &directory, Context context, Profiles profiles, OpenDraft openDraft,
-                         QWidget *parent)
+                         ExecuteReview executeReview, Credentials credentials, QWidget *parent)
     : QDockWidget("AI 助手", parent), directory_(directory), context_(std::move(context)),
-      profiles_(std::move(profiles)), openDraft_(std::move(openDraft)), client_(new AiCompletion(this)) {
+      profiles_(std::move(profiles)), openDraft_(std::move(openDraft)), executeReview_(std::move(executeReview)),
+      credentials_(std::move(credentials)), client_(new AiCompletion(this)),
+      agent_(new AiAgent(this)), local_(new AiLocalCli(this)) {
     setObjectName("aiAssistant");
     setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
     auto *pages = new QTabWidget(this);
@@ -80,34 +96,37 @@ AiAssistant::AiAssistant(const QString &directory, Context context, Profiles pro
     setWidget(pages);
     setMinimumWidth(335);
 
-    QSettings settings;
-    endpoint_ = settings.value("ai/endpoint").toString();
-    model_ = settings.value("ai/model").toString();
-
-    connect(client_, &AiCompletion::completed, this, [this](const QString &answer) {
-        if (!pending_)
-            return;
-        pending_->answer = answer;
-        turns_.append(std::move(*pending_));
-        pending_.reset();
-        {
-            const QSignalBlocker blocker(history_);
-            if (turns_.size() > 10) {
-                turns_.removeFirst();
-                history_->removeItem(0);
-            }
-            const auto title = turns_.back().question.simplified();
-            history_->addItem(title.size() > 48 ? title.left(48) + QStringLiteral("…") : title);
-            history_->setCurrentIndex(turns_.size() - 1);
+    sessionId_ = QUuid::createUuid().toString(QUuid::Id128);
+    try {
+        const auto workspace = localStorePath(directory_);
+        models_ = loadAiProfiles(workspace);
+        if (QFileInfo(workspace).isFile()) {
+            const auto prompts = QJsonDocument::fromJson(LocalStore(workspace).document("ai-prompts-v2").value_or(QByteArray{})).object();
+            globalPrompt_ = prompts.value("global").toString();
+            templates_ = prompts.value("templates").toObject();
+            allowSkills_->setChecked(prompts.value("autoSkills").toBool());
         }
-        history_->setEnabled(true);
-        setBusy(false);
-        displayTurn(history_->currentIndex());
+        loadHistory();
+    } catch (const std::exception &) {
+        status_->setText("部分 AI 本地设置无法读取。");
+    }
+    refreshModelPicker();
+    connect(client_, &AiCompletion::completed, this, &AiAssistant::complete);
+    connect(client_, &AiCompletion::failed, this, &AiAssistant::fail);
+    connect(client_, &AiCompletion::replied, this, [this](const QJsonObject &message) {
+        if (!message.value("tool_calls").toArray().isEmpty())
+            fail("问答模式收到了工具调用。请选择只读 Agent 后重试。");
     });
-    connect(client_, &AiCompletion::failed, this, [this](const QString &error) {
-        pending_.reset();
-        setBusy(false);
-        status_->setText(error);
+    connect(agent_, &AiAgent::completed, this, &AiAssistant::complete);
+    connect(agent_, &AiAgent::failed, this, &AiAssistant::fail);
+    connect(local_, &AiLocalCli::completed, this, &AiAssistant::complete);
+    connect(local_, &AiLocalCli::failed, this, &AiAssistant::fail);
+    connect(agent_, &AiAgent::toolFinished, this, [this](const QString &name, const QJsonObject &result) {
+        trace_->appendPlainText(name);
+        trace_->appendPlainText(QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Indented)));
+    });
+    connect(local_, &AiLocalCli::toolObserved, this, [this](const QString &name, const QJsonObject &arguments) {
+        trace_->appendPlainText(name + "\n" + QString::fromUtf8(QJsonDocument(arguments).toJson(QJsonDocument::Indented)));
     });
     auto *refresh = new QTimer(this);
     refresh->setInterval(650);
@@ -123,6 +142,306 @@ AiAssistant::AiAssistant(const QString &directory, Context context, Profiles pro
     refreshContext();
 }
 
+bool AiAssistant::isBusy() const {
+    return pending_.has_value();
+}
+
+void AiAssistant::complete(const QString &answer) {
+    if (!pending_)
+        return;
+    pending_->answer = answer;
+    turns_.append(std::move(*pending_));
+    pending_.reset();
+    {
+        const QSignalBlocker blocker(history_);
+        if (turns_.size() > 50) {
+            turns_.removeFirst();
+            history_->removeItem(0);
+        }
+        const auto title = turns_.back().question.simplified();
+        history_->addItem(title.size() > 48 ? title.left(48) + QStringLiteral("…") : title);
+        history_->setCurrentIndex(turns_.size() - 1);
+    }
+    history_->setEnabled(true);
+    setBusy(false);
+    displayTurn(history_->currentIndex());
+    saveHistory();
+}
+
+void AiAssistant::fail(const QString &error) {
+    pending_.reset();
+    setBusy(false);
+    status_->setText(error);
+}
+
+void AiAssistant::refreshModelPicker() {
+    const QSignalBlocker blocker(modelPicker_);
+    modelPicker_->clear();
+    for (const auto &profile : std::as_const(models_.entries))
+        modelPicker_->addItem(profile.name, profile.id);
+    if (const auto *profile = activeAiProfile(models_))
+        modelPicker_->setCurrentIndex(modelPicker_->findData(profile->id));
+    modelPicker_->setEnabled(!models_.entries.isEmpty() && !isBusy());
+}
+
+void AiAssistant::includeEditorSelection() {
+    refreshContext();
+    if (!context_().selection.isEmpty()) {
+        includeSelection_->setChecked(true);
+        question_->setFocus();
+    }
+}
+
+void AiAssistant::loadHistory() {
+    const auto workspace = localStorePath(directory_);
+    if (!QFileInfo(workspace).isFile() || LocalStore(workspace).document("ai-save-history-v2").value_or("0") != "1")
+        return;
+    const QSignalBlocker historySignals(history_);
+    const QSignalBlocker settingsSignals(keepHistory_);
+    keepHistory_->setChecked(true);
+    const auto saved = QJsonDocument::fromJson(readWorkspaceSecret(workspace, "ai-history-v2")).array();
+    for (const auto &record : saved) {
+        const auto row = record.toObject();
+        Turn turn;
+        turn.context.profileId = row.value("connection").toString();
+        turn.context.profileName = row.value("connectionName").toString();
+        turn.context.identity = row.value("identity").toString();
+        turn.context.database = row.value("database").toString();
+        turn.context.schema = row.value("schema").toString();
+        turn.modelId = row.value("model").toString();
+        turn.session = row.value("session").toString();
+        turn.question = row.value("question").toString();
+        turn.answer = row.value("answer").toString();
+        turn.timestamp = row.value("time").toString();
+        if (turn.question.isEmpty() || turn.answer.isEmpty())
+            continue;
+        history_->addItem(turn.question.simplified().left(48));
+        turns_.append(std::move(turn));
+    }
+    history_->setEnabled(!turns_.isEmpty());
+    history_->setCurrentIndex(turns_.size() - 1);
+    if (!turns_.isEmpty())
+        displayTurn(turns_.size() - 1);
+}
+
+void AiAssistant::saveHistory() {
+    const auto workspace = localStorePath(directory_);
+    try {
+        QJsonArray history;
+        int budget = 56000;
+        if (keepHistory_->isChecked()) {
+            for (int index = turns_.size() - 1; index >= 0; --index) {
+                const auto &turn = turns_.at(index);
+                const auto &context = turn.context;
+                const QJsonObject item{{"connection", context.profileId}, {"connectionName", context.profileName},
+                    {"identity", context.identity}, {"database", context.database}, {"schema", context.schema},
+                    {"model", turn.modelId}, {"session", turn.session}, {"question", turn.question},
+                    {"answer", turn.answer.left(18000)}, {"time", turn.timestamp}};
+                const auto size = QJsonDocument(item).toJson(QJsonDocument::Compact).size() + 1;
+                if (size > budget)
+                    break;
+                budget -= size;
+                history.prepend(item);
+            }
+        }
+        writeWorkspaceSecret(workspace, "ai-history-v2",
+            history.isEmpty() ? QByteArray{} : QJsonDocument(history).toJson(QJsonDocument::Compact));
+        LocalStore(workspace).putDocument("ai-save-history-v2", keepHistory_->isChecked() ? "1" : "0");
+    } catch (const std::exception &) {
+        status_->setText("问答历史无法保存到本地加密存储。");
+    }
+}
+
+void AiAssistant::attachFile() {
+    if (isBusy())
+        return;
+    const auto path = QFileDialog::getOpenFileName(this, "附带 SQL 文件", {}, "SQL (*.sql);;文本 (*.txt)");
+    if (path.isEmpty())
+        return;
+    const QFileInfo info(path);
+    QFile file(path);
+    if (!info.isFile() || !file.open(QIODevice::ReadOnly)) {
+        status_->setText("无法读取所选 SQL 文件。");
+        return;
+    }
+    const auto bytes = file.read(16001);
+    const auto text = QString::fromUtf8(bytes);
+    if (bytes.size() > 16000 || text.toUtf8() != bytes || bytes.contains('\0')) {
+        status_->setText("请选择 16 KB 以内的 UTF-8 SQL 文件。");
+        return;
+    }
+    fileName_ = info.fileName();
+    fileBody_ = text;
+    attachmentsLabel_->setText(QStringList{fileName_, skillName_}.filter(QRegularExpression(".+")).join(" · "));
+    attachmentsLabel_->setVisible(true);
+}
+
+void AiAssistant::chooseSkill() {
+    if (isBusy())
+        return;
+    const auto workspace = localStorePath(directory_);
+    QString additional;
+    try {
+        additional = QString::fromUtf8(LocalStore(workspace).document("ai-skill-directory").value_or(QByteArray{}));
+    } catch (const std::exception &) {}
+    Dialog dialog(this);
+    dialog.setWindowTitle("选择 Agent Skill");
+    QVBoxLayout layout(&dialog);
+    auto *skillPath = plainLabel();
+    auto *description = plainLabel();
+    Select choices;
+    choices.setAccessibleName("Skill");
+    PushButton custom("选择附加目录");
+    PushButton remove("移除所选 Skill");
+    FormButtons buttons(&dialog);
+    layout.addWidget(skillPath);
+    layout.addWidget(&custom);
+    layout.addWidget(&choices);
+    layout.addWidget(description);
+    layout.addWidget(&remove);
+    layout.addWidget(&buttons);
+    QVector<AiSkill> catalog;
+    const auto showDescription = [&] {
+        description->setText(choices.currentIndex() < 0 ? "默认目录 ~/.agents/skills 中暂时没有可用 Skill。" :
+               catalog.at(choices.currentIndex()).description);
+        buttons.button(QDialogButtonBox::Save)->setEnabled(choices.currentIndex() >= 0);
+    };
+    const auto reload = [&] {
+        const QSignalBlocker block(&choices);
+        catalog = discoverAiSkills(defaultAiSkillRoots(additional));
+        choices.clear();
+        for (const auto &item : std::as_const(catalog))
+            choices.addItem(item.name + " · " + QFileInfo(item.directory).fileName());
+        skillPath->setText(additional.isEmpty() ? "搜索默认 Skill 目录" : "附加目录 · " + additional);
+        showDescription();
+    };
+    reload();
+    connect(&choices, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, [&](int) { showDescription(); });
+    connect(&custom, &QPushButton::clicked, &dialog, [&] {
+        const auto selected = QFileDialog::getExistingDirectory(&dialog, "选择 Skill 目录", additional);
+        if (!selected.isEmpty()) {
+            additional = selected;
+            reload();
+        }
+    });
+    connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(&buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        const auto entry = catalog.at(choices.currentIndex());
+        const auto body = readAiSkill(entry);
+        if (body.isEmpty() || body.toUtf8().size() > 24000) {
+            description->setText("Skill 已不可读或超过 24 KB。");
+            return;
+        }
+        skillName_ = entry.name;
+        skillBody_ = body;
+        try {
+            LocalStore(workspace).putDocument("ai-skill-directory", additional.isEmpty() ? QByteArray("") : additional.toUtf8());
+        } catch (const std::exception &) {}
+        dialog.accept();
+    });
+    connect(&remove, &QPushButton::clicked, &dialog, [&] {
+        skillName_.clear();
+        skillBody_.clear();
+        dialog.accept();
+    });
+    if (dialog.exec() == QDialog::Accepted) {
+        attachmentsLabel_->setText(QStringList{fileName_, skillName_}.filter(QRegularExpression(".+")).join(" · "));
+        attachmentsLabel_->setVisible(!attachmentsLabel_->text().isEmpty());
+    }
+}
+
+void AiAssistant::exportTurn() {
+    const int index = history_->currentIndex();
+    if (index < 0 || index >= turns_.size()) {
+        status_->setText("请选择要导出的问答。");
+        return;
+    }
+    const auto &turn = turns_.at(index);
+    const auto target = QFileDialog::getSaveFileName(this, "导出 AI 回复", "quesail-answer.md", "Markdown (*.md)");
+    if (target.isEmpty())
+        return;
+    QSaveFile file(target);
+    const auto markdown = QString("# Quesail AI\n\n%1 · %2\n\n%3\n")
+        .arg(contextTitle(turn.context), turn.timestamp, turn.answer).toUtf8();
+    if (file.open(QIODevice::WriteOnly) && file.write(markdown) == markdown.size() && file.commit())
+        status_->setText("已导出当前回复。");
+    else
+        status_->setText("无法写入 Markdown 文件。");
+}
+
+void AiAssistant::showPrompts() {
+    if (isBusy())
+        return;
+    Dialog dialog(this);
+    dialog.setWindowTitle("AI 提示词");
+    dialog.resize(585, 430);
+    QFormLayout form(&dialog);
+    MultiLineInput global, body;
+    global.setPlainText(globalPrompt_);
+    global.setPlaceholderText("数据库命名、时区或团队 SQL 约定");
+    Select existing;
+    existing.setEditable(true);
+    existing.setPlaceholderText("选择模板或输入名称");
+    existing.addItems(templates_.keys());
+    existing.setCurrentIndex(-1);
+    CheckBox automatic("允许 Agent 按需读取授权目录中的 Skill");
+    automatic.setChecked(allowSkills_->isChecked());
+    form.addRow("全局约定", &global);
+    form.addRow("模板名称", &existing);
+    form.addRow("模板正文", &body);
+    form.addRow(&automatic);
+    FormButtons buttons(&dialog);
+    PushButton insert("插入提问");
+    PushButton remove("删除模板");
+    buttons.addButton(&insert, QDialogButtonBox::ActionRole);
+    buttons.addButton(&remove, QDialogButtonBox::ActionRole);
+    form.addRow(&buttons);
+    auto *feedback = plainLabel();
+    form.addRow(feedback);
+    auto editing = templates_;
+    connect(&existing, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, [&](int index) {
+        if (index >= 0) body.setPlainText(editing.value(existing.itemText(index)).toString());
+    });
+    connect(&remove, &QPushButton::clicked, &dialog, [&] {
+        editing.remove(existing.currentText().trimmed());
+        const QSignalBlocker blocker(&existing);
+        existing.clear();
+        existing.addItems(editing.keys());
+        existing.setCurrentIndex(-1);
+        body.clear();
+    });
+    connect(&insert, &QPushButton::clicked, &dialog, [&] {
+        if (!body.toPlainText().trimmed().isEmpty()) {
+            question_->appendPlainText(body.toPlainText().left(5000));
+            dialog.accept();
+        }
+    });
+    connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(&buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        const auto name = existing.currentText().trimmed();
+        const auto text = body.toPlainText().trimmed();
+        if (global.toPlainText().size() > 5000 || name.size() > 80 || text.size() > 5000 ||
+            (name.isEmpty() && !text.isEmpty()) || (editing.size() >= 30 && !name.isEmpty() && !editing.contains(name))) {
+            feedback->setText("请填写有效的模板名称。约定和模板最多各 5,000 个字符。");
+            return;
+        }
+        if (!name.isEmpty() && !text.isEmpty())
+            editing.insert(name, text);
+        const QJsonObject prompts{{"global", global.toPlainText().trimmed()}, {"templates", editing},
+                                  {"autoSkills", automatic.isChecked()}};
+        try {
+            LocalStore(localStorePath(directory_)).putDocument("ai-prompts-v2", QJsonDocument(prompts).toJson(QJsonDocument::Compact));
+            globalPrompt_ = global.toPlainText().trimmed();
+            templates_ = editing;
+            allowSkills_->setChecked(automatic.isChecked());
+            dialog.accept();
+        } catch (const std::exception &) {
+            feedback->setText("无法保存提示词。");
+        }
+    });
+    dialog.exec();
+}
+
 QWidget *AiAssistant::createQuestionPage() {
     auto *page = new QWidget(this);
     auto *layout = new QVBoxLayout(page);
@@ -130,10 +449,20 @@ QWidget *AiAssistant::createQuestionPage() {
     layout->setSpacing(8);
 
     auto *modelRow = new QHBoxLayout;
-    modelLabel_ = plainLabel();
+    modelPicker_ = new Select;
+    modelPicker_->setAccessibleName("AI 模型配置");
+    modelPicker_->setPlaceholderText("模型未配置");
+    modelPicker_->setMinimumContentsLength(10);
+    modelPicker_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    mode_ = new Select;
+    mode_->setObjectName("aiMode");
+    mode_->setAccessibleName("AI 模式");
+    mode_->addItem("问答", false);
+    mode_->addItem("只读 Agent", true);
     auto *modelSettings = new PushButton("模型设置");
     modelSettings->setObjectName("aiModelSettings");
-    modelRow->addWidget(modelLabel_, 1);
+    modelRow->addWidget(modelPicker_, 1);
+    modelRow->addWidget(mode_);
     modelRow->addWidget(modelSettings);
     layout->addLayout(modelRow);
 
@@ -145,19 +474,34 @@ QWidget *AiAssistant::createQuestionPage() {
     auto *historyRow = new QHBoxLayout;
     history_ = new Select;
     history_->setObjectName("aiHistory");
-    history_->setAccessibleName("本次运行的问答记录");
-    history_->setPlaceholderText("本次运行的问答");
+    history_->setAccessibleName("问答记录");
+    history_->setPlaceholderText("问答记录");
     history_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     history_->setMinimumContentsLength(16);
     history_->setEnabled(false);
     auto *clear = new PushButton("清空");
-    clear->setToolTip("清空本次运行的问答");
+    auto *newChat = new PushButton("新对话");
+    clear->setToolTip("清空问答记录");
     clear->setEnabled(false);
     historyRow->addWidget(history_, 1);
+    historyRow->addWidget(newChat);
     historyRow->addWidget(clear);
     layout->addLayout(historyRow);
     connect(history_, qOverload<int>(&QComboBox::currentIndexChanged), this, &AiAssistant::displayTurn);
-    connect(client_, &AiCompletion::completed, clear, [clear] { clear->setEnabled(true); });
+    connect(history_->model(), &QAbstractItemModel::rowsInserted, clear, [clear] { clear->setEnabled(true); });
+    connect(newChat, &QPushButton::clicked, this, [this] {
+        if (isBusy())
+            return;
+        sessionId_ = QUuid::createUuid().toString(QUuid::Id128);
+        includeHistory_->setChecked(false);
+        history_->setCurrentIndex(-1);
+        question_->clear();
+        answer_->clear();
+        trace_->clear();
+        draft_.clear();
+        openSql_->setEnabled(false);
+        question_->setFocus();
+    });
     connect(clear, &QPushButton::clicked, this, [this, clear] {
         turns_.clear();
         history_->clear();
@@ -166,8 +510,8 @@ QWidget *AiAssistant::createQuestionPage() {
         draft_.clear();
         answer_->clear();
         clear->setEnabled(false);
-        setBusy(client_->active());
-        if (!client_->active())
+        setBusy(isBusy());
+        if (!isBusy())
             status_->setText("问答记录已清空。");
     });
 
@@ -176,7 +520,17 @@ QWidget *AiAssistant::createQuestionPage() {
     answer_->setAccessibleName("AI 回复");
     answer_->setReadOnly(true);
     answer_->setPlaceholderText("SQL 草稿、解释和优化建议会显示在这里。");
-    layout->addWidget(answer_, 1);
+    trace_ = new MultiLineInput;
+    trace_->setReadOnly(true);
+    trace_->setObjectName("aiToolTrace");
+    trace_->setAccessibleName("执行过程");
+    trace_->setPlaceholderText("Agent 查询的 SQL、参数和结果会显示在这里。");
+    trace_->document()->setMaximumBlockCount(4000);
+    auto *resultTabs = new QTabWidget;
+    resultTabs->setDocumentMode(true);
+    resultTabs->addTab(answer_, "回复");
+    resultTabs->addTab(trace_, "执行过程");
+    layout->addWidget(resultTabs, 1);
 
     auto *draftRow = new QHBoxLayout;
     auto *copy = new PushButton("复制回复");
@@ -185,8 +539,11 @@ QWidget *AiAssistant::createQuestionPage() {
     openSql_->setObjectName("aiOpenDraft");
     openSql_->setEnabled(false);
     openSql_->setToolTip("在发出请求时选定的连接下打开新查询页");
+    auto *exportReply = new PushButton("导出 Markdown");
     draftRow->addWidget(copy);
     draftRow->addWidget(openSql_);
+    draftRow->addWidget(exportReply);
+    connect(exportReply, &QPushButton::clicked, this, &AiAssistant::exportTurn);
     draftRow->addStretch();
     layout->addLayout(draftRow);
 
@@ -210,6 +567,44 @@ QWidget *AiAssistant::createQuestionPage() {
     attachments->addWidget(includeSelection_);
     attachments->addWidget(includeSchema_);
     attachments->addWidget(includeHistory_);
+    auto *queryInfo = new QHBoxLayout;
+    includeError_ = new CheckBox("附带查询错误");
+    includeResult_ = new CheckBox("附带结果预览");
+    queryInfo->addWidget(includeError_);
+    queryInfo->addWidget(includeResult_);
+    queryInfo->addStretch();
+    attachments->addLayout(queryInfo);
+    auto *extra = new QHBoxLayout;
+    auto *file = new PushButton("SQL 文件");
+    auto *skill = new PushButton("Skill");
+    auto *detach = new PushButton("移除附件");
+    auto *prompts = new PushButton("提示词");
+    allowSkills_ = new CheckBox("按需读取本地 Skill");
+    allowSkills_->setToolTip("只读 Agent 可在授权的 Skill 目录内加载指令和文本附件");
+    keepHistory_ = new CheckBox("保存问答历史");
+    extra->addWidget(file);
+    extra->addWidget(skill);
+    extra->addWidget(detach);
+    extra->addWidget(prompts);
+    extra->addStretch();
+    extra->addWidget(keepHistory_);
+    attachments->addLayout(extra);
+    attachments->addWidget(allowSkills_);
+    attachmentsLabel_ = plainLabel();
+    attachmentsLabel_->hide();
+    attachments->addWidget(attachmentsLabel_);
+    connect(file, &QPushButton::clicked, this, &AiAssistant::attachFile);
+    connect(prompts, &QPushButton::clicked, this, &AiAssistant::showPrompts);
+    connect(skill, &QPushButton::clicked, this, &AiAssistant::chooseSkill);
+    connect(detach, &QPushButton::clicked, this, [this] {
+        fileName_.clear();
+        fileBody_.clear();
+        skillName_.clear();
+        skillBody_.clear();
+        attachmentsLabel_->clear();
+        attachmentsLabel_->hide();
+    });
+    connect(keepHistory_, &QCheckBox::toggled, this, [this] { saveHistory(); });
     layout->addLayout(attachments);
 
     auto *submit = new QHBoxLayout;
@@ -233,6 +628,17 @@ QWidget *AiAssistant::createQuestionPage() {
     layout->addWidget(status_);
 
     connect(modelSettings, &QPushButton::clicked, this, &AiAssistant::showModelSettings);
+    connect(modelPicker_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
+        if (index < 0)
+            return;
+        models_.current = modelPicker_->itemData(index).toString();
+        try {
+            saveAiProfiles(localStorePath(directory_), models_);
+        } catch (const std::exception &) {
+            status_->setText("无法保存当前模型配置。");
+        }
+        refreshContext();
+    });
     connect(answer_, &QPlainTextEdit::textChanged, this, [this, copy] {
         copy->setEnabled(!answer_->document()->isEmpty());
     });
@@ -245,9 +651,11 @@ QWidget *AiAssistant::createQuestionPage() {
     connect(send_, &QPushButton::clicked, this, &AiAssistant::send);
     connect(stop_, &QPushButton::clicked, this, [this] {
         client_->cancel();
+        agent_->cancel();
+        local_->cancel();
         pending_.reset();
         setBusy(false);
-        status_->setText("已停止等待模型回复。");
+        status_->setText("已停止本次 AI 请求。");
     });
     sendShortcut_ = new QAction(question_);
     sendShortcut_->setShortcut(QKeySequence("Ctrl+Return"));
@@ -266,36 +674,19 @@ QWidget *AiAssistant::createToolsPage() {
     layout->addWidget(intro);
     auto *permissions = new PushButton("连接授权");
     permissions->setObjectName("aiToolPermissions");
-    auto *configType = new Select;
-    configType->setAccessibleName("MCP 客户端配置格式");
-    configType->addItem("通用 MCP（JSON）", false);
-    configType->addItem("Codex（TOML）", true);
-    auto *config = new PushButton("复制 MCP 配置");
-    config->setObjectName("aiCopyMcpConfig");
     auto *install = new PushButton("安装 Agent Skill");
     install->setObjectName("aiInstallSkill");
     layout->addWidget(permissions);
-    auto *configRow = new QHBoxLayout;
-    configRow->addWidget(configType, 1);
-    configRow->addWidget(config);
-    layout->addLayout(configRow);
+    layout->addWidget(createAgentMcpSettings(directory_, page));
+    auto *reviews = new PushButton("审核 SQL");
+    layout->addWidget(reviews);
+    connect(reviews, &QPushButton::clicked, this, &AiAssistant::showReviews);
     layout->addWidget(install);
-    toolsStatus_ = plainLabel("授权后，将配置加入支持 stdio 的 MCP 客户端。");
+    toolsStatus_ = plainLabel();
     toolsStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(toolsStatus_);
     layout->addStretch();
     connect(permissions, &QPushButton::clicked, this, &AiAssistant::showPermissions);
-    connect(config, &QPushButton::clicked, this, [this, configType] {
-        const auto executable = agentExecutable();
-        if (executable.isEmpty()) {
-            toolsStatus_->setText("找不到 quesail-cli。请使用包含 CLI 的安装包。");
-            return;
-        }
-        const auto configText = configType->currentData().toBool() ? agentCodexConfig(executable, directory_) :
-            QString::fromUtf8(QJsonDocument(agentClientConfig(executable, directory_)).toJson(QJsonDocument::Indented));
-        QApplication::clipboard()->setText(configText);
-        toolsStatus_->setText("已复制 MCP 配置。请粘贴到客户端的 MCP 设置。");
-    });
     connect(install, &QPushButton::clicked, this, [this] {
         try {
             const auto path = installAgentSkill(QDir(QDir::homePath()).filePath(".agents/skills"));
@@ -315,24 +706,31 @@ void AiAssistant::refreshContext() {
         includeSelection_->setChecked(false);
         includeSchema_->setChecked(false);
         includeHistory_->setChecked(false);
+        includeError_->setChecked(false);
+        includeResult_->setChecked(false);
         visibleContext_ = scope;
     }
-    modelLabel_->setText(model_.isEmpty() ? "模型未配置" : model_);
     contextLabel_->setText(text.isEmpty() ? "当前没有 SQL 查询上下文" : text);
-    includeSelection_->setEnabled(!client_->active() && (includeSelection_->isChecked() || !context.selection.isEmpty()));
-    includeSchema_->setEnabled(!client_->active() && (includeSchema_->isChecked() || (context.metadata && context.metadata->usable())));
+    includeSelection_->setEnabled(!isBusy() && (includeSelection_->isChecked() || !context.selection.isEmpty()));
+    includeSchema_->setEnabled(!isBusy() && (includeSchema_->isChecked() || (context.metadata && context.metadata->usable())));
     if (!canAttachHistory(context))
         includeHistory_->setChecked(false);
-    includeHistory_->setEnabled(!client_->active() && canAttachHistory(context));
+    includeHistory_->setEnabled(!isBusy() && canAttachHistory(context));
+    includeError_->setEnabled(!isBusy() && (includeError_->isChecked() || !context.error.isEmpty()));
+    includeResult_->setEnabled(!isBusy() && (includeResult_->isChecked() || !context.result.isEmpty()));
 }
 
 bool AiAssistant::canAttachHistory(const AiQueryContext &context) const {
     if (turns_.isEmpty())
         return false;
-    const auto &last = turns_.back();
+    const auto *active = activeAiProfile(models_);
+    const auto index = history_->currentIndex();
+    if (!active || index < 0 || index >= turns_.size())
+        return false;
+    const auto &last = turns_.at(index);
     return last.context.profileId == context.profileId && last.context.identity == context.identity &&
            last.context.database == context.database && last.context.schema == context.schema &&
-           last.endpoint == endpoint_ && last.model == model_ &&
+           last.modelId == active->id &&
            last.question.size() + last.answer.size() <= 16000;
 }
 
@@ -340,93 +738,24 @@ void AiAssistant::displayTurn(int index) {
     if (index < 0 || index >= turns_.size())
         return;
     const auto &turn = turns_.at(index);
+    sessionId_ = turn.session;
     draft_ = aiSqlDraft(turn.answer);
     draftContext_ = turn.context;
     answer_->setPlainText(turn.answer);
     answer_->moveCursor(QTextCursor::Start);
-    openSql_->setEnabled(!client_->active() && !draft_.isEmpty());
-    if (!client_->active()) {
+    openSql_->setEnabled(!isBusy() && !draft_.isEmpty());
+    if (!isBusy()) {
         status_->setText(draft_.isEmpty() ? "回复完成" : QStringLiteral("SQL 草稿 · %1").arg(
             draftContext_.profileName.isEmpty() ? QStringLiteral("未绑定连接") : contextTitle(draftContext_)));
     }
 }
 
 void AiAssistant::showModelSettings() {
-    Dialog dialog(this);
-    dialog.setWindowTitle("AI 模型设置");
-    auto *layout = new QFormLayout(&dialog);
-    auto *endpoint = new TextInput(endpoint_);
-    endpoint->setObjectName("aiEndpoint");
-    endpoint->setPlaceholderText("https://api.openai.com/v1");
-    auto *model = new TextInput(model_);
-    model->setObjectName("aiModel");
-    auto *key = new TextInput;
-    key->setObjectName("aiApiKey");
-    key->setEchoMode(QLineEdit::Password);
-    key->setPlaceholderText("本次运行有效，也可使用 QUESAIL_AI_API_KEY");
-    auto *hint = plainLabel("支持 OpenAI 兼容的 Chat Completions。可填写 HTTPS 地址，或本机模型的 HTTP 地址。");
-    layout->addRow(hint);
-    layout->addRow("接口地址", endpoint);
-    layout->addRow("模型名称", model);
-    layout->addRow("API 密钥", key);
-    auto *feedback = plainLabel();
-    layout->addRow(feedback);
-    auto *buttons = new FormButtons(&dialog);
-    auto *test = new PushButton("测试模型");
-    test->setObjectName("aiTestModel");
-    buttons->addButton(test, QDialogButtonBox::ActionRole);
-    layout->addRow(buttons);
-    AiCompletion probe(&dialog);
-    const auto effectiveKey = [&] {
-        if (!key->text().isEmpty())
-            return key->text().trimmed().toUtf8();
-        if (!sessionKey_.isEmpty() && aiCompletionEndpoint(endpoint->text()) == aiCompletionEndpoint(endpoint_))
-            return sessionKey_;
-        return qgetenv("QUESAIL_AI_API_KEY");
-    };
-    const auto check = [&] {
-        if (!aiCompletionEndpoint(endpoint->text()).isEmpty() && !model->text().trimmed().isEmpty() &&
-            model->text().trimmed().size() <= 200)
-            return true;
-        feedback->setText("请填写有效的接口地址与模型名称。");
-        return false;
-    };
-    connect(test, &QPushButton::clicked, &dialog, [&] {
-        if (!check())
-            return;
-        test->setEnabled(false);
-        feedback->setText("正在向模型发送测试消息…");
-        probe.send(aiCompletionEndpoint(endpoint->text()), model->text().trimmed(), effectiveKey(),
-                   QJsonArray{QJsonObject{{"role", "user"}, {"content", "Reply with OK."}}});
-    });
-    connect(&probe, &AiCompletion::completed, &dialog, [&](const QString &) {
-        feedback->setText("已收到模型回复。");
-        test->setEnabled(true);
-    });
-    connect(&probe, &AiCompletion::failed, &dialog, [&](const QString &message) {
-        feedback->setText(message);
-        test->setEnabled(true);
-    });
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        if (check())
-            dialog.accept();
-    });
-    if (dialog.exec() != QDialog::Accepted)
-        return;
-    const auto normalized = aiCompletionEndpoint(endpoint->text());
-    if (normalized != aiCompletionEndpoint(endpoint_))
-        sessionKey_.clear();
-    if (!key->text().isEmpty())
-        sessionKey_ = key->text().trimmed().toUtf8();
-    endpoint_ = normalized.toString();
-    model_ = model->text().trimmed();
-    QSettings settings;
-    settings.setValue("ai/endpoint", endpoint_);
-    settings.setValue("ai/model", model_);
-    if (!client_->active())
+    if (!isBusy() && showAiModelDialog(this, localStorePath(directory_), models_, sessionSecrets_)) {
+        refreshModelPicker();
+        refreshContext();
         status_->setText("模型配置已保存。");
-    refreshContext();
+    }
 }
 
 void AiAssistant::showPermissions() {
@@ -449,8 +778,9 @@ void AiAssistant::showPermissions() {
     auto *search = new TextInput;
     search->setPlaceholderText("搜索连接名称");
     layout->addWidget(search);
-    struct Row { ConnectionProfile profile; QLabel *label; Select *permission; };
+    struct Row { ConnectionProfile profile; QLabel *label; Select *permission; QPushButton *scope; QCheckBox *review; QCheckBox *remoteSql; };
     QVector<Row> rows;
+    QHash<QString, QJsonObject> databaseScopes;
     const auto profiles = profiles_();
     if (profiles.isEmpty())
         form->addRow(plainLabel("先创建一个数据库连接。"));
@@ -467,14 +797,55 @@ void AiAssistant::showPermissions() {
             permission->setToolTip("当前驱动或隧道暂不提供本地 AI 工具访问");
         auto *label = plainLabel(QStringLiteral("%1 · %2").arg(profile.name, databaseKindName(profile.driver)));
         permission->setAccessibleName(label->text());
-        form->addRow(label, permission);
-        rows.append({profile, label, permission});
+        auto *controls = new QHBoxLayout;
+        controls->addWidget(permission, 1);
+        auto *scope = new PushButton("数据库范围");
+        scope->setVisible(agentSupportsDatabaseScopes(profile.driver));
+        scope->setEnabled(permission->currentData().toInt() != int(AgentPermission::Disabled));
+        controls->addWidget(scope);
+        auto *review = new CheckBox("允许申请写入");
+        review->setChecked(agentWriteReviewAllowed(policy, profile));
+        review->setVisible(agentSupportsWriteReview(profile));
+        review->setEnabled(permission->currentData().toInt() == int(AgentPermission::ReadOnly));
+        const bool remoteSelect = profile.driver == DatabaseKind::MySQL || profile.driver == DatabaseKind::MariaDB ||
+                                  profile.driver == DatabaseKind::PostgreSQL;
+        auto *remoteSql = new CheckBox("受限 SELECT");
+        remoteSql->setToolTip("允许 AI 读取通过校验的服务器 SELECT，包括普通表的 JOIN 和聚合");
+        remoteSql->setChecked(agentRemoteSqlAllowed(policy, profile));
+        remoteSql->setVisible(remoteSelect);
+        remoteSql->setEnabled(permission->currentData().toInt() == int(AgentPermission::ReadOnly));
+        auto *flags = new QHBoxLayout;
+        flags->addWidget(review);
+        flags->addWidget(remoteSql);
+        auto *field = new QVBoxLayout;
+        field->addLayout(controls);
+        field->addLayout(flags);
+        form->addRow(label, field);
+        rows.append({profile, label, permission, scope, review, remoteSql});
+        connect(permission, qOverload<int>(&QComboBox::currentIndexChanged), remoteSql, [permission, remoteSql](int) {
+            remoteSql->setEnabled(permission->currentData().toInt() == int(AgentPermission::ReadOnly));
+        });
+        connect(permission, qOverload<int>(&QComboBox::currentIndexChanged), review, [permission, review](int) {
+            review->setEnabled(permission->currentData().toInt() == int(AgentPermission::ReadOnly));
+        });
+        databaseScopes.insert(profile.id, agentDatabaseScopes(policy, profile));
+        connect(permission, qOverload<int>(&QComboBox::currentIndexChanged), scope, [permission, scope](int) {
+            scope->setEnabled(permission->currentData().toInt() != int(AgentPermission::Disabled));
+        });
+        connect(scope, &QPushButton::clicked, &dialog, [&, profile, permission] {
+            editAgentDatabaseScopes(&dialog, profile.database,
+                permission->currentData().toInt() == int(AgentPermission::ReadOnly), databaseScopes[profile.id]);
+        });
     }
     connect(search, &QLineEdit::textChanged, &dialog, [&rows](const QString &text) {
         for (const auto &row : rows) {
             const bool displayed = row.label->text().contains(text.trimmed(), Qt::CaseInsensitive);
             row.label->setVisible(displayed);
             row.permission->setVisible(displayed);
+            row.scope->setVisible(displayed && agentSupportsDatabaseScopes(row.profile.driver));
+            row.review->setVisible(displayed && agentSupportsWriteReview(row.profile));
+            row.remoteSql->setVisible(displayed && (row.profile.driver == DatabaseKind::MySQL ||
+                row.profile.driver == DatabaseKind::MariaDB || row.profile.driver == DatabaseKind::PostgreSQL));
         }
     });
     area->setWidget(content);
@@ -486,8 +857,12 @@ void AiAssistant::showPermissions() {
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
         QJsonObject grants;
-        for (const auto &row : rows)
+        for (const auto &row : rows) {
             setAgentPermission(grants, row.profile, AgentPermission(row.permission->currentData().toInt()));
+            setAgentDatabaseScopes(grants, row.profile, databaseScopes.value(row.profile.id));
+            setAgentWriteReview(grants, row.profile, row.review->isChecked());
+            setAgentRemoteSql(grants, row.profile, row.remoteSql->isChecked());
+        }
         try {
             saveAgentPolicy(workspace, grants);
             toolsStatus_->setText(QStringLiteral("已保存 %1 个连接授权。").arg(grants.size()));
@@ -499,20 +874,136 @@ void AiAssistant::showPermissions() {
     dialog.exec();
 }
 
+void AiAssistant::showReviews() {
+    const auto workspace = localStorePath(directory_);
+    Dialog dialog(this);
+    dialog.resize(700, 510);
+    dialog.setWindowTitle("审核 MCP SQL 请求");
+    QVBoxLayout layout(&dialog);
+    Select queue;
+    queue.setAccessibleName("写入申请");
+    auto *scope = plainLabel();
+    auto *reason = plainLabel();
+    auto *status = plainLabel();
+    MultiLineInput sql;
+    sql.setReadOnly(true);
+    layout.addWidget(&queue);
+    layout.addWidget(scope);
+    layout.addWidget(reason);
+    layout.addWidget(&sql, 1);
+    layout.addWidget(status);
+    auto *actions = new QHBoxLayout;
+    PushButton refresh("刷新");
+    PushButton reject("拒绝申请");
+    PushButton approve("批准并执行");
+    PushButton close("关闭");
+    actions->addWidget(&refresh);
+    actions->addStretch();
+    actions->addWidget(&reject);
+    actions->addWidget(&approve);
+    actions->addWidget(&close);
+    layout.addLayout(actions);
+    QJsonArray records;
+    QJsonObject current;
+    const auto show = [&] {
+        current = queue.currentIndex() < 0 ? QJsonObject{} : records.at(queue.currentIndex()).toObject();
+        scope->setText(QStringList{current.value("name").toString(), current.value("database").toString(),
+                                  current.value("schema").toString()}.filter(QRegularExpression(".+")).join(" / "));
+        reason->setText(current.value("reason").toString());
+        sql.setPlainText(current.value("sql").toString());
+        approve.setEnabled(current.value("state") == "pending");
+        reject.setEnabled(approve.isEnabled());
+    };
+    const auto reload = [&] {
+        const QSignalBlocker blocker(&queue);
+        queue.clear();
+        try { records = agentReviews(workspace); }
+        catch (const std::exception &) { status->setText("无法读取写入申请。"); }
+        for (const auto &entry : std::as_const(records)) {
+            const auto row = entry.toObject();
+            const auto state = row.value("state").toString();
+            QString description = state;
+            if (state == "pending") description = "待审核";
+            else if (state == "approved") description = "已批准";
+            else if (state == "rejected") description = "已拒绝";
+            else if (state == "executed") description = "已执行";
+            else if (state == "transaction_open") description = "语句已执行，事务待提交";
+            else if (state == "expired") description = "已过期";
+            else if (state == "failed") description = "执行失败";
+            else if (state == "cancelled") description = "已取消";
+            else if (state == "edited") description = "已编辑";
+            queue.addItem(description + " · " + row.value("name").toString());
+        }
+        if (records.isEmpty())
+            status->setText("暂无写入申请。可在连接授权中允许指定连接接收申请。");
+        show();
+    };
+    connect(&queue, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, [&](int) { show(); });
+    connect(&refresh, &QPushButton::clicked, &dialog, reload);
+    connect(&close, &QPushButton::clicked, &dialog, &QDialog::accept);
+    connect(&reject, &QPushButton::clicked, &dialog, [&] {
+        try {
+            authorizeAgentReview(workspace, current.value("id").toString(), current.value("sql").toString(), false);
+            reload();
+            status->setText("已拒绝写入申请。");
+        } catch (const std::exception &) {
+            status->setText("无法更新申请。");
+        }
+    });
+    connect(&approve, &QPushButton::clicked, &dialog, [&] {
+        const auto draft = current;
+        dialog.accept();
+        if (!executeReview_(draft))
+            toolsStatus_->setText("未提交 SQL。请检查申请状态、连接授权和目标数据库。");
+        else
+            toolsStatus_->setText("已送入原连接的查询页。执行结果可在查询页或审核记录中查看。");
+    });
+    reload();
+    dialog.exec();
+}
+
 QJsonArray AiAssistant::messages(const AiQueryContext &context) const {
     QJsonObject input{{"question", question_->toPlainText().trimmed()}};
     if (context.driver != DatabaseKind::Unknown)
         input.insert("dialect", databaseKindName(context.driver));
+    if (!context.database.isEmpty() && !isFileDatabase(context.driver))
+        input.insert("database", context.database);
+    if (!context.schema.isEmpty())
+        input.insert("currentSchema", context.schema);
     if (includeSelection_->isChecked() && !context.selection.isEmpty())
         input.insert("selectedSql", context.selection.left(16000));
+    QStringList mentions;
+    static const QRegularExpression mention(QStringLiteral(R"(@([\p{L}\p{N}_$]+(?:\.[\p{L}\p{N}_$]+)?))"));
+    auto tags = mention.globalMatch(question_->toPlainText());
+    while (tags.hasNext() && mentions.size() < 16)
+        mentions.append(tags.next().captured(1));
     if (includeSchema_->isChecked()) {
-        const auto schema = schemaContext(context.metadata, context.schema);
+        const auto schema = schemaContext(context.metadata, context.schema, mentions);
         if (!schema.isEmpty())
             input.insert("schema", schema);
     }
-    auto messages = aiAssistantMessages(input);
+    if (!mentions.isEmpty())
+        input.insert("mentionedTables", QJsonArray::fromStringList(mentions));
+    if (includeError_->isChecked() && !context.error.isEmpty())
+        input.insert("queryError", context.error);
+    if (includeResult_->isChecked() && !context.result.isEmpty())
+        input.insert("resultPreview", context.result);
+    if (!fileBody_.isEmpty())
+        input.insert("attachedSqlFile", QJsonObject{{"name", fileName_}, {"text", fileBody_}});
+    if (!skillBody_.isEmpty())
+        input.insert("selectedSkill", QJsonObject{{"name", skillName_}, {"instructions", skillBody_}});
+    const bool agent = mode_->currentData().toBool();
+    if (agent)
+        input.insert("todayLocal", QDate::currentDate().toString(Qt::ISODate));
+    auto messages = aiAssistantMessages(input, agent);
+    if (!globalPrompt_.isEmpty()) {
+        auto system = messages.first().toObject();
+        system.insert("content", system.value("content").toString() +
+            "\nUser SQL conventions, subject to the preceding scope and tool rules:\n" + globalPrompt_);
+        messages.replace(0, system);
+    }
     if (includeHistory_->isChecked() && canAttachHistory(context)) {
-        const auto &prior = turns_.back();
+        const auto &prior = turns_.at(history_->currentIndex());
         messages.insert(1, QJsonObject{{"role", "user"}, {"content", prior.question}});
         messages.insert(2, QJsonObject{{"role", "assistant"}, {"content", prior.answer}});
     }
@@ -524,8 +1015,12 @@ void AiAssistant::showRequestPreview() {
     dialog.setWindowTitle("预览发送内容");
     dialog.resize(650, 440);
     auto *layout = new QVBoxLayout(&dialog);
-    const auto url = aiCompletionEndpoint(endpoint_);
-    layout->addWidget(plainLabel(url.isEmpty() ? QStringLiteral("请先配置模型地址") : url.toDisplayString()));
+    const auto *profile = activeAiProfile(models_);
+    layout->addWidget(plainLabel(profile ? profile->name + QStringLiteral(" · ") +
+        (profile->provider == AiProviderKind::Api ? profile->endpoint : QStringLiteral("本机 AI CLI")) :
+        QStringLiteral("请先配置模型地址")));
+    if (mode_->currentData().toBool())
+        layout->addWidget(plainLabel("只读 Agent 可继续请求当前连接的结构或数据。查询和结果会出现在执行过程。"));
     auto *content = new MultiLineInput;
     content->setAccessibleName("请求内容");
     content->setReadOnly(true);
@@ -540,13 +1035,15 @@ void AiAssistant::showRequestPreview() {
 }
 
 void AiAssistant::send() {
-    if (client_->active())
+    if (isBusy())
         return;
     refreshContext();
-    if (model_.isEmpty() || endpoint_.isEmpty()) {
+    const auto *selected = activeAiProfile(models_);
+    if (!selected) {
         showModelSettings();
         return;
     }
+    const auto profile = *selected;
     const auto question = question_->toPlainText().trimmed();
     if (question.isEmpty() || question.size() > 10000) {
         status_->setText(question.isEmpty() ? "请输入问题。" : "问题最多可包含 10,000 个字符。");
@@ -563,13 +1060,79 @@ void AiAssistant::send() {
         status_->setText("所选的 SQL 或表结构已不可用。请检查选区和当前连接。");
         return;
     }
-    pending_ = Turn{context, endpoint_, model_, question, {}};
+    const bool withTools = mode_->currentData().toBool();
+    if (withTools && context.profileId.isEmpty()) {
+        status_->setText("只读 Agent 需要当前查询标签页绑定数据库连接。");
+        return;
+    }
+    const auto workspace = localStorePath(directory_);
+    if (withTools) {
+        try {
+            const auto profiles = profiles_();
+            const auto active = std::find_if(profiles.cbegin(), profiles.cend(), [&context](const auto &p) {
+                return p.id == context.profileId;
+            });
+            if (active == profiles.cend() || agentPermission(loadAgentPolicy(workspace), *active) == AgentPermission::Disabled) {
+                status_->setText("请在本地工具 → 连接授权中允许读取这个连接。");
+                return;
+            }
+        } catch (const std::exception &) {
+            status_->setText("无法读取当前连接的 AI 授权。");
+            return;
+        }
+    }
+    AiProfileSecrets secrets;
+    try {
+        const auto id = aiSessionSecretKey(profile);
+        secrets = profile.provider != AiProviderKind::Api ? AiProfileSecrets{} :
+                   sessionSecrets_.contains(id) ? sessionSecrets_.value(id) : loadAiProfileSecrets(workspace, profile);
+    } catch (const std::exception &) {
+        status_->setText("无法读取模型凭据，请在模型设置重新输入。");
+        return;
+    }
+    if (secrets.key.isEmpty())
+        secrets.key = qgetenv("QUESAIL_AI_API_KEY");
+    std::optional<ConnectionProfile> runtime;
+    if (withTools && profile.provider == AiProviderKind::Api) {
+        runtime = credentials_(context.profileId);
+        if (!runtime) {
+            status_->setText("当前连接需要认证，或已在认证期间变化。");
+            return;
+        }
+    }
+    const auto request = messages(context);
+    if (canAttachHistory(context) && includeHistory_->isChecked())
+        sessionId_ = turns_.at(history_->currentIndex()).session;
+    else
+        sessionId_ = QUuid::createUuid().toString(QUuid::Id128);
+    pending_ = Turn{context, profile.id, sessionId_, question, {}, QDateTime::currentDateTime().toString(Qt::ISODate)};
     pending_->context.metadata.reset();
     pending_->context.selection.clear();
-    status_->setText("正在等待模型回复…");
+    pending_->context.error.clear();
+    pending_->context.result = {};
+    trace_->clear();
+    status_->setText(withTools ? "只读 Agent 正在处理…" : "正在等待模型回复…");
     setBusy(true);
-    client_->send(aiCompletionEndpoint(endpoint_), model_,
-        sessionKey_.isEmpty() ? qgetenv("QUESAIL_AI_API_KEY") : sessionKey_, messages(context));
+
+    const AgentScope scope = withTools ? AgentScope{context.profileId, context.database, context.schema} : AgentScope{};
+    if (profile.provider != AiProviderKind::Api) {
+        QString prompt;
+        for (const auto &entry : request)
+            prompt += entry.toObject().value("content").toString() + "\n\n";
+        local_->run(aiCliKind(profile.provider), profile.executable, profile.model, prompt, directory_, scope);
+    } else if (withTools) {
+        QVector<AiSkill> catalog;
+        if (allowSkills_->isChecked()) {
+            QString additional;
+            try {
+                additional = QString::fromUtf8(LocalStore(workspace).document("ai-skill-directory").value_or(QByteArray{}));
+            } catch (const std::exception &) {}
+            catalog = discoverAiSkills(defaultAiSkillRoots(additional));
+        }
+        agent_->start(workspace, scope, aiModelRequest(profile, secrets), request, profile.rounds, catalog, std::move(runtime));
+    } else {
+        client_->send(aiModelRequest(profile, secrets), request);
+    }
 }
 
 void AiAssistant::setBusy(bool busy) {
@@ -579,10 +1142,14 @@ void AiAssistant::setBusy(bool busy) {
     preview_->setEnabled(!busy);
     openSql_->setEnabled(!busy && !draft_.isEmpty());
     question_->setReadOnly(busy);
+    mode_->setEnabled(!busy);
+    modelPicker_->setEnabled(!busy && !models_.entries.isEmpty());
     refreshContext();
     if (busy) {
         includeSelection_->setEnabled(false);
         includeSchema_->setEnabled(false);
         includeHistory_->setEnabled(false);
+        includeError_->setEnabled(false);
+        includeResult_->setEnabled(false);
     }
 }

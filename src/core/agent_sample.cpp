@@ -2,6 +2,7 @@
 #include "quesail/catalog.hpp"
 #include "quesail/database.hpp"
 #include <QJsonArray>
+#include <QSet>
 #include <stdexcept>
 
 namespace quesail {
@@ -48,6 +49,131 @@ QStringList postgresColumns(Database &db, const QString &schema, const QString &
         columns.append(row.value(0).toString());
     return columns;
 }
+struct TableSelect {
+    QStringList columns;
+    QStringList select, grouping, predicates, order;
+    QVector<QVariant> values;
+    QJsonArray parameters;
+};
+
+bool identifier(const QJsonValue &value) {
+    return value.isString() && !value.toString().trimmed().isEmpty() &&
+           value.toString().size() <= 256 && !value.toString().contains(QChar::Null);
+}
+
+bool validArray(const QJsonObject &args, const QString &key, int maximum) {
+    return !args.contains(key) || (args.value(key).isArray() && args.value(key).toArray().size() <= maximum);
+}
+
+bool fields(const QJsonObject &entry, const QStringList &allowed) {
+    for (auto field = entry.begin(); field != entry.end(); ++field)
+        if (!allowed.contains(field.key()))
+            return false;
+    return true;
+}
+
+QString marker(DatabaseKind kind, int index) {
+    return kind == DatabaseKind::PostgreSQL ? QString("$%1").arg(index) : QString("?");
+}
+
+bool buildSelect(const QJsonObject &args, DatabaseKind kind, TableSelect &out) {
+    const bool aggregate = !args.value("metrics").toArray().isEmpty();
+    if (!validArray(args, "columns", 32) || !validArray(args, "metrics", 8) ||
+        !validArray(args, "groupBy", 8) || !validArray(args, "where", 16) || !validArray(args, "orderBy", 8) ||
+        (!args.value("groupBy").toArray().isEmpty() && !aggregate) ||
+        (aggregate && !args.value("columns").toArray().isEmpty()))
+        return false;
+    auto column = [&](const QJsonValue &value) -> QString {
+        if (!identifier(value))
+            return {};
+        const auto name = value.toString();
+        if (!out.columns.contains(name))
+            out.columns.append(name);
+        return quoteIdentifier(name, kind);
+    };
+    auto addKey = [&](const QString &value) {
+        if (value.isEmpty() || out.select.contains(value))
+            return false;
+        out.select.append(value);
+        return true;
+    };
+    for (const auto &key : args.value("columns").toArray())
+        if (!addKey(column(key)))
+            return false;
+
+    QSet<QString> aliases;
+    for (const auto &entry : args.value("groupBy").toArray()) {
+        const auto spec = entry.toObject();
+        const auto col = column(spec.value("column"));
+        const auto transform = spec.value("transform").toString("identity");
+        if (col.isEmpty() || !fields(spec, {"column", "transform", "alias"}) ||
+            (transform != "identity" && transform != "date"))
+            return false;
+        const auto name = spec.value("alias").toString(transform == "date" ? "day" : spec.value("column").toString());
+        if (!identifier(name) || aliases.contains(name))
+            return false;
+        const auto expression = transform == "identity" ? col :
+            kind == DatabaseKind::PostgreSQL ? "CAST(" + col + " AS date)" : "DATE(" + col + ")";
+        aliases.insert(name);
+        out.select.append(expression + " AS " + quoteIdentifier(name, kind));
+        out.grouping.append(expression);
+    }
+    static const QSet<QString> functions{"count", "sum", "avg", "min", "max"};
+    for (const auto &entry : args.value("metrics").toArray()) {
+        const auto spec = entry.toObject();
+        const auto function = spec.value("function").toString();
+        const auto col = !spec.contains("column") && function == "count" ? QString("*") : column(spec.value("column"));
+        if (!functions.contains(function) || col.isEmpty() || !fields(spec, {"function", "column", "alias"}))
+            return false;
+        const auto name = spec.value("alias").toString(function);
+        if (!identifier(name) || aliases.contains(name))
+            return false;
+        aliases.insert(name);
+        const auto qualifier = kind == DatabaseKind::PostgreSQL ? QString("pg_catalog.") : QString();
+        out.select.append(qualifier + function.toUpper() + "(" + col + ") AS " + quoteIdentifier(name, kind));
+    }
+    if (out.select.isEmpty())
+        return false;
+    if (!aggregate)
+        for (const auto &name : args.value("columns").toArray())
+            aliases.insert(name.toString());
+
+    static const QHash<QString, QString> comparisons{
+        {"eq", "="}, {"ne", "<>"}, {"gt", ">"}, {"gte", ">="}, {"lt", "<"}, {"lte", "<="},
+        {"like", "LIKE"}};
+    for (const auto &entry : args.value("where").toArray()) {
+        const auto spec = entry.toObject();
+        const auto col = column(spec.value("column"));
+        const auto op = spec.value("op").toString();
+        if (col.isEmpty() || !fields(spec, {"column", "op", "value"}))
+            return false;
+        if (op == "is_null" || op == "not_null") {
+            if (spec.contains("value"))
+                return false;
+            out.predicates.append(col + (op == "is_null" ? " IS NULL" : " IS NOT NULL"));
+            continue;
+        }
+        const auto value = spec.value("value");
+        if (!comparisons.contains(op) || !(value.isString() || value.isDouble() || value.isBool()) ||
+            value.toString().size() > 1024 || value.toString().contains(QChar::Null))
+            return false;
+        out.values.append(value.isBool() && kind != DatabaseKind::SQLite ?
+                          QVariant(value.toBool() ? "true" : "false") : value.toVariant());
+        out.parameters.append(value);
+        out.predicates.append(col + " " + comparisons.value(op) + " " + marker(kind, out.values.size()));
+    }
+    for (const auto &entry : args.value("orderBy").toArray()) {
+        const auto spec = entry.toObject();
+        const auto name = spec.value("key").toString();
+        const auto direction = spec.value("direction").toString("asc");
+        if (!aliases.contains(name) || !fields(spec, {"key", "direction"}) ||
+            (direction != "asc" && direction != "desc"))
+            return false;
+        out.order.append(quoteIdentifier(name, kind) + " " + direction.toUpper());
+    }
+    return true;
+}
+
 }
 
 bool agentSupportsSample(DatabaseKind kind) {
@@ -55,8 +181,50 @@ bool agentSupportsSample(DatabaseKind kind) {
            kind == DatabaseKind::MariaDB || kind == DatabaseKind::PostgreSQL;
 }
 
+bool verifyAgentBaseTable(Database &db, const ConnectionProfile &profile, const QString &schema,
+                          const QString &table, const Cancellation &cancel) {
+    const bool postgres = profile.driver == DatabaseKind::PostgreSQL;
+    const auto eligible = postgres ? postgresColumns(db, schema, table, cancel) : mysqlColumns(db, schema, table, cancel);
+    if (eligible.isEmpty())
+        return false;
+    const auto total = db.executeBound(postgres ?
+        "SELECT count(*) FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid "
+        "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+        "WHERE n.nspname=$1 AND c.relname=$2 AND a.attnum>0 AND NOT a.attisdropped" :
+        "SELECT COUNT(*) FROM information_schema.columns WHERE BINARY table_schema=BINARY ? AND BINARY table_name=BINARY ?",
+        {schema, table}, {1, 4096, 256}, cancel);
+    return !total.cancelled && total.error.isEmpty() &&
+           total.rows.value(0).value(0).toInt() == eligible.size();
+}
+
+QJsonObject agentSelectProperties() {
+    const QJsonObject identifier{{"type", "string"}, {"maxLength", 256}};
+    const auto makeObject = [](const QJsonObject &properties, const QJsonArray &required) {
+        return QJsonObject{{"type", "object"}, {"properties", properties}, {"required", required},
+                           {"additionalProperties", false}};
+    };
+    const auto array = [](const QJsonObject &items, int maximum) {
+        return QJsonObject{{"type", "array"}, {"items", items}, {"maxItems", maximum}};
+    };
+    const auto choices = [](const QJsonArray &values) {
+        return QJsonObject{{"type", "string"}, {"enum", values}};
+    };
+    return {
+        {"columns", array(identifier, 32)},
+        {"metrics", array(makeObject({{"function", choices({"count", "sum", "avg", "min", "max"})},
+                                      {"column", identifier}, {"alias", identifier}}, {"function"}), 8)},
+        {"groupBy", array(makeObject({{"column", identifier}, {"transform", choices({"identity", "date"})},
+                                      {"alias", identifier}}, {"column"}), 8)},
+        {"where", array(makeObject({{"column", identifier},
+                                    {"op", choices({"eq", "ne", "gt", "gte", "lt", "lte", "like", "is_null", "not_null"})},
+                                    {"value", QJsonObject{{"type", QJsonArray{"string", "number", "boolean"}}}}},
+                                    {"column", "op"}), 16)},
+        {"orderBy", array(makeObject({{"key", identifier}, {"direction", choices({"asc", "desc"})}}, {"key"}), 8)}
+    };
+}
+
 AgentToolResult sampleAgentTable(Database &db, const ConnectionProfile &profile,
-                                 const QJsonObject &args, const Cancellation &cancel) {
+                                 const QJsonObject &args, const Cancellation &cancel, bool inSession) {
     const auto kind = profile.driver;
     const bool sqlite = kind == DatabaseKind::SQLite;
     const bool postgres = kind == DatabaseKind::PostgreSQL;
@@ -68,36 +236,53 @@ AgentToolResult sampleAgentTable(Database &db, const ConnectionProfile &profile,
         (postgres && (schema.startsWith("pg_") || schema == "information_schema")))
         return error("SCOPE_DENIED", "Select a user schema in the authorized database.");
 
-    QStringList columns;
-    for (const auto &column : args.value("columns").toArray())
-        columns.append(column.toString());
+    TableSelect select;
+    if (!buildSelect(args, kind, select))
+        return error("INVALID_SELECT", "Provide named columns or metrics and valid filters, grouping, and order options.");
+
     if (!sqlite) {
-        const auto transaction = db.execute(postgres ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" :
-                                                      "START TRANSACTION READ ONLY", {}, cancel);
-        if (transaction.cancelled || !transaction.error.isEmpty())
-            return error("READ_ONLY_REQUIRED", "Could not start a server-side read-only transaction.");
+        if (!inSession) {
+            const auto transaction = db.execute(postgres ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY" :
+                                                          "START TRANSACTION READ ONLY", {}, cancel);
+            if (transaction.cancelled || !transaction.error.isEmpty())
+                return error("READ_ONLY_REQUIRED", "Could not start a server-side read-only transaction.");
+            if (postgres) {
+                const auto scope = db.execute("SET LOCAL search_path = pg_catalog", {}, cancel);
+                if (scope.cancelled || !scope.error.isEmpty())
+                    return error("SCOPE_DENIED", "Could not isolate the PostgreSQL function search path.");
+            }
+        }
         const auto available = postgres ? postgresColumns(db, schema, table, cancel) :
                                          mysqlColumns(db, profile.database, table, cancel);
         if (available.isEmpty())
             return error("TABLE_NOT_SAMPLEABLE", "The table is not available for sampling. Select a supported base table and review column access.");
-        for (const auto &column : std::as_const(columns))
+        for (const auto &column : std::as_const(select.columns))
             if (!available.contains(column))
                 return error("COLUMN_NOT_SAMPLEABLE", "One of the requested columns is unavailable for sampling.");
     }
 
-    for (auto &column : columns)
-        column = quoteIdentifier(column, kind);
     const auto rowLimit = args.value("limit").toInt(20);
-    const auto sql = QStringLiteral("SELECT %1 FROM %2%3.%4 LIMIT %5")
-        .arg(columns.join(", "), postgres ? "ONLY " : "", quoteIdentifier(schema, kind),
-             quoteIdentifier(table, kind), QString::number(rowLimit + 1));
+    auto sql = QStringLiteral("SELECT %1 FROM %2%3.%4")
+        .arg(select.select.join(", "), postgres ? "ONLY " : "", quoteIdentifier(schema, kind),
+             quoteIdentifier(table, kind));
+    if (!select.predicates.isEmpty())
+        sql += " WHERE " + select.predicates.join(" AND ");
+    if (!select.grouping.isEmpty())
+        sql += " GROUP BY " + select.grouping.join(", ");
+    if (!select.order.isEmpty())
+        sql += " ORDER BY " + select.order.join(", ");
+    sql += " LIMIT " + QString::number(rowLimit + 1);
     const QueryLimits limits{rowLimit, 128 * 1024, 4096};
-    const auto result = sqlite ? db.executeAgentRead(sql, limits, cancel) : db.execute(sql, limits, cancel);
+    const auto result = sqlite ? db.executeAgentRead(sql, limits, cancel, select.values) :
+                                 db.executeBound(sql, select.values, limits, cancel);
     // The caller owns a short-lived connection. Its destruction closes the read-only transaction.
     if (result.cancelled || cancel->load())
         return error("TIMEOUT", "Table sampling exceeded its time limit.");
     if (!result.error.isEmpty())
         return error("SAMPLE_FAILED", "Table sampling failed. Check the exact names and SELECT privileges.");
-    return {agentResultData(result), {}, {}};
+    auto data = agentResultData(result);
+    data.insert("sql", sql);
+    data.insert("parameters", select.parameters);
+    return {data, {}, {}};
 }
 }
