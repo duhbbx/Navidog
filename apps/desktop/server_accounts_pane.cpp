@@ -142,8 +142,8 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     refresh_=new Button("刷新","serverAccountsRefresh");
     newUser_=new Button("新建用户","serverAccountNewUser");
     newRole_=new Button("新建角色","serverAccountNewRole");
-    external_=new Button("选择外部用户","serverAccountExternalUser");
-    external_->setVisible(engine_==E::Db2);
+    external_=new Button(engine_==E::Ignite2 ? "输入账号" : "选择外部用户","serverAccountExternalUser");
+    external_->setVisible(engine_==E::Db2 || engine_==E::Ignite2);
     heading->addWidget(refresh_);
     heading->addWidget(newUser_);
     heading->addWidget(newRole_);
@@ -162,7 +162,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     filter_->setClearButtonEnabled(true);
     type_=field("serverAccountsKind");
     type_->addItems({"全部","用户","角色"});
-    type_->setVisible(engine_!=E::Ignite3);
+    type_->setVisible(engine_!=E::Ignite3 && engine_!=E::Ignite2);
     filters->addWidget(filter_,1);
     filters->addWidget(type_);
     leftLayout->addLayout(filters);
@@ -210,7 +210,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     auto *existing=new QWidget;
     auto *existingLayout=new QVBoxLayout(existing);
     existingLayout->setContentsMargins(0,0,0,0);
-    existingLayout->addWidget(label(engine_==E::Ignite3 ? "认证信息" : "角色与权限"));
+    existingLayout->addWidget(label(engine_==E::Ignite3 || engine_==E::Ignite2 ? "认证信息" : "角色与权限"));
     permissions_=display("serverAccountPermissions");
     existingLayout->addWidget(permissions_,1);
     detailStatus_=label({},"muted");
@@ -247,7 +247,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     tools->addWidget(grant_);
     editorLayout->addLayout(tools);
     sections->addWidget(editor_);
-    editor_->setVisible(engine_!=E::Ignite3);
+    editor_->setVisible(engine_!=E::Ignite3 && engine_!=E::Ignite2);
     sections->setStretchFactor(0,1);
     rightLayout->addWidget(sections,1);
     workspace->addWidget(right);
@@ -292,12 +292,13 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     connect(newUser_,&QToolButton::clicked,this,[this]{ principalAction(A::Create,P::User); });
     connect(newRole_,&QToolButton::clicked,this,[this]{ principalAction(A::Create,P::Role); });
     connect(external_,&QToolButton::clicked,this,[this] {
+        const bool ignite=engine_==E::Ignite2;
         Dialog dialog(this);
-        dialog.setWindowTitle("选择外部用户");
+        dialog.setWindowTitle(ignite ? "输入已知账号" : "选择外部用户");
         auto *layout=new QFormLayout(&dialog);
         auto *name=new TextInput;
-        name->setPlaceholderText("Db2 授权 ID");
-        layout->addRow("授权 ID",name);
+        name->setPlaceholderText(ignite ? "区分大小写的用户名" : "Db2 授权 ID");
+        layout->addRow(ignite ? "用户名" : "授权 ID",name);
         auto *buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
         layout->addRow(buttons);
         connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
@@ -308,8 +309,11 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
         auto found=std::find_if(catalog_.principals.cbegin(),catalog_.principals.cend(),[&](const auto &p) {
             return p.kind==P::User && p.name==key;
         });
-        if (found==catalog_.principals.cend())
-            catalog_.principals << Principal{key,{},P::User,"外部用户",false};
+        if (found==catalog_.principals.cend()) {
+            if (ignite && !ignite2Known_.contains(key)) ignite2Known_<<key;
+            catalog_.principals << Principal{key,{},P::User,
+                ignite ? "手动输入 · 待服务器核对" : "外部用户",ignite && key=="ignite"};
+        }
         filter_->clear();
         type_->setCurrentIndex(0);
         rebuild(principalKey(Principal{key,{},P::User,{},false}));
@@ -348,7 +352,7 @@ void ServerAccountsPane::restoreState(const QJsonObject &state) {
         managementPort_->setValue(qBound(1,state["managementPort"].toInt(10400),65535));
     }
     filter_->setText(state["filter"].toString());
-    type_->setCurrentIndex(engine_==E::Ignite3 ? 0 : qBound(0,state["type"].toInt(),2));
+    type_->setCurrentIndex(engine_==E::Ignite3 || engine_==E::Ignite2 ? 0 : qBound(0,state["type"].toInt(),2));
 }
 
 void ServerAccountsPane::setRealm(AccountRealm realm, bool load) {
@@ -434,6 +438,11 @@ void ServerAccountsPane::refresh() {
 void ServerAccountsPane::installCatalog(const Catalog &catalog, const QString &preferred) {
     displayedKey_.clear();
     catalog_=catalog;
+    if (engine_==E::Ignite2) for (const auto& name:ignite2Known_) {
+        if (std::none_of(catalog_.principals.cbegin(),catalog_.principals.cend(),
+            [&name](const Principal& principal){ return principal.name==name; }))
+            catalog_.principals<<Principal{name,{},P::User,"本工作台记录 · 待服务器核对",name=="ignite"};
+    }
     if (!catalog.database.isEmpty()) {
         previewProfile_.database=catalog.database;
         connectionLabel_->setText(previewProfile_.name+"  /  "+databaseKindName(previewProfile_.driver)+
@@ -508,6 +517,11 @@ void ServerAccountsPane::selectPrincipal(bool read) {
     if (engine_==E::Ignite3) {
         displayedKey_=key;
         permissions_->setPlainText("认证提供方 · "+p->host+"\n认证方式 · Basic");
+        return;
+    }
+    if (engine_==E::Ignite2) {
+        displayedKey_=key;
+        permissions_->setPlainText(p->status);
         return;
     }
     dispatch([principal=*p,realm=realm_](auto &db,const auto &profile,const auto &cancel) {
@@ -892,6 +906,7 @@ void ServerAccountsPane::confirm(Change change) {
     if (change.action==A::Rename) principal.name=change.extra;
     if (engine_==E::Cockroach) principal.name=principal.name.toLower();
     const auto preferred=principalKey(principal);
+    const auto completedAction=change.action;
     change.expectedDatabase=catalog_.database;
     dispatch([change=std::move(change)](auto &db,const auto &p,const auto &cancel) mutable {
         Result out;
@@ -904,7 +919,11 @@ void ServerAccountsPane::confirm(Change change) {
             out.notice="变更已执行，无法重新读取账号目录。 "+QString::fromUtf8(error.what()).left(300);
         }
         return out;
-    },[this,preferred](const Result &out) {
+    },[this,preferred,principal,completedAction](const Result &out) {
+        if (engine_==E::Ignite2) {
+            if (completedAction==A::Drop) ignite2Known_.removeAll(principal.name);
+            else if (!ignite2Known_.contains(principal.name)) ignite2Known_<<principal.name;
+        }
         if (out.catalog) installCatalog(*out.catalog,preferred);
         if (!out.issuedCredential.isEmpty()) {
             Dialog dialog(this);

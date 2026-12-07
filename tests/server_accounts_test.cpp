@@ -19,6 +19,52 @@ using S = AccountScope;
 class ServerAccountsTest final : public QObject {
     Q_OBJECT
 private slots:
+    void ignite2AccountsReadActiveClientsAndManageExactNames() {
+        class Fixture final:public Database {
+        public:
+            QString lastSql;
+            QString error;
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                lastSql=sql;
+                QueryResult result;
+                if (sql.startsWith("SELECT")) result.rows={{"ignite"},{"Mixed.Name"}};
+                else result.error=error;
+                return result;
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return {}; }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=K::Ignite2;
+        profile.user="operator";
+        QCOMPARE(accountEngine(profile.driver),E::Ignite2);
+        QVERIFY(accountScopes(E::Ignite2,P::User).isEmpty());
+        QVERIFY(nodeActions("connection",false,profile.driver).contains(NodeAction::ServerAccounts));
+        const auto catalog=readServerAccounts(db,profile,cancellation());
+        QVERIFY(db.lastSql.contains("FROM SYS.CLIENT_CONNECTIONS"));
+        QCOMPARE(catalog.principals.size(),3);
+        QVERIFY(!accountActionAvailable(E::Ignite2,A::Drop,catalog.principals.front(),profile.driver));
+        QVERIFY(accountActionAvailable(E::Ignite2,A::Password,catalog.principals.front(),profile.driver));
+        ServerAccountChange change;
+        change.principal={"Mixed.Name",{},P::User,{},false};
+        change.password="s'afe";
+        const auto preview=previewServerAccountChange(profile,change);
+        QCOMPARE(preview,QString(R"(CREATE USER "Mixed.Name" WITH PASSWORD '[密码已隐藏]')"));
+        applyServerAccountChange(db,profile,change,cancellation());
+        QCOMPARE(db.lastSql,QString(R"(CREATE USER "Mixed.Name" WITH PASSWORD 's''afe')"));
+        change.action=A::Password;
+        db.error="server echoed "+change.password;
+        QString failure;
+        try { applyServerAccountChange(db,profile,change,cancellation()); }
+        catch (const std::runtime_error& error) { failure=QString::fromUtf8(error.what()); }
+        QVERIFY(!failure.isEmpty() && !failure.contains(change.password));
+        change.principal.name="bad\"name";
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,previewServerAccountChange(profile,change));
+        change.principal.name="ignite";
+        change.action=A::Drop;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,previewServerAccountChange(profile,change));
+    }
+
     void ignite3AccountsUseProviderScopedPatchesAndRedactPasswords() {
         ConnectionProfile profile;
         profile.driver=K::Ignite3;

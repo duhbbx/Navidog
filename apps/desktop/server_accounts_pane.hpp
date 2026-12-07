@@ -61,6 +61,7 @@ private:
     Catalog catalog_;
     navidog::Cancellation cancel_;
     bool busy_ = false, loaded_ = false, writable_ = false;
+    QStringList ignite2Known_;
     bool updating_ = false;
     QString displayedKey_, objectDirectory_;
     QLineEdit *filter_{};
