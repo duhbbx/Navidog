@@ -16,6 +16,9 @@ struct VectorServiceRequest {
     QVariantMap recordScope;
 };
 
+// Match the maximum cell size accepted by the native result collector.
+inline constexpr QueryLimits vectorRecordReadLimits{2,4*1024*1024,1024*1024};
+
 struct VectorServiceTemplate {
     QString label;
     QJsonObject command;

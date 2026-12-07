@@ -368,7 +368,7 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
       if (params.isEmpty() || (method!="auto" && method!="custom") || (method=="custom")!=hasShard)
         throw std::runtime_error("无法确定 Qdrant 点所在的分片。请使用明确的分片键查询。");
     }
-    auto result=send(select,{2,4*1024*1024,2*1024*1024});
+    auto result=send(select,navidog::vectorRecordReadLimits);
     if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
     if (result.cancelled || result.truncated || result.cellTruncated || result.rows.size()!=1 ||
         result.rows.front().value(result.columns.indexOf("id")).toString()!=node.key ||
@@ -512,7 +512,7 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
         auto result=db->execute(navidog::vectorServiceCommandText(command),{1,65536,8192},navidog::cancellation());
         if (qdrant && result.affectedRows==1 && result.error.isEmpty()) {
           // Qdrant acknowledges the operation rather than reporting the number of points touched.
-          const auto after=db->execute(navidog::vectorServiceCommandText(select),{2,4*1024*1024,2*1024*1024},
+          const auto after=db->execute(navidog::vectorServiceCommandText(select),navidog::vectorRecordReadLimits,
                                       navidog::cancellation());
           bool verified=!after.cancelled && after.error.isEmpty() && !after.truncated && !after.cellTruncated &&
               !after.vectorRecordScope.isEmpty() && after.rows.size()==(remove?0:1);

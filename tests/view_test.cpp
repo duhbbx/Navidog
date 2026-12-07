@@ -890,7 +890,7 @@ private slots:
         QCOMPARE(read.path,prefix+"/conditional/get");
         const auto snapshot=decodeVectorServiceResult(profile.driver,read,200,
             "{\"read_token\":9007199254740993,\"ids\":[\"record/one\"],\"documents\":[\"original\"]}",
-            {},cancellation());
+            vectorRecordReadLimits,cancellation());
         QCOMPARE(snapshot.vectorReadToken,"9007199254740993");
         QCOMPARE(snapshot.rows.size(),1);
         auto update=chromaRecordChange(selected,snapshot.vectorReadToken,{{"documents","updated"}},false);
@@ -1028,7 +1028,7 @@ private slots:
         QCOMPARE(read.path,"/v1/objects/Articles/ae2252de-51f8-427c-b6bb-c7ce03d38a20?consistency_level=ALL&include=vector&tenant=north-1");
         QCOMPARE(read.recordScope.value("collection").toString(),node.object);
         const QByteArray data=R"({"id":"ae2252de-51f8-427c-b6bb-c7ce03d38a20","class":"Articles","tenant":"north-1","creationTimeUnix":10000,"lastUpdateTimeUnix":10001,"properties":{"title":"original","keep":7},"vectors":{"body":[0.5],"title":[0.2]}})";
-        const auto row=decodeVectorServiceResult(profile.driver,read,200,data,{},cancellation());
+        const auto row=decodeVectorServiceResult(profile.driver,read,200,data,vectorRecordReadLimits,cancellation());
         QCOMPARE(row.vectorRecordScope,read.recordScope);
         auto conflicting=data;
         conflicting.replace("north-1","south-1");
@@ -1140,7 +1140,7 @@ private slots:
         QVERIFY(read.wireBody.contains(R"("ids":[18446744073709551615])"));
         QVERIFY(read.wireBody.contains(R"("shard_key":"123")"));
         const QByteArray points=R"({"status":"ok","result":[{"id":18446744073709551615,"shard_key":"123","payload":{"big":9007199254740993},"vector":{"sparse":{"indices":[1,4],"values":[0.5,0.6]},"dense":[0.25]}}]})";
-        const auto decoded=decodeVectorServiceResult(profile.driver,read,200,points,{},cancellation());
+        const auto decoded=decodeVectorServiceResult(profile.driver,read,200,points,vectorRecordReadLimits,cancellation());
         QCOMPARE(decoded.vectorRecordScope,read.recordScope);
         const auto payload=decoded.rows.front().value(decoded.columns.indexOf("payload")).toString();
         QVERIFY(payload.contains("9007199254740993"));
