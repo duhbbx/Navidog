@@ -47,7 +47,7 @@ jobs:
       - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
           version: '6.8.3'
-          modules: qt5compat
+          modules: qt5compat qtwebsockets
       - name: Build and package
         env:
           ARCHITECTURES: ${{ matrix.architectures }}
@@ -100,12 +100,12 @@ jobs:
           - edition: '10'
             qt: '6.8.3'
             arch: win64_msvc2022_64
-            modules: qt5compat
+            modules: qt5compat qtwebsockets
             legacy: false
           - edition: '11'
             qt: '6.8.3'
             arch: win64_msvc2022_64
-            modules: qt5compat
+            modules: qt5compat qtwebsockets
             legacy: false
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -262,7 +262,7 @@ jobs:
             else
               export DEBIAN_FRONTEND=noninteractive
               apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
-              apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends build-essential cmake ninja-build python3 pkg-config ca-certificates qt6-base-dev qt6-qpa-plugins qt6-5compat-dev libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev libhiredis-dev libssh2-1-dev unixodbc-dev dpkg-dev file
+              apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends build-essential cmake ninja-build python3 pkg-config ca-certificates qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev libhiredis-dev libssh2-1-dev unixodbc-dev dpkg-dev file
             fi
             /src/scripts/build-linux.sh "$EDITION" -DNAVIDOG_BUNDLE_HIREDIS=ON
           '

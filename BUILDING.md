@@ -1,6 +1,6 @@
 # 构建 Navidog
 
-桌面版要求 CMake 3.24 或以上、支持 C++20 的编译器、Qt 6.4 或以上（含 Core5Compat）及 SQLite 3 开发库。Windows 7 / 8 兼容版使用 Qt 5.15.2、MinGW 8.1 x64 和 C++17。
+桌面版要求 CMake 3.24 或以上、支持 C++20 的编译器、Qt 6.4 或以上（含 Core5Compat）及 SQLite 3 开发库。Windows 7 / 8 兼容版使用 Qt 5.15.2、MinGW 8.1 x64 和 C++17。Qt 6 安装包含 WebSockets 时启用 Apache Pulsar 的发布和消息读取。
 
 | 目标 | 绿色版 | 安装版 |
 | --- | --- | --- |

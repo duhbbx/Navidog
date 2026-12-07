@@ -1,3 +1,5 @@
+#include "pulsar_websocket.hpp"
+#include "navidog/json_integer.hpp"
 #include "navidog/catalog.hpp"
 #include "navidog/http_services.hpp"
 #include "navidog/http_documents.hpp"
@@ -503,6 +505,167 @@ class HttpServiceDatabase final : public Database {
             name.contains('/') || name.contains('\\') || name.contains(QChar(0)))
             fail("资源名称无效");
         return QUrl::toPercentEncoding(name);
+    }
+
+    void pulsarOperation(const QJsonObject& request,native::Collector& out,const Cancellation& cancel) {
+        using O=PulsarCommand::Operation;
+        const auto command=parsePulsarCommand(profile_,request);
+        const auto partitionResult=[&] {
+            const auto metadata=readJson(command.httpPath,cancel);
+            const auto count=metadata.object().value("partitions").toInt(-1);
+            if (count<0 || count>100000) fail("Pulsar 分区元数据无效。");
+            return count;
+        };
+        if (command.operation==O::Read || command.operation==O::Publish) {
+            if (!pulsarMessageTransportAvailable()) fail("此安装包缺少 Qt WebSockets。");
+            // Confirm an existing topic before opening the data connection. The
+            // Pulsar service can create missing topics automatically.
+            const auto base=command.httpPath.left(command.httpPath.lastIndexOf('/'));
+            const auto namespacePath=base.left(base.lastIndexOf('/'));
+            const auto baseTopic=command.partition ? command.topic.left(command.topic.lastIndexOf("-partition-")) : command.topic;
+            const auto topics=readJson(namespacePath,cancel);
+            const auto partitioned=readJson(namespacePath+"/partitioned",cancel);
+            if (!topics.isArray() || !partitioned.isArray()) fail("Pulsar Topic 目录响应无效。");
+            const auto names=topics.array();
+            const auto bases=partitioned.array();
+            if (command.partition && bases.contains(baseTopic)) {
+                if (*command.partition>=partitionResult())
+                    fail("Pulsar 目标分区不存在，请刷新目录。");
+            } else if (!names.contains(command.topic) && !bases.contains(command.topic)) {
+                fail("Pulsar Topic 不存在，请刷新目录。");
+            }
+            out.result=native::pulsarExchange(transport_,headers_,command,out.limits,timeout_,cancel,preview_);
+            return;
+        }
+        if (command.operation==O::Partitions) {
+            out.result.columns=QStringList{"分区","Topic"};
+            const int count=partitionResult();
+            for (int index=0;index<count && !cancel->load();++index)
+                if (!out.add({index,command.topic+"-partition-"+QString::number(index)})) break;
+            return;
+        }
+        if (command.operation==O::Stats || command.operation==O::Subscriptions) {
+            const auto base=command.httpPath.left(command.httpPath.lastIndexOf('/'));
+            int partitions=0;
+            if (!command.partition) {
+                const auto metadata=readJson(base+"/partitions",cancel);
+                partitions=metadata.object().value("partitions").toInt(-1);
+                if (partitions<0) fail("Pulsar 未返回分区元数据。");
+            }
+            const auto stats=readJson(base+(partitions ? "/partitioned-stats?perPartition=false" : "/stats"),cancel);
+            if (!stats.isObject()) fail("Pulsar 未返回 Topic 统计。");
+            const auto subscriptions=stats.object().value("subscriptions").toObject();
+            if (command.operation==O::Stats) {
+                out.result.columns=QStringList{"Topic","分区数","生产速率","消费速率","订阅数","统计"};
+                const auto info=stats.object();
+                out.add({command.topic,partitions,info.value("msgRateIn").toVariant(),info.value("msgRateOut").toVariant(),
+                    subscriptions.size(),documentText(out,info)});
+            } else {
+                out.result.columns=QStringList{"订阅","类型","积压消息","消费者","未确认消息"};
+                if (!command.subscription.isEmpty() && !subscriptions.contains(command.subscription))
+                    fail("Pulsar 订阅不存在，请刷新目录。");
+                for (auto it=subscriptions.constBegin();it!=subscriptions.constEnd() && !cancel->load();++it) {
+                    if (!command.subscription.isEmpty() && it.key()!=command.subscription) continue;
+                    const auto info=it.value().toObject();
+                    const auto backlog=jsonInteger(info.value("msgBacklog"),-1);
+                    if (!out.add({it.key(),info.value("type").toString(),backlog<0?QVariant{}:QVariant::fromValue(backlog),
+                        info.value("consumers").toArray().size(),info.value("unackedMessages").toVariant()})) break;
+                }
+            }
+            return;
+        }
+        const auto list=readJson(command.httpPath,cancel);
+        if (!list.isArray()) fail("Pulsar 未返回对象列表。");
+        auto values=list.array();
+        QSet<QString> partitionedTopics;
+        if (command.operation==O::Topics) {
+            const auto partitioned=readJson(command.httpPath+"/partitioned",cancel);
+            if (!partitioned.isArray()) fail("Pulsar 未返回分区 Topic 列表。");
+            for (const auto& partitionedTopic:partitioned.array()) {
+                values.append(partitionedTopic);
+                partitionedTopics.insert(partitionedTopic.toString());
+            }
+        }
+        out.result.columns=QStringList{command.operation==O::Tenants?"Tenant":
+            command.operation==O::Namespaces?"Namespace":"Topic"};
+        QSet<QString> unique;
+        for (const auto& value:values) {
+            if (cancel->load()) return;
+            const auto name=value.toString();
+            if (name.isEmpty() || name.size()>4096 || name.size()>out.limits.maxCellBytes/2) {
+                out.result.truncated=true;
+                continue;
+            }
+            if (command.operation==O::Namespaces &&
+                (!name.startsWith(command.tenant+"/") || name.count('/')!=1)) continue;
+            if (command.operation==O::Topics) {
+                const auto prefix=command.domain+"://"+command.tenant+"/"+command.nameSpace+"/";
+                if (!name.startsWith(prefix)) continue;
+                static const QRegularExpression partition(R"(-partition-[0-9]+\z)");
+                const auto match=partition.match(name);
+                if (match.hasMatch() && partitionedTopics.contains(name.left(match.capturedStart()))) continue;
+            }
+            if (unique.contains(name)) continue;
+            unique.insert(name);
+            if (!out.add({name})) break;
+        }
+    }
+
+    CatalogResult pulsarCatalog(const CatalogNode& parent,const Cancellation& cancel) {
+        CatalogResult out;
+        const auto child=[&](QString kind,QString title,QString key={}) {
+            auto node=parent;
+            node.kind=std::move(kind);
+            node.name=std::move(title);
+            node.key=std::move(key);
+            node.detail.clear();
+            node.expandable=true;
+            return node;
+        };
+        if (parent.kind=="pulsarNamespace") {
+            out.nodes<<child("pulsarTopics","持久 Topic","persistent")
+                     <<child("pulsarTopics","非持久 Topic","non-persistent");
+            return out;
+        }
+        if (parent.kind=="pulsarTopic") {
+            out.nodes<<child("pulsarPartitions","分区")<<child("pulsarSubscriptions","订阅");
+            return out;
+        }
+        if (!QStringList{"pulsarTenants","pulsarTenant","pulsarTopics","pulsarPartitions","pulsarSubscriptions"}.contains(parent.kind))
+            return out;
+        const auto result=execute(pulsarPreviewSql(parent),{2000,8*1024*1024,8192},cancel);
+        out.cancelled=result.cancelled;
+        out.error=result.error;
+        out.truncated=result.truncated || result.cellTruncated;
+        if (out.cancelled || !out.error.isEmpty()) return out;
+        for (const auto& row:result.rows) {
+            const auto title=row.value(0).toString();
+            if (parent.kind=="pulsarTenants") {
+                auto node=child("pulsarTenant",title);
+                node.database=node.object=title;
+                out.nodes<<node;
+            } else if (parent.kind=="pulsarTenant") {
+                auto node=child("pulsarNamespace",title.section('/',1,1));
+                node.schema=node.name;
+                out.nodes<<node;
+            } else if (parent.kind=="pulsarTopics") {
+                const auto prefix=parent.key+"://"+parent.database+"/"+parent.schema+"/";
+                auto node=child("pulsarTopic",title.mid(prefix.size()));
+                node.object=title;
+                out.nodes<<node;
+            } else if (parent.kind=="pulsarPartitions") {
+                auto node=child("pulsarPartition","分区 "+title,title);
+                node.object=row.value(1).toString();
+                node.expandable=false;
+                out.nodes<<node;
+            } else {
+                auto node=child("pulsarSubscription",title,title);
+                node.detail=row.value(2).isNull()?QString{}:"积压 "+row.value(2).toString();
+                node.expandable=false;
+                out.nodes<<node;
+            }
+        }
+        return out;
     }
 
     QList<QPair<QString,QString>> messageGroups() const {
@@ -1570,6 +1733,7 @@ public:
         native::Collector out(limits);
         try {
             if (cancel->load()) throw Interrupted{};
+            if (info_.kind==K::Pulsar && script.size()>2*1024*1024) fail("Pulsar 命令超过长度上限。");
             const auto command = supportsVectorService(info_.kind) ? parseVectorServiceCommand(info_.kind,script.toUtf8()) :
                 QJsonDocument::fromJson(script.toUtf8()).object();
             const auto operation=command.value("operation").toString();
@@ -1600,6 +1764,10 @@ public:
             }
             if (info_.kind==K::HBase && operation!="info") {
                 hbaseOperation(command,out,cancel);
+                return std::move(out.result);
+            }
+            if (info_.kind==K::Pulsar && operation!="info") {
+                pulsarOperation(command,out,cancel);
                 return std::move(out.result);
             }
             if (isHttpMessageBrowser(info_.kind) && command.value("operation").toString() != "info") {
@@ -1726,6 +1894,13 @@ public:
                 node.name = "视图";
                 out.nodes << node;
             }
+            if (info_.kind==K::Pulsar) {
+                node.kind="pulsarTenants";
+                node.name="Tenant";
+                node.detail.clear();
+                node.expandable=true;
+                out.nodes<<node;
+            }
             if (isHttpMessageBrowser(info_.kind)) {
                 for (const auto &group : messageGroups()) {
                     node.kind = "messageGroup";
@@ -1784,6 +1959,8 @@ public:
                 }
             }
         }
+        if (info_.kind==K::Pulsar && !out.cancelled && parent.kind!="connection")
+            return pulsarCatalog(parent,cancel);
         if (!out.cancelled && (parent.kind == "messageGroup" || parent.kind == "serviceBusTopic")) {
             const auto entries = execute(previewSql(profile_, parent), {}, cancel);
             out.cancelled = entries.cancelled;

@@ -9,6 +9,7 @@
 #include "navidog/node_actions.hpp"
 #include "navidog/consul_acl.hpp"
 #include "navidog/nacos_commands.hpp"
+#include "navidog/pulsar_commands.hpp"
 #include "navidog/neo4j.hpp"
 #include "navidog/nebula_design.hpp"
 #include "navidog/document_commands.hpp"
@@ -145,7 +146,8 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::ManticoreManageObject: return Icon::Settings;
   case A::EtcdKeyCommands: return Icon::Key;
   case A::ZooKeeperCommands: return Icon::Network;
-  case A::KafkaCommands: return Icon::Message;
+  case A::KafkaCommands:
+  case A::PulsarCommands: return Icon::Message;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
   case A::VectorCommands:
@@ -897,6 +899,27 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       draft(Icon::Export,"发布消息",publish,true);
       added=commands->menuAction();
       added->setObjectName("contextKafkaCommands");
+      break;
+    }
+    case A::PulsarCommands: {
+      if (!navidog::pulsarMessageTransportAvailable()) break;
+      auto *commands=addIconMenu(menu,Icon::Message,"Pulsar 消息");
+      const auto openDraft=[&](Icon icon,const QString& label,QJsonObject request,bool writes=false) {
+        request["topic"]=node.object;
+        auto* action=addIconAction(*commands,icon,label,this,[this,id,request] {
+          newQuery(QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Indented)),id);
+        });
+        action->setEnabled(!writes || !readOnly);
+      };
+      openDraft(Icon::Query,"订阅新消息",{{"operation","read"},{"messageId","latest"},{"seconds",5}});
+      if (node.object.startsWith("persistent://")) {
+        openDraft(Icon::Views,"查看保留消息",{{"operation","read"},{"messageId","earliest"},{"seconds",5}});
+        openDraft(Icon::Search,"按消息键筛选",{{"operation","read"},{"messageId","earliest"},{"key",""},{"seconds",5}});
+        openDraft(Icon::Search,"从消息 ID 继续",{{"operation","read"},{"messageId",""},{"seconds",5}});
+      }
+      openDraft(Icon::Export,"发布消息",{{"operation","publish"},{"payload",""},{"confirm",""}},true);
+      added=commands->menuAction();
+      added->setObjectName("contextPulsarCommands");
       break;
     }
     case A::NacosCommands: {

@@ -15,6 +15,7 @@
 #include "navidog/cql_indexes.hpp"
 #include "navidog/consul_commands.hpp"
 #include "navidog/nacos_commands.hpp"
+#include "navidog/pulsar_commands.hpp"
 #include "navidog/consul_acl.hpp"
 #include "navidog/cql_views.hpp"
 #include "navidog/ivorysql_identifiers.hpp"
@@ -902,6 +903,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && !isAnalyticalMySql(p.driver)) {
     return p.driver==DatabaseKind::QuestDb ? "SELECT build()" : "SELECT version()";
   }
+  if (p.driver==DatabaseKind::Pulsar) return pulsarPreviewSql(node);
   if (isHttpMessageBrowser(p.driver) && !node.key.isEmpty()) {
     QJsonObject request{{"operation",node.key}};
     if (node.kind == "messageResource") request["resource"] = node.object;

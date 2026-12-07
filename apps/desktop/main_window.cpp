@@ -908,6 +908,7 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     const auto defaultSql =
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::ZooKeeper ? R"({"operation":"children"})" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Kafka ? R"({"operation":"topics"})" :
+        profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Pulsar ? R"({"operation":"tenants"})" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Nacos ? R"({"operation":"configs"})" :
         profile != profiles_.end() && profile->driver==navidog::DatabaseKind::Consul ? R"({"operation":"keys"})" :
         profile != profiles_.end() && navidog::isEtcd(profile->driver) ? R"({"operation":"prefix"})" :
@@ -1109,7 +1110,8 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 currentPane()->setProperty("redisPreviewKey", node.key);
             tabs_->setTabText(tabs_->currentIndex(),
                               node.name + ((navidog::isHttpMetadataService(p.driver) && !navidog::supportsVectorService(p.driver) &&
-                                  (!navidog::usesRemoteSqliteDialect(p.driver) || node.kind=="httpServiceInfo")) ? " · 连接" : p.driver == navidog::DatabaseKind::RabbitMq ? " · 管理指标" : definition ? " · 定义" : " · 数据"));
+                                  (node.kind=="httpServiceInfo" || (!navidog::usesRemoteSqliteDialect(p.driver) &&
+                                      p.driver!=navidog::DatabaseKind::Pulsar))) ? " · 连接" : p.driver == navidog::DatabaseKind::RabbitMq ? " · 管理指标" : definition ? " · 定义" : " · 数据"));
             tabs_->setTabToolTip(tabs_->currentIndex(),
                                  p.name + " · " + node.database + " · " +
                                      node.schema);

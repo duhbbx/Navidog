@@ -13,6 +13,7 @@ Navidog is a native database workbench built with C++ and Qt Widgets. Manage con
 
 [0.57.43 TiDB object operations and table constraints](docs/release-0.57.43.md)
 
+- [0.58.47 Apache Pulsar catalog and message workbench](docs/release-0.58.47.md)
 - [0.58.46 Kafka message publishing and browsing](docs/release-0.58.46.md)
 - [0.58.45 InterSystems Caché object and data workbench](docs/release-0.58.45.md)
 - [0.58.44 InterSystems IRIS object and data workbench](docs/release-0.58.44.md)

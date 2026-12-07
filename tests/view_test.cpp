@@ -11,6 +11,7 @@
 #include "navidog/nacos_accounts.hpp"
 #include "navidog/zookeeper_commands.hpp"
 #include "navidog/kafka_commands.hpp"
+#include "navidog/pulsar_commands.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/node_actions.hpp"
@@ -234,6 +235,37 @@ private slots:
         QCOMPARE(search.hits.front().node.object,"app/item");
         QCOMPARE(search.scanned,2);
         QVERIFY(search.warnings.isEmpty());
+    }
+
+    void pulsarUsesScopedPathsAndRequiresExactPublishTarget() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Pulsar;
+        const auto publish=parsePulsarCommand(profile,{{"operation","publish"},
+            {"topic","persistent://team/prod/a + b-partition-3"},{"confirm","persistent://team/prod/a + b-partition-3"},
+            {"payload_b64","AP8="},{"key","route"}});
+        QCOMPARE(publish.httpPath,QByteArray("/admin/v2/persistent/team/prod/a%20%2B%20b/partitions"));
+        QCOMPARE(publish.socketPath,QByteArray("/ws/v2/producer/persistent/team/prod/a%20%2B%20b-partition-3"));
+        QCOMPARE(publish.payload,QByteArray::fromHex("00ff"));
+        QVERIFY(publish.partition && *publish.partition==3);
+        const auto read=parsePulsarCommand(profile,{{"operation","read"},{"topic","persistent://team/prod/a"},
+            {"messageId","+/8="},{"seconds",2}});
+        QCOMPARE(read.start,"+/8=");
+        QCOMPARE(read.seconds,2);
+        QVERIFY_EXCEPTION_THROWN(parsePulsarCommand(profile,{{"operation","namespaces"},{"tenant","../other"}}),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(parsePulsarCommand(profile,{{"operation","publish"},
+            {"topic","persistent://team/prod/a"},{"confirm","persistent://other/prod/a"},{"payload","owned"}}),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(parsePulsarCommand(profile,{{"operation","read"},
+            {"topic","non-persistent://team/prod/a"},{"messageId","earliest"}}),std::runtime_error);
+        profile.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(parsePulsarCommand(profile,{{"operation","publish"},
+            {"topic","persistent://team/prod/a"},{"confirm","persistent://team/prod/a"},{"payload","owned"}}),std::runtime_error);
+        CatalogNode subscription;
+        subscription.kind="pulsarSubscription";
+        subscription.object="persistent://team/prod/a";
+        subscription.key="consumer-a";
+        const auto info=parsePulsarCommand(profile,QJsonDocument::fromJson(previewSql(profile,subscription).toUtf8()).object());
+        QCOMPARE(info.subscription,"consumer-a");
+        QCOMPARE(info.httpPath,QByteArray("/admin/v2/persistent/team/prod/a/subscriptions"));
     }
 
     void kafkaMessageCommandsPreserveOffsetsAndBytes() {

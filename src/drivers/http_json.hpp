@@ -22,6 +22,7 @@ public:
     HttpResponse request(const QByteArray &method, const QByteArray &target, const QByteArray &body,
                          const HttpHeaders &, const Cancellation &, int timeoutMs,
                          const Consume &consume = {});
+    QNetworkRequest webSocketRequest(const QByteArray &target, const HttpHeaders &) const;
     static QByteArray basicAuth(const QString &user, const QString &password);
 private:
     QNetworkAccessManager network_;
