@@ -21,6 +21,8 @@ public:
     void appendSql(const QString& heading, const QString& displaySql,
                    const QueryMessageSource& = {}, int begin = 0, int end = 0);
     std::function<void(const QString&)> statusChanged;
+    std::function<bool()> hasAiError;
+    std::function<void()> fixWithAi;
 
 protected:
     void mouseReleaseEvent(QMouseEvent*) override;

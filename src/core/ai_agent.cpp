@@ -57,6 +57,7 @@ QJsonObject boundedToolOutput(const QJsonObject &source) {
 }
 
 AiAgent::AiAgent(QObject *parent) : QObject(parent), client_(new AiCompletion(this)) {
+    connect(client_, &AiCompletion::retryScheduled, this, &AiAgent::retryScheduled);
     connect(client_, &AiCompletion::replied, this, &AiAgent::receive);
     connect(client_, &AiCompletion::failed, this, [this](const QString &message) {
         if (active_) {

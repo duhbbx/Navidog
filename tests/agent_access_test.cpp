@@ -667,6 +667,22 @@ private slots:
             QCOMPARE(completed.first().first().toString(),
                      kind == AiCliKind::Codex ? QString("Codex fixture") : QString("Claude fixture"));
         }
+        QFile slow(root.filePath("slow-cli"));
+        QVERIFY(slow.open(QIODevice::WriteOnly));
+        QVERIFY(slow.write("#!/bin/sh\nexec /bin/sleep 20\n") > 0);
+        QVERIFY(slow.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        slow.close();
+        AiLocalCli local;
+        QSignalSpy completed(&local, &AiLocalCli::completed);
+        QSignalSpy failed(&local, &AiLocalCli::failed);
+        local.run(AiCliKind::Codex, slow.fileName(), {}, "Start a slow test fixture.");
+        QVERIFY(local.active());
+        local.run(AiCliKind::Codex, codex, {}, "Send while the previous fixture is active.");
+        QCOMPARE(failed.size(), 1);
+        local.cancel();
+        QTRY_VERIFY(!local.active());
+        local.run(AiCliKind::Codex, codex, {}, "Send after stopping.");
+        QTRY_COMPARE(completed.size(), 1);
     }
 
     void modelRequestAndDraft() {
@@ -704,6 +720,97 @@ private slots:
         QVERIFY(request.startsWith("POST /v1/chat/completions "));
         QVERIFY(request.toLower().contains("authorization: bearer fake-token"));
         QVERIFY(request.contains("produce SQL"));
+    }
+
+    void modelRetryHonorsBackoffAndCancellation() {
+        QTcpServer model;
+        QVERIFY(model.listen(QHostAddress::LocalHost));
+        QVector<QByteArray> requests;
+        QByteArray status = "429 Too Many Requests";
+        int recoverAfter = 1;
+        connect(&model, &QTcpServer::newConnection, this, [&] {
+            auto *socket = model.nextPendingConnection();
+            const auto buffer = std::make_shared<QByteArray>();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket, buffer] {
+                *buffer += socket->readAll();
+                const auto start = buffer->indexOf("\r\n\r\n");
+                if (start < 0 || buffer->size() < start + 4 + httpHeader(*buffer, "content-length").toInt())
+                    return;
+                requests.append(buffer->mid(start + 4));
+                const bool recovered = requests.size() > recoverAfter;
+                const QByteArray body = recovered ? R"({"choices":[{"message":{"content":"Fixture ready"}}]})" : "{}";
+                socket->write("HTTP/1.1 " + (recovered ? QByteArray("200 OK") : status) +
+                    "\r\nRetry-After: 1\r\nContent-Type: application/json\r\nContent-Length: " +
+                    QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        });
+        AiModelRequest options;
+        options.endpoint = aiCompletionEndpoint(QString("http://127.0.0.1:%1/v1").arg(model.serverPort()));
+        options.model = "fixture";
+        options.maxRetries = 2;
+        const auto question = aiAssistantMessages({{"question", "Retry fixture"}});
+        AiCompletion client;
+        QSignalSpy scheduled(&client, &AiCompletion::retryScheduled);
+        QSignalSpy completed(&client, &AiCompletion::completed);
+        QSignalSpy failed(&client, &AiCompletion::failed);
+        client.send(options, question);
+        QTRY_COMPARE(scheduled.size(), 1);
+        QCOMPARE(scheduled.first().at(1).toInt(), 1000);
+        QTRY_COMPARE(completed.size(), 1);
+        QCOMPARE(requests.size(), 2);
+        QCOMPARE(requests.front(), requests.back());
+        QCOMPARE(failed.size(), 0);
+
+        recoverAfter = 20;
+        client.send(options, question);
+        QTRY_COMPARE(scheduled.size(), 2);
+        QVERIFY(client.active());
+        client.cancel();
+        QTest::qWait(1150);
+        QVERIFY(!client.active());
+        QCOMPARE(requests.size(), 3);
+        QCOMPARE(completed.size(), 1);
+        QCOMPARE(failed.size(), 0);
+
+        status = "401 Unauthorized";
+        client.send(options, question);
+        QTRY_COMPARE(failed.size(), 1);
+        QVERIFY(!client.active());
+        QCOMPARE(scheduled.size(), 2);
+    }
+
+    void compatibleModelsAdvertiseReasoningByModel() {
+        QTcpServer model;
+        QVERIFY(model.listen(QHostAddress::LocalHost));
+        QJsonObject outgoing;
+        installModelFixture(model, [&](const QByteArray &headers, const QJsonObject &body) -> QJsonObject {
+            if (headers.startsWith("GET /v1/models "))
+                return {{"data", QJsonArray{
+                    QJsonObject{{"id", "alpha"}, {"reasoning_levels", QJsonArray{"high", "high", "bad value", QJsonObject{{"effort", "extra-high"}}}}},
+                    QJsonObject{{"id", "beta"}, {"supported_reasoning_levels", QJsonArray{"minimal"}}},
+                    QJsonObject{{"id", "plain"}}}}};
+            outgoing = body;
+            return {{"choices", QJsonArray{QJsonObject{{"message", QJsonObject{{"content", "Fixture ready"}}}}}}};
+        });
+        AiCompletion client;
+        AiModelRequest options;
+        options.endpoint = aiCompletionEndpoint(QString("http://127.0.0.1:%1/v1").arg(model.serverPort()));
+        options.model = "alpha";
+        QMap<QString, QStringList> levels;
+        QStringList models;
+        connect(&client, &AiCompletion::modelsReady, this, [&](const QStringList &names, const QMap<QString, QStringList> &choices) {
+            models = names;
+            levels = choices;
+        });
+        client.discover(options);
+        QTRY_COMPARE(models.size(), 3);
+        QCOMPARE(levels.value("alpha"), (QStringList{"high", "extra-high"}));
+        QCOMPARE(levels.value("beta"), QStringList{"minimal"});
+        QVERIFY(!levels.contains("plain"));
+        options.reasoning = levels.value("alpha").last();
+        client.send(options, aiAssistantMessages({{"question", "Reasoning fixture"}}));
+        QTRY_COMPARE(outgoing.value("reasoning_effort").toString(), options.reasoning);
     }
 };
 

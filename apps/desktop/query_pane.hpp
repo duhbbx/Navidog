@@ -88,8 +88,10 @@ public:
         QString profile, database, schema, error;
         int revision = -1;
         bool hasRows = false;
+        QString failedSql;
     };
     const AiEvidence &aiEvidence() const { return aiEvidence_; }
+    bool hasCurrentAiError() const;
     void invalidateResultEditing();
     quesail::ScriptDocument script;
     bool dirty()const;

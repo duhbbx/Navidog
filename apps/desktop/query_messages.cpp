@@ -99,5 +99,12 @@ void QueryMessages::contextMenuEvent(QContextMenuEvent* event) {
         connect(action, &QAction::triggered, this, [this, block] { locate(block); });
         menu->insertAction(menu->actions().value(0), action);
     }
+    if (fixWithAi && hasAiError && hasAiError()) {
+        auto *action = new QAction("用 AI 修正最近一次错误", menu.get());
+        action->setObjectName("fixLatestQueryWithAi");
+        quesail::ui::setActionIcon(action, quesail::ui::QuickActionIcon::Message);
+        connect(action, &QAction::triggered, this, [this] { fixWithAi(); });
+        menu->insertAction(menu->actions().value(0), action);
+    }
     menu->exec(event->globalPos());
 }

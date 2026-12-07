@@ -199,12 +199,12 @@ private slots:
         auto *assistant = window.findChild<QDockWidget *>("aiAssistant");
         QVERIFY(assistant && assistant->isVisible());
         auto *question = assistant->findChild<QPlainTextEdit *>("aiQuestion");
-        auto *included = assistant->findChild<QCheckBox *>("aiIncludeSelection");
-        QVERIFY(included->isEnabled());
-        included->setChecked(true);
-        question->setPlainText("写一条测试 SQL");
-        assistant->findChild<QPushButton *>("aiSend")->click();
-        QTRY_VERIFY(received.contains("SELECT id FROM customers;"));
+        auto *attach = window.findChild<QAction *>("menuSendSelectionToAi");
+        QVERIFY(attach);
+        attach->trigger();
+        QVERIFY(assistant->findChild<QLabel *>("aiEditorAttachment")->isVisible());
+        QVERIFY(question->toPlainText().isEmpty());
+        original->editor->moveCursor(QTextCursor::End);
 
         window.findChild<QToolButton *>("newQuery")->click();
         auto *other = qobject_cast<QueryPane *>(tabs->currentWidget());
@@ -212,6 +212,12 @@ private slots:
         other->profileId = second.id;
         other->database = second.database;
         other->editor->setPlainText("SELECT 99;");
+        question->setPlainText("写一条测试 SQL");
+        assistant->findChild<QPushButton *>("aiSend")->click();
+        QTRY_VERIFY(received.contains("SELECT id FROM customers;"));
+        QVERIFY(!received.contains("SELECT 99;"));
+        QVERIFY(!assistant->findChild<QPushButton *>("aiClearHistory")->isEnabled());
+        QVERIFY(!assistant->findChild<QPushButton *>("aiNewChat")->isEnabled());
 
         const QByteArray answer = R"({"choices":[{"message":{"content":"草稿\n```sql\nSELECT 42;\n```"}}]})";
         request->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
@@ -228,6 +234,90 @@ private slots:
         QCOMPARE(original->editor->toPlainText(), QString("SELECT id FROM customers;"));
         QCOMPARE(other->editor->toPlainText(), QString("SELECT 99;"));
         QCOMPARE(execution.size(), 0);
+
+        tabs->setCurrentWidget(other);
+        other->editor->setPlainText("SELECT 99;\nSELECT missing FROM specimen;");
+        quesail::QueryOutcome failed;
+        failed.sessionId = other->sessionId;
+        failed.failedStatement = 1;
+        failed.result.error = "fixture column missing";
+        failed.statementTrace.push_back({0, 0, 10, "SELECT 99;"});
+        failed.statementTrace.push_back({1, 11, 40, "SELECT missing FROM specimen;"});
+        const auto sql = other->editor->toPlainText();
+        other->applyOutcome(failed, "fixture execution error", &second,
+            {other->editor->document(), other->editor->document()->revision(), 0, int(sql.size())});
+        QVERIFY(other->messages->hasAiError());
+        question->clear();
+        other->messages->fixWithAi();
+        QCOMPARE(execution.size(), 0);
+        QVERIFY(question->toPlainText().contains("修正"));
+        received.clear();
+        assistant->findChild<QPushButton *>("aiSend")->click();
+        QTRY_VERIFY(received.contains("SELECT missing FROM specimen;"));
+        QVERIFY(received.contains("fixture column missing"));
+        QVERIFY(!received.contains("SELECT 99;"));
+        assistant->findChild<QPushButton *>("aiStop")->click();
+        auto *turnHistory = assistant->findChild<QComboBox *>("aiHistory");
+        QCOMPARE(turnHistory->count(), 2);
+        QVERIFY(turnHistory->currentText().startsWith("未完成"));
+        QVERIFY(assistant->findChild<QPlainTextEdit *>("aiResponse")->toPlainText().contains("已停止"));
+        turnHistory->setCurrentIndex(0);
+        QVERIFY(open->isEnabled());
+    }
+
+    void aiModelsLiveInApplicationPreferences() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto workspace = quesail::localStorePath(directory.path());
+        quesail::AiProfile original;
+        original.id = "preferences-fixture";
+        original.name = "Fixture model";
+        original.endpoint = "http://127.0.0.1:2222/v1/chat/completions";
+        original.model = "before";
+        auto second = original;
+        second.id = "second-fixture";
+        second.name = "Second fixture";
+        auto offline = original;
+        offline.id = "offline-fixture";
+        offline.name = "Offline CLI fixture";
+        offline.provider = quesail::AiProviderKind::Codex;
+        offline.executable = directory.filePath("uninstalled-cli");
+        quesail::saveAiProfiles(workspace, {{original, second, offline}, original.id});
+        MainWindow window(directory.path(), nullptr, nullptr, false);
+        window.show();
+        window.findChild<QAction *>("menuAiAssistant")->trigger();
+        auto *assistant = window.findChild<QDockWidget *>("aiAssistant");
+        QVERIFY(assistant && !assistant->findChild<QPushButton *>("aiModelSettings"));
+        const auto edit = [&](bool commit) {
+            QTimer::singleShot(0, &window, [&window, commit] {
+                auto *dialog = window.findChild<QDialog *>("applicationSettings");
+                QVERIFY(dialog);
+                const auto reject = qScopeGuard([&] { if (dialog->isVisible()) dialog->reject(); });
+                auto *categories = dialog->findChild<QListWidget *>("settingsCategories");
+                QVERIFY(categories);
+                QCOMPARE(categories->findItems("AI", Qt::MatchExactly).size(), 1);
+                categories->setCurrentItem(categories->findItems("AI", Qt::MatchExactly).first());
+                auto *page = dialog->findChild<QWidget *>("aiModelPreferences");
+                QVERIFY(page && page->isVisible());
+                page->findChild<QComboBox *>("aiModel")->setEditText("updated");
+                page->findChild<QComboBox *>("aiReasoningLevel")->setEditText("extra-high");
+                page->findChild<QSpinBox *>("aiMaxRetries")->setValue(3);
+                page->findChild<QComboBox *>("aiModelProfiles")->setCurrentIndex(1);
+                page->findChild<QComboBox *>("aiModel")->setEditText("second-updated");
+                dialog->findChild<QDialogButtonBox *>()->button(commit ? QDialogButtonBox::Save : QDialogButtonBox::Cancel)->click();
+            });
+            window.findChild<QAction *>("applicationSettingsAction")->trigger();
+        };
+        edit(false);
+        QCOMPARE(quesail::loadAiProfiles(workspace).entries.front().model, QString("before"));
+        edit(true);
+        const auto saved = quesail::loadAiProfiles(workspace).entries.front();
+        QCOMPARE(saved.model, QString("updated"));
+        QCOMPARE(saved.maxRetries, 3);
+        QCOMPARE(saved.reasoning, QString("extra-high"));
+        QCOMPARE(quesail::loadAiProfiles(workspace).entries.at(1).model, QString("second-updated"));
+        QCOMPARE(quesail::loadAiProfiles(workspace).entries.at(2).executable, offline.executable);
+        QCOMPARE(assistant->findChild<QComboBox *>("aiActiveModel")->currentData().toString(), second.id);
     }
 
     void packageEditorsKeepSeparateIdentityAndRestorableDrafts() {
@@ -6158,8 +6248,9 @@ private slots:
                     if (!passed) qWarning("Settings check failed: %s", detail);
                     saw &= passed;
                 };
-                check(dialog->windowTitle() == "设置" && categories->count() == 10 && pages->count() == 10 &&
+                check(dialog->windowTitle() == "首选项" && categories->count() == 11 && pages->count() == 11 &&
                       categories->item(9)->text() == "对象导航" &&
+                      categories->item(aiSettingsCategory)->text() == "AI" &&
                       tabs->count() == 4 && categories->currentRow() == 3 &&
                       !categories->item(3)->icon().pixmap(16, 16).isNull(), "initial format page and category icons");
                 dialog->resize(1120, 700);

@@ -1,8 +1,9 @@
 #pragma once
 #include "quesail/ai_profiles.hpp"
 #include <QHash>
+#include <functional>
 
 class QWidget;
-bool showAiModelDialog(QWidget *parent, const QString &workspace, quesail::AiProfileCatalog &catalog,
-                       QHash<QString, quesail::AiProfileSecrets> &sessionSecrets);
+QWidget *createAiModelsPage(const QString &workspace, QHash<QString, quesail::AiProfileSecrets> &sessionSecrets,
+                            std::function<bool()> &save);
 QString aiSessionSecretKey(const quesail::AiProfile &profile);

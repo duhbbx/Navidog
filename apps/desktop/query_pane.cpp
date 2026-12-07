@@ -1074,6 +1074,12 @@ void QueryPane::showReturnedDefinition(const quesail::QueryOutcome &outcome) {
     }
 }
 
+bool QueryPane::hasCurrentAiError() const {
+    return !aiEvidence_.error.isEmpty() && !aiEvidence_.failedSql.isEmpty() &&
+        aiEvidence_.profile == profileId && aiEvidence_.database == database && aiEvidence_.schema == schema &&
+        aiEvidence_.revision == editor->document()->revision();
+}
+
 void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
                              const QString &summaryText,
                              const quesail::ConnectionProfile *profile,
@@ -1101,7 +1107,24 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
     if (hasResults && !outcome.explained && !outcome.result.cancelled && outcome.sessionId == sessionId &&
         source.document == editor->document() && source.revision == editor->document()->revision()) {
         aiEvidence_ = {profileId, database, schema, outcome.result.error.left(2500),
-                       source.revision, !outcome.result.columns.isEmpty() || !outcome.results.isEmpty()};
+                       source.revision, !outcome.result.columns.isEmpty() || !outcome.results.isEmpty(), {}};
+        if (!aiEvidence_.error.isEmpty()) {
+            int begin = 0;
+            int end = source.length;
+            const auto statement = std::find_if(outcome.statementTrace.cbegin(), outcome.statementTrace.cend(),
+                [&outcome](const auto &trace) { return trace.index == outcome.failedStatement; });
+            if (statement != outcome.statementTrace.cend() && statement->begin >= 0 &&
+                statement->end > statement->begin && statement->end <= source.length) {
+                begin = statement->begin;
+                end = statement->end;
+            }
+            if (end > begin && source.start >= 0 && source.start + end < editor->document()->characterCount()) {
+                QTextCursor slice(editor->document());
+                slice.setPosition(source.start + begin);
+                slice.setPosition(source.start + begin + qMin(12001, end - begin), QTextCursor::KeepAnchor);
+                aiEvidence_.failedSql = slice.selectedText().replace(QChar::ParagraphSeparator, '\n');
+            }
+        }
     } else {
         aiEvidence_ = {};
     }

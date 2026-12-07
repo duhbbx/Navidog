@@ -130,14 +130,19 @@ bool AiLocalCli::active() const {
 }
 
 void AiLocalCli::probe(AiCliKind kind, const QString &executable) {
-    if (!active())
-        start(aiCliExecutable(kind, executable), {"--version"}, {}, true);
+    if (active()) {
+        emit failed(QStringLiteral("上一轮 AI CLI 尚未退出，请稍后重试。"));
+        return;
+    }
+    start(aiCliExecutable(kind, executable), {"--version"}, {}, true);
 }
 
 void AiLocalCli::run(AiCliKind kind, const QString &executable, const QString &model, const QString &prompt,
                      const QString &directory, const AgentScope &scope) {
-    if (active())
+    if (active()) {
+        emit failed(QStringLiteral("上一轮 AI CLI 尚未退出，请稍后重试。"));
         return;
+    }
     if (prompt.trimmed().isEmpty() || prompt.toUtf8().size() > 96 * 1024) {
         emit failed(QStringLiteral("发送给 AI CLI 的内容为空或超过大小限制。"));
         return;

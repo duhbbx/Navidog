@@ -891,6 +891,7 @@ void MainWindow::openAiAssistant() {
             if (evidence.profile == pane->profileId && evidence.database == pane->database &&
                 evidence.schema == pane->schema && evidence.revision == pane->editor->document()->revision()) {
                 result.error = evidence.error;
+                result.failedSql = evidence.failedSql;
                 const auto &cached = pane->primaryCachedResult();
                 if (evidence.hasRows && !cached.columns.isEmpty()) {
                     QJsonArray columns, rows;
@@ -912,8 +913,12 @@ void MainWindow::openAiAssistant() {
                 }
             }
             const auto cursor = pane->editor->textCursor();
-            if (cursor.hasSelection())
-                result.selection = cursor.selectedText().replace(QChar::ParagraphSeparator, '\n');
+            if (cursor.hasSelection()) {
+                QTextCursor slice(pane->editor->document());
+                slice.setPosition(cursor.selectionStart());
+                slice.setPosition(cursor.selectionStart() + qMin(16001, cursor.selectionEnd() - cursor.selectionStart()), QTextCursor::KeepAnchor);
+                result.selection = slice.selectedText().replace(QChar::ParagraphSeparator, '\n');
+            }
             return result;
         };
         auto openDraft = [this](const AiQueryContext &context, const QString &sql) {
@@ -959,7 +964,8 @@ void MainWindow::openAiAssistant() {
             }
         };
         aiAssistant_ = new AiAssistant(dataDirectory_, context, [this] { return profiles_; }, openDraft, executeReview,
-            [this](const QString &id) { return connectionController_->authenticatedProfile(id); }, this);
+            [this](const QString &id) { return connectionController_->authenticatedProfile(id); },
+            aiSessionSecrets_, [this] { showSettings(aiSettingsCategory); }, this);
         addDockWidget(Qt::RightDockWidgetArea, aiAssistant_);
         resizeDocks({aiAssistant_}, {405}, Qt::Horizontal);
         connect(tabs_, &QTabWidget::currentChanged, aiAssistant_, [this] { aiAssistant_->refreshContext(); });
@@ -1007,6 +1013,20 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         openRedisConsole(id, database, sql))
         return;
     auto *pane = new QueryPane(profiles_, kind);
+    if (kind == quesail::WorkspaceTabKind::Query) {
+        pane->editor->setProperty("aiSelectionAction", true);
+        connect(pane->editor, &SqlEditor::aiSelectionRequested, this, [this] {
+            openAiAssistant();
+            aiAssistant_->includeEditorSelection();
+        });
+        pane->messages->hasAiError = [pane] { return pane->hasCurrentAiError(); };
+        pane->messages->fixWithAi = [this, pane] {
+            if (pane == currentPane() && pane->hasCurrentAiError()) {
+                openAiAssistant();
+                aiAssistant_->includeEditorSelection(true);
+            }
+        };
+    }
     pane->setSqlTools(*editorSqlTools_);
     pane->limit->setCurrentIndex(
         pane->limit->findData(preferences_.queryRowLimit));
@@ -2306,7 +2326,9 @@ void MainWindow::showSettings(int category) {
     const auto sample = settingsEditor && !settingsEditor->largeDocument()
         ? settingsEditor->toPlainText() : QString{};
     if (editApplicationSettings(this, quesail::localStorePath(dataDirectory_),
-                                dialect, sample, category)) {
+                                dialect, sample, category, &aiSessionSecrets_)) {
+        if (aiAssistant_)
+            aiAssistant_->reloadModelSettings();
         const auto showedSystemObjects = preferences_.objectNavigation.showSystemObjects;
         preferences_ =
             loadApplicationSettings(quesail::localStorePath(dataDirectory_));

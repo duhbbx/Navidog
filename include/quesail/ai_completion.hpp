@@ -7,9 +7,12 @@
 #include <QMap>
 #include <QPointer>
 #include <QUrl>
+#include <functional>
 
 class QNetworkAccessManager;
 class QNetworkReply;
+class QNetworkRequest;
+class QTimer;
 
 namespace quesail {
 
@@ -18,6 +21,7 @@ QString aiApiKey(AiApi api);
 AiApi aiApiFromKey(const QString &key);
 QUrl aiCompletionEndpoint(const QString &input, AiApi api = AiApi::ChatCompletions);
 QString aiSqlDraft(const QString &answer);
+bool isAiReasoningLevel(const QString &level);
 QJsonArray aiAssistantMessages(const QJsonObject &request, bool agent = false);
 
 struct AiModelRequest {
@@ -27,6 +31,7 @@ struct AiModelRequest {
     QByteArray key;
     QMap<QByteArray, QByteArray> headers;
     QString reasoning, proxy;
+    int maxRetries = 0;
 };
 
 class AiCompletion final : public QObject {
@@ -42,14 +47,19 @@ public:
 signals:
     void replied(const QJsonObject &message);
     void completed(const QString &answer);
-    void modelsReady(const QStringList &models);
+    void modelsReady(const QStringList &models, const QMap<QString, QStringList> &reasoningLevels);
+    void retryScheduled(int attempt, int delayMs);
     void failed(const QString &message);
 
 private:
     void start(const AiModelRequest &model, const QUrl &url, const QByteArray &body, bool discovery);
+    void attempt(const QNetworkRequest &request, const QByteArray &body, AiApi api, bool discovery, int retriesLeft,
+                 int retryNumber = 1);
 
     QNetworkAccessManager *manager_;
     QPointer<QNetworkReply> pending_;
+    QTimer *retryTimer_;
+    std::function<void()> retryAction_;
 };
 
 }

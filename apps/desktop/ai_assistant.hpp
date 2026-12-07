@@ -16,7 +16,7 @@ struct AiQueryContext {
     QString profileId, profileName, identity, database, schema, selection;
     quesail::DatabaseKind driver = quesail::DatabaseKind::Unknown;
     quesail::MetadataSnapshotPtr metadata;
-    QString error;
+    QString error, failedSql;
     QJsonObject result;
 };
 
@@ -29,14 +29,16 @@ public:
     using ExecuteReview = std::function<bool(const QJsonObject &)>;
 
     AiAssistant(const QString &directory, Context context, Profiles profiles, OpenDraft openDraft,
-                ExecuteReview executeReview, Credentials credentials, QWidget *parent);
+                ExecuteReview executeReview, Credentials credentials,
+                QHash<QString, quesail::AiProfileSecrets> &sessionSecrets,
+                std::function<void()> modelPreferences, QWidget *parent);
     void refreshContext();
-    void includeEditorSelection();
+    void reloadModelSettings();
+    void includeEditorSelection(bool fixError = false);
 
 private:
     QWidget *createQuestionPage();
     QWidget *createToolsPage();
-    void showModelSettings();
     void showPermissions();
     void showReviews();
     void showRequestPreview();
@@ -46,6 +48,9 @@ private:
     bool isBusy() const;
     void complete(const QString &answer);
     void fail(const QString &error);
+    void finishTurn(const QString &answer, const QString &error = {});
+    void removeEditorAttachment();
+    void removeFileAndSkill();
     void refreshModelPicker();
     void loadHistory();
     void saveHistory();
@@ -54,6 +59,8 @@ private:
     void showPrompts();
     void exportTurn();
     bool canAttachHistory(const AiQueryContext &context) const;
+    AiQueryContext requestContext() const;
+    bool hasEditorAttachment() const;
     QJsonArray messages(const AiQueryContext &context) const;
 
     QString directory_, draft_, visibleContext_, sessionId_, fileName_, fileBody_;
@@ -61,7 +68,8 @@ private:
     QCheckBox *allowSkills_;
     QJsonObject templates_;
     quesail::AiProfileCatalog models_;
-    QHash<QString, quesail::AiProfileSecrets> sessionSecrets_;
+    QHash<QString, quesail::AiProfileSecrets> &sessionSecrets_;
+    std::function<void()> modelPreferences_;
     Context context_;
     Profiles profiles_;
     OpenDraft openDraft_;
@@ -69,10 +77,12 @@ private:
     Credentials credentials_;
     struct Turn {
         AiQueryContext context;
-        QString modelId, session, question, answer, timestamp;
+        QString modelId, session, question, answer, timestamp, error, trace;
     };
     QVector<Turn> turns_;
     std::optional<Turn> pending_;
+    std::optional<AiQueryContext> editorAttachment_;
+    bool fixingError_ = false;
     AiQueryContext draftContext_;
     quesail::AiCompletion *client_;
     quesail::AiAgent *agent_;
@@ -82,7 +92,9 @@ private:
     QCheckBox *includeSelection_, *includeSchema_, *includeHistory_, *includeError_, *includeResult_, *keepHistory_;
     QComboBox *mode_, *modelPicker_;
     QLabel *attachmentsLabel_;
+    QWidget *editorAttachmentRow_;
+    QLabel *editorAttachmentLabel_;
     QComboBox *history_;
-    QPushButton *preview_, *send_, *stop_, *openSql_;
+    QPushButton *preview_, *send_, *stop_, *openSql_, *clear_, *newChat_;
     QAction *sendShortcut_ = nullptr;
 };

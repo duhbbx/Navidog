@@ -868,6 +868,12 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
   quesail::ui::setTextMenuIcons(*standard);
   menu.addActions(standard->actions());
   addFoldActions(menu, *event);
+  if (property("aiSelectionAction").toBool() && textCursor().hasSelection()) {
+    menu.addSeparator();
+    auto *send = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Message, "发送 SQL 选区给 AI",
+                                           this, &SqlEditor::aiSelectionRequested);
+    send->setObjectName("sendSelectionToAi");
+  }
   if (property("querySnippetActions").toBool() && quesail::isMySqlFamily(diagnosticKind_) && !isReadOnly()) {
     menu.addSeparator();
     auto *save = quesail::ui::addIconAction(menu, quesail::ui::QuickActionIcon::Save, "将选中 SQL 另存为片段",this,&SqlEditor::saveSnippetRequested);

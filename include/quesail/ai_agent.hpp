@@ -19,6 +19,7 @@ public:
     void cancel();
 
 signals:
+    void retryScheduled(int attempt, int delayMs);
     void completed(const QString &answer);
     void failed(const QString &message);
     void toolFinished(const QString &name, const QJsonObject &result);

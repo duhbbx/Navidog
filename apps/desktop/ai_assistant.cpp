@@ -82,8 +82,10 @@ void setPrimary(QPushButton *button) {
 }
 
 AiAssistant::AiAssistant(const QString &directory, Context context, Profiles profiles, OpenDraft openDraft,
-                         ExecuteReview executeReview, Credentials credentials, QWidget *parent)
-    : QDockWidget("AI 助手", parent), directory_(directory), context_(std::move(context)),
+                         ExecuteReview executeReview, Credentials credentials, QHash<QString, AiProfileSecrets> &sessionSecrets,
+                         std::function<void()> modelPreferences, QWidget *parent)
+    : QDockWidget("AI 助手", parent), directory_(directory), sessionSecrets_(sessionSecrets),
+      modelPreferences_(std::move(modelPreferences)), context_(std::move(context)),
       profiles_(std::move(profiles)), openDraft_(std::move(openDraft)), executeReview_(std::move(executeReview)),
       credentials_(std::move(credentials)), client_(new AiCompletion(this)),
       agent_(new AiAgent(this)), local_(new AiLocalCli(this)) {
@@ -121,6 +123,13 @@ AiAssistant::AiAssistant(const QString &directory, Context context, Profiles pro
     connect(agent_, &AiAgent::failed, this, &AiAssistant::fail);
     connect(local_, &AiLocalCli::completed, this, &AiAssistant::complete);
     connect(local_, &AiLocalCli::failed, this, &AiAssistant::fail);
+    const auto retry = [this](int attempt, int delay) {
+        const auto text = QString("模型服务暂时不可用 · %1 秒后第 %2 次重试").arg(delay / 1000.0, 0, 'g', 3).arg(attempt);
+        status_->setText(text);
+        trace_->appendPlainText(text);
+    };
+    connect(client_, &AiCompletion::retryScheduled, this, retry);
+    connect(agent_, &AiAgent::retryScheduled, this, retry);
     connect(agent_, &AiAgent::toolFinished, this, [this](const QString &name, const QJsonObject &result) {
         trace_->appendPlainText(name);
         trace_->appendPlainText(QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Indented)));
@@ -147,9 +156,15 @@ bool AiAssistant::isBusy() const {
 }
 
 void AiAssistant::complete(const QString &answer) {
+    finishTurn(answer);
+}
+
+void AiAssistant::finishTurn(const QString &answer, const QString &error) {
     if (!pending_)
         return;
     pending_->answer = answer;
+    pending_->error = error;
+    pending_->trace = trace_->toPlainText().left(32000);
     turns_.append(std::move(*pending_));
     pending_.reset();
     {
@@ -159,7 +174,8 @@ void AiAssistant::complete(const QString &answer) {
             history_->removeItem(0);
         }
         const auto title = turns_.back().question.simplified();
-        history_->addItem(title.size() > 48 ? title.left(48) + QStringLiteral("…") : title);
+        history_->addItem((error.isEmpty() ? QString{} : QStringLiteral("未完成 · ")) +
+                          (title.size() > 48 ? title.left(48) + QStringLiteral("…") : title));
         history_->setCurrentIndex(turns_.size() - 1);
     }
     history_->setEnabled(true);
@@ -169,9 +185,7 @@ void AiAssistant::complete(const QString &answer) {
 }
 
 void AiAssistant::fail(const QString &error) {
-    pending_.reset();
-    setBusy(false);
-    status_->setText(error);
+    finishTurn({}, error);
 }
 
 void AiAssistant::refreshModelPicker() {
@@ -184,12 +198,56 @@ void AiAssistant::refreshModelPicker() {
     modelPicker_->setEnabled(!models_.entries.isEmpty() && !isBusy());
 }
 
-void AiAssistant::includeEditorSelection() {
-    refreshContext();
-    if (!context_().selection.isEmpty()) {
-        includeSelection_->setChecked(true);
-        question_->setFocus();
+void AiAssistant::includeEditorSelection(bool fixError) {
+    if (isBusy()) {
+        status_->setText("请等待当前请求结束，或先停止请求。");
+        return;
     }
+    auto source = context_();
+    if (fixError ? source.error.isEmpty() || source.failedSql.isEmpty() : source.selection.isEmpty()) {
+        status_->setText(fixError ? "当前没有可附加的执行错误。" : "请先在 SQL 编辑器中选择文本。");
+        return;
+    }
+    if (fixError)
+        source.selection = std::move(source.failedSql);
+    else
+        source.error.clear();
+    source.failedSql.clear();
+    source.result = {};
+    editorAttachment_ = std::move(source);
+    fixingError_ = fixError;
+    includeSelection_->setChecked(false);
+    includeError_->setChecked(false);
+    includeResult_->setChecked(false);
+    includeHistory_->setChecked(false);
+    if (fixError) {
+        mode_->setCurrentIndex(0);
+        if (question_->toPlainText().trimmed().isEmpty())
+            question_->setPlainText("请解释这个执行错误，并给出修正后的 SQL 草稿。");
+    }
+    refreshContext();
+    question_->setFocus();
+}
+
+AiQueryContext AiAssistant::requestContext() const {
+    return editorAttachment_ ? *editorAttachment_ : context_();
+}
+
+bool AiAssistant::hasEditorAttachment() const { return editorAttachment_.has_value(); }
+
+void AiAssistant::removeEditorAttachment() {
+    editorAttachment_.reset();
+    fixingError_ = false;
+    refreshContext();
+}
+
+void AiAssistant::removeFileAndSkill() {
+    fileName_.clear();
+    fileBody_.clear();
+    skillName_.clear();
+    skillBody_.clear();
+    attachmentsLabel_->clear();
+    attachmentsLabel_->hide();
 }
 
 void AiAssistant::loadHistory() {
@@ -213,9 +271,10 @@ void AiAssistant::loadHistory() {
         turn.question = row.value("question").toString();
         turn.answer = row.value("answer").toString();
         turn.timestamp = row.value("time").toString();
-        if (turn.question.isEmpty() || turn.answer.isEmpty())
+        turn.error = row.value("error").toString();
+        if (turn.question.isEmpty() || (turn.answer.isEmpty() && turn.error.isEmpty()))
             continue;
-        history_->addItem(turn.question.simplified().left(48));
+        history_->addItem((turn.error.isEmpty() ? QString{} : QStringLiteral("未完成 · ")) + turn.question.simplified().left(48));
         turns_.append(std::move(turn));
     }
     history_->setEnabled(!turns_.isEmpty());
@@ -236,7 +295,7 @@ void AiAssistant::saveHistory() {
                 const QJsonObject item{{"connection", context.profileId}, {"connectionName", context.profileName},
                     {"identity", context.identity}, {"database", context.database}, {"schema", context.schema},
                     {"model", turn.modelId}, {"session", turn.session}, {"question", turn.question},
-                    {"answer", turn.answer.left(18000)}, {"time", turn.timestamp}};
+                    {"answer", turn.answer.left(18000)}, {"time", turn.timestamp}, {"error", turn.error}};
                 const auto size = QJsonDocument(item).toJson(QJsonDocument::Compact).size() + 1;
                 if (size > budget)
                     break;
@@ -362,7 +421,7 @@ void AiAssistant::exportTurn() {
         return;
     QSaveFile file(target);
     const auto markdown = QString("# Quesail AI\n\n%1 · %2\n\n%3\n")
-        .arg(contextTitle(turn.context), turn.timestamp, turn.answer).toUtf8();
+        .arg(contextTitle(turn.context), turn.timestamp, turn.error.isEmpty() ? turn.answer : turn.error).toUtf8();
     if (file.open(QIODevice::WriteOnly) && file.write(markdown) == markdown.size() && file.commit())
         status_->setText("已导出当前回复。");
     else
@@ -450,6 +509,7 @@ QWidget *AiAssistant::createQuestionPage() {
 
     auto *modelRow = new QHBoxLayout;
     modelPicker_ = new Select;
+    modelPicker_->setObjectName("aiActiveModel");
     modelPicker_->setAccessibleName("AI 模型配置");
     modelPicker_->setPlaceholderText("模型未配置");
     modelPicker_->setMinimumContentsLength(10);
@@ -459,11 +519,8 @@ QWidget *AiAssistant::createQuestionPage() {
     mode_->setAccessibleName("AI 模式");
     mode_->addItem("问答", false);
     mode_->addItem("只读 Agent", true);
-    auto *modelSettings = new PushButton("模型设置");
-    modelSettings->setObjectName("aiModelSettings");
     modelRow->addWidget(modelPicker_, 1);
     modelRow->addWidget(mode_);
-    modelRow->addWidget(modelSettings);
     layout->addLayout(modelRow);
 
     contextLabel_ = plainLabel();
@@ -479,17 +536,18 @@ QWidget *AiAssistant::createQuestionPage() {
     history_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     history_->setMinimumContentsLength(16);
     history_->setEnabled(false);
-    auto *clear = new PushButton("清空");
-    auto *newChat = new PushButton("新对话");
-    clear->setToolTip("清空问答记录");
-    clear->setEnabled(false);
+    clear_ = new PushButton("清空");
+    clear_->setObjectName("aiClearHistory");
+    newChat_ = new PushButton("新对话");
+    newChat_->setObjectName("aiNewChat");
+    clear_->setToolTip("清空问答记录");
+    clear_->setEnabled(false);
     historyRow->addWidget(history_, 1);
-    historyRow->addWidget(newChat);
-    historyRow->addWidget(clear);
+    historyRow->addWidget(newChat_);
+    historyRow->addWidget(clear_);
     layout->addLayout(historyRow);
     connect(history_, qOverload<int>(&QComboBox::currentIndexChanged), this, &AiAssistant::displayTurn);
-    connect(history_->model(), &QAbstractItemModel::rowsInserted, clear, [clear] { clear->setEnabled(true); });
-    connect(newChat, &QPushButton::clicked, this, [this] {
+    connect(newChat_, &QPushButton::clicked, this, [this] {
         if (isBusy())
             return;
         sessionId_ = QUuid::createUuid().toString(QUuid::Id128);
@@ -498,21 +556,29 @@ QWidget *AiAssistant::createQuestionPage() {
         question_->clear();
         answer_->clear();
         trace_->clear();
+        includeSelection_->setChecked(false);
+        includeError_->setChecked(false);
+        includeResult_->setChecked(false);
+        includeSchema_->setChecked(false);
+        removeEditorAttachment();
+        removeFileAndSkill();
         draft_.clear();
         openSql_->setEnabled(false);
         question_->setFocus();
     });
-    connect(clear, &QPushButton::clicked, this, [this, clear] {
+    connect(clear_, &QPushButton::clicked, this, [this] {
+        if (isBusy())
+            return;
         turns_.clear();
         history_->clear();
         history_->setEnabled(false);
         includeHistory_->setChecked(false);
         draft_.clear();
         answer_->clear();
-        clear->setEnabled(false);
-        setBusy(isBusy());
-        if (!isBusy())
-            status_->setText("问答记录已清空。");
+        trace_->clear();
+        setBusy(false);
+        saveHistory();
+        status_->setText("问答记录已清空。");
     });
 
     answer_ = new MultiLineInput;
@@ -593,17 +659,22 @@ QWidget *AiAssistant::createQuestionPage() {
     attachmentsLabel_ = plainLabel();
     attachmentsLabel_->hide();
     attachments->addWidget(attachmentsLabel_);
+    editorAttachmentRow_ = new QWidget;
+    auto *selectionRow = new QHBoxLayout(editorAttachmentRow_);
+    selectionRow->setContentsMargins(0, 0, 0, 0);
+    editorAttachmentLabel_ = plainLabel();
+    editorAttachmentLabel_->setObjectName("aiEditorAttachment");
+    auto *removeSelection = new PushButton("移除 SQL 上下文");
+    removeSelection->setObjectName("aiRemoveEditorAttachment");
+    selectionRow->addWidget(editorAttachmentLabel_, 1);
+    selectionRow->addWidget(removeSelection);
+    attachments->addWidget(editorAttachmentRow_);
+    editorAttachmentRow_->hide();
+    connect(removeSelection, &QPushButton::clicked, this, &AiAssistant::removeEditorAttachment);
     connect(file, &QPushButton::clicked, this, &AiAssistant::attachFile);
     connect(prompts, &QPushButton::clicked, this, &AiAssistant::showPrompts);
     connect(skill, &QPushButton::clicked, this, &AiAssistant::chooseSkill);
-    connect(detach, &QPushButton::clicked, this, [this] {
-        fileName_.clear();
-        fileBody_.clear();
-        skillName_.clear();
-        skillBody_.clear();
-        attachmentsLabel_->clear();
-        attachmentsLabel_->hide();
-    });
+    connect(detach, &QPushButton::clicked, this, &AiAssistant::removeFileAndSkill);
     connect(keepHistory_, &QCheckBox::toggled, this, [this] { saveHistory(); });
     layout->addLayout(attachments);
 
@@ -622,12 +693,11 @@ QWidget *AiAssistant::createQuestionPage() {
     submit->addWidget(stop_);
     submit->addWidget(send_);
     layout->addLayout(submit);
-    status_ = plainLabel("请先配置模型。");
+    status_ = plainLabel("请在首选项 → AI 配置模型。");
     status_->setObjectName("aiStatus");
     status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(status_);
 
-    connect(modelSettings, &QPushButton::clicked, this, &AiAssistant::showModelSettings);
     connect(modelPicker_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
         if (index < 0)
             return;
@@ -653,9 +723,7 @@ QWidget *AiAssistant::createQuestionPage() {
         client_->cancel();
         agent_->cancel();
         local_->cancel();
-        pending_.reset();
-        setBusy(false);
-        status_->setText("已停止本次 AI 请求。");
+        finishTurn({}, "已停止本次 AI 请求。");
     });
     sendShortcut_ = new QAction(question_);
     sendShortcut_->setShortcut(QKeySequence("Ctrl+Return"));
@@ -699,7 +767,7 @@ QWidget *AiAssistant::createToolsPage() {
 }
 
 void AiAssistant::refreshContext() {
-    const auto context = context_();
+    const auto context = requestContext();
     const auto text = contextTitle(context);
     const auto scope = context.identity + QChar::Null + context.database + QChar::Null + context.schema;
     if (scope != visibleContext_) {
@@ -711,12 +779,17 @@ void AiAssistant::refreshContext() {
         visibleContext_ = scope;
     }
     contextLabel_->setText(text.isEmpty() ? "当前没有 SQL 查询上下文" : text);
-    includeSelection_->setEnabled(!isBusy() && (includeSelection_->isChecked() || !context.selection.isEmpty()));
+    editorAttachmentRow_->setVisible(hasEditorAttachment());
+    editorAttachmentRow_->setEnabled(!isBusy());
+    if (hasEditorAttachment())
+        editorAttachmentLabel_->setText((fixingError_ ? QStringLiteral("失败语句与错误") : QStringLiteral("已附加 SQL 选区")) +
+            (context.selection.size() > 12000 ? QStringLiteral(" · 已截断至 12,000 字符") : QString{}));
+    includeSelection_->setEnabled(!isBusy() && !hasEditorAttachment() && (includeSelection_->isChecked() || !context.selection.isEmpty()));
     includeSchema_->setEnabled(!isBusy() && (includeSchema_->isChecked() || (context.metadata && context.metadata->usable())));
     if (!canAttachHistory(context))
         includeHistory_->setChecked(false);
     includeHistory_->setEnabled(!isBusy() && canAttachHistory(context));
-    includeError_->setEnabled(!isBusy() && (includeError_->isChecked() || !context.error.isEmpty()));
+    includeError_->setEnabled(!isBusy() && !fixingError_ && (includeError_->isChecked() || !context.error.isEmpty()));
     includeResult_->setEnabled(!isBusy() && (includeResult_->isChecked() || !context.result.isEmpty()));
 }
 
@@ -728,7 +801,7 @@ bool AiAssistant::canAttachHistory(const AiQueryContext &context) const {
     if (!active || index < 0 || index >= turns_.size())
         return false;
     const auto &last = turns_.at(index);
-    return last.context.profileId == context.profileId && last.context.identity == context.identity &&
+    return last.error.isEmpty() && last.context.profileId == context.profileId && last.context.identity == context.identity &&
            last.context.database == context.database && last.context.schema == context.schema &&
            last.modelId == active->id &&
            last.question.size() + last.answer.size() <= 16000;
@@ -739,22 +812,28 @@ void AiAssistant::displayTurn(int index) {
         return;
     const auto &turn = turns_.at(index);
     sessionId_ = turn.session;
-    draft_ = aiSqlDraft(turn.answer);
+    draft_ = turn.error.isEmpty() ? aiSqlDraft(turn.answer) : QString{};
     draftContext_ = turn.context;
-    answer_->setPlainText(turn.answer);
+    answer_->setPlainText(turn.error.isEmpty() ? turn.answer : turn.error);
+    trace_->setPlainText(turn.trace);
     answer_->moveCursor(QTextCursor::Start);
     openSql_->setEnabled(!isBusy() && !draft_.isEmpty());
     if (!isBusy()) {
-        status_->setText(draft_.isEmpty() ? "回复完成" : QStringLiteral("SQL 草稿 · %1").arg(
+        status_->setText(!turn.error.isEmpty() ? turn.error : draft_.isEmpty() ? "回复完成" : QStringLiteral("SQL 草稿 · %1").arg(
             draftContext_.profileName.isEmpty() ? QStringLiteral("未绑定连接") : contextTitle(draftContext_)));
     }
 }
 
-void AiAssistant::showModelSettings() {
-    if (!isBusy() && showAiModelDialog(this, localStorePath(directory_), models_, sessionSecrets_)) {
+void AiAssistant::reloadModelSettings() {
+    try {
+        models_ = loadAiProfiles(localStorePath(directory_));
         refreshModelPicker();
         refreshContext();
-        status_->setText("模型配置已保存。");
+        if (!isBusy() && status_->text() == "请在首选项 → AI 配置模型。" && activeAiProfile(models_))
+            status_->clear();
+    } catch (const std::exception &) {
+        if (!isBusy())
+            status_->setText("无法读取首选项中的 AI 模型配置。");
     }
 }
 
@@ -970,8 +1049,14 @@ QJsonArray AiAssistant::messages(const AiQueryContext &context) const {
         input.insert("database", context.database);
     if (!context.schema.isEmpty())
         input.insert("currentSchema", context.schema);
-    if (includeSelection_->isChecked() && !context.selection.isEmpty())
-        input.insert("selectedSql", context.selection.left(16000));
+    if ((hasEditorAttachment() || includeSelection_->isChecked()) && !context.selection.isEmpty()) {
+        auto sql = context.selection.left(hasEditorAttachment() ? 12000 : 16000);
+        if (!sql.isEmpty() && sql.at(sql.size() - 1).isHighSurrogate())
+            sql.chop(1);
+        input.insert("selectedSql", sql);
+        if (sql.size() < context.selection.size())
+            input.insert("selectedSqlTruncated", true);
+    }
     QStringList mentions;
     static const QRegularExpression mention(QStringLiteral(R"(@([\p{L}\p{N}_$]+(?:\.[\p{L}\p{N}_$]+)?))"));
     auto tags = mention.globalMatch(question_->toPlainText());
@@ -984,7 +1069,7 @@ QJsonArray AiAssistant::messages(const AiQueryContext &context) const {
     }
     if (!mentions.isEmpty())
         input.insert("mentionedTables", QJsonArray::fromStringList(mentions));
-    if (includeError_->isChecked() && !context.error.isEmpty())
+    if ((fixingError_ || includeError_->isChecked()) && !context.error.isEmpty())
         input.insert("queryError", context.error);
     if (includeResult_->isChecked() && !context.result.isEmpty())
         input.insert("resultPreview", context.result);
@@ -1024,7 +1109,7 @@ void AiAssistant::showRequestPreview() {
     auto *content = new MultiLineInput;
     content->setAccessibleName("请求内容");
     content->setReadOnly(true);
-    for (const auto &part : messages(context_()))
+    for (const auto &part : messages(requestContext()))
         content->appendPlainText(part.toObject().value("content").toString());
     content->moveCursor(QTextCursor::Start);
     layout->addWidget(content);
@@ -1040,7 +1125,7 @@ void AiAssistant::send() {
     refreshContext();
     const auto *selected = activeAiProfile(models_);
     if (!selected) {
-        showModelSettings();
+        modelPreferences_();
         return;
     }
     const auto profile = *selected;
@@ -1050,7 +1135,18 @@ void AiAssistant::send() {
         question_->setFocus();
         return;
     }
-    auto context = context_();
+    auto context = requestContext();
+    if (hasEditorAttachment() && !context.profileId.isEmpty()) {
+        const auto connections = profiles_();
+        const auto anchor = std::find_if(connections.cbegin(), connections.cend(), [&context](const auto &profile) {
+            return profile.id == context.profileId &&
+                (metadataIdentity(profile) + QChar::Null + profile.database) == context.identity;
+        });
+        if (anchor == connections.cend()) {
+            status_->setText("附件来源的连接已变更。请移除附件或从新的查询标签重新附加。");
+            return;
+        }
+    }
     if (includeSelection_->isChecked() && context.selection.size() > 16000) {
         status_->setText("SQL 选区超过 16,000 个字符，请缩小选区。");
         return;
@@ -1105,10 +1201,11 @@ void AiAssistant::send() {
         sessionId_ = turns_.at(history_->currentIndex()).session;
     else
         sessionId_ = QUuid::createUuid().toString(QUuid::Id128);
-    pending_ = Turn{context, profile.id, sessionId_, question, {}, QDateTime::currentDateTime().toString(Qt::ISODate)};
+    pending_ = Turn{context, profile.id, sessionId_, question, {}, QDateTime::currentDateTime().toString(Qt::ISODate), {}, {}};
     pending_->context.metadata.reset();
     pending_->context.selection.clear();
     pending_->context.error.clear();
+    pending_->context.failedSql.clear();
     pending_->context.result = {};
     trace_->clear();
     status_->setText(withTools ? "只读 Agent 正在处理…" : "正在等待模型回复…");
@@ -1144,6 +1241,9 @@ void AiAssistant::setBusy(bool busy) {
     question_->setReadOnly(busy);
     mode_->setEnabled(!busy);
     modelPicker_->setEnabled(!busy && !models_.entries.isEmpty());
+    history_->setEnabled(!busy && !turns_.isEmpty());
+    newChat_->setEnabled(!busy);
+    clear_->setEnabled(!busy && !turns_.isEmpty());
     refreshContext();
     if (busy) {
         includeSelection_->setEnabled(false);

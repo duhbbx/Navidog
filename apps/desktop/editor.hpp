@@ -129,6 +129,7 @@ signals:
     void diagnosticStatusChanged(const QString&);
     void conversionRequested();
     void saveSnippetRequested();
+    void aiSelectionRequested();
     void insertSnippetRequested();
     void optimizationRequested();
     void debugBreakpointRequested(int line,bool disable);

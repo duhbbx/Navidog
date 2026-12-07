@@ -11,6 +11,7 @@ struct AiProfile {
     AiProviderKind provider = AiProviderKind::Api;
     AiApi api = AiApi::ChatCompletions;
     int rounds = 8;
+    int maxRetries = 2;
 };
 
 struct AiProfileCatalog {

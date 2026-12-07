@@ -26,6 +26,7 @@
 #include <QShortcut>
 #include <QSplitter>
 #include <QStackedWidget>
+#include "ai_model_dialog.hpp"
 #include <QTextCursor>
 #include <QTextDocument>
 #include "quesail/sql/compiler/worker_stack.hpp"
@@ -424,10 +425,11 @@ void formatEditorAsync(SqlEditor *editor, sc::Dialect dialect,
 }
 bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
                              sc::Dialect dialect, const QString &sample,
-                             int category) {
+                             int category, QHash<QString, quesail::AiProfileSecrets> *aiSessionSecrets) {
   registerResult();
+  QHash<QString, quesail::AiProfileSecrets> localAiSecrets;
   quesail::ui::Dialog dialog(parent);
-  dialog.setWindowTitle("设置");
+  dialog.setWindowTitle("首选项");
   dialog.setObjectName("applicationSettings");
   quesail::ui::applyPreferencesTheme(dialog);
   dialog.setMinimumSize(780, 525);
@@ -463,7 +465,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       {"常规", Icon::Settings}, {"SQL 编辑器", Icon::Query}, {"查询与结果", Icon::Tables},
       {"SQL 格式化", Icon::Format}, {"元数据", Icon::Database}, {"SQL 分析与优化", Icon::Bi},
       {"SQL 执行安全", Icon::Protection}, {"SSH", Icon::Terminal}, {"数据库命令行", Icon::Terminal},
-      {"对象导航", Icon::Folder}};
+      {"对象导航", Icon::Folder}, {"AI", Icon::Message}};
   for (const auto& [title, icon] : sections)
     categories->addItem(new QListWidgetItem(quesail::ui::quickActionIcon(icon, false), title));
   side->addWidget(categories);
@@ -940,6 +942,11 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   split->setSizes({305, 215});
   layout->addWidget(split, 1);
 
+  std::function<bool()> saveAiModels;
+  auto *aiPage = createAiModelsPage(globalConfig, aiSessionSecrets ? *aiSessionSecrets : localAiSecrets, saveAiModels);
+  auto *aiScroll = quesail::ui::preferenceScroll(aiPage);
+  settingsPages->addWidget(aiScroll);
+
   auto *footer = new QFrame;
   footer->setObjectName("settingsFooter");
   auto *footerLayout = new QHBoxLayout(footer);
@@ -1233,8 +1240,6 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       settings.editorIndentWidth = indent->value();
       settings.editorWordWrap = wrap->isChecked();
       settings.editorCompletion = completion->isChecked();
-      QSettings().setValue("debugger/keymap",debugKeymap->currentIndex());
-      if(replayGuide)QSettings().setValue("debugger/replayGuide",true);
       settings.completionMinPrefix = prefix->value();
       settings.queryRowLimit = rowLimit->currentData().toInt();
       settings.resultsBeside = resultLayout->currentIndex() == 1;
@@ -1263,7 +1268,16 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       settings.optimizerJoinAssociate = associateRule->isChecked();
       settings.optimizerHep = hepRule->isChecked();
       settings.formatting = getStyle();
+      if (!saveAiModels()) {
+        categories->setCurrentRow(aiSettingsCategory);
+        if (auto *feedback = aiPage->findChild<QLabel *>("aiModelFeedback"))
+          aiScroll->ensureWidgetVisible(feedback);
+        return;
+      }
       saveApplicationSettings(globalConfig, settings);
+      QSettings().setValue("debugger/keymap", debugKeymap->currentIndex());
+      if (replayGuide)
+        QSettings().setValue("debugger/replayGuide", true);
       dialog.accept();
     } catch (const std::exception &e) {
       quesail::ui::MessageDialog::warning(&dialog, "设置未保存", QString::fromUtf8(e.what()));

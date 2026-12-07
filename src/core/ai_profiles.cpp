@@ -67,6 +67,7 @@ AiProfileCatalog loadAiProfiles(const QString &workspace) {
         profile.api = aiApiFromKey(row.value("api").toString());
         profile.provider = providerFromKey(row.value("provider").toString());
         profile.rounds = std::clamp(row.value("rounds").toInt(8), 1, 16);
+        profile.maxRetries = std::clamp(row.value("maxRetries").toInt(2), 0, 3);
         if (!profile.id.isEmpty() && !profile.name.isEmpty())
             catalog.entries.append(std::move(profile));
         if (catalog.entries.size() == 40)
@@ -80,7 +81,7 @@ void saveAiProfiles(const QString &workspace, const AiProfileCatalog &catalog) {
     for (const auto &profile : catalog.entries)
         entries.append(QJsonObject{{"id", profile.id}, {"name", profile.name}, {"endpoint", profile.endpoint},
             {"model", profile.model}, {"executable", profile.executable}, {"api", aiApiKey(profile.api)},
-            {"provider", providerKey(profile.provider)}, {"rounds", profile.rounds},
+            {"provider", providerKey(profile.provider)}, {"rounds", profile.rounds}, {"maxRetries", profile.maxRetries},
             {"reasoning", profile.reasoning}, {"proxy", profile.proxy}});
     LocalStore(workspace).putDocument(catalogKey, QJsonDocument(
         QJsonObject{{"current", catalog.current}, {"profiles", entries}}).toJson(QJsonDocument::Compact));
@@ -116,7 +117,7 @@ void saveAiProfileSecrets(const QString &workspace, const AiProfile &profile, co
 
 AiModelRequest aiModelRequest(const AiProfile &profile, const AiProfileSecrets &secrets) {
     return {profile.api, aiCompletionEndpoint(profile.endpoint, profile.api), profile.model,
-            secrets.key, secrets.headers, profile.reasoning, profile.proxy};
+            secrets.key, secrets.headers, profile.reasoning, profile.proxy, profile.maxRetries};
 }
 
 AiCliKind aiCliKind(AiProviderKind provider) {

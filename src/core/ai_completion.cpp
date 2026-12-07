@@ -6,6 +6,8 @@
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
 #include <QNetworkReply>
+#include <QDateTime>
+#include <utility>
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QTimer>
@@ -86,6 +88,11 @@ QString aiSqlDraft(const QString &answer) {
     return blocks.join("\n\n");
 }
 
+bool isAiReasoningLevel(const QString &level) {
+    static const QRegularExpression allowed("^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$");
+    return allowed.match(level).hasMatch();
+}
+
 QJsonArray aiAssistantMessages(const QJsonObject &request, bool agent) {
     const QString system = QStringLiteral(
         "You are Quesail's SQL assistant. Answer in the user's language. "
@@ -103,13 +110,23 @@ QJsonArray aiAssistantMessages(const QJsonObject &request, bool agent) {
 }
 
 AiCompletion::AiCompletion(QObject *parent)
-    : QObject(parent), manager_(new QNetworkAccessManager(this)) {}
+    : QObject(parent), manager_(new QNetworkAccessManager(this)), retryTimer_(new QTimer(this)) {
+    retryTimer_->setSingleShot(true);
+    retryTimer_->setTimerType(Qt::PreciseTimer);
+    connect(retryTimer_, &QTimer::timeout, this, [this] {
+        auto action = std::exchange(retryAction_, {});
+        if (action)
+            action();
+    });
+}
 
 bool AiCompletion::active() const {
-    return !pending_.isNull();
+    return !pending_.isNull() || retryTimer_->isActive();
 }
 
 void AiCompletion::cancel() {
+    retryTimer_->stop();
+    retryAction_ = {};
     if (auto *reply = pending_.data()) {
         pending_.clear();
         reply->abort();
@@ -193,11 +210,17 @@ void AiCompletion::start(const AiModelRequest &model, const QUrl &url, const QBy
     } else if (!model.key.isEmpty()) {
         request.setRawHeader("Authorization", "Bearer " + model.key);
     }
+    attempt(request, body, model.api, discovery, discovery ? 0 : qBound(0, model.maxRetries, 3));
+}
+
+void AiCompletion::attempt(const QNetworkRequest &request, const QByteArray &body, AiApi api, bool discovery,
+                           int retriesLeft, int retryNumber) {
     auto *reply = discovery ? manager_->get(request) : manager_->post(request, body);
     pending_ = reply;
     reply->setReadBufferSize(64 * 1024);
     auto response = std::make_shared<QByteArray>();
     auto errorText = std::make_shared<QString>();
+    auto timedOut = std::make_shared<bool>(false);
     const auto collect = [reply, response, errorText] {
         if (!errorText->isEmpty())
             return;
@@ -209,23 +232,50 @@ void AiCompletion::start(const AiModelRequest &model, const QUrl &url, const QBy
         }
     };
     connect(reply, &QNetworkReply::readyRead, this, collect);
-    QTimer::singleShot(60000, reply, [reply, errorText] {
+    QTimer::singleShot(60000, reply, [reply, errorText, timedOut] {
         if (!reply->isFinished()) {
+            *timedOut = true;
             *errorText = QStringLiteral("等待模型超时。请测试模型连接或缩小问题范围。");
             reply->abort();
         }
     });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, response, errorText, collect, discovery, api = model.api] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, response, errorText, timedOut, collect,
+                                                   discovery, api, request, body, retriesLeft, retryNumber] {
         reply->deleteLater();
         if (pending_.data() != reply)
             return;
         pending_.clear();
         collect();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto networkError = reply->error();
+        const bool transientNetwork = status == 0 && (networkError == QNetworkReply::TimeoutError ||
+            networkError == QNetworkReply::TemporaryNetworkFailureError || networkError == QNetworkReply::RemoteHostClosedError);
+        if (retriesLeft > 0 && (*timedOut || (errorText->isEmpty() &&
+            (transientNetwork || status == 408 || status == 429 || status == 500 || status == 502 || status == 503 || status == 504)))) {
+            qint64 delay = 500 * (1 << (retryNumber - 1));
+            const auto after = reply->rawHeader("Retry-After").trimmed();
+            bool secondsOk = false;
+            const auto seconds = after.toLongLong(&secondsOk);
+            if (secondsOk && seconds >= 0)
+                delay = qMax(delay, qMin<qint64>(seconds, 21) * 1000);
+            else if (!after.isEmpty()) {
+                const auto date = QDateTime::fromString(QString::fromLatin1(after), Qt::RFC2822Date);
+                if (date.isValid())
+                    delay = qMax(delay, QDateTime::currentDateTimeUtc().msecsTo(date));
+            }
+            if (delay <= 20000) {
+                retryAction_ = [this, request, body, api, discovery, retriesLeft, retryNumber] {
+                    attempt(request, body, api, discovery, retriesLeft - 1, retryNumber + 1);
+                };
+                retryTimer_->start(int(delay));
+                emit retryScheduled(retryNumber, int(delay));
+                return;
+            }
+        }
         if (!errorText->isEmpty()) {
             emit failed(*errorText);
             return;
         }
-        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (status >= 300 && status < 400) {
             emit failed(QStringLiteral("模型地址要求跳转。请直接填写最终接口地址。"));
             return;
@@ -241,10 +291,29 @@ void AiCompletion::start(const AiModelRequest &model, const QUrl &url, const QBy
         const auto value = QJsonDocument::fromJson(*response).object();
         if (discovery) {
             QStringList models;
+            QMap<QString, QStringList> reasoningLevels;
             for (const auto &entry : value.value("data").toArray()) {
-                const auto id = entry.toObject().value("id").toString();
-                if (!id.isEmpty() && id.size() <= 200 && !models.contains(id))
-                    models.append(id);
+                const auto model = entry.toObject();
+                const auto id = model.value("id").toString();
+                if (id.isEmpty() || id.size() > 200 || models.contains(id))
+                    continue;
+                models.append(id);
+                if (api != AiApi::AnthropicMessages) {
+                    QStringList levels;
+                    const auto configured = model.value("reasoning_levels");
+                    const auto choices = configured.isArray() ? configured.toArray() :
+                        model.value("supported_reasoning_levels").toArray();
+                    for (const auto &entry : choices) {
+                        const auto level = (entry.isString() ? entry.toString() :
+                            entry.toObject().value("effort").toString()).trimmed();
+                        if (isAiReasoningLevel(level) && !levels.contains(level))
+                            levels.append(level);
+                        if (levels.size() == 20)
+                            break;
+                    }
+                    if (!levels.isEmpty())
+                        reasoningLevels.insert(id, levels);
+                }
                 if (models.size() == 500)
                     break;
             }
@@ -253,7 +322,7 @@ void AiCompletion::start(const AiModelRequest &model, const QUrl &url, const QBy
                 return;
             }
             models.sort(Qt::CaseInsensitive);
-            emit modelsReady(models);
+            emit modelsReady(models, reasoningLevels);
             return;
         }
         const auto message = aiProviderReply(api, value);

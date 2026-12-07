@@ -1,4 +1,6 @@
 #pragma once
+#include "quesail/ai_profiles.hpp"
+#include <QHash>
 #include "workspace_tab_settings.hpp"
 #include "quesail/query_safety.hpp"
 #include "quesail/connection_options.hpp"
@@ -61,6 +63,9 @@ ApplicationSettings loadApplicationSettings(const QString &path);
 
 void saveApplicationSettings(const QString &path, const ApplicationSettings &);
 
+inline constexpr int aiSettingsCategory = 10;
+
 bool editApplicationSettings(QWidget *, const QString &path,
                              quesail::sql::compiler::Dialect,
-                             const QString &sample, int category = 0);
+                             const QString &sample, int category = 0,
+                             QHash<QString, quesail::AiProfileSecrets> *aiSessionSecrets = nullptr);
