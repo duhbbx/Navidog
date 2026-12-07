@@ -1257,6 +1257,10 @@ void MainWindow::openTableDesigner(const QString &id, navidog::CatalogNode n, bo
                            [&](auto p) { return p.id == id; });
     if (it == profiles_.end() || (it->driver==navidog::DatabaseKind::IoTDb && !it->iotdbTable) || (navidog::usesExtendedCatalog(it->driver) && !navidog::hasExtendedTableDesigner(it->driver)) || navidog::isCommandDatabase(it->driver))
         return;
+    if (navidog::isGenericJdbc(it->driver) &&
+        (!existing || it->readOnly || it->http.enabled ||
+         navidog::genericJdbcTableDesignDialect(n)==navidog::DatabaseKind::Unknown))
+        return;
     if (existing && it->driver==navidog::DatabaseKind::Tdengine &&
         n.tableProperties.value("tdengineTableKind")=="CHILD_TABLE") {
         n.object=n.name=n.tableProperties.value("tdengineStable").toString();

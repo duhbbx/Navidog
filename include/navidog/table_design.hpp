@@ -68,6 +68,7 @@ struct TableDesignResult {
     bool cancelled=false, rolledBack=false, partial=false;
 };
 TableDefinition readTableDefinition(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&,bool details=true);
+DatabaseKind genericJdbcTableDesignDialect(const CatalogNode&);
 QStringList tableChangeSql(const ConnectionProfile&,const TableDefinition& before,const TableDefinition& after);
 // Uses a separate connection so DDL cannot commit/roll back a query tab's transaction.
 TableDesignResult applyTableChanges(const ConnectionProfile&,const TableDefinition&,const TableDefinition&,const Cancellation&);

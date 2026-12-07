@@ -856,6 +856,8 @@ bool QueryService::tableDefinition(const ConnectionProfile &profile, const Catal
                 } else if (isInterSystems(target.driver)) {
                     target=scopeDatabase(target,node);
                     target.advanced.initialSql.clear();
+                } else if (isGenericJdbc(target.driver)) {
+                    target.advanced.initialSql.clear();
                 }
                 auto db = connectDatabase(target);
                 result.definition = readTableDefinition(*db, target, node, token);

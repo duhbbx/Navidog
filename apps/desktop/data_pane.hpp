@@ -55,7 +55,7 @@ public:
              navidog::QueryService &, ResolveProfile, QWidget *parent = nullptr);
     bool dirty() const { return model->pendingCount() > 0; }
     bool isLoaded() const { return loaded; }
-    const navidog::CatalogNode& tableNode() const { return node; }
+    const navidog::CatalogNode& tableNode() const { return genericTableStructure_ && loaded ? page.schema.node : node; }
     bool isCommitting() const { return operation_ == Operation::Commit; }
     bool matchesTable(const QString &id, const navidog::CatalogNode &table,
                       bool wholeSchema = false) const;
@@ -105,6 +105,7 @@ private:
     QAction *autoRefreshOff_;
     QToolButton *autoRefreshButton_, *columns_, *columnJump_, *advancedCriteria_;
     QVector<QToolButton*> objectButtons_;
+    QToolButton* genericTableStructure_ = nullptr;
     QToolButton* cqlTableStructure_ = nullptr;
     QVector<QAction*> writeTools_;
     std::optional<navidog::ConnectionProfile> autoRefreshProfile_;

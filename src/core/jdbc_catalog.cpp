@@ -15,6 +15,7 @@
 #include <QHash>
 #include <QRegularExpression>
 #include <QSet>
+#include <QVersionNumber>
 #include <algorithm>
 
 namespace navidog {
@@ -247,6 +248,7 @@ GenericJdbcNames readGenericJdbcNames(Database& db,const Cancellation& cancel) {
     names.quote=get("IDENTIFIER_QUOTE").trimmed();
     names.separator=get("CATALOG_SEPARATOR");
     names.product=get("PRODUCT_NAME");
+    names.version=get("PRODUCT_VERSION");
     names.catalogFirst=get("CATALOG_FIRST")!="false";
     names.usesCatalog=get("CATALOGS_IN_DML")=="true";
     names.usesSchema=get("SCHEMAS_IN_DML")=="true";
@@ -290,8 +292,35 @@ QString GenericJdbcNames::relation(const CatalogNode& node) const {
     return result;
 }
 
+DatabaseKind genericJdbcTableDesignDialect(const CatalogNode& node) {
+    const auto product=node.tableProperties.value("jdbcTableDesignProduct").toString();
+    const auto version=QVersionNumber::fromString(node.tableProperties.value("jdbcTableDesignVersion").toString());
+    if (node.kind!="table" || (node.detail!="TABLE" && node.detail!="BASE TABLE") ||
+        node.schema.isEmpty() || node.object.isEmpty()) return DatabaseKind::Unknown;
+    if (product.compare("PostgreSQL",Qt::CaseInsensitive)==0 && version.majorVersion()>=12)
+        return DatabaseKind::PostgreSQL;
+    if (product.compare("H2",Qt::CaseInsensitive)==0 && version.majorVersion()==2)
+        return DatabaseKind::H2;
+    if (product.compare("HSQL Database Engine",Qt::CaseInsensitive)==0 && version>=QVersionNumber(2,7) &&
+        version.majorVersion()==2) return DatabaseKind::HsqlDb;
+    return DatabaseKind::Unknown;
+}
+
 namespace {
 using M=JdbcMetadata;
+
+void setGenericTableDesignProduct(CatalogNode& node,const GenericJdbcNames& names) {
+    node.tableProperties.remove("jdbcTableDesignProduct");
+    node.tableProperties.remove("jdbcTableDesignVersion");
+    if (!names.writable || !names.usesSchema || names.quote!="\"" || names.catalog!=node.database) return;
+    node.tableProperties["jdbcTableDesignProduct"]=names.product;
+    node.tableProperties["jdbcTableDesignVersion"]=names.version;
+    const auto dialect=genericJdbcTableDesignDialect(node);
+    if (dialect==DatabaseKind::Unknown || isSystemCatalogNode(dialect,node)) {
+        node.tableProperties.remove("jdbcTableDesignProduct");
+        node.tableProperties.remove("jdbcTableDesignVersion");
+    }
+}
 
 bool genericJdbcScope(const Rows& rows,const QVector<QVariant>& row,const CatalogNode& parent,
                       const char* catalog,const char* schema,const char* object=nullptr) {
@@ -363,9 +392,11 @@ CatalogResult loadGenericJdbcCatalog(Database& db,const CatalogNode& parent,cons
             seen.insert(name);
             auto& node=append(kind,name,type,true,records.get(row,"REMARKS").toString());
             node.object=name;
-            if (kind=="table")
+            if (kind=="table") {
                 node.tableProperties["genericJdbcCanWrite"]=names.writable && names.serializable &&
                     genericJdbcTransactionalProduct(names.product);
+                setGenericTableDesignProduct(node,names);
+            }
         }
     } else if (parent.kind=="table" || parent.kind=="view" || parent.kind=="materializedView") {
         append("columns","字段").tableProperties["jdbcRelationKind"]=parent.kind;
@@ -469,6 +500,7 @@ TableDefinition readGenericJdbcTable(Database& db,const CatalogNode& node,const 
         table.comment=relations.get(row,"REMARKS").toString();
     }
     if (matches!=1) throw std::runtime_error("无法精确唯一识别当前 JDBC 表或视图，请刷新目录。");
+    setGenericTableDesignProduct(table.node,names);
     const auto columns=query(db,M::GenericColumns,node.schema,node.object,1024,cancel);
     requireGenericMetadata(columns,cancel);
     QMap<int,TableColumn> ordered;

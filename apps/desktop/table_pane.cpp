@@ -188,6 +188,15 @@ QVariant TableColumnModel::data(const QModelIndex& i,int role)const {
 }
 QVariant TableColumnModel::headerData(int s,Qt::Orientation orientation,int role)const {if(role!=Qt::DisplayRole)return {};if(orientation==Qt::Vertical)return s+1;if((driver_==navidog::DatabaseKind::IoTDb || driver_==navidog::DatabaseKind::CnosDb) && s==5)return "字段类别";if(driver_==navidog::DatabaseKind::CnosDb && s==9)return "编码";if(driver_==navidog::DatabaseKind::Tdengine && s==2)return "标签";if(driver_==navidog::DatabaseKind::Tdengine && s==3)return "组合键";if(driver_==navidog::DatabaseKind::QuestDb && s==2)return "指定时间戳";if(driver_==navidog::DatabaseKind::QuestDb && s==3)return "去重键";return QStringList{"名称","类型","不是 Null","主键","默认值表达式","其他属性","注释","自增 / 标识","生成表达式","排序规则","生成模式","长度","小数点"}.value(s);}
 Qt::ItemFlags TableColumnModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid())return f;
+    if (navidog::isGenericJdbc(driver_)) {
+        const auto& field=columns[i.row()];
+        if (field.primaryKey || field.autoIncrement || !field.protectedReason.isEmpty()) return f;
+        if (i.column()==2) return f|Qt::ItemIsUserCheckable;
+        if (i.column()==0 || i.column()==4 ||
+            (field.originalName.isEmpty() && (i.column()==1 || i.column()==11 || i.column()==12)))
+            return f|Qt::ItemIsEditable;
+        return f;
+    }
     if (driver_==navidog::DatabaseKind::CnosDb) {
         const auto& field=columns[i.row()];
         if (field.attributes=="TIME") return f;
@@ -245,6 +254,9 @@ if (driver_==navidog::DatabaseKind::Access && !columns[i.row()].originalName.isE
     if(!columns[i.row()].protectedReason.isEmpty())return i.column()==6?f|Qt::ItemIsEditable:f;if(i.column()==2 || i.column()==3 || i.column()==7)return f|Qt::ItemIsUserCheckable;return i.column()==5?f:f|Qt::ItemIsEditable;}
 bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int role) {
     if(!i.isValid() || i.row()>=columns.size())return false;
+    if (navidog::isGenericJdbc(driver_) &&
+        !(flags(i)&(role==Qt::CheckStateRole ? Qt::ItemIsUserCheckable : Qt::ItemIsEditable)))
+        return false;
     if (driver_==navidog::DatabaseKind::CnosDb) {
         if (role!=Qt::EditRole || !(flags(i)&Qt::ItemIsEditable)) return false;
         auto& field=columns[i.row()];
@@ -610,6 +622,11 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     installSqlTextAppearance(*generatedEdit->lineEdit());
     propertyGrid->addWidget(new QLabel("默认值表达式"),0,0);propertyGrid->addWidget(defaultEdit,0,1);propertyGrid->addWidget(new QLabel("排序规则"),0,2);propertyGrid->addWidget(collationEdit,0,3);propertyGrid->addWidget(identity,0,4);propertyGrid->addWidget(new QLabel("生成表达式"),1,0);propertyGrid->addWidget(generatedEdit,1,1,1,3);propertyGrid->addWidget(generation,1,4);propertyGrid->setColumnStretch(1,1);propertyGrid->setColumnStretch(3,1);fieldLayout->addWidget(properties);sections->addTab(fieldPage_,"字段");
     sections->setTabIcon(sections->indexOf(fieldPage_), quickActionIcon(Icon::Columns, false));
+    if (navidog::isGenericJdbc(p.driver)) {
+        for (int column : {5,6,7,8,9,10}) fields->setColumnHidden(column,true);
+        properties->hide();
+        connect(fields->selectionModel(),&QItemSelectionModel::currentRowChanged,this,[this]{updateTools();});
+    }
     if (p.driver == K::H2) {
         generation->clear();
         generation->addItems({"", "ALWAYS", "BY DEFAULT"});
@@ -926,6 +943,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
                           : type == O::Trigger ? Icon::Automation : Icon::Protection;
         const int tab = sections->addTab(page, quickActionIcon(icon, false),
             p.driver==K::Hive && type==O::Index ? QString("唯一约束") : navidog::tableObjectKindName(type));
+        if (navidog::isGenericJdbc(p.driver)) sections->setTabVisible(tab,false);
         if ((p.driver==K::Hive || usesTranswarpWarehouse(p.driver)) && type==O::Trigger) sections->setTabVisible(tab,false);
         if (usesTranswarpWarehouse(p.driver) && type==O::Check) sections->setTabVisible(tab,false);
         if (p.driver==K::Impala || (p.driver==K::BigQuery && (type==O::Check || type==O::Trigger)) ||
@@ -1275,7 +1293,8 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     comment = new navidog::ui::MultiLineInput(this);
     comment->setObjectName("tableComment");
     comment->setPlaceholderText("表注释");
-    if (p.driver != K::SQLite && p.driver != K::QuestDb && p.driver!=K::Ignite3 && p.driver!=K::Ignite2) {
+    if (p.driver != K::SQLite && p.driver != K::QuestDb && p.driver!=K::Ignite3 && p.driver!=K::Ignite2 &&
+        !navidog::isGenericJdbc(p.driver)) {
         auto* commentPage = new QWidget;
         auto* commentLayout = new QVBoxLayout(commentPage);
         commentLayout->setContentsMargins(18, 18, 18, 18);
@@ -1586,11 +1605,15 @@ void TablePane::updateSql() {
     try {
         updateDraftTriggerContext(definition());
         const auto changes = navidog::tableChangeSql(profile, baseline, definition());
+        const auto jdbcDialect = navidog::isGenericJdbc(profile.driver) ?
+            navidog::genericJdbcTableDesignDialect(baseline.node) : K::Unknown;
+        if (jdbcDialect!=K::Unknown) sql->setDatabaseKind(jdbcDialect);
         sql->setSourceSql(changes.join(";\n\n") + (changes.isEmpty() ? "" : ";"));
         if (!designInProgress_) {
             const bool autoCommit = navidog::isMySqlFamily(profile.driver) || navidog::isDistributedPostgres(profile.driver) ||
                 profile.driver==K::Snowflake || profile.driver==K::DatabricksSql || profile.driver==K::ClickHouse || profile.driver==K::Databend || profile.driver==K::Ignite3 || profile.driver==K::Ignite2 ||
-                                    navidog::usesOracleSql(profile.driver) || navidog::usesSchemaOnlyJdbc(profile.driver) || profile.driver == K::H2;
+                                    navidog::usesOracleSql(profile.driver) || navidog::usesSchemaOnlyJdbc(profile.driver) || profile.driver == K::H2 ||
+                                    jdbcDialect==K::H2 || jdbcDialect==K::HsqlDb;
             if (needsReload)
                 setFeedback("需要重新读取完整表结构；重新读取前可复制 SQL 保留当前草稿。", Feedback::Warning);
             else if (changes.isEmpty())
@@ -1626,6 +1649,10 @@ void TablePane::setBusy(bool busy) {
         objectModels[int(O::Index)]->allowConstraintEdits = !baseline.exists;
     updateTools();
     sections->setEnabled(interactive && loaded);
+    if (navidog::isGenericJdbc(profile.driver))
+        fields->setEditTriggers(profile.readOnly || navidog::genericJdbcTableDesignDialect(baseline.node)==K::Unknown
+            ? QAbstractItemView::NoEditTriggers : (QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed |
+                QAbstractItemView::AnyKeyPressed));
     name->setEnabled(interactive);
     if (createSchema_) createSchema_->setEnabled(interactive && !baseline.exists && !profile.readOnly);
     if (storageProvider_) {
@@ -1693,7 +1720,9 @@ QString TablePane::applyDesignResult(const navidog::TableDesignResult &result, b
         if (result.rolledBack)
             detail += "\n本次表结构修改已回滚。";
         if (result.partial)
-            detail += "\n已有部分 DDL 提交，请重新读取表结构后再修改。";
+            detail += navidog::isGenericJdbc(profile.driver)
+            ? "\nDDL 的提交结果待确认，请重新读取表结构。"
+            : "\n已有部分 DDL 提交，请重新读取表结构后再修改。";
         setFeedback(detail, result.cancelled && !result.partial ? Feedback::Warning : Feedback::Error);
     } else {
         acceptDefinition(result.definition);
@@ -1797,7 +1826,9 @@ void TablePane::updateTools() {
     const auto type = O(value.toInt());
     const auto label = column ? QString("字段") : object ?
         (profile.driver==K::Hive && type==O::Index ? QString("唯一约束") : navidog::tableObjectKindName(type)) : QString{};
-    const bool editable = !workspaceBusy_ && !designInProgress_ && loaded && !profile.readOnly;
+    const bool generic=navidog::isGenericJdbc(profile.driver);
+    const bool editable = !workspaceBusy_ && !designInProgress_ && loaded && !profile.readOnly &&
+        (!generic || navidog::genericJdbcTableDesignDialect(baseline.node)!=K::Unknown);
     const bool immutableConstraint = profile.driver == K::DuckDb && baseline.exists && object && type != O::Index;
     const bool hybrid=snowflakeTableType_ && snowflakeTableType_->currentIndex()==1;
     const bool unusedIndex=snowflakeTableType_ && object && type==O::Index && !hybrid;
@@ -1807,15 +1838,18 @@ void TablePane::updateTools() {
         QStringList{"HYPERBASE","HYPERDRIVE"}.contains(baseline.engine));
     const bool existingHybridCheck=hybrid && baseline.exists && object && type==O::Check;
     add->setVisible(column || object);
-    remove->setVisible(column || object);
+    const auto row=fields->currentIndex().row();
+    const bool removeDraft=row>=0 && row<model->columns.size() && model->columns[row].originalName.isEmpty();
+    remove->setVisible(object || column);
     add->setText("添加" + label);
-    remove->setText("删除" + label);
+    remove->setText(generic ? QString("移除新字段") : "删除" + label);
     const bool accessRule=profile.driver==K::Access && object && type==O::Check;
     add->setEnabled(editable && !accessRule && !immutableConstraint && !unusedIndex && !existingHybridCheck &&
         (!inceptorIndex || globalIndexTable));
-    remove->setEnabled(editable && !accessRule && !immutableConstraint && !unusedIndex);
+    remove->setEnabled(editable && !accessRule && !immutableConstraint && !unusedIndex &&
+        (!generic || removeDraft));
     add->setToolTip(immutableConstraint ? "DuckDB 请在新建表时定义此约束" : QString{});
-    const bool ordered = column && (!baseline.exists || profile.driver == K::SQLite || navidog::isMySqlFamily(profile.driver) ||
+    const bool ordered = !generic && column && (!baseline.exists || profile.driver == K::SQLite || navidog::isMySqlFamily(profile.driver) ||
         (usesTranswarpWarehouse(profile.driver) && baseline.node.tableProperties.value("hivePartitionColumns").toStringList().isEmpty()) ||
         (navidog::usesSparkObjectDialect(profile.driver) && QStringList{"DELTA","ICEBERG"}.contains(baseline.engine)));
     insert->setVisible(ordered);

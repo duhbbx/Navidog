@@ -26,6 +26,7 @@
 #include "manticore.hpp"
 #include "access.hpp"
 #include "db2_materialized_query.hpp"
+#include "table_design.hpp"
 #include <QUuid>
 namespace navidog {
 enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoEditIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace, EditMaterializedViewSettings, NewCqlIndex, DropCqlIndex, SetDatabaseTablespace, NewCqlView, EditCqlView, MoveDb2Table, NewSqlServerIndexedView, BuildSqlServerIndexedView, NewDb2Mqt, EditDb2Mqt, RefreshDb2Mqt, DropDb2Mqt, NewCqlTable, EditCqlTableOptions, AddCqlColumn, DropCqlColumn, RenameCqlKeyColumn, InnoDbTablespaceTransport, ManageSearchIndex, ManticoreManageObject, DynamoManageTable, ManageHttpDocuments, DesignGraphObject, VectorCommands, EtcdKeyCommands, ZooKeeperCommands, ConsulAclCommands, NacosCommands, KafkaCommands, PulsarCommands, RocketMqCommands, RabbitMqCommands, NatsCommands, ArtemisCommands, SqsCommands, ServiceBusCommands, PubSubCommands, MqttCommands, SalesforceQuery };
@@ -931,6 +932,8 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
 inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown){
     if (isGenericJdbc(driver) && n.kind=="table") {
         auto actions=nodeActions(n.kind,opened,driver);
+        if (genericJdbcTableDesignDialect(n)!=DatabaseKind::Unknown)
+            actions.insert(actions.indexOf(NodeAction::NewQuery),NodeAction::AlterTable);
         if (n.tableProperties.value("genericJdbcCanWrite").toBool() && !isSystemCatalogNode(driver,n)) {
             actions.insert(actions.indexOf(NodeAction::ExportTable),NodeAction::ImportTable);
             actions.insert(actions.indexOf(NodeAction::MaintainTable),NodeAction::DeleteRows);

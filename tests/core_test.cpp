@@ -70,6 +70,77 @@ class CoreTest : public QObject {
     QTemporaryDir dir_;
     navidog::ConnectionProfile profile_;
 private slots:
+    void customJdbcTableDesignerUsesVerifiedDialect() {
+        using namespace navidog;
+        for (const auto driver : {DatabaseKind::CustomJdbc,DatabaseKind::JdbcX}) {
+            ConnectionProfile profile;
+            profile.driver=driver;
+            for (const auto dialect : {DatabaseKind::PostgreSQL,DatabaseKind::H2,DatabaseKind::HsqlDb}) {
+                const bool pg=dialect==DatabaseKind::PostgreSQL;
+                const bool hyper=dialect==DatabaseKind::HsqlDb;
+                TableDefinition before;
+                before.exists=before.detailsLoaded=true;
+                before.node.kind="table";
+                before.node.detail="TABLE";
+                before.node.schema="tenant A";
+                before.node.database="main";
+                before.node.object="order.items";
+                before.node.tableProperties["jdbcTableDesignProduct"]=pg ? "PostgreSQL" : hyper ? "HSQL Database Engine" : "H2";
+                before.node.tableProperties["jdbcTableDesignVersion"]=pg ? "16.3" : hyper ? "2.7.4" : "2.5.252 (2026-03-03)";
+                QCOMPARE(genericJdbcTableDesignDialect(before.node),dialect);
+                QVERIFY(nodeActions(before.node,true,driver).contains(NodeAction::AlterTable));
+                TableColumn field;
+                field.name=field.originalName="old\"name";
+                field.type="INTEGER";
+                before.columns={field};
+
+                const auto alter=QString("ALTER TABLE ")+(pg?"ONLY ":"")+"\"tenant A\".\"order.items\"";
+                const auto column=alter+" ALTER COLUMN \"old\"\"name\"";
+                QCOMPARE(tableChangeSql(profile,before,before),QStringList{});
+                auto after=before;
+                after.columns[0].name="next";
+                QCOMPARE(tableChangeSql(profile,before,after),QStringList{
+                    pg ? alter+" RENAME COLUMN \"old\"\"name\" TO \"next\"" : column+" RENAME TO \"next\""});
+                after=before;
+                after.columns[0].defaultExpression="42";
+                QCOMPARE(tableChangeSql(profile,before,after),QStringList{column+(hyper?" SET DEFAULT 42":" SET DEFAULT (42)")});
+                QCOMPARE(tableChangeSql(profile,after,before),QStringList{column+" DROP DEFAULT"});
+                after.columns[0].nullable=false;
+                QVERIFY_THROWS_EXCEPTION(std::runtime_error,tableChangeSql(profile,before,after));
+                after.columns[0].defaultExpression.clear();
+                QCOMPARE(tableChangeSql(profile,before,after),QStringList{column+" SET NOT NULL"});
+                QCOMPARE(tableChangeSql(profile,after,before),QStringList{column+(pg?" DROP NOT NULL":" SET NULL")});
+
+                auto added=field;
+                added.name="new field";
+                added.originalName.clear();
+                added.type="VARCHAR(20)";
+                after=before;
+                after.columns<<added;
+                QCOMPARE(tableChangeSql(profile,before,after),QStringList{alter+" ADD COLUMN \"new field\" VARCHAR(20) NULL"});
+                after.columns[1].type="VARCHAR(20) AFTER old";
+                QVERIFY_THROWS_EXCEPTION(std::runtime_error,tableChangeSql(profile,before,after));
+                after.columns[1].type=added.type;
+                after.columns[1].defaultExpression="1; DROP TABLE doomed";
+                QVERIFY_THROWS_EXCEPTION(std::runtime_error,tableChangeSql(profile,before,after));
+                after=before;
+                after.node.database="different";
+                QVERIFY_THROWS_EXCEPTION(std::runtime_error,tableChangeSql(profile,before,after));
+                after=before;
+                after.columns.clear();
+                QVERIFY_THROWS_EXCEPTION(std::runtime_error,tableChangeSql(profile,before,after));
+                before.columns[0].primaryKey=1;
+                after=before;
+                after.columns[0].name="new key";
+                QVERIFY_THROWS_EXCEPTION(std::runtime_error,tableChangeSql(profile,before,after));
+
+                before.node.tableProperties["jdbcTableDesignProduct"]="Unknown JDBC";
+                QCOMPARE(genericJdbcTableDesignDialect(before.node),DatabaseKind::Unknown);
+                QVERIFY(!nodeActions(before.node,true,driver).contains(NodeAction::AlterTable));
+            }
+        }
+    }
+
     void oceanBaseNamespaceVisibilityAndDeletionAreIndependent() {
         using namespace navidog;
         using K = DatabaseKind;

@@ -809,7 +809,12 @@ DataPane::DataPane(const navidog::ConnectionProfile &p, const navidog::CatalogNo
     using NodeAction = navidog::NodeAction;
     using TableAction = navidog::TableAction;
     const auto actions = navidog::nodeActions(node, true, p.driver);
-    if (actions.contains(NodeAction::AlterTable)) {
+    if (navidog::isGenericJdbc(p.driver) && node.kind=="table" && !p.readOnly && !p.http.enabled) {
+        genericTableStructure_ = button("表结构", "dataEditTableStructure", Icon::EditTable);
+        genericTableStructure_->setProperty("overflowExcluded",true);
+        genericTableStructure_->hide();
+        connect(genericTableStructure_, &QToolButton::clicked, this, &DataPane::tableDesignRequested);
+    } else if (!navidog::isGenericJdbc(p.driver) && actions.contains(NodeAction::AlterTable)) {
         auto* design = button("表结构", "dataEditTableStructure", Icon::EditTable);
         connect(design, &QToolButton::clicked, this, &DataPane::tableDesignRequested);
         objectButtons_ << design;
@@ -1012,6 +1017,15 @@ void DataPane::updateActions() {
     columnJump_->setEnabled(columns_->isEnabled());
     for (auto* button : objectButtons_)
         button->setEnabled(!busy_ && !blocked);
+    if (genericTableStructure_) {
+        const bool supported=loaded && navidog::genericJdbcTableDesignDialect(page.schema.node)!=navidog::DatabaseKind::Unknown;
+        if (genericTableStructure_->property("overflowExcluded").toBool()==supported) {
+            genericTableStructure_->setProperty("overflowExcluded",!supported);
+            if (!supported) genericTableStructure_->hide();
+            genericTableStructure_->parentWidget()->layout()->invalidate();
+        }
+        genericTableStructure_->setEnabled(supported && !busy_ && !blocked && !dirty);
+    }
     if (cqlTableStructure_) {
         cqlTableStructure_->setEnabled(loaded && !busy_ && !blocked && !dirty &&
             navidog::supportsCqlTableAction(driver_,page.schema.node,navidog::CqlTableAction::EditOptions));

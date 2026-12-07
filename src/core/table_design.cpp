@@ -52,6 +52,7 @@
 namespace navidog {
 namespace {
 using K=DatabaseKind;
+QString genericJdbcPostgresTableId(Database&,const CatalogNode&,const Cancellation&);
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 bool mysql(K k) { return navidog::isMySqlFamily(k); }
 QString literal(QString s,K kind) {
@@ -300,7 +301,14 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     parts<<n.object;for(auto& part:parts)part=quoteIdentifier(part,p.driver);return parts.join('.');
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
-    if (isGenericJdbc(p.driver)) return readGenericJdbcTable(db,node,cancel,details);
+    if (isGenericJdbc(p.driver)) {
+        auto table=readGenericJdbcTable(db,node,cancel,details);
+        if (details && genericJdbcTableDesignDialect(table.node)==K::PostgreSQL)
+            table.node.key=genericJdbcPostgresTableId(db,table.node,cancel);
+        if (details && genericJdbcTableDesignDialect(table.node)==K::PostgreSQL && table.node.key.isEmpty())
+            table.node.tableProperties.remove("jdbcTableDesignProduct");
+        return table;
+    }
     if (isInterSystems(p.driver)) return readInterSystemsTable(db,p,node,cancel,details);
     if (p.driver==K::Materialize) return readMaterializeTable(db,p,node,cancel,details);
     if (p.driver==K::RisingWave) return readRisingWaveTable(db,p,node,cancel,details);
@@ -637,7 +645,213 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
     return QString(prefix)+tableQualifiedName(p,after.node)+" (\n    "+cols.join(",\n    ")+"\n)"+
         accessMethod+tableOptionsSql(p,after)+suffix;
 }
+namespace {
+QString genericJdbcDesignIdentifier(const QString& name,K dialect) {
+    const auto length=dialect==K::PostgreSQL ? name.toUtf8().size() : name.size();
+    if (name.trimmed().isEmpty() || length>(dialect==K::PostgreSQL ? 63 : 128) ||
+        std::any_of(name.cbegin(),name.cend(),[](QChar ch){ return ch.category()==QChar::Other_Control; }))
+        fail("JDBC 表设计需要未截断的有效标识符。");
+    return quoteIdentifier(name,dialect);
+}
+
+QString genericJdbcDesignRelation(const CatalogNode& node,K dialect) {
+    return genericJdbcDesignIdentifier(node.schema,dialect)+'.'+genericJdbcDesignIdentifier(node.object,dialect);
+}
+
+QStringList genericJdbcTableChangeSql(const TableDefinition& before,const TableDefinition& draft) {
+    if (!before.exists || !before.detailsLoaded)
+        fail("请先读取现有 JDBC 表的完整字段。");
+    const auto dialect=genericJdbcTableDesignDialect(before.node);
+    if (dialect==K::Unknown || isSystemCatalogNode(dialect,before.node))
+        fail("此 JDBC 产品、版本或对象不支持表设计。");
+    auto comparable=draft;
+    comparable.columns=before.columns;
+    if (draft.node.database!=before.node.database || draft.node.schema!=before.node.schema ||
+        draft.node.object!=before.node.object || draft.node.kind!=before.node.kind ||
+        !sameTableStructure(comparable,before) || draft.columns.size()<before.columns.size())
+        fail("JDBC 表设计支持追加普通字段，以及修改普通字段的名称、默认值或非空性。");
+    const auto table=genericJdbcDesignRelation(before.node,dialect);
+    const auto alter=QString("ALTER TABLE ")+(dialect==K::PostgreSQL ? "ONLY " : "")+table;
+    QStringList changes;
+    QSet<QString> fieldNames;
+    for (qsizetype i=0;i<draft.columns.size();++i) {
+        const auto& field=draft.columns[i];
+        if (fieldNames.contains(field.name)) fail("字段名称重复："+field.name);
+        fieldNames.insert(field.name);
+        if (i>=before.columns.size()) {
+            if (!field.originalName.isEmpty() || field.primaryKey || field.autoIncrement ||
+                !field.comment.isEmpty() || !field.attributes.isEmpty() || !field.collation.isEmpty() ||
+                !field.generatedExpression.isEmpty() || !field.generation.isEmpty() ||
+                !field.defaultConstraint.isEmpty() || !field.protectedReason.isEmpty())
+                fail("JDBC 表设计只追加普通字段。");
+            const auto name=genericJdbcDesignIdentifier(field.name,dialect);
+            validate(field,dialect);
+            const auto type=design::tokens(field.type,dialect);
+            for (const auto& token:type) {
+                if (token.kind==sql::TokenKind::Word &&
+                    QStringList{"AFTER","BEFORE","FIRST","USING","VISIBLE","INVISIBLE","ON","UPDATE","AS",
+                                "CONSTRAINT","UNIQUE","PRIMARY","CHECK","REFERENCES","NOT","NULL","DEFAULT"}.contains(token.text.toUpper()))
+                    fail("字段类型栏只允许填写一个数据类型。");
+            }
+            const auto value=field.defaultExpression.trimmed();
+            if (!value.isEmpty())
+                for (const auto& token:design::tokens(value,dialect))
+                    if (token.kind==sql::TokenKind::Word &&
+                        QStringList{"AFTER","BEFORE","FIRST","USING","VISIBLE","INVISIBLE","ON",
+                                    "CHECK","CONSTRAINT","REFERENCES","ADD","ALTER","DROP","RENAME","SET"}.contains(token.text.toUpper()))
+                        fail("字段默认值须使用单个表达式。");
+            auto definition=name+' '+field.type.trimmed();
+            if (!value.isEmpty()) definition+=" DEFAULT "+(dialect==K::HsqlDb ? value : "("+value+")");
+            definition+=field.nullable ? " NULL" : " NOT NULL";
+            changes<<alter+" ADD COLUMN "+definition;
+            continue;
+        }
+        const auto& old=before.columns[i];
+        auto unchanged=field;
+        unchanged.name=old.name;
+        unchanged.defaultExpression=old.defaultExpression;
+        unchanged.nullable=old.nullable;
+        if (unchanged!=old) fail("JDBC 表设计无法修改此字段的其他属性或顺序。");
+        if (field==old) continue;
+        if (old.primaryKey || old.autoIncrement || !old.protectedReason.isEmpty())
+            fail("主键、标识或生成字段的属性受保护。");
+        const auto name=genericJdbcDesignIdentifier(old.name,dialect);
+        const auto column=alter+" ALTER COLUMN "+name;
+        if (field.name!=old.name) {
+            const auto next=genericJdbcDesignIdentifier(field.name,dialect);
+            changes<<(dialect==K::PostgreSQL ? alter+" RENAME COLUMN "+name+" TO "+next : column+" RENAME TO "+next);
+        }
+        if (field.defaultExpression!=old.defaultExpression) {
+            const auto value=field.defaultExpression.trimmed();
+            auto expressionField=field;
+            expressionField.type="INT";
+            validate(expressionField,dialect);
+            if (!value.isEmpty()) {
+                // Delimit the free-form expression wherever the native grammar allows it.
+                if (dialect!=K::HsqlDb) changes<<column+" SET DEFAULT ("+value+")";
+                else {
+                    auto tokens=design::tokens(value,dialect);
+                    for (const auto& token:tokens) {
+                        if (token.kind==sql::TokenKind::Word &&
+                            QStringList{"ADD","ALTER","DROP","RENAME","SET","CHECK","CONSTRAINT","REFERENCES","SELECT",
+                                        "INSERT","UPDATE","DELETE","MERGE","GRANT","REVOKE"}.contains(token.text.toUpper()))
+                            fail("HyperSQL 默认值须使用原生默认表达式。");
+                    }
+                    changes<<column+" SET DEFAULT "+value;
+                }
+            } else changes<<column+" DROP DEFAULT";
+        }
+        if (field.nullable!=old.nullable)
+            changes<<column+(field.nullable ? (dialect==K::PostgreSQL ? " DROP NOT NULL" : " SET NULL") : " SET NOT NULL");
+    }
+    if (changes.size()>1) fail("自定义 JDBC 表结构每次保存一项修改，请先保存当前修改。");
+    return changes;
+}
+
+QString genericJdbcPostgresTableId(Database& db,const CatalogNode& node,const Cancellation& cancel) {
+    const auto found=db.executeBound(
+        "SELECT c.oid::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+        "WHERE n.nspname=? AND c.relname=? AND c.relkind='r' AND c.relpersistence='p' "
+        "AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid=c.oid OR i.inhparent=c.oid)",
+        {node.schema,node.object},{2,8192,1024},cancel);
+    if (found.cancelled || cancel->load()) fail("JDBC 表身份读取已停止。");
+    if (!found.error.isEmpty()) fail(found.error);
+    if (found.truncated || found.cellTruncated || found.rows.size()!=1) return {};
+    return found.rows.front().value(0).toString();
+}
+
+bool genericJdbcHyperSqlBaseTable(Database& db,const CatalogNode& node,const Cancellation& cancel) {
+    const auto found=db.executeBound(
+        "SELECT t.TABLE_NAME FROM INFORMATION_SCHEMA.TABLES t WHERE t.TABLE_CATALOG=? "
+        "AND t.TABLE_SCHEMA=? AND t.TABLE_NAME=? AND t.TABLE_TYPE='BASE TABLE' "
+        "AND NOT EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.PERIODS p WHERE p.TABLE_CATALOG=t.TABLE_CATALOG "
+        "AND p.TABLE_SCHEMA=t.TABLE_SCHEMA AND p.TABLE_NAME=t.TABLE_NAME)",
+        {node.database,node.schema,node.object},{2,8192,1024},cancel);
+    if (found.cancelled || cancel->load()) fail("JDBC 表身份读取已停止。");
+    if (!found.error.isEmpty()) fail(found.error);
+    return !found.truncated && !found.cellTruncated && found.rows.size()==1;
+}
+
+TableDesignResult applyGenericJdbcTableChanges(const ConnectionProfile& profile,const TableDefinition& before,
+                                              const TableDefinition& draft,const Cancellation& cancel) {
+    TableDesignResult result;
+    result.definition=before;
+    std::unique_ptr<Database> db;
+    bool inTransaction=false, commitAttempted=false, submitted=false;
+    try {
+        if (profile.readOnly || profile.http.enabled) fail("此连接不允许保存 JDBC 表结构。");
+        if (cancel->load()) {result.cancelled=true;return result;}
+        const auto statements=genericJdbcTableChangeSql(before,draft);
+        if (statements.isEmpty()) return result;
+        const auto dialect=genericJdbcTableDesignDialect(before.node);
+        auto connection=profile;
+        connection.advanced.initialSql.clear();
+        db=connectDatabase(connection);
+        const auto names=readGenericJdbcNames(*db,cancel);
+        if (!names.writable || !names.usesSchema || names.quote!="\"" || names.catalog!=before.node.database ||
+            names.product.compare(before.node.tableProperties.value("jdbcTableDesignProduct").toString(),Qt::CaseInsensitive)!=0)
+            fail("JDBC 会话的目录范围或产品已变化。");
+        if (dialect==K::PostgreSQL) {
+            const auto id=genericJdbcPostgresTableId(*db,before.node,cancel);
+            if (id.isEmpty() || id!=before.node.key) fail("PostgreSQL 表身份已变化，请重新读取。");
+            const auto tx=db->transaction(TransactionAction::Begin,cancel);
+            if (tx.cancelled || cancel->load()) fail("操作已停止");
+            if (!tx.error.isEmpty()) fail(tx.error);
+            inTransaction=true;
+            checked(*db,"SET LOCAL lock_timeout = '5s'",cancel);
+            checked(*db,"LOCK TABLE ONLY "+genericJdbcDesignRelation(before.node,dialect)+" IN ACCESS EXCLUSIVE MODE",cancel);
+            if (genericJdbcPostgresTableId(*db,before.node,cancel)!=id)
+                fail("PostgreSQL 表身份已变化，请重新读取。");
+        } else if (dialect==K::H2 && !h2WritableBaseTable(*db,before.node,cancel)) {
+            fail("H2 目标无法确认为普通持久表。");
+        } else if (dialect==K::HsqlDb && !genericJdbcHyperSqlBaseTable(*db,before.node,cancel)) {
+            fail("HyperSQL 目标无法确认为普通非时态表。");
+        }
+        const auto current=readGenericJdbcTable(*db,before.node,cancel,true);
+        if (genericJdbcTableDesignDialect(current.node)!=dialect || !sameTableStructure(current,before))
+            fail("JDBC 产品能力或表字段已变化，请重新读取。");
+        if (cancel->load()) {result.cancelled=true;fail("操作已停止");}
+        submitted=true;
+        const auto executed=db->execute(statements.front(),{},cancel);
+        if (executed.cancelled || cancel->load()) fail("操作已停止");
+        if (!executed.error.isEmpty()) {
+            // Auto-committing DDL can lose its acknowledgement after the server applies it.
+            fail(executed.error);
+        }
+        result.appliedStatements=1;
+        if (inTransaction) {
+            commitAttempted=true;
+            const auto commit=db->transaction(TransactionAction::Commit,cancel);
+            if (commit.cancelled || cancel->load()) fail("操作已停止");
+            if (!commit.error.isEmpty()) fail(commit.error);
+            inTransaction=false;
+        }
+        result.definition=draft;
+        try {
+            result.definition=readTableDefinition(*db,connection,before.node,cancel,true);
+        } catch (const std::exception& error) {
+            result.refreshError=QString::fromUtf8(error.what());
+            result.definition.detailsLoaded=false;
+            for (auto& column:result.definition.columns) column.originalName=column.name;
+        }
+    } catch (const std::exception& error) {
+        result.error=QString::fromUtf8(error.what());
+        result.cancelled=cancel->load();
+        if (inTransaction) {
+            try {
+                const auto rollback=db->transaction(TransactionAction::Rollback,cancellation());
+                result.rolledBack=!commitAttempted && !rollback.cancelled && rollback.error.isEmpty();
+            } catch (...) {}
+        }
+        result.partial=commitAttempted || (!inTransaction && submitted);
+        if (result.partial) result.definition.detailsLoaded=false;
+    }
+    return result;
+}
+}
+
 QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& input) {
+    if (isGenericJdbc(p.driver)) return genericJdbcTableChangeSql(before,input);
     if (usesInformixObjectCatalog(p.driver)) {
         const auto kind=p.driver;
         if (!before.exists || before.node.key.isEmpty() || input.node.schema.isEmpty() ||
@@ -1452,6 +1666,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
 }
 TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefinition& original,
                                     const TableDefinition& requested,const Cancellation& cancel) {
+    if (isGenericJdbc(p.driver)) return applyGenericJdbcTableChanges(p,original,requested,cancel);
     auto before=original, after=requested;
     if (p.driver==K::ManticoreSearch && !before.exists) after.node.object=after.node.name=manticoreCreatedName(after.node.object);
     TableDesignResult result;result.definition=before;bool transaction=false,commitAttempted=false;std::unique_ptr<Database> db;

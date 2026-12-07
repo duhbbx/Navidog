@@ -8,7 +8,7 @@
 namespace navidog {
 bool genericJdbcTransactionalProduct(const QString&);
 struct GenericJdbcNames {
-    QString catalog, currentSchema, quote, separator, product;
+    QString catalog, currentSchema, quote, separator, product, version;
     bool catalogFirst = true, usesCatalog = false, usesSchema = false;
     bool serializable = false, writable = false;
 
