@@ -12,6 +12,7 @@
 #include "navidog/remote_sqlite.hpp"
 #include "navidog/search_index.hpp"
 #include "navidog/vector_service.hpp"
+#include "navidog/zookeeper_commands.hpp"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include "navidog/db2_materialized_query.hpp"
@@ -165,11 +166,14 @@ public:
                     QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
                 const bool etcdCatalog = isEtcd(profile.driver) && isEtcdMutation(
                     QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
+                const bool zooCatalog=profile.driver==DatabaseKind::ZooKeeper && isZooKeeperMutation(
+                    QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
                 outcome.catalogChanged = (mongoCatalog || neo4jCatalog || searchCatalog || dynamoCatalog) &&
                     outcome.result.error.isEmpty() && !outcome.result.cancelled;
                 outcome.catalogChanged |= vectorCatalog && (outcome.result.executionUnknown ||
                     (outcome.result.error.isEmpty() && !outcome.result.cancelled));
-                outcome.catalogChanged |= etcdCatalog && (outcome.result.executionUnknown || outcome.result.affectedRows==1);
+                outcome.catalogChanged |= (etcdCatalog || zooCatalog) &&
+                    (outcome.result.executionUnknown || outcome.result.affectedRows==1);
                 if(outcome.catalogChanged && structureChanged)structureChanged();
             } catch(const std::exception& error) {
                 outcome.result.error=QString::fromUtf8(error.what());

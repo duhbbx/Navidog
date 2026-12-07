@@ -863,9 +863,11 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     connect(pane, &QueryPane::formatRequested, this, &MainWindow::formatCurrent);
     connect(pane, &QueryPane::exportRequested, this, &MainWindow::exportCurrent);
     connect(pane,&QueryPane::editResultRecordRequested,this,[this,pane](const navidog::CatalogNode& node,const QString& operation) {
-        openEtcdKeyEditor(pane->profileId,node,operation,[guard=QPointer<QueryPane>(pane)] {
+        const auto refresh=[guard=QPointer<QueryPane>(pane)] {
             if (guard) guard->invalidateResultEditing();
-        });
+        };
+        if (node.kind=="zooNode") openZooKeeperEditor(pane->profileId,node,operation,refresh);
+        else openEtcdKeyEditor(pane->profileId,node,operation,refresh);
     });
     connect(pane, &QueryPane::editSourceTableRequested, this,
             [this, pane](const navidog::QueryDataSource &source) {

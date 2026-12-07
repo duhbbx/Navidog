@@ -5,6 +5,7 @@
 #include "../src/core/ignite2_objects.hpp"
 #include "../src/core/database_search_internal.hpp"
 #include "navidog/etcd_commands.hpp"
+#include "navidog/zookeeper_commands.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/node_actions.hpp"
@@ -59,6 +60,56 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void zooKeeperRequiresExactVersionsAndPreservesPayloadEncoding() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::ZooKeeper;
+        profile.database="/app";
+        const auto read=parseZooKeeperCommand(profile,"{\"operation\":\"children\"}");
+        QCOMPARE(read.path,"/app");
+        const auto change=parseZooKeeperCommand(profile,"{\"operation\":\"set\",\"path\":\"/app/owned\","
+            "\"version\":0,\"creation_zxid\":\"9007199254740993\",\"data_b64\":\"AP8=\"}");
+        QVERIFY(change.writes);
+        QCOMPARE(change.version,0);
+        QVERIFY(change.creationZxid && *change.creationZxid==9007199254740993LL);
+        QCOMPARE(change.data,QByteArray::fromHex("00ff"));
+        const auto nil=parseZooKeeperCommand(profile,"{\"operation\":\"set\",\"path\":\"/app/owned\",\"version\":1,\"data\":null}");
+        QVERIFY(nil.nullData);
+        const auto acl=parseZooKeeperCommand(profile,"{\"operation\":\"setAcl\",\"path\":\"/app/owned\","
+            "\"version\":2,\"confirm\":\"/app/owned\",\"acl\":[{\"scheme\":\"world\",\"id\":\"anyone\",\"permissions\":1}]}");
+        QCOMPARE(acl.acl.size(),1);
+        QCOMPARE(acl.acl.first().permissions,1);
+        QVERIFY_EXCEPTION_THROWN(parseZooKeeperCommand(profile,"{\"operation\":\"delete\",\"path\":\"/app/owned\","
+            "\"version\":-1,\"confirm\":\"/app/owned\"}"),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(parseZooKeeperCommand(profile,"{\"operation\":\"create\",\"path\":\"/app/../owned\"}"),std::runtime_error);
+        profile.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(parseZooKeeperCommand(profile,"{\"operation\":\"create\",\"path\":\"/app/owned\"}"),std::runtime_error);
+    }
+
+    void zooKeeperSearchOmitsSystemNodesAndStreamsBinaryMatches() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::ZooKeeper;
+        DatabaseSearchRequest request;
+        request.text="00ff";
+        request.scope=DatabaseSearchScope::Data;
+        request.excludeSystemObjects=true;
+        ViewCatalog db;
+        int streamed=0;
+        db.answer=[&](const QString& sql) {
+            const auto command=QJsonDocument::fromJson(sql.toUtf8()).object();
+            const auto path=command.value("path").toString();
+            if (path=="/zookeeper") throw std::runtime_error("system node visited");
+            if (command.value("operation")=="children") return rows({{"app"},{"zookeeper"}},{"节点"});
+            if (path=="/") return rows({{"/",QByteArray{},0,2}},{"路径","数据","版本","子节点数"});
+            return rows({{path,QByteArray::fromHex("00ff"),1,0}},{"路径","数据","版本","子节点数"});
+        };
+        const auto result=search_detail::zooKeeperObjects(db,profile,request,cancellation(),[&](const auto&) { ++streamed; });
+        QCOMPARE(streamed,1);
+        QCOMPARE(result.hits.size(),1);
+        QCOMPARE(result.hits.first().node.object,"/app");
+        QCOMPARE(result.scanned,2);
+        QVERIFY(result.warnings.isEmpty());
+    }
+
     void etcdV2KeepsFormEncodingAndEmptyDirectoryGuard() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::EtcdV2;

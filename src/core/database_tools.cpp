@@ -716,11 +716,11 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         const auto error = databaseSearchRegexError(request.text);
         require(error.isEmpty(), "正则表达式无效：" + error);
     }
-    if (isEtcd(profile.driver)) {
+    if (isEtcd(profile.driver) || profile.driver==DatabaseKind::ZooKeeper) {
         DatabaseSearchResult unavailable;
         if (!canRefresh) {
             unavailable.skipped=1;
-            unavailable.warnings << "请先打开连接，再搜索当前键前缀。";
+            unavailable.warnings << "请先打开连接，再搜索当前目录。";
             return unavailable;
         }
         auto target=profile;
@@ -729,6 +729,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         target.advanced.readTimeout=qBound(1,target.advanced.readTimeout>0 ? target.advanced.readTimeout : 10,15);
         try {
             auto service=connectDatabase(target);
+            if (target.driver==DatabaseKind::ZooKeeper)
+                return search_detail::zooKeeperObjects(*service,target,request,cancel,onHit);
             return search_detail::etcdObjects(*service,target,request,cancel,onHit);
         } catch (const std::exception& error) {
             if (!cancel->load()) {

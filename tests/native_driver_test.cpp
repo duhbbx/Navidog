@@ -1829,7 +1829,8 @@ private slots:
         try {
             const auto db = connectDatabase(profile);
             const auto root = loadCatalog(*db,profile,{},token);
-            QCOMPARE(root.nodes.size(),1);
+            QCOMPARE(root.nodes.size(),2);
+            QCOMPARE(root.nodes.last().kind,QString("zooStatus"));
             const auto children = loadCatalog(*db,profile,root.nodes.first(),token);
             QVERIFY2(children.error.isEmpty(),qPrintable(children.error));
             const auto binaryNode = std::find_if(children.nodes.cbegin(),children.nodes.cend(),

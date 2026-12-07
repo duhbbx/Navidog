@@ -85,7 +85,7 @@ bool isCatalogObjectCollection(const QString &kind) {
 bool isNavigationObject(const QString &kind) {
     static const QSet<QString> fixedEntries{
         "note", "queryLibrary", "querySnippets", "snippetGroup", "redisQuery", "packageSpec", "packageBody",
-        "nativeWireInfo", "httpServiceInfo", "etcdStatus", "rabbitOverview", "rabbitBindings",
+        "nativeWireInfo", "httpServiceInfo", "etcdStatus", "zooStatus", "rabbitOverview", "rabbitBindings",
         "kafkaBrokers", "rocketBrokers", "rocketQueues", "rocketOffsets"
     };
     return !isCatalogObjectCollection(kind) && !fixedEntries.contains(kind);
@@ -847,7 +847,7 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         return;
     }
     if (node.kind == "table" || navidog::isSourceRelation(node.kind) || node.kind == "redisKey" || node.kind == "mongoCollection" ||
-        QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "etcdStatus", "etcdKey", "kafkaBrokers", "kafkaGroup",
+        QStringList{"rabbitOverview", "rabbitQueue", "rabbitExchange", "rabbitBindings", "etcdStatus", "etcdKey", "zooStatus", "kafkaBrokers", "kafkaGroup",
                     "rocketBrokers", "rocketQueues", "rocketOffsets", "rocketGroup", "searchIndex", "searchAlias",
                     "couchbaseCollection", "firestoreCollection", "cosmosContainer", "ravenCollection", "couchdbDatabase", "hbaseTable", "dynamoTable", "natsConsumer",
                     "timescaleAggregate", "timescaleChunk", "streamTable", "streamView", "streamSource", "streamSink", "messageResource",

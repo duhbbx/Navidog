@@ -594,7 +594,7 @@ CatalogResult loadZooKeeperCatalog(Database &db,const ConnectionProfile &profile
     const auto path = profile.database.isEmpty() ? QString("/") : profile.database;
     auto root = child(parent,"zooNode",path);
     root.object = path;
-    out.nodes << std::move(root);
+    out.nodes << std::move(root) << child(parent,"zooStatus","服务状态",false);
     return out;
   }
   if (parent.kind != "zooNode") return out;
@@ -605,6 +605,7 @@ CatalogResult loadZooKeeperCatalog(Database &db,const ConnectionProfile &profile
   if (out.cancelled || !out.error.isEmpty()) return out;
   for (const auto &row : result.rows) {
     auto node = child(parent,"zooNode",row.value(0).toString());
+    if (node.name.isEmpty() || node.name.contains('/')) continue;
     node.object = (parent.object=="/" ? QString{} : parent.object) + '/' + node.name;
     out.nodes << std::move(node);
   }
@@ -952,7 +953,9 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   }
   if (p.driver == DatabaseKind::RocketMq) return rocketMqCommand(node);
   if (p.driver == DatabaseKind::Kafka) return kafkaCommand(node);
-  if (p.driver == DatabaseKind::ZooKeeper) return zooCommand("get",node.object);
+  if (p.driver == DatabaseKind::ZooKeeper)
+    return zooCommand(node.kind=="zooStatus" ? "service" : "get",
+                      node.object.isEmpty() ? (p.database.isEmpty() ? QString("/") : p.database) : node.object);
   if (p.driver == DatabaseKind::NebulaGraph) {
     if (node.database.contains('`') || node.object.contains('`')) return {};
     const auto space = quoteIdentifier(node.database,p.driver);

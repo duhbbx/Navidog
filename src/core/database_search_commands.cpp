@@ -4,6 +4,7 @@
 #include "navidog/redis_commands.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/vector_service.hpp"
+#include "navidog/zookeeper_commands.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -36,6 +37,10 @@ QString json(const QJsonObject& object) { return QString::fromUtf8(QJsonDocument
 QString jsonString(const QString& text) {
     const auto bytes=QJsonDocument(QJsonArray{text}).toJson(QJsonDocument::Compact);
     return QString::fromUtf8(bytes.mid(1,bytes.size()-2));
+}
+QString readableBytes(const QByteArray& value) {
+    const auto text=QString::fromUtf8(value);
+    return text.toUtf8()==value && !value.contains('\0') ? text : "0x"+QString::fromLatin1(value.toHex());
 }
 }
 
@@ -203,6 +208,87 @@ DatabaseSearchResult etcdObjects(Database& service, const ConnectionProfile& pro
         }
         command["after_b64"]=QString::fromLatin1(after.toBase64());
     }
+    return out;
+}
+
+DatabaseSearchResult zooKeeperObjects(Database& service,const ConnectionProfile& profile,
+                                      const DatabaseSearchRequest& request,const Cancellation& cancel,
+                                      const DatabaseSearchHitSink& onHit) {
+    DatabaseSearchResult out;
+    const bool names=request.scope.testFlag(DatabaseSearchScope::ObjectNames);
+    const bool data=request.scope.testFlag(DatabaseSearchScope::Data);
+    if ((!names && !data) || (!request.objectKinds.isEmpty() && !request.objectKinds.contains("zooNode"))) return out;
+    const auto root=request.schema.isEmpty() ? (profile.database.isEmpty() ? QString("/") : profile.database) : request.schema;
+    if (!validZooKeeperPath(root)) {
+        ++out.skipped;
+        out.warnings << "起始节点路径无效。";
+        return out;
+    }
+    ++out.refreshedScopes;
+    const TextMatcher matcher(request);
+    QStringList pending{root};
+    QSet<QString> seen{root};
+    qint64 bytes=0;
+    const int scanLimit=data ? 5000 : 20000;
+    const auto warn=[&](const QString& message) {
+        ++out.skipped;
+        if (out.warnings.size()<10) out.warnings << message.left(500);
+    };
+    while (!pending.isEmpty() && !cancel->load() && out.scanned<scanLimit) {
+        const auto path=pending.takeLast();
+        if (request.excludeSystemObjects && (path=="/zookeeper" || path.startsWith("/zookeeper/"))) continue;
+        ++out.scanned;
+        CatalogNode node;
+        node.kind="zooNode";
+        node.name=node.object=path;
+        const auto preview=previewSql(profile,node);
+        QStringList matched;
+        if (names && matcher.matches(path)) matched << "名称";
+        DatabaseSearchSnippet sample;
+        bool readChildren=true;
+        if (data) {
+            const auto current=service.execute(preview,{1,256*1024,65536},cancel);
+            if (current.cancelled || cancel->load()) break;
+            if (!current.error.isEmpty()) warn(current.error);
+            else {
+                if (current.cellTruncated) warn("节点数据达到读取上限。");
+                const auto first=current.rows.value(0);
+                const auto raw=first.value(1).toByteArray();
+                const auto text=readableBytes(raw);
+                if (!first.value(1).isNull() && matcher.matches(text)) {
+                    matched << "节点数据";
+                    sample=matcher.snippet(text,"节点数据");
+                }
+                if (first.size()>3) readChildren=first.value(3).toInt()>0;
+            }
+        }
+        if (!matched.isEmpty()) {
+            bytes+=2LL*(path.size()+sample.text.size()+preview.size());
+            if (out.hits.size()>=5000 || bytes>8*1024*1024) { warn("搜索结果达到显示上限。"); break; }
+            DatabaseSearchHit hit{node,matched.size(),preview,{},matched.join("、"),sample.text};
+            if (matched.contains("名称")) hit.nameHighlights=matcher.ranges(path);
+            hit.matchPreview=sample;
+            out.hits << hit;
+            if (onHit) onHit(hit);
+        }
+        if (cancel->load() || !readChildren) continue;
+        const auto children=service.execute(json({{"operation","children"},{"path",path}}),{2048,4*1024*1024,4096},cancel);
+        if (children.cancelled || cancel->load()) break;
+        if (!children.error.isEmpty()) { warn(children.error); continue; }
+        if (children.truncated || children.cellTruncated) warn("子节点目录达到读取上限。");
+        for (auto child=children.rows.crbegin(); child!=children.rows.crend(); ++child) {
+            const auto name=child->value(0).toString();
+            auto qualified=(path=="/" ? QString{} : path)+'/'+name;
+            if (name.contains('/') || !validZooKeeperPath(qualified) || seen.contains(qualified)) continue;
+            if (seen.size()>=scanLimit*2) {
+                warn("目录候选数量达到搜索上限。");
+                break;
+            }
+            seen.insert(qualified);
+            pending << std::move(qualified);
+        }
+    }
+    if (!pending.isEmpty() && !cancel->load() && out.scanned>=scanLimit) warn("搜索达到节点扫描上限。");
     return out;
 }
 

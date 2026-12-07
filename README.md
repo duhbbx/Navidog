@@ -13,6 +13,7 @@ Navidog is a native database workbench built with C++ and Qt Widgets. Manage con
 
 [0.57.43 TiDB object operations and table constraints](docs/release-0.57.43.md)
 
+- [0.58.38 ZooKeeper node editing, ACLs and search](docs/release-0.58.38.md)
 - [0.58.37 etcd v2 hierarchical keys and role permissions](docs/release-0.58.37.md)
 - [0.58.36 etcd v3 key search, editing and roles](docs/release-0.58.36.md)
 - [0.58.35 ChromaDB catalogs, collections and vector queries](docs/release-0.58.35.md)

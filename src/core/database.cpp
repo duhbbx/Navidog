@@ -653,7 +653,7 @@ QVector<DatabaseKind> availableDrivers() {
 QVector<DriverInfo> driverRegistry() {
     auto compiled = availableDrivers();
     QVector<DriverInfo> drivers{
-        {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "官方 C 客户端 · 只读", {}, false, 2181},
+        {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "官方 C 客户端 · 节点与 ACL", {}, false, 2181},
         {DatabaseKind::RocketMq, "Apache RocketMQ", "NameServer / Broker Remoting · 只读", {}, false, 9876},
         {DatabaseKind::Ssh, "SSH", "libssh2 · 终端、SFTP、本地端口转发", {}, false, 22},
         {DatabaseKind::Nats, "NATS JetStream", "官方 NATS C SDK", {}, false, 4222},
@@ -679,8 +679,8 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::Databend, "Databend", "Databend HTTP Query API", {}, false, 8000},
         {DatabaseKind::Trino, "Trino", "Trino 官方 JDBC", {}, false, 8080},
         {DatabaseKind::PrestoSql, "PrestoSQL", "PrestoSQL 350 官方 JDBC", {}, false, 8080},
-        {DatabaseKind::Etcd, "etcd", "etcd v3 gRPC Gateway · 只读", {}, false, 2379},
-        {DatabaseKind::EtcdV2, "etcd（v2 API）", "etcd v2 HTTP API · 只读", {}, false, 2379},
+        {DatabaseKind::Etcd, "etcd", "etcd v3 gRPC Gateway · 键值与角色", {}, false, 2379},
+        {DatabaseKind::EtcdV2, "etcd（v2 API）", "etcd v2 HTTP API · 目录与键值", {}, false, 2379},
         {DatabaseKind::RabbitMq, "RabbitMQ", "RabbitMQ Management HTTP API · 只读", {}, false, 15672},
         {DatabaseKind::Firebird, "Firebird", "Firebird 官方 fbclient · WireCrypt", {}, false, 3050},
         {DatabaseKind::DuckDb, "DuckDB", "DuckDB 官方 C API", {}, false, 0},

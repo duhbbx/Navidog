@@ -142,6 +142,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::ManageSearchIndex: case A::DynamoManageTable: case A::ManageHttpDocuments: return Icon::Settings;
   case A::ManticoreManageObject: return Icon::Settings;
   case A::EtcdKeyCommands: return Icon::Key;
+  case A::ZooKeeperCommands: return Icon::Network;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
   case A::VectorCommands:
@@ -905,6 +906,35 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       }
       added=commands->menuAction();
       added->setObjectName("contextEtcdKeyCommands");
+      break;
+    }
+    case A::ZooKeeperCommands: {
+      auto *commands=addIconMenu(menu,Icon::Network,"节点操作");
+      const auto edit=[&](Icon icon,const QString& label,const QString& operation) {
+        auto *entry=addIconAction(*commands,icon,label,this,[this,id,node,operation,refreshSearch] {
+          openZooKeeperEditor(id,node,operation,refreshSearch);
+        });
+        entry->setEnabled(idle && !readOnly);
+      };
+      edit(Icon::Add,"新建子节点","create");
+      edit(Icon::Edit,"编辑节点数据","set");
+      edit(Icon::Protection,"编辑 ACL","setAcl");
+      if (node.object!="/") edit(Icon::Remove,"删除空节点","delete");
+      commands->addSeparator();
+      const auto inspect=[&](Icon icon,const QString& label,const QString& operation) {
+        addIconAction(*commands,icon,label,this,[this,id,node,operation] {
+          const QJsonObject request{{"operation",operation},{"path",node.object}};
+          newQuery(QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Indented)),id,node.database,
+                   navidog::WorkspaceTabKind::Query,node.schema);
+          runCurrent();
+        });
+      };
+      inspect(Icon::Info,"查看节点状态","stat");
+      inspect(Icon::Protection,"查看 ACL","acl");
+      inspect(Icon::Run,"监听节点变化","watch");
+      inspect(Icon::Run,"监听子节点变化","watchChildren");
+      added=commands->menuAction();
+      added->setObjectName("contextZooKeeperCommands");
       break;
     }
     case A::NewTableChild:

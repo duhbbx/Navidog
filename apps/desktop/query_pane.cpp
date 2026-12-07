@@ -507,13 +507,29 @@ void QueryPane::prepareResultGrid(navidog::ui::ObjectGrid* grid) {
         const auto records=source->result().cachedRecordKind;
         const bool legacy=records==CachedRecordKind::EtcdV2Key;
         if (recordResultProfile_.isEmpty() || recordResultProfile_!=profileId || executing || previewing_ ||
-            (records!=CachedRecordKind::EtcdKey && !legacy)) return;
+            (records!=CachedRecordKind::EtcdKey && !legacy && records!=CachedRecordKind::ZooKeeperNode)) return;
         if (!menu.isEmpty()) menu.addSeparator();
         const auto add=[&](Icon icon,const QString& label,const QString& operation,const CatalogNode& node) {
             ui::addIconAction(menu,icon,label,grid,[this,operation,node] {
                 emit editResultRecordRequested(node,operation);
             });
         };
+        if (records==CachedRecordKind::ZooKeeperNode) {
+            if (!index.isValid()) return;
+            CatalogNode node;
+            node.kind="zooNode";
+            node.name=node.object=source->index(index.row(),0).data(Qt::UserRole).toString();
+            node.tableProperties["zooDataVersion"]=source->index(index.row(),2).data(Qt::UserRole);
+            node.tableProperties["zooChildCount"]=source->index(index.row(),3).data(Qt::UserRole);
+            node.tableProperties["zooData"]=source->index(index.row(),1).data(Qt::UserRole);
+            node.tableProperties["zooCreationZxid"]=source->index(index.row(),4).data(Qt::UserRole);
+            if (node.object.isEmpty()) return;
+            add(Icon::Add,"新建子节点","create",node);
+            add(Icon::Edit,"编辑节点数据","set",node);
+            if (node.object!="/" && !node.tableProperties.value("zooChildCount").toInt())
+                add(Icon::Remove,"删除空节点","delete",node);
+            return;
+        }
         CatalogNode folder;
         folder.kind="etcdKeys";
         add(Icon::Add,"新增键","create",folder);
