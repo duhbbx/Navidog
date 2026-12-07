@@ -334,31 +334,39 @@ std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::Connection
 }
 } // namespace
 
-void MainWindow::openChromaRecordEditor(const QString& id,const navidog::CatalogNode& node,bool remove,
-                                        const std::function<void()>& refreshed) {
+void MainWindow::openVectorRecordEditor(const QString& id,const navidog::CatalogNode& node,bool remove,
+                                         const std::function<void()>& refreshed) {
+  using navidog::DatabaseKind;
+  const bool chroma=node.kind=="chromaRecord";
+  const auto driver=chroma?DatabaseKind::ChromaDb:DatabaseKind::Weaviate;
+  const auto service=chroma?QString("ChromaDB"):QString("Weaviate");
   const auto target=databaseToolProfile(id,node);
-  if (!target || target->driver!=navidog::DatabaseKind::ChromaDb || target->readOnly) return;
-  status_->setText("正在读取所选 ChromaDB 记录");
-  const auto select=navidog::chromaRecordRead(node);
-  runDatabaseJob(this,[profile=*target,select,node] {
-    auto db=navidog::connectDatabase(profile);
-    const auto token=navidog::cancellation();
-    auto result=db->execute(navidog::vectorServiceCommandText(select),{2,4*1024*1024,2*1024*1024},token);
+  if (!target || target->driver!=driver || target->readOnly) return;
+  status_->setText(QString("正在读取所选 %1 记录").arg(service));
+  const auto select=chroma?navidog::chromaRecordRead(node):navidog::weaviateRecordRead(node);
+  const auto read=[select,node,chroma](navidog::Database& database) {
+    auto result=database.execute(navidog::vectorServiceCommandText(select),{2,4*1024*1024,2*1024*1024},
+                                navidog::cancellation());
     if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
     if (result.cancelled || result.truncated || result.cellTruncated || result.rows.size()!=1 ||
-        result.vectorReadToken.isEmpty() ||
-        result.rows.front().value(result.columns.indexOf("id")).toString()!=node.key)
-      throw std::runtime_error("所选记录已不存在或无法完整读取。");
+        result.rows.front().value(result.columns.indexOf("id")).toString()!=node.key ||
+        (chroma ? result.vectorReadToken.isEmpty() : result.vectorRecordScope.isEmpty()))
+      throw std::runtime_error("所选记录已不存在或无法在原集合和租户中完整读取。");
     return result;
-  },[this,id,node,remove,refreshed](std::optional<navidog::QueryResult> selected,const QString& error) {
-    if (!selected) { status_->setText(error); return; }
+  };
+  runDatabaseJob(this,[profile=*target,read] {
+    return read(*navidog::connectDatabase(profile));
+  },[this,id,node,driver,service,chroma,read,remove,refreshed](std::optional<navidog::QueryResult> selected,const QString& error) {
+    if (!selected) { status_->setText(error.toHtmlEscaped()); return; }
     const auto profile=databaseToolProfile(id,node);
-    if (!profile || profile->driver!=navidog::DatabaseKind::ChromaDb || profile->readOnly) return;
+    if (!profile || profile->driver!=driver || profile->readOnly) return;
     navidog::ui::Dialog dialog(this);
-    dialog.setWindowTitle(remove?"删除 ChromaDB 记录":"编辑 ChromaDB 记录");
+    dialog.setWindowTitle(QString(remove?"删除 %1 记录":"编辑 %1 记录").arg(service));
     dialog.resize(560,440);
     auto *form=new QFormLayout(&dialog);
-    auto *destination=new QLabel(node.schema+'/'+node.database+'/'+node.object,&dialog);
+    QStringList location{node.schema,node.database,node.object};
+    location.removeAll(QString{});
+    auto *destination=new QLabel(location.join(" / "),&dialog);
     destination->setTextFormat(Qt::PlainText);
     destination->setTextInteractionFlags(Qt::TextSelectableByMouse);
     form->addRow("集合",destination);
@@ -369,22 +377,25 @@ void MainWindow::openChromaRecordEditor(const QString& id,const navidog::Catalog
     form->addRow("记录 ID",recordId);
 
     auto *editor=new QPlainTextEdit(&dialog);
-    editor->setObjectName("chromaRecordChanges");
+    editor->setObjectName("vectorRecordChanges");
     auto *confirmation=new navidog::ui::TextInput(&dialog);
-    const QVector<QPair<QString,QString>> fields{{"document","documents"},{"metadata","metadatas"},
-        {"embedding","embeddings"},{"uri","uris"}};
-    const auto editKeys=QStringList{"documents","metadatas","embeddings","uris"};
+    const auto fields=chroma ? QVector<QPair<QString,QString>>{{"document","documents"},{"metadata","metadatas"},
+        {"embedding","embeddings"},{"uri","uris"}} :
+        QVector<QPair<QString,QString>>{{"properties","properties"},{"vector","vector"},{"vectors","vectors"}};
+    QStringList editKeys;
     QJsonObject base;
     for (const auto& field:fields) {
+      editKeys << field.second;
       const auto column=selected->columns.indexOf(field.first);
       const auto cell=selected->rows.front().value(column);
       if (!cell.isValid() || cell.isNull()) continue;
-      if (field.first=="metadata" || field.first=="embedding") {
+      if (!chroma || field.first=="metadata" || field.first=="embedding") {
         const auto parsed=QJsonDocument::fromJson(cell.toString().toUtf8());
         if (parsed.isObject()) base[field.second]=parsed.object();
         if (parsed.isArray()) base[field.second]=parsed.array();
       } else base[field.second]=cell.toString();
     }
+    if (!chroma && !base.contains("properties")) base["properties"]=QJsonObject{};
     const auto suggested=navidog::vectorServiceCommandText(base);
     if (remove) {
       form->addRow("输入完整记录 ID 以确认",confirmation);
@@ -395,9 +406,15 @@ void MainWindow::openChromaRecordEditor(const QString& id,const navidog::Catalog
       confirmation->hide();
       editor->setPlainText(suggested);
       form->addRow("记录数据",editor);
-      auto *help=new QLabel("修改需要保存的字段。省略的字段保持原值。",&dialog);
+      auto *help=new QLabel(chroma ? "修改需要保存的字段。省略的字段保持原值。" :
+          "可修改已有属性和向量。省略的值保留。直接编辑关联请使用 Weaviate 的引用接口。",&dialog);
       help->setWordWrap(true);
       form->addRow(help);
+    }
+    if (!chroma) {
+      auto *note=new QLabel("提交前会重新核对当前记录。Weaviate 的对象接口依然可能遇到同时写入。",&dialog);
+      note->setWordWrap(true);
+      form->addRow(note);
     }
     auto *status=new QLabel(&dialog);
     status->setTextFormat(Qt::PlainText);
@@ -422,27 +439,35 @@ void MainWindow::openChromaRecordEditor(const QString& id,const navidog::Catalog
           const auto value=navidog::parseVectorServiceCommand(profile->driver,editor->toPlainText().toUtf8());
           for (auto field=value.constBegin();field!=value.constEnd();++field) {
             if (!editKeys.contains(field.key()))
-              throw std::runtime_error("可以修改 documents、metadatas、embeddings 或 uris。");
+              throw std::runtime_error(QString("可以编辑的字段为 %1。").arg(editKeys.join("、")).toStdString());
             if (base.value(field.key())!=field.value()) changes[field.key()]=field.value();
           }
+          if (!chroma) changes=navidog::weaviateRecordPatch(base,changes);
         } catch (const std::exception& failure) { status->setText(QString::fromUtf8(failure.what())); return; }
         if (changes.isEmpty()) { status->setText("请修改至少一个字段。"); return; }
       }
       QJsonObject command;
       try {
-        command=navidog::chromaRecordChange(node,selected->vectorReadToken,changes,remove);
+        command=chroma?navidog::chromaRecordChange(node,selected->vectorReadToken,changes,remove):
+            navidog::weaviateRecordChange(node,changes,remove);
         navidog::vectorServiceRequest(*profile,command,{});
       } catch (const std::exception& failure) { status->setText(QString::fromUtf8(failure.what())); return; }
       submit->setEnabled(false);
       status->clear();
       dialog.setEnabled(false);
-      runDatabaseJob(this,[target=*profile,command] {
+      runDatabaseJob(this,[target=*profile,command,chroma,read,before=chroma?navidog::QueryResult{}:*selected] {
         auto db=navidog::connectDatabase(target);
+        if (!chroma) {
+          const auto current=read(*db);
+          // Compare the full native snapshot, including creation/update time and vectors.
+          if (current.columns!=before.columns || current.rows!=before.rows)
+            throw std::runtime_error("记录在编辑期间发生了变化，请重新查询。");
+        }
         return db->execute(navidog::vectorServiceCommandText(command),{1,65536,8192},navidog::cancellation());
-      },[this,dialogGuard,status,submit,refreshed](std::optional<navidog::QueryResult> result,const QString& failure) {
+      },[this,dialogGuard,status,submit,refreshed,service](std::optional<navidog::QueryResult> result,const QString& failure) {
         if (!dialogGuard) {
           if (refreshed) refreshed();
-          status_->setText("请重新查询，核对 ChromaDB 记录当前状态。");
+          status_->setText(QString("请重新查询，核对 %1 记录当前状态。").arg(service));
           return;
         }
         if (!result || result->executionUnknown || result->cancelled || !result->error.isEmpty() || result->affectedRows!=1) {
@@ -459,7 +484,7 @@ void MainWindow::openChromaRecordEditor(const QString& id,const navidog::Catalog
         }
         dialogGuard->accept();
         if (refreshed) refreshed();
-        status_->setText("ChromaDB 记录变更已提交，请重新运行查询。");
+        status_->setText(QString("%1 记录变更已提交，请重新运行查询。").arg(service));
       });
     });
     dialog.exec();

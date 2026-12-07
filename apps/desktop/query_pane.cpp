@@ -509,15 +509,20 @@ void QueryPane::prepareResultGrid(navidog::ui::ObjectGrid* grid) {
         if (!vectorScope.isEmpty()) {
             if (!index.isValid() || recordResultProfile_!=profileId || recordResultProfile_.isEmpty() ||
                 executing || previewing_ || sessionContextChanged) return;
-            const auto idColumn=source->result().columns.indexOf("id");
+            const bool chroma=resultExportDriver==DatabaseKind::ChromaDb;
+            const bool weaviate=resultExportDriver==DatabaseKind::Weaviate;
+            if (!chroma && !weaviate) return;
+            const auto idColumn=source->result().columns.indexOf(vectorScope.value("idColumn","id").toString());
             if (idColumn<0) return;
             CatalogNode node;
-            node.kind="chromaRecord";
+            node.kind=chroma?"chromaRecord":"weaviateRecord";
             node.schema=vectorScope.value("tenant").toString();
             node.database=vectorScope.value("database").toString();
-            node.object=vectorScope.value("collectionId").toString();
+            node.object=vectorScope.value(chroma?"collectionId":"collection").toString();
             node.key=source->index(index.row(),idColumn).data(Qt::UserRole).toString();
-            if (node.key.isEmpty() || node.schema.isEmpty() || node.database.isEmpty() || node.object.isEmpty()) return;
+            if (weaviate) node.key=node.key.toLower();
+            if (node.key.isEmpty() || node.object.isEmpty() ||
+                (chroma && (node.schema.isEmpty() || node.database.isEmpty()))) return;
             if (!menu.isEmpty()) menu.addSeparator();
             ui::addIconAction(menu,Icon::Edit,"编辑此记录",grid,[this,node] {
                 emit editResultRecordRequested(node,"update");

@@ -1016,6 +1016,54 @@ private slots:
         QCOMPARE(filterCachedResult(data,profile.driver,"WHERE name = 'sample'",cancellation()),QVector<int>{0});
     }
 
+    void weaviateResultEditingUsesExactScopeAndSmallPatches() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Weaviate;
+        CatalogNode node;
+        node.kind="weaviateRecord";
+        node.object="Articles";
+        node.schema="north-1";
+        node.key="ae2252de-51f8-427c-b6bb-c7ce03d38a20";
+        const auto read=vectorServiceRequest(profile,weaviateRecordRead(node),{2});
+        QCOMPARE(read.path,"/v1/objects/Articles/ae2252de-51f8-427c-b6bb-c7ce03d38a20?consistency_level=ALL&include=vector&tenant=north-1");
+        QCOMPARE(read.recordScope.value("collection").toString(),node.object);
+        const QByteArray data=R"({"id":"ae2252de-51f8-427c-b6bb-c7ce03d38a20","class":"Articles","tenant":"north-1","creationTimeUnix":10000,"lastUpdateTimeUnix":10001,"properties":{"title":"original","keep":7},"vectors":{"body":[0.5],"title":[0.2]}})";
+        const auto row=decodeVectorServiceResult(profile.driver,read,200,data,{},cancellation());
+        QCOMPARE(row.vectorRecordScope,read.recordScope);
+        auto conflicting=data;
+        conflicting.replace("north-1","south-1");
+        QVERIFY(decodeVectorServiceResult(profile.driver,read,200,conflicting,{},cancellation()).vectorRecordScope.isEmpty());
+        auto truncated=decodeVectorServiceResult(profile.driver,read,200,data,{2,4096,8},cancellation());
+        QVERIFY(truncated.cellTruncated);
+        QVERIFY(truncated.vectorRecordScope.isEmpty());
+        const auto decoded=QJsonDocument::fromJson(data).object();
+        const QJsonObject snapshot{{"properties",decoded.value("properties")},{"vectors",decoded.value("vectors")}};
+        const auto patch=weaviateRecordPatch(snapshot,{{"properties",QJsonObject{{"title","changed"},{"keep",7}}},
+            {"vectors",QJsonObject{{"body",QJsonArray{0.5}},{"title",QJsonArray{0.6}}}}});
+        const QJsonObject properties{{"title","changed"}};
+        const QJsonObject vectors{{"title",QJsonArray{0.6}}};
+        QCOMPARE(patch.value("properties").toObject(),properties);
+        QCOMPARE(patch.value("vectors").toObject(),vectors);
+        const QJsonObject newProperty{{"other",1}};
+        QVERIFY_EXCEPTION_THROWN(weaviateRecordPatch(snapshot,{{"properties",newProperty}}),std::runtime_error);
+        const QJsonObject wideProperty{{"keep",qint64(9007199254740993LL)}};
+        QVERIFY_EXCEPTION_THROWN(weaviateRecordPatch(snapshot,{{"properties",wideProperty}}),std::runtime_error);
+        const auto change=weaviateRecordChange(node,patch,false);
+        const auto request=vectorServiceRequest(profile,change,{});
+        QCOMPARE(request.method,"PATCH");
+        QCOMPARE(request.path,"/v1/objects/Articles/ae2252de-51f8-427c-b6bb-c7ce03d38a20?consistency_level=ALL");
+        QCOMPARE(request.body.value("tenant").toString(),node.schema);
+        QCOMPARE(request.body.value("properties").toObject(),properties);
+        QCOMPARE(decodeVectorServiceResult(profile.driver,request,204,{}, {},cancellation()).affectedRows,1);
+        QCOMPARE(decodeVectorServiceResult(profile.driver,request,200,{}, {},cancellation()).affectedRows,0);
+        const auto erase=vectorServiceRequest(profile,weaviateRecordChange(node,{},true),{});
+        QCOMPARE(erase.method,"DELETE");
+        QCOMPARE(erase.path,"/v1/objects/Articles/ae2252de-51f8-427c-b6bb-c7ce03d38a20?consistency_level=ALL&tenant=north-1");
+        QVERIFY(erase.body.isEmpty());
+        profile.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile,change,{}),std::runtime_error);
+    }
+
     void weaviatePropertyIndexMutationsKeepTaskState() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Weaviate;

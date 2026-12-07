@@ -371,8 +371,11 @@ VectorServiceRequest weaviateRequest(const ConnectionProfile& profile, const QJs
             if (name=="accountGrantPrivilege") body["name"]=principal;
         }
     }
-    return {QByteArray(operation.method),path+nativeQuery(url),std::move(body),{{"Content-Type","application/json"}},
-        name,writes,selectedField,wire};
+    VectorServiceRequest request{QByteArray(operation.method),path+nativeQuery(url),std::move(body),
+        {{"Content-Type","application/json"}},name,writes,selectedField,wire};
+    if (operation.shape==Shape::Objects || operation.shape==Shape::Object || operation.shape==Shape::Graph)
+        request.recordScope={{"collection",collection},{"tenant",tenant},{"idColumn",name=="query"?"_id":"id"}};
+    return request;
 }
 
 QueryResult decodeWeaviateResult(const VectorServiceRequest& request, int status, const QByteArray& bytes,
@@ -461,8 +464,15 @@ QueryResult decodeWeaviateResult(const VectorServiceRequest& request, int status
         const auto objects=data.value("objects");
         if (!objects.isArray() && !objects.isNull() && !objects.isUndefined()) fail("Weaviate 返回了无效的对象列表。");
         QJsonArray rows;
-        for (const auto& item : objects.toArray()) rows.append(flattenObject(item.toObject()));
+        bool hasExactScope=true;
+        for (const auto& item : objects.toArray()) {
+            const auto object=item.toObject();
+            hasExactScope &= object.value("class").toString()==request.recordScope.value("collection").toString() &&
+                object.value("tenant").toString()==request.recordScope.value("tenant").toString();
+            rows.append(flattenObject(object));
+        }
         auto result=objectRows(rows,{"id","tenant","properties"},limits,cancel);
+        if (hasExactScope && !result.cancelled && !result.cellTruncated) result.vectorRecordScope=request.recordScope;
         if (!rows.isEmpty() && !result.cancelled) {
             const auto id=rows.last().toObject().value("id").toString();
             native::Collector footer({1,4096,1024});
@@ -473,9 +483,15 @@ QueryResult decodeWeaviateResult(const VectorServiceRequest& request, int status
         }
         return result;
     }
-    case Shape::Object:
+    case Shape::Object: {
         if (!data.contains("id")) fail("Weaviate 返回了无效的对象。");
-        return objectRows({flattenObject(data)},{"id","tenant","properties"},limits,cancel);
+        auto result=objectRows({flattenObject(data)},{"id","tenant","properties"},limits,cancel);
+        if (!result.cancelled && !result.cellTruncated &&
+            data.value("class").toString()==request.recordScope.value("collection").toString() &&
+            data.value("tenant").toString()==request.recordScope.value("tenant").toString())
+            result.vectorRecordScope=request.recordScope;
+        return result;
+    }
     case Shape::Graph: {
         const auto entries=data.value("data").toObject().value("Get").toObject().value(request.selectedField);
         if (!entries.isArray()) fail("Weaviate 返回了无效的 GraphQL 检索结果。");
@@ -483,11 +499,14 @@ QueryResult decodeWeaviateResult(const VectorServiceRequest& request, int status
         for (const auto& item : entries.toArray()) {
             auto row=item.toObject();
             const auto additional=row.take("_additional").toObject();
+            row.remove("_id");
             for (auto field=additional.constBegin();field!=additional.constEnd();++field)
                 row.insert("_" + field.key(),field.value());
             rows.append(row);
         }
-        return objectRows(rows,{"_id","_distance","_score"},limits,cancel);
+        auto result=objectRows(rows,{"_id","_distance","_score"},limits,cancel);
+        if (!result.cancelled && !result.cellTruncated) result.vectorRecordScope=request.recordScope;
+        return result;
     }
     case Shape::UserList:
         if (!document.isArray()) fail("Weaviate 返回了无效的用户目录。");
@@ -507,6 +526,8 @@ QueryResult decodeWeaviateResult(const VectorServiceRequest& request, int status
         return std::move(out.result);
     }
     case Shape::Mutation:
+        if ((request.operation=="update" || request.operation=="delete") && status==204 && bytes.trimmed().isEmpty())
+            out.result.affectedRows=1;
         if (!data.isEmpty()) return objectRows({data},{"id","class"},limits,cancel);
         if (document.isArray()) return objectRows(document.array(),{"name","activityStatus"},limits,cancel);
         if (!bytes.trimmed().isEmpty() && document.isNull()) fail("Weaviate 未确认写入结果。");

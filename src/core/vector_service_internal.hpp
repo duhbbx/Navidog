@@ -28,7 +28,7 @@ QueryResult decodeChromaResult(const VectorServiceRequest&, int status, const QB
 QJsonObject chromaCommand(const CatalogNode&, bool definition);
 QVector<VectorServiceTemplate> chromaTemplates(const CatalogNode&);
 QString chromaProfileNamespace(const ConnectionProfile&);
-QByteArray preserveWideJsonIntegers(const QByteArray&);
+QByteArray preserveWideJsonIntegers(const QByteArray&,bool doublePrecision = false);
 
 QueryResult objectRows(const QJsonArray&, const QStringList& preferredFields, QueryLimits, const Cancellation&);
 

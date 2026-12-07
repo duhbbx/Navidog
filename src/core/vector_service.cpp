@@ -78,6 +78,75 @@ QVector<VectorServiceTemplate> vectorServiceTemplates(DatabaseKind kind, const C
     return {};
 }
 
+QJsonObject weaviateRecordRead(const CatalogNode& node) {
+    QJsonObject command{{"operation","object"},{"collectionName",node.object},{"id",node.key},
+        {"include","vector"},{"consistency_level","ALL"}};
+    if (!node.schema.isEmpty()) command["tenant"]=node.schema;
+    return command;
+}
+
+QJsonObject weaviateRecordPatch(const QJsonObject& snapshot,const QJsonObject& edited) {
+    QJsonObject patch;
+    if (edited.contains("properties")) {
+        if (!edited.value("properties").isObject()) native::fail("properties 必须是 JSON 对象。");
+        const auto current=snapshot.value("properties").toObject();
+        const auto values=edited.value("properties").toObject();
+        QJsonObject properties;
+        for (auto field=values.constBegin();field!=values.constEnd();++field) {
+            const auto previous=current.value(field.key());
+            if (previous.isUndefined()) native::fail("请先在集合结构中添加属性，再修改记录。");
+            if (previous==field.value()) continue;
+            const auto hasBeacon=[](const QJsonValue& value) {
+                for (const auto& item : value.toArray())
+                    if (item.toObject().value("beacon").isString()) return true;
+                return false;
+            };
+            if (field.value().isNull()) native::fail("直接编辑需填写属性值。");
+            if (hasBeacon(previous) || hasBeacon(field.value()))
+                native::fail("请使用 Weaviate 的引用接口修改对象关联。");
+            const auto json=QJsonDocument(QJsonArray{field.value()}).toJson(QJsonDocument::Compact);
+            if (vector_service::preserveWideJsonIntegers(json,true)!=json)
+                native::fail("直接编辑无法保证此属性的大整数精度。");
+            properties[field.key()]=field.value();
+        }
+        if (!properties.isEmpty()) patch["properties"]=properties;
+    }
+    if (edited.contains("vector")) {
+        const auto value=edited.value("vector");
+        if (!value.isArray() || value.toArray().isEmpty()) native::fail("vector 必须是非空数组。");
+        if (snapshot.value("vector")!=value) patch["vector"]=value;
+    }
+    if (edited.contains("vectors")) {
+        if (!edited.value("vectors").isObject()) native::fail("vectors 必须是 JSON 对象。");
+        const auto values=edited.value("vectors").toObject();
+        const auto current=snapshot.value("vectors").toObject();
+        QJsonObject vectors;
+        for (auto field=values.constBegin();field!=values.constEnd();++field) {
+            if (!field.value().isArray() || field.value().toArray().isEmpty())
+                native::fail("具名向量必须是非空数组。");
+            if (field.value()!=current.value(field.key())) vectors[field.key()]=field.value();
+        }
+        if (!vectors.isEmpty()) patch["vectors"]=vectors;
+    }
+    return patch;
+}
+
+QJsonObject weaviateRecordChange(const CatalogNode& node,const QJsonObject& changes,bool remove) {
+    QJsonObject command{{"operation",remove?"delete":"update"},{"collectionName",node.object},
+        {"id",node.key},{"consistency_level","ALL"}};
+    QStringList target{node.object};
+    if (!node.schema.isEmpty()) {
+        command["tenant"]=node.schema;
+        target << node.schema;
+    }
+    target << node.key;
+    command["confirm"]=target.join('/');
+    if (!remove) for (const auto& field : {"properties","vector","vectors"}) {
+        if (changes.contains(field)) command[field]=changes.value(field);
+    }
+    return command;
+}
+
 QJsonObject chromaRecordRead(const CatalogNode& node) {
     return {{"operation","conditionalRecord"},{"tenant",node.schema},{"database",node.database},
         {"collectionId",node.object},{"ids",QJsonArray{node.key}},
@@ -114,7 +183,7 @@ QJsonObject parseVectorServiceCommand(DatabaseKind kind, const QByteArray& json)
 }
 
 namespace vector_service {
-QByteArray preserveWideJsonIntegers(const QByteArray& bytes) {
+QByteArray preserveWideJsonIntegers(const QByteArray& bytes,bool doublePrecision) {
     QByteArray result;
     result.reserve(bytes.size());
     bool inString = false, escaped = false;
@@ -137,7 +206,7 @@ QByteArray preserveWideJsonIntegers(const QByteArray& bytes) {
             const auto token = bytes.mid(begin, i - begin);
             const auto sign = token.startsWith('-') ? 1 : 0;
             const auto digits = token.mid(sign);
-            const auto bound = QT_VERSION < QT_VERSION_CHECK(6,0,0) ? QByteArrayLiteral("9007199254740991") :
+            const auto bound = doublePrecision || QT_VERSION < QT_VERSION_CHECK(6,0,0) ? QByteArrayLiteral("9007199254740991") :
                 sign ? QByteArrayLiteral("9223372036854775808") : QByteArrayLiteral("9223372036854775807");
             if (!token.contains('.') && !token.contains('e') && !token.contains('E') &&
                 (digits.size() > bound.size() || (digits.size() == bound.size() && digits > bound))) {
