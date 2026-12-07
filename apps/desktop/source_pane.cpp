@@ -63,7 +63,16 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     layout->addWidget(splitToolRow_);
     auto* identity=new QWidget;auto* row=new QHBoxLayout(identity);row->setContentsMargins(12,5,12,8);row->addWidget(new QLabel(navidog::catalogObjectTypeName(n.kind)+"名称"));name=new navidog::ui::TextInput;name->setObjectName("sourceName");name->setMaximumWidth(300);name->setText(n.object);name->setReadOnly(existing || n.kind=="packageBody");row->addWidget(name);auto* context=connectionContext_=new QLabel(p.name+(!n.database.isEmpty()?" / "+n.database:QString{})+(!n.schema.isEmpty() && n.schema!=n.database?" / "+n.schema:QString{}));context->setObjectName("muted");row->addWidget(context);row->addStretch();layout->addWidget(identity);
     auto* tabs=sections_=new QTabWidget;tabs->setObjectName("sourceSections");editor=new SqlEditor;editor->setSqlToolsEnabled(true,true);connect(editor,&SqlEditor::conversionRequested,this,[this]{openSqlTool(EditorSqlTool::Convert);});connect(editor,&SqlEditor::optimizationRequested,this,[this]{openSqlTool(EditorSqlTool::Optimize);});
-    editor->setDatabaseContext(p, n.database, n.schema);
+    auto syntaxProfile=p;
+    if (navidog::isGenericJdbc(p.driver)) {
+        const auto dialect=navidog::genericJdbcViewDialect(n);
+        if (dialect!=navidog::DatabaseKind::Unknown) {
+            syntaxProfile.driver=dialect;
+            syntaxProfile.version=syntaxProfile.detectedVersion=navidog::DatabaseVersion::Auto;
+            syntaxProfile.serverVersion=n.tableProperties.value("jdbcViewVersion").toString();
+        }
+    }
+    editor->setDatabaseContext(syntaxProfile, n.database, n.schema);
     editor->setObjectName("sourceEditor");editorArea_ = new SqlEditorArea(editor, outlineToggle, true);
     tabs->addTab(editorArea_, "定义");
     connect(outlineToggle, &QToolButton::toggled, tabs, [tabs, area = editorArea_](bool open) {
@@ -132,7 +141,7 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     const bool ready=!busy && !activeDebug && loaded && !needsReload;
     const bool editableSequence=node.kind!="sequence" || (navidog::supportsSequences(profile) &&
         (!baseline.exists || (navidog::supportsSequenceAlter(profile.driver) && baseline.creationContext.value("alterSupported").toBool(true))));
-    const bool writable=editableSequence && navidog::supportsSourceDesign(profile.driver,node.kind) && !readOnly && !profile.readOnly && !profile.http.enabled;
+    const bool writable=editableSequence && navidog::supportsSourceDesign(profile.driver,node) && !readOnly && !profile.readOnly && !profile.http.enabled;
     const bool canCompile = navidog::supportsObjectCompile(profile.driver,node.kind) &&
         !(profile.driver == navidog::DatabaseKind::MogDb && navidog::isPackageMember(node)) &&
         !(profile.driver == navidog::DatabaseKind::Oscar && node.tableProperties.value("routineOverloads").toInt()>1);
@@ -153,7 +162,7 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     run->setToolTip(navidog::isSourceRelation(node.kind)?"查看服务器上已保存的视图数据":overloadChoice?"此对象包含多个重载，请按完整定义选择参数后编写调用 SQL":"生成当前对象的调用 SQL");
     if (splitButton_) splitButton_->setEnabled(!busy && baseline.exists);
     copy->setEnabled(!editor->toPlainText().isEmpty());
-    editor->setReadOnly(readOnly || !editableSequence || !navidog::supportsSourceDesign(profile.driver,node.kind) ||
+    editor->setReadOnly(readOnly || !editableSequence || !navidog::supportsSourceDesign(profile.driver,node) ||
         activeDebug || busy || (baseline.exists && !loaded));name->setEnabled(!busy);
     const bool objectScript=navidog::isInterSystems(profile.driver) && baseline.creationContext.value("sourceFormat").toString()!="iris-query";
     for(const auto& control:{QString("formatSource"),QString("convertSource"),QString("toggleSqlOutline")})

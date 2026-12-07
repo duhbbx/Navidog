@@ -292,11 +292,8 @@ QString GenericJdbcNames::relation(const CatalogNode& node) const {
     return result;
 }
 
-DatabaseKind genericJdbcTableDesignDialect(const CatalogNode& node) {
-    const auto product=node.tableProperties.value("jdbcTableDesignProduct").toString();
-    const auto version=QVersionNumber::fromString(node.tableProperties.value("jdbcTableDesignVersion").toString());
-    if (node.kind!="table" || (node.detail!="TABLE" && node.detail!="BASE TABLE") ||
-        node.schema.isEmpty() || node.object.isEmpty()) return DatabaseKind::Unknown;
+DatabaseKind genericJdbcStructuralDialect(const QString& product,const QString& productVersion) {
+    const auto version=QVersionNumber::fromString(productVersion);
     if (product.compare("PostgreSQL",Qt::CaseInsensitive)==0 && version.majorVersion()>=12)
         return DatabaseKind::PostgreSQL;
     if (product.compare("H2",Qt::CaseInsensitive)==0 && version.majorVersion()==2)
@@ -306,8 +303,32 @@ DatabaseKind genericJdbcTableDesignDialect(const CatalogNode& node) {
     return DatabaseKind::Unknown;
 }
 
+DatabaseKind genericJdbcTableDesignDialect(const CatalogNode& node) {
+    if (node.kind!="table" || (node.detail!="TABLE" && node.detail!="BASE TABLE") ||
+        node.schema.isEmpty() || node.object.isEmpty()) return DatabaseKind::Unknown;
+    return genericJdbcStructuralDialect(node.tableProperties.value("jdbcTableDesignProduct").toString(),
+                                        node.tableProperties.value("jdbcTableDesignVersion").toString());
+}
+
+DatabaseKind genericJdbcViewDialect(const CatalogNode& node) {
+    if ((node.kind!="view" && node.kind!="views") || node.schema.isEmpty()) return DatabaseKind::Unknown;
+    const auto dialect=genericJdbcStructuralDialect(node.tableProperties.value("jdbcViewProduct").toString(),
+                                                    node.tableProperties.value("jdbcViewVersion").toString());
+    return dialect!=DatabaseKind::Unknown && !isSystemCatalogNode(dialect,node) ? dialect : DatabaseKind::Unknown;
+}
+
 namespace {
 using M=JdbcMetadata;
+
+void setGenericViewProduct(CatalogNode& node,const GenericJdbcNames& names) {
+    node.tableProperties.remove("jdbcViewProduct");
+    node.tableProperties.remove("jdbcViewVersion");
+    if (!names.writable || !names.usesSchema || names.quote!="\"" || names.catalog!=node.database) return;
+    const auto dialect=genericJdbcStructuralDialect(names.product,names.version);
+    if (dialect==DatabaseKind::Unknown || isSystemCatalogNode(dialect,node)) return;
+    node.tableProperties["jdbcViewProduct"]=names.product;
+    node.tableProperties["jdbcViewVersion"]=names.version;
+}
 
 void setGenericTableDesignProduct(CatalogNode& node,const GenericJdbcNames& names) {
     node.tableProperties.remove("jdbcTableDesignProduct");
@@ -375,11 +396,26 @@ CatalogResult loadGenericJdbcCatalog(Database& db,const CatalogNode& parent,cons
         throw std::runtime_error("JDBC 会话的 Catalog 已变化，请刷新目录。");
     if (parent.kind=="schema") {
         append("tables","表");
-        append("views","视图");
+        setGenericViewProduct(append("views","视图"),names);
         append("materializedViews","物化视图");
         append("functions","函数");
         append("procedures","存储过程");
     } else if (parent.kind=="tables" || parent.kind=="views" || parent.kind=="materializedViews") {
+        // H2 reports its materialized views to JDBC as VIEW.
+        if (names.product=="H2" && h2MaterializedViews(names.version) && !parent.schema.isEmpty()) {
+            auto native=readH2Relations(db,parent,cancel);
+            for (auto& node:native.nodes)
+                if (node.kind=="view") setGenericViewProduct(node,names);
+                else {
+                    node.tableProperties.remove("jdbcViewProduct");
+                    node.tableProperties.remove("jdbcViewVersion");
+                    if (node.kind=="table") {
+                        node.tableProperties["genericJdbcCanWrite"]=names.writable && names.serializable;
+                        setGenericTableDesignProduct(node,names);
+                    }
+                }
+            return native;
+        }
         const auto records=load(M::GenericRelations);
         if (records.result.cellTruncated) return out;
         QSet<QString> seen;
@@ -392,6 +428,7 @@ CatalogResult loadGenericJdbcCatalog(Database& db,const CatalogNode& parent,cons
             seen.insert(name);
             auto& node=append(kind,name,type,true,records.get(row,"REMARKS").toString());
             node.object=name;
+            if (kind=="view") setGenericViewProduct(node,names);
             if (kind=="table") {
                 node.tableProperties["genericJdbcCanWrite"]=names.writable && names.serializable &&
                     genericJdbcTransactionalProduct(names.product);
@@ -485,6 +522,16 @@ CatalogResult loadGenericJdbcCatalog(Database& db,const CatalogNode& parent,cons
 TableDefinition readGenericJdbcTable(Database& db,const CatalogNode& node,const Cancellation& cancel,bool details) {
     const auto names=readGenericJdbcNames(db,cancel);
     names.relation(node);
+    if (names.product=="H2" && h2MaterializedViews(names.version) && node.kind=="materializedView") {
+        auto folder=node;
+        folder.kind="materializedViews";
+        const auto native=readH2Relations(db,folder,cancel);
+        if (native.cancelled || cancel->load()) throw std::runtime_error("JDBC 元数据读取已停止。");
+        if (!native.error.isEmpty()) throw std::runtime_error(native.error.toStdString());
+        if (native.truncated || std::none_of(native.nodes.cbegin(),native.nodes.cend(),[&](const auto& view) {
+            return view.object==node.object;
+        })) throw std::runtime_error("H2 物化视图已经变化，请刷新目录。");
+    }
     const auto relations=query(db,M::GenericRelations,node.schema,node.object,256,cancel);
     requireGenericMetadata(relations,cancel);
     int matches=0;
@@ -494,9 +541,11 @@ TableDefinition readGenericJdbcTable(Database& db,const CatalogNode& node,const 
         if (!genericJdbcScope(relations,row,node,"TABLE_CAT","TABLE_SCHEM","TABLE_NAME")) continue;
         const auto type=relations.get(row,"TABLE_TYPE").toString().toUpper();
         const auto kind=type=="MATERIALIZED VIEW"?QString("materializedView"):tableType(type);
-        if (kind!=node.kind) continue;
+        const bool h2Materialized = node.kind=="materializedView" && node.detail=="MATERIALIZED VIEW" &&
+            names.product=="H2" && h2MaterializedViews(names.version) && kind=="view";
+        if (kind!=node.kind && !h2Materialized) continue;
         ++matches;
-        table.node.detail=type;
+        table.node.detail=h2Materialized ? QString("MATERIALIZED VIEW") : type;
         table.comment=relations.get(row,"REMARKS").toString();
     }
     if (matches!=1) throw std::runtime_error("无法精确唯一识别当前 JDBC 表或视图，请刷新目录。");

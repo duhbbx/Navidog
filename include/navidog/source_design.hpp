@@ -22,6 +22,9 @@ inline bool isRoutineObject(const QString& kind) {return kind=="function" || kin
 inline bool isPackageMember(const CatalogNode& n) {return isRoutineObject(n.kind) && !n.tableProperties.value("packageName").toString().isEmpty();}
 inline bool isSourceRelation(const QString& kind) {return kind=="view" || kind=="materializedView";}
 bool supportsSourceDesign(DatabaseKind,const QString& kind);
+bool supportsSourceDesign(DatabaseKind,const CatalogNode&);
+DatabaseKind genericJdbcViewDialect(const CatalogNode&);
+QString genericJdbcViewSaveSql(const CatalogNode&,const QString&,bool existing);
 QString sourceTemplate(const ConnectionProfile&,const CatalogNode&);
 QString rewriteSourceTarget(const QString&,const ConnectionProfile&,const CatalogNode&);
 QString sourceCallSql(const ConnectionProfile&,const SourceDefinition&);

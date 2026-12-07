@@ -278,6 +278,100 @@ private slots:
         QCOMPARE(entry.value("vhost").toString(),"team/a");
     }
 
+    void genericJdbcOrdinaryViewCatalogAndStatements() {
+        using K=DatabaseKind;
+        using M=JdbcMetadata;
+        for (const auto driver:{K::CustomJdbc,K::JdbcX}) {
+            for (const auto engine:{K::PostgreSQL,K::H2,K::HsqlDb}) {
+                ConnectionProfile profile;
+                profile.driver=driver;
+                const auto product=engine==K::PostgreSQL ? "PostgreSQL" : engine==K::H2 ? "H2" : "HSQL Database Engine";
+                const auto version=engine==K::PostgreSQL ? "16.9" : engine==K::H2 ? "2.3.232" : "2.7.4";
+                ViewCatalog fixture;
+                fixture.metadata=[=](M kind,const QString&,const QString&) {
+                    if (kind==M::GenericCapabilities)
+                        return rows({{"app","tenant","\"",".","true","false","true",product,version,"true","true","false"}},
+                            {"CURRENT_CATALOG","CURRENT_SCHEMA","IDENTIFIER_QUOTE","CATALOG_SEPARATOR","CATALOG_FIRST",
+                             "CATALOGS_IN_DML","SCHEMAS_IN_DML","PRODUCT_NAME","PRODUCT_VERSION","TRANSACTIONS",
+                             "SERIALIZABLE","DRIVER_READ_ONLY"});
+                    if (kind==M::GenericRelations)
+                        return rows({{"app","tenant","owned.view","VIEW","fixture"}},
+                            {"TABLE_CAT","TABLE_SCHEM","TABLE_NAME","TABLE_TYPE","REMARKS"});
+                    return QueryResult{};
+                };
+                fixture.answer=[=](const QString& sql) {
+                    if (sql.contains("TABLE_NAME,TABLE_TYPE,TABLE_CLASS"))
+                        return rows({{"owned.view","VIEW","org.h2.table.TableView","fixture"},
+                                     {"mv","VIEW","org.h2.table.MaterializedView","other"},
+                                     {"mv$1","BASE TABLE","org.h2.mvstore.db.MVTable","internal"}});
+                    if (sql.startsWith("SET ")) return QueryResult{};
+                    if (sql.contains("c.relkind='v'"))
+                        return rows({{QString("59")}});
+                    if (sql.startsWith("SELECT t.TABLE_NAME"))
+                        return rows({{"owned.view"}});
+                    if (sql.contains("pg_get_viewdef")) return rows({{"SELECT 1 AS v"}});
+                    if (sql.contains("unnest(c.reloptions)")) return rows({{"security_barrier=true"}});
+                    if (sql.contains("attname") || sql.contains("SELECT COLUMN_NAME"))
+                        return rows({{"v"}});
+                    if (sql.contains("SELECT VIEW_DEFINITION"))
+                        return rows({{"SELECT 1 AS v","NONE"}});
+                    QueryResult error;
+                    error.error="Unexpected SQL: "+sql;
+                    return error;
+                };
+                CatalogNode scope;
+                scope.kind="schema";
+                scope.database="app";
+                scope.schema="tenant";
+                const auto token=cancellation();
+                const auto folders=loadJdbcCatalog(fixture,profile,scope,token);
+                const auto folder=*std::find_if(folders.nodes.cbegin(),folders.nodes.cend(),
+                    [](const auto& node){return node.kind=="views";});
+                QVERIFY(nodeActions(folder,true,driver).contains(NodeAction::NewSource));
+                const auto directory=loadJdbcCatalog(fixture,profile,folder,token);
+                QCOMPARE(directory.nodes.size(),1);
+                const auto target=directory.nodes.constFirst();
+                QCOMPARE(genericJdbcViewDialect(target),engine);
+                QVERIFY(supportsSourceDesign(driver,target));
+                QVERIFY(nodeActions(target,true,driver).contains(NodeAction::EditSource));
+                QVERIFY(nodeActions(target,true,driver).contains(NodeAction::DropSource));
+                const auto definition=readSourceDefinition(fixture,profile,target,token);
+                QVERIFY(definition.sql.contains("SELECT 1 AS v"));
+                if (engine==K::PostgreSQL) {
+                    QCOMPARE(definition.node.key,"59");
+                    QVERIFY(definition.sql.contains("security_barrier=true"));
+                }
+                const QString name="\"tenant\".\"owned.view\"";
+                QCOMPARE(genericJdbcViewSaveSql(target,sourceTemplate(profile,target),false),
+                    "CREATE VIEW "+name+" AS\nSELECT 1 AS id;");
+                const auto replace=genericJdbcViewSaveSql(target,definition.sql,true);
+                QVERIFY(replace.startsWith((engine==K::HsqlDb ? QString("ALTER VIEW ") : QString("CREATE OR REPLACE VIEW "))+name));
+                QCOMPARE(catalogObjectChangeSql(profile,target,CatalogObjectChange::Drop),
+                    "DROP VIEW "+name+" RESTRICT");
+                QVERIFY_THROWS_EXCEPTION(std::runtime_error,genericJdbcViewSaveSql(target,
+                    "CREATE MATERIALIZED VIEW "+name+" AS SELECT 1",true));
+                QVERIFY_THROWS_EXCEPTION(std::runtime_error,genericJdbcViewSaveSql(target,
+                    "CREATE VIEW "+name+" AS SELECT 1; DROP VIEW "+name,true));
+                QVERIFY_THROWS_EXCEPTION(std::runtime_error,genericJdbcViewSaveSql(target,
+                    "CREATE VIEW \"other\".\"owned.view\" AS SELECT 1",true));
+                auto wrong=target;
+                wrong.database="other";
+                QVERIFY_THROWS_EXCEPTION(std::runtime_error,readSourceDefinition(fixture,profile,wrong,token));
+                wrong=target;
+                wrong.tableProperties.clear();
+                QVERIFY(!nodeActions(wrong,true,driver).contains(NodeAction::DropSource));
+                if (engine==K::H2) {
+                    auto m=folder;
+                    m.kind="materializedViews";
+                    const auto mv=loadJdbcCatalog(fixture,profile,m,token);
+                    QCOMPARE(mv.nodes.size(),1);
+                    QCOMPARE(mv.nodes.front().object,"mv");
+                    QVERIFY(!nodeActions(mv.nodes.front(),true,driver).contains(NodeAction::EditSource));
+                }
+            }
+        }
+    }
+
     void genericJdbcMetadataUsesExactCatalogAndSchema() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::CustomJdbc;

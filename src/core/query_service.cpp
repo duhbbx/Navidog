@@ -1038,6 +1038,8 @@ bool QueryService::sourceDefinition(const ConnectionProfile& p,const CatalogNode
             if (isInterSystems(p.driver)) {
                 target=scopeDatabase(p,node);
                 target.advanced.initialSql.clear();
+            } else if (isGenericJdbc(p.driver)) {
+                target.advanced.initialSql.clear();
             }
             auto db=connectDatabase(target);
             result.definition=readSourceDefinition(*db,target,node,token);

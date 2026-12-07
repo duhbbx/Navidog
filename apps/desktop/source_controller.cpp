@@ -267,8 +267,9 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
        navidog::supportsObjectProperties(profile->driver,node.kind)) {
         showObjectProperties(id,node);return;
     }
-    if (profile == profiles_.cend() || (!navidog::supportsSourceDesign(profile->driver, node.kind) &&
+    if (profile == profiles_.cend() || (!navidog::supportsSourceDesign(profile->driver, node) &&
         !((profile->driver==navidog::DatabaseKind::OpenGauss || profile->driver==navidog::DatabaseKind::GaussDb) && existing && navidog::isRoutineObject(node.kind)))) return;
+    if (navidog::isGenericJdbc(profile->driver) && profile->http.enabled) return;
     if (existing && node.kind == "materializedView" &&
         profile->driver != navidog::DatabaseKind::QuestDb && profile->driver!=navidog::DatabaseKind::GBase8s && !navidog::isStreamingSql(profile->driver) &&
         profile->driver != navidog::DatabaseKind::ClickHouse && profile->driver!=navidog::DatabaseKind::Snowflake && profile->driver!=navidog::DatabaseKind::DatabricksSql &&

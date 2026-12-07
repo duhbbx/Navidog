@@ -1077,6 +1077,10 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 }
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
+    if (isGenericJdbc(original.driver) && node.kind=="view" && change==Change::Drop) {
+        if (original.readOnly || original.http.enabled) fail("此连接不允许删除视图。");
+        return sourceDropSql(original,node);
+    }
     if (original.driver==K::Materialize && (materializeSourceKind(node.kind) || node.kind=="index" || node.kind=="table")) {
         if (original.readOnly || original.http.enabled || isSystemCatalogNode(original.driver,node))
             fail("请选择可写的 Materialize 用户对象。");
@@ -2663,6 +2667,21 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
     if (rename == RenameMethod::Db2) return renameDb2Object(profile, node, newName, cancel);
     CatalogObjectChangeResult result;
     try {
+        if (isGenericJdbc(profile.driver) && node.kind=="view" && change==Change::Drop) {
+            catalogObjectChangeSql(profile,node,change);
+            auto connection=profile;
+            connection.advanced.initialSql.clear();
+            const auto before=[&] {
+                const auto db=connectDatabase(connection);
+                return readSourceDefinition(*db,connection,node,cancel);
+            }();
+            const auto drop=applySourceChanges(connection,before,node,{},true,cancel);
+            result.applied=drop.applied;
+            result.cancelled=drop.cancelled;
+            result.error=drop.error;
+            if (drop.partial) result.diagnostics="删除结果待核对，请刷新目录。";
+            return result;
+        }
         if (profile.driver==K::Trino && node.kind=="function" && change==Change::Compile) {
             auto target=scopeDatabase(profile,node);
             target.advanced.initialSql.clear();
