@@ -1059,7 +1059,8 @@ bool MainWindow::restoreEventWorkspace(const QJsonObject &state) {
 ServerAccountsPane *MainWindow::openServerAccounts(const QString &id, const QString &requested, bool readNow) {
     const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                       [&](const auto &p) { return p.id == id; });
-    if (profile == profiles_.cend() || navidog::accountEngine(profile->driver)==navidog::AccountEngine::None)
+    if (profile == profiles_.cend() || (navidog::accountEngine(profile->driver)==navidog::AccountEngine::None &&
+        !navidog::isGenericJdbc(profile->driver)))
         return nullptr;
     if (navidog::supportsMySqlAccountWorkbench(profile->driver)) {
         openMySqlAccounts(id,readNow);

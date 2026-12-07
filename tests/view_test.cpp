@@ -31,6 +31,7 @@
 #include "navidog/sql.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/postgres_materialized_view.hpp"
+#include "navidog/postgres_routine.hpp"
 #include "navidog/table_design.hpp"
 #include "navidog/result_filter.hpp"
 #include "navidog/vector_service.hpp"
@@ -283,6 +284,87 @@ private slots:
         const auto entry=QJsonDocument::fromJson(previewSql(profile,folders.nodes.last()).toUtf8()).object();
         QCOMPARE(entry.value("resource").toString(),"consumers");
         QCOMPARE(entry.value("vhost").toString(),"team/a");
+    }
+
+    void genericJdbcPostgresObjectsRequireMatchingLiveCatalog() {
+        using K=DatabaseKind;
+        using M=JdbcMetadata;
+        const auto cancel=cancellation();
+        for (const auto kind:{K::CustomJdbc,K::JdbcX}) {
+            ConnectionProfile profile;
+            profile.driver=kind;
+            profile.database="app";
+            CatalogNode scope;
+            scope.kind="schema";
+            scope.database="app";
+            scope.schema="tenant";
+            ViewCatalog db;
+            QString product="PostgreSQL";
+            db.metadata=[&](auto operation,const QString&,const QString&) {
+                if (operation!=M::GenericCapabilities) return QueryResult{};
+                return rows({{"app","tenant","\"",".","true","false","true",product,"16.9","true","true","false"}},
+                    {"CURRENT_CATALOG","CURRENT_SCHEMA","IDENTIFIER_QUOTE","CATALOG_SEPARATOR","CATALOG_FIRST",
+                     "CATALOGS_IN_DML","SCHEMAS_IN_DML","PRODUCT_NAME","PRODUCT_VERSION","TRANSACTIONS",
+                     "SERIALIZABLE","DRIVER_READ_ONLY"});
+            };
+            db.answer=[&](const QString& sql) {
+                if (sql.startsWith("SET ")) return QueryResult{};
+                if (sql.startsWith("SELECT p.proname,p.oid"))
+                    return rows({{"calc","55","x integer",""},{"calc","56","x bigint",""}});
+                if (sql.startsWith("SELECT pg_catalog.pg_get_functiondef"))
+                    return rows({{"CREATE OR REPLACE FUNCTION tenant.calc(x integer) RETURNS integer LANGUAGE sql AS $$ SELECT x; $$",
+                                  "47","x integer",false}});
+                if (sql.startsWith("SELECT pg_catalog.current_database"))
+                    return rows({{"app","tenant","calc","f","sql",0,true,"SELECT x;"}});
+                if (sql.contains("WITH ORDINALITY"))
+                    return rows({{1,"x","i","integer","pg_catalog","int4",false,"b",1}});
+                if (sql.startsWith("SELECT t.tgname,c.relname"))
+                    return rows({{"audit","orders","tenant","D"}});
+                if (sql.startsWith("SELECT pg_catalog.pg_get_triggerdef"))
+                    return rows({{"CREATE TRIGGER audit BEFORE INSERT ON tenant.orders FOR EACH ROW EXECUTE FUNCTION tenant.audit()"}});
+                if (sql.startsWith("SELECT c.relname,t.tgenabled"))
+                    return rows({{"orders","D","83","82","tenant","audit","test"}});
+                QueryResult missing;
+                missing.error="Unexpected SQL "+sql;
+                return missing;
+            };
+            const auto find=[](const CatalogResult& catalog,const QString& wanted) {
+                for (const auto& node:catalog.nodes) if (node.kind==wanted) return node;
+                return CatalogNode{};
+            };
+            const auto folders=loadJdbcCatalog(db,profile,scope,cancel);
+            const auto functions=find(folders,"functions");
+            const auto triggers=find(folders,"triggers");
+            QVERIFY(nodeActions(functions,true,kind).contains(NodeAction::NewSource));
+            QVERIFY(nodeActions(triggers,true,kind).contains(NodeAction::NewSource));
+            const auto directory=loadJdbcCatalog(db,profile,functions,cancel);
+            QCOMPARE(directory.nodes.size(),2);
+            const auto routine=directory.nodes.front();
+            QCOMPARE(routine.key,"55");
+            QVERIFY(nodeActions(routine,true,kind).contains(NodeAction::DebugSource));
+            const auto definition=readSourceDefinition(db,profile,routine,cancel);
+            QVERIFY(definition.creationContext.value("pgGenericJdbc").toBool());
+            QCOMPARE(definition.parameters.size(),1);
+            QCOMPARE(definition.parameters.front().detail,"IN integer");
+            QCOMPARE(postgresRoutineCallSql(definition,{{0,{JdbcRoutineArgumentMode::Value,"7"}}}),
+                QString(R"(SELECT * FROM "tenant"."calc"(E'7'::"pg_catalog"."int4");)"));
+            QCOMPARE(catalogObjectChangeSql(profile,definition.node,CatalogObjectChange::Drop),
+                QString(R"(DROP FUNCTION "tenant"."calc"(x integer) RESTRICT)"));
+            const auto trigger=loadJdbcCatalog(db,profile,triggers,cancel).nodes.value(0);
+            const auto triggerDefinition=readSourceDefinition(db,profile,trigger,cancel);
+            QVERIFY(!triggerDefinition.creationContext.value("enabled").toBool());
+            QVERIFY(sourceTemplate(profile,trigger).contains(R"(ON "tenant"."orders")"));
+            QCOMPARE(catalogObjectChangeSql(profile,trigger,CatalogObjectChange::Drop),
+                QString(R"(DROP TRIGGER "audit" ON "tenant"."orders" RESTRICT)"));
+            auto wrong=routine;
+            wrong.database="other";
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,readSourceDefinition(db,profile,wrong,cancel));
+            product="H2";
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error,readSourceDefinition(db,profile,routine,cancel));
+            const auto fallback=loadJdbcCatalog(db,profile,scope,cancel);
+            QVERIFY(std::none_of(fallback.nodes.cbegin(),fallback.nodes.cend(),
+                [](const auto& node){ return node.kind=="triggers"; }));
+        }
     }
 
     void genericJdbcOrdinaryViewCatalogAndStatements() {

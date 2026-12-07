@@ -22,7 +22,7 @@ namespace navidog {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema, Page, Serializable };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema, Page, Serializable, QueryWarnings };
 
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());
@@ -334,6 +334,8 @@ public:
                 fail("JDBC 辅助进程未返回有效的会话信息");
         });
         if (genericJdbc_) {
+            if (product_.compare("PostgreSQL",Qt::CaseInsensitive)==0)
+                dialect_=sql::Dialect::PostgreSQL;
             // A generic driver supplies transaction capabilities through JDBC itself.
             try {
                 const auto advertised=jdbcMetadata(JdbcMetadata::TransactionSupport,{}, {},{1,2048,128},cancellation());
@@ -447,6 +449,12 @@ public:
                 readResult(in, result, limits.maxRows);
             });
         return result;
+    }
+    QueryResult executeJdbcWithWarnings(const QString& query,const QVector<QVariant>& args,QueryLimits limits,
+                                       const Cancellation& cancel) override {
+        if (!genericJdbc_ || !autoCommit_ || product_.compare("PostgreSQL",Qt::CaseInsensitive)!=0)
+            fail("跟踪例程需要独立的 PostgreSQL JDBC 会话。");
+        return executeQuery(query,args,limits,cancel,Operation::QueryWarnings);
     }
     JdbcDebugState jdbcDebug(const JdbcDebugRequest& request, const Cancellation& token) override {
         if (!yashan_ || !isolated_) fail("崖山调试需要独立的 JDBC 会话。");
@@ -591,7 +599,10 @@ private:
         }
         QueryResult result;
         result.cancelled = !exchange(operation, data, readTimeout_ > 0 ? (readTimeout_ + 4) * 1000 : 0,
-            token, [&](QDataStream& in) { readResult(in, result, limits.maxRows); });
+            token, [&](QDataStream& in) {
+                if (operation==Operation::QueryWarnings) in >> result.error;
+                readResult(in, result, limits.maxRows);
+            });
         if (genericJdbc_ && !result.cancelled) {
             result.jdbcProduct=product_;
             for (auto& part:result.moreResults) part.jdbcProduct=product_;

@@ -113,6 +113,10 @@ SourcePane *MainWindow::createSourcePane(const navidog::ConnectionProfile &profi
     });
     connect(pane, &SourcePane::debugRequested, this, [this, pane] {
         if (pane->debugging()) return;
+        if (navidog::isGenericJdbc(pane->profile.driver) && navidog::genericJdbcPostgresObject(pane->node)) {
+            callSource(pane,true);
+            return;
+        }
         if (auto target = databaseToolProfile(pane->profileId, pane->baseline.node))
             pane->startDebugger(*target);
     });
@@ -302,7 +306,7 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
     const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                       [&](const auto& entry) { return entry.id == id; });
     if(profile!=profiles_.cend() && existing && navidog::isRoutineObject(node.kind) &&
-       (!navidog::supportsSourceDesign(profile->driver,node.kind) ||
+       (!navidog::supportsSourceDesign(profile->driver,node) ||
         (profile->driver==navidog::DatabaseKind::Teradata && node.tableProperties.value("teradataRoutineMetadataOnly").toBool())) &&
        navidog::supportsObjectProperties(profile->driver,node.kind)) {
         showObjectProperties(id,node);return;
@@ -639,7 +643,7 @@ void MainWindow::changeObject(const QString& id, const navidog::CatalogNode& nod
         const auto& stable = pane.baseline.node;
         return (pane.baseline.exists || (navidog::isPackageObject(stable.kind) && navidog::isPackageObject(node.kind))) && pane.profileId == id && (stable.kind == node.kind || (navidog::isPackageObject(stable.kind) && navidog::isPackageObject(node.kind) && (node.kind!="packageBody" || stable.kind=="packageBody"))) &&
             stable.database == node.database && stable.schema == node.schema && stable.object == node.object &&
-            (!navidog::usesNativePostgres(driver) || !navidog::isRoutineObject(node.kind) ||
+            ((!navidog::usesNativePostgres(driver) && !navidog::genericJdbcPostgresObject(node)) || !navidog::isRoutineObject(node.kind) ||
              stable.key == node.key);
     };
     const auto hasDirtyDraft = [&] {
@@ -758,7 +762,8 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     ui::Dialog dialog(parent);
     const bool mysql = navidog::supportsNativeMySqlRoutineCall(connection.driver);
     const bool sqlServer = connection.driver==navidog::DatabaseKind::SQLServer;
-    const bool postgres = navidog::usesTypedPgwireValues(connection.driver) || navidog::usesPostgresJdbcBindings(connection.driver);
+    const bool postgresJdbc = navidog::isGenericJdbc(connection.driver) && navidog::genericJdbcPostgresObject(definition.node);
+    const bool postgres = postgresJdbc || navidog::usesTypedPgwireValues(connection.driver) || navidog::usesPostgresJdbcBindings(connection.driver);
     const bool db2 = connection.driver==navidog::DatabaseKind::Db2;
     const bool teradata = connection.driver==navidog::DatabaseKind::Teradata;
     const bool trinoTrial = trace && connection.driver==navidog::DatabaseKind::Trino;
@@ -774,7 +779,8 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     if (trinoTrial) {
         note->setText("在独立会话中以当前账号权限试跑草稿。参数类型须与原函数一致，文本无需加引号，二进制值使用十六进制。");
     } else if (trace) {
-        const auto hint = connection.driver == navidog::DatabaseKind::Redshift
+        const auto hint = postgresJdbc ? " 此次调用会收集服务器发回的 NOTICE 和 WARNING。" :
+            connection.driver == navidog::DatabaseKind::Redshift
             ? " 此次调用将读取 Redshift 的查询诊断及本次存储过程消息。"
             : navidog::supportsJdbcRoutineTrace(connection.driver)
                 ? " 此次调用将收集同一会话中由 DBMS_OUTPUT.PUT_LINE 记录的输出。"
@@ -1039,7 +1045,8 @@ void MainWindow::callSource(SourcePane* pane, bool trace) {
         openObject(&item, false);
         return;
     }
-    if (navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::SunDb ||
+    if ((navidog::isGenericJdbc(pane->profile.driver) && navidog::genericJdbcPostgresObject(node)) ||
+        navidog::usesSchemaOnlyJdbc(pane->profile.driver) || pane->profile.driver==navidog::DatabaseKind::SunDb ||
         pane->profile.driver==navidog::DatabaseKind::Oscar || pane->profile.driver==navidog::DatabaseKind::XuguDb ||
         pane->profile.driver==navidog::DatabaseKind::Redshift || pane->profile.driver==navidog::DatabaseKind::Trino ||
         pane->profile.driver==navidog::DatabaseKind::Db2 ||
@@ -1069,12 +1076,25 @@ void MainWindow::callSource(SourcePane* pane, bool trace) {
 
 void MainWindow::openTriggerFunction(const QString& id,const navidog::CatalogNode& node){
     if(service_.busy())return;
-    const auto target=databaseToolProfile(id,node);if(!target || !navidog::usesPostgresTriggers(target->driver))return;
-    runDatabaseJob(this,[target=*target,node]{
+    auto target=databaseToolProfile(id,node);
+    if (!target) return;
+    const bool generic=navidog::isGenericJdbc(target->driver) && navidog::genericJdbcPostgresObject(node);
+    if (!generic && !navidog::usesPostgresTriggers(target->driver)) return;
+    if (generic) target->advanced.initialSql.clear();
+    runDatabaseJob(this,[target=*target,node,generic]{
         auto db=navidog::connectDatabase(target);const auto cancel=navidog::cancellation();
-        const auto d=navidog::readTriggerDefinition(*db,target,node,cancel);
+        const auto d=generic ? navidog::readSourceDefinition(*db,target,node,cancel)
+                             : navidog::readTriggerDefinition(*db,target,node,cancel);
         const auto oid=d.creationContext["functionOid"].toString();
         if(!QRegularExpression("^[0-9]+$").match(oid).hasMatch())throw std::runtime_error("无法定位触发函数");
+        if (generic) {
+            auto function=d.node;
+            function.kind="function";
+            function.schema=d.creationContext["functionSchema"].toString();
+            function.object=function.name=d.creationContext["functionName"].toString();
+            function.key=oid;
+            return navidog::readSourceDefinition(*db,target,function,cancel).sql;
+        }
         auto sql="SELECT pg_get_functiondef("+oid+"::oid)";
         if (target.driver==navidog::DatabaseKind::CockroachDb) {
             auto function=d.node;

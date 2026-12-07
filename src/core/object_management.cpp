@@ -1079,8 +1079,8 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 }
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
-    if (isGenericJdbc(original.driver) && isSourceRelation(node.kind) && change==Change::Drop) {
-        if (original.readOnly || original.http.enabled) fail("此连接不允许删除视图。");
+    if (isGenericJdbc(original.driver) && supportsSourceDesign(original.driver,node) && change==Change::Drop) {
+        if (original.readOnly || original.http.enabled) fail("此连接不允许删除对象。");
         return sourceDropSql(original,node);
     }
     if (original.driver==K::Materialize && (materializeSourceKind(node.kind) || node.kind=="index" || node.kind=="table")) {
@@ -2689,7 +2689,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
     if (rename == RenameMethod::Db2) return renameDb2Object(profile, node, newName, cancel);
     CatalogObjectChangeResult result;
     try {
-        if (isGenericJdbc(profile.driver) && isSourceRelation(node.kind) && change==Change::Drop) {
+        if (isGenericJdbc(profile.driver) && supportsSourceDesign(profile.driver,node) && change==Change::Drop) {
             catalogObjectChangeSql(profile,node,change);
             auto connection=profile;
             connection.advanced.initialSql.clear();

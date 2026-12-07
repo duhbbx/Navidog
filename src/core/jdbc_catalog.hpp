@@ -17,6 +17,8 @@ struct GenericJdbcNames {
     QString relation(const CatalogNode&) const;
 };
 GenericJdbcNames readGenericJdbcNames(Database&, const Cancellation&);
+bool genericJdbcPostgresScope(const GenericJdbcNames&, const CatalogNode&, bool writable = false);
+void requireGenericJdbcPostgresScope(Database&, const CatalogNode&, const Cancellation&, bool writable = false);
 TableDefinition readGenericJdbcTable(Database&, const CatalogNode&, const Cancellation&, bool details = false);
 bool genericJdbcTableCanEdit(const ConnectionProfile&, const GenericJdbcNames&, const TableDefinition&);
 DataCommitResult writeGenericJdbcRows(Database&, const ConnectionProfile&, const TableDefinition&,

@@ -19,7 +19,7 @@ public final class Bridge {
     private static final int CANCEL = 0, OPEN = 1, CLOSE = 2, QUERY = 3, AUTO_COMMIT = 4;
     private static final int COMMIT = 5, ROLLBACK = 6, TABLES = 7, METADATA = 8, DAMENG_PLAN_TEXT = 9, IRIS_SOURCE = 10;
     private static final int DB2_SCHEMA_DDL = 11, DB2_DROP_SCHEMA = 12, ROUTINE_CALL = 13, YASHAN_DEBUG = 14,
-        DB2_TABLE_DDL = 15, SET_SCHEMA = 16, PAGE = 17, SERIALIZABLE = 18;
+        DB2_TABLE_DDL = 15, SET_SCHEMA = 16, PAGE = 17, SERIALIZABLE = 18, QUERY_WARNINGS = 19;
     private static final int OK = 0, ERROR = 1, DISCONNECTED = 2, CANCELLED = 3;
     private static final DataOutputStream output = new DataOutputStream(
         new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
@@ -174,8 +174,9 @@ public final class Bridge {
                                     }
                                 }
                             }
-                            case QUERY, DAMENG_PLAN_TEXT, PAGE ->
-                                query(request, connection, data, response, operation == DAMENG_PLAN_TEXT, operation == PAGE);
+                            case QUERY, DAMENG_PLAN_TEXT, PAGE, QUERY_WARNINGS ->
+                                query(request, connection, data, response, operation == DAMENG_PLAN_TEXT,
+                                    operation == PAGE, operation == QUERY_WARNINGS);
                             case AUTO_COMMIT -> connection.setAutoCommit(data.readBoolean());
                             case COMMIT -> connection.commit();
                             case ROLLBACK -> connection.rollback();
@@ -864,7 +865,8 @@ public final class Bridge {
     }
 
     private static void query(Request request, Connection connection, DataInputStream in,
-                              Bytes response, boolean explainText, boolean page) throws SQLException, IOException {
+                              Bytes response, boolean explainText, boolean page, boolean warnings)
+        throws SQLException, IOException {
         String sql = readText(in);
         int maxRows = in.readInt(), maxBytes = in.readInt(), maxCell = in.readInt();
         int timeout = in.readInt(), parameterCount = in.readInt();
@@ -873,6 +875,9 @@ public final class Bridge {
         if (maxRows < 1 || maxRows > 100000 || maxBytes < 128 || maxBytes > 48 * 1024 * 1024 ||
             maxCell < 1 || maxCell > 1048576 || parameterCount < 0 || parameterCount > 65535)
             throw new IOException("JDBC 结果限制或参数数量无效");
+        if (warnings && (!connection.getAutoCommit() ||
+            !"PostgreSQL".equalsIgnoreCase(connection.getMetaData().getDatabaseProductName())))
+            throw new SQLException("跟踪例程需要独立的 PostgreSQL JDBC 会话。");
         try (Statement statement = parameterCount == 0 ? connection.createStatement() : connection.prepareStatement(sql)) {
             request.statement = statement;
             String statementClass = statement.getClass().getName();
@@ -916,8 +921,16 @@ public final class Bridge {
                 updateCount(Math.max(0, affected)).bytes().writeTo(response);
                 return;
             }
-            if (statement instanceof PreparedStatement prepared) hasRows = prepared.execute();
-            else hasRows = statement.execute(sql);
+            String executionError = "";
+            try {
+                hasRows = statement instanceof PreparedStatement prepared ? prepared.execute() : statement.execute(sql);
+            } catch (SQLException error) {
+                String state = error.getSQLState();
+                if (!warnings || (state != null && state.startsWith("08")) || "57014".equals(state)) throw error;
+                executionError = cap(error.getMessage() == null ? "" : error.getMessage(), 8192);
+                if (executionError.isEmpty()) executionError = "PostgreSQL 例程执行失败。";
+                hasRows = false;
+            }
             if (explainText) {
                 request.checkCancelled();
                 writeDamengPlanText(statement, response, maxBytes, maxCell);
@@ -925,7 +938,7 @@ public final class Bridge {
             }
             List<Bytes> results = new ArrayList<>();
             int remaining = maxBytes;
-            while (results.size() < 64) {
+            while (executionError.isEmpty() && results.size() < (warnings ? 63 : 64)) {
                 request.checkCancelled();
                 Part result;
                 if (hasRows) {
@@ -945,6 +958,13 @@ public final class Bridge {
                 } catch (SQLFeatureNotSupportedException unsupported) {
                     break;
                 }
+            }
+            if (warnings) {
+                writeText(response.data, executionError);
+                if (results.isEmpty()) results.add(updateCount(0).bytes());
+                final var messages = routineWarnings(request, statement, Math.min(maxRows, 256),
+                    384 * 1024, maxCell);
+                results.add(messages.bytes());
             }
             response.data.writeInt(results.size());
             for (Bytes result : results) result.writeTo(response);
@@ -1064,12 +1084,12 @@ public final class Bridge {
         return affected;
     }
 
-    private static Part routineWarnings(Request request, CallableStatement statement, int maxLines,
+    private static Part routineWarnings(Request request, Statement statement, int maxLines,
                                         int budget, int maxCell) throws SQLException, IOException {
         var messages = new ArrayList<Cell>();
         int cached = 64;
         boolean clipped = false, truncated = false;
-        // Xugu JDBC exposes the SEND_MSG and warning packets through this statement's warning chain.
+        // Preserve this statement's warnings with its results, including notices before an error.
         for (SQLWarning warning = statement.getWarnings(); warning != null; warning = warning.getNextWarning()) {
             request.checkCancelled();
             var value = boundedText(warning.getMessage(), Math.max(1, Math.min(8192, maxCell) / 2));

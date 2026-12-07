@@ -13,6 +13,7 @@ Navidog is a native database workbench built with C++ and Qt Widgets. Manage con
 
 [0.57.43 TiDB object operations and table constraints](docs/release-0.57.43.md)
 
+- [0.58.83 PostgreSQL objects over custom JDBC](docs/release-0.58.83.md)
 - [0.58.82 RisingWave deployment definitions](docs/release-0.58.82.md)
 - [0.58.81 Ignite 2 account management](docs/release-0.58.81.md)
 - [0.58.80 Ignite 3 SQL export and table copy](docs/release-0.58.80.md)

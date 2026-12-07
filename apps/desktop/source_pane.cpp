@@ -104,7 +104,8 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
     auto* tabs=sections_=new QTabWidget;tabs->setObjectName("sourceSections");editor=new SqlEditor;editor->setSqlToolsEnabled(true,true);connect(editor,&SqlEditor::conversionRequested,this,[this]{openSqlTool(EditorSqlTool::Convert);});connect(editor,&SqlEditor::optimizationRequested,this,[this]{openSqlTool(EditorSqlTool::Optimize);});
     auto syntaxProfile=p;
     if (navidog::isGenericJdbc(p.driver)) {
-        const auto dialect=navidog::genericJdbcViewDialect(n);
+        const auto dialect=navidog::genericJdbcPostgresObject(n) ? navidog::DatabaseKind::PostgreSQL :
+            navidog::genericJdbcViewDialect(n);
         if (dialect!=navidog::DatabaseKind::Unknown) {
             syntaxProfile.driver=dialect;
             syntaxProfile.version=syntaxProfile.detectedVersion=navidog::DatabaseVersion::Auto;
@@ -181,7 +182,10 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     const bool ready=!busy && !activeDebug && loaded && !needsReload;
     const bool editableSequence=node.kind!="sequence" || (navidog::supportsSequences(profile) &&
         (!baseline.exists || (navidog::supportsSequenceAlter(profile.driver) && baseline.creationContext.value("alterSupported").toBool(true))));
-    const bool writable=editableSequence && navidog::supportsSourceDesign(profile.driver,node) && !readOnly && !profile.readOnly && !profile.http.enabled;
+    const bool genericObject=navidog::isGenericJdbc(profile.driver) && navidog::genericJdbcPostgresObject(node);
+    const bool genericWritable=!genericObject || node.tableProperties.value("jdbcPostgresWritable").toBool();
+    const bool writable=editableSequence && navidog::supportsSourceDesign(profile.driver,node) && genericWritable &&
+        !readOnly && !profile.readOnly && !profile.http.enabled;
     const bool canCompile = navidog::supportsObjectCompile(profile.driver,node.kind) &&
         !(profile.driver == navidog::DatabaseKind::MogDb && navidog::isPackageMember(node)) &&
         !(profile.driver == navidog::DatabaseKind::Oscar && node.tableProperties.value("routineOverloads").toInt()>1);
@@ -190,24 +194,33 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     properties->setEnabled(!busy && loaded && baseline.exists && navidog::supportsObjectProperties(profile.driver,node.kind));
     const auto backend=navidog::debugCapabilities(profile.driver,profile.serverVersion).backend;
     const auto format=baseline.creationContext.value("sourceFormat").toString();
+    const bool postgresJdbc=genericObject && navidog::isRoutineObject(node.kind);
     const bool supportedAtelierSource=backend!=navidog::DebugBackend::InterSystems || format.isEmpty() || format=="iris-body";
     const bool spl = navidog::supportsSplFileTrace(profile.driver);
     const bool debugSupported=!navidog::isPackageMember(node) && navidog::isRoutineObject(node.kind) &&
-        supportedAtelierSource && (backend!=navidog::DebugBackend::None || navidog::supportsAssistedRoutineDebug(profile.driver));
+        supportedAtelierSource && (postgresJdbc || backend!=navidog::DebugBackend::None || navidog::supportsAssistedRoutineDebug(profile.driver));
     const bool debugLoaded = !spl || navidog::canTraceSplDefinition(baseline);
-    debug->setVisible(debugSupported);debug->setEnabled(debugSupported && debugLoaded && ready && parameterMetadataLoaded_ && baseline.exists && (!dirty() || canTrialTrinoDraft()));
+    const bool callable=!postgresJdbc || !baseline.creationContext.contains("pgCallUnavailable");
+    if (postgresJdbc) {
+        run->setText("调用例程");
+        debug->setText("跟踪调用");
+        debug->setToolTip("收集 PostgreSQL 例程发回的 NOTICE 和 WARNING");
+    }
+    debug->setVisible(debugSupported);debug->setEnabled(debugSupported && debugLoaded && callable && genericWritable && ready && parameterMetadataLoaded_ && baseline.exists && (!dirty() || canTrialTrinoDraft()));
     if (debugger && spl) sections_->setTabVisible(sections_->indexOf(debugger), debugLoaded);
     save->setEnabled(writable && ready && dirty());reload->setEnabled(!activeDebug && !busy && (baseline.exists || baseline.creationContext.value("packageRecovery").toBool() || baseline.creationContext.value("packageCreateOutcomeUncertain").toBool()));
     stop->setEnabled(busy && (loading || saving));
     const bool overloadChoice=(profile.driver==navidog::DatabaseKind::H2 || profile.driver==navidog::DatabaseKind::H2Legacy || profile.driver==navidog::DatabaseKind::DuckDb) && baseline.creationContext.value("overloads").toInt()>1;
-    run->setEnabled(!overloadChoice && ready && (!navidog::isRoutineObject(node.kind) || parameterMetadataLoaded_) && baseline.exists && !dirty());
+    run->setEnabled(!overloadChoice && callable && genericWritable && ready && (!navidog::isRoutineObject(node.kind) || parameterMetadataLoaded_) && baseline.exists && !dirty());
     query->setEnabled(ready && baseline.exists);
     run->setToolTip(navidog::isSourceRelation(node.kind)?"查看服务器上已保存的视图数据":overloadChoice?"此对象包含多个重载，请按完整定义选择参数后编写调用 SQL":"生成当前对象的调用 SQL");
     if (splitButton_) splitButton_->setEnabled(!busy && baseline.exists);
     if (materializedViewRevision_)
         materializedViewRevision_->setEnabled(ready && baseline.exists && !profile.readOnly && !profile.http.enabled);
+    if (deploymentDefinition_)
+        deploymentDefinition_->setEnabled(ready && baseline.exists && baseline.node.key.toUInt()!=0);
     copy->setEnabled(!editor->toPlainText().isEmpty());
-    editor->setReadOnly(readOnly || !editableSequence || !navidog::supportsSourceDesign(profile.driver,node) ||
+    editor->setReadOnly(readOnly || !genericWritable || !editableSequence || !navidog::supportsSourceDesign(profile.driver,node) ||
         activeDebug || busy || (baseline.exists && !loaded));name->setEnabled(!busy);
     const bool objectScript=navidog::isInterSystems(profile.driver) && baseline.creationContext.value("sourceFormat").toString()!="iris-query";
     for(const auto& control:{QString("formatSource"),QString("convertSource"),QString("toggleSqlOutline")})

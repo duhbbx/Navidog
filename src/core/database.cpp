@@ -910,6 +910,10 @@ public:
                                 const Cancellation& cancel) override {
         return database_->executeJdbcPage(sql,args,offset,limits,cancel);
     }
+    QueryResult executeJdbcWithWarnings(const QString& sql,const QVector<QVariant>& args,QueryLimits limits,
+                                       const Cancellation& cancel) override {
+        return database_->executeJdbcWithWarnings(sql,args,limits,cancel);
+    }
     QueryResult executeJdbcCall(const QString& sql, const QVector<JdbcCallParameter>& args, QueryLimits limits,
                                 const Cancellation& cancel, bool collectWarnings) override {
         return database_->executeJdbcCall(sql,args,limits,cancel,collectWarnings);
@@ -983,6 +987,10 @@ public:
     QueryResult executeJdbcPage(const QString& sql,const QVector<QVariant>& args,int offset,QueryLimits limits,
                                 const Cancellation& cancel) override {
         return database_->executeJdbcPage(sql,args,offset,limits,cancel);
+    }
+    QueryResult executeJdbcWithWarnings(const QString& sql,const QVector<QVariant>& args,QueryLimits limits,
+                                       const Cancellation& cancel) override {
+        return database_->executeJdbcWithWarnings(sql,args,limits,cancel);
     }
     QueryResult executeJdbcCall(const QString& sql, const QVector<JdbcCallParameter>& args, QueryLimits limits,
                                 const Cancellation& cancel, bool collectWarnings) override {

@@ -1,4 +1,5 @@
 #include "navidog/informix.hpp"
+#include "../../src/core/jdbc_catalog.hpp"
 #include "server_accounts_pane.hpp"
 #include "components.hpp"
 #include <QCoreApplication>
@@ -87,11 +88,13 @@ QString grantLabel(E engine, S scope) {
 }
 
 ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &database, ProfileProvider authenticate)
-    : previewProfile_(profile), authenticate_(std::move(authenticate)), engine_(accountEngine(profile.driver)),
-      writable_(!profile.readOnly && !profile.http.enabled) {
+    : previewProfile_(profile), authenticate_(std::move(authenticate)),
+      engine_(isGenericJdbc(profile.driver) ? E::Postgres : accountEngine(profile.driver)),
+      writable_(!profile.readOnly && !profile.http.enabled), genericJdbc_(isGenericJdbc(profile.driver)) {
     profileId=profile.id;
     this->database=database;
     if (!database.isEmpty()) previewProfile_.database=database;
+    if (genericJdbc_) previewProfile_.driver=DatabaseKind::PostgreSQL;
     setObjectName("serverAccountsWorkspace");
     auto *layout=new QVBoxLayout(this);
     layout->setContentsMargins(12,10,12,10);
@@ -387,7 +390,8 @@ void ServerAccountsPane::dispatch(Read read, Done done) {
         return;
     }
     auto target=*profile;
-    if (target.driver!=previewProfile_.driver) {
+    const bool generic=genericJdbc_ && isGenericJdbc(target.driver);
+    if ((genericJdbc_ && !generic) || (!generic && target.driver!=previewProfile_.driver)) {
         status_->setText("连接类型已变更，请重新打开用户与权限工作台。");
         return;
     }
@@ -407,18 +411,38 @@ void ServerAccountsPane::dispatch(Read read, Done done) {
     updateActions();
     accountPool()->start(QRunnable::create(
         [guard=QPointer<ServerAccountsPane>(this), app=QCoreApplication::instance(),
-         token=cancel_, read=std::move(read), done=std::move(done), target=std::move(target)] {
+         token=cancel_, read=std::move(read), done=std::move(done), target=std::move(target),
+         generic, expectedDatabase=database]() mutable {
             Result result;
             try {
                 auto db=target.driver==DatabaseKind::Ignite3 ?
                     connectIgnite3AccountManagement(target) : connectDatabase(target);
+                if (generic) {
+                    const auto metadata=readGenericJdbcNames(*db,token);
+                    CatalogNode scope;
+                    scope.kind=expectedDatabase.isEmpty() ? "connection" : "schema";
+                    scope.database=expectedDatabase;
+                    if (!genericJdbcPostgresScope(metadata,scope))
+                        throw std::runtime_error("用户与权限工作台需要同一 PostgreSQL 12+ JDBC Catalog。");
+                    target.readOnly=target.readOnly || !genericJdbcPostgresScope(metadata,scope,true);
+                    const auto path=db->execute("SET search_path = pg_catalog",{},token);
+                    if (path.cancelled || token->load()) throw std::runtime_error("操作已停止。");
+                    if (!path.error.isEmpty()) throw std::runtime_error(path.error.toStdString());
+                    target.driver=DatabaseKind::PostgreSQL;
+                    target.database=metadata.catalog;
+                }
                 result=read(*db,target,token);
             } catch (const std::exception &error) {
                 result.error=QString::fromUtf8(error.what()).left(4096);
             }
-            QMetaObject::invokeMethod(app,[guard,done,result=std::move(result)] {
+            QMetaObject::invokeMethod(app,[guard,done,result=std::move(result),generic,
+                                          readOnly=target.readOnly,activeCatalog=target.database] {
                 if (!guard) return;
                 guard->busy_=false;
+                if (generic && result.error.isEmpty()) {
+                    guard->writable_=!readOnly;
+                    guard->database=activeCatalog;
+                }
                 guard->status_->setText(result.error.isEmpty() ? result.notice : result.error);
                 if (result.error.isEmpty() && done) done(result);
                 guard->updateActions();
@@ -908,9 +932,31 @@ void ServerAccountsPane::confirm(Change change) {
     const auto preferred=principalKey(principal);
     const auto completedAction=change.action;
     change.expectedDatabase=catalog_.database;
-    dispatch([change=std::move(change)](auto &db,const auto &p,const auto &cancel) mutable {
+    dispatch([change=std::move(change),generic=genericJdbc_](auto &db,const auto &p,const auto &cancel) mutable {
         Result out;
-        applyServerAccountChange(db,p,change,cancel,&out.issuedCredential);
+        if (generic) {
+            CatalogNode scope;
+            scope.kind="schema";
+            scope.database=change.expectedDatabase;
+            requireGenericJdbcPostgresScope(db,scope,cancel,true);
+            if (change.action!=A::Create) {
+                const auto catalog=readServerAccounts(db,p,cancel,change.realm);
+                const auto principal=std::find_if(catalog.principals.cbegin(),catalog.principals.cend(),
+                    [&](const Principal& live) {
+                        return live.name==change.principal.name && live.kind==change.principal.kind &&
+                            !live.fixed;
+                    });
+                if (principal==catalog.principals.cend())
+                    throw std::runtime_error("PostgreSQL 账号身份或权限已变化，请刷新目录。");
+            }
+        }
+        try {
+            applyServerAccountChange(db,p,change,cancel,&out.issuedCredential);
+        } catch (const std::exception&) {
+            if (generic && !change.password.isEmpty())
+                throw std::runtime_error("PostgreSQL 账号变更失败。请核对权限、密码策略和服务器状态。");
+            throw;
+        }
         change.password.clear();
         change.currentPassword.clear();
         try {

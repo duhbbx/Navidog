@@ -520,7 +520,8 @@ bool supportsSourceDesign(K kind,const QString& object){
          usesOracleSql(kind) || kind==K::SQLServer);
 }
 bool supportsSourceDesign(K kind,const CatalogNode& node) {
-    if (isGenericJdbc(kind)) return genericJdbcViewDialect(node)!=K::Unknown;
+    if (isGenericJdbc(kind)) return genericJdbcViewDialect(node)!=K::Unknown ||
+        (genericJdbcPostgresObject(node) && (isRoutineObject(node.kind) || node.kind=="trigger"));
     return supportsSourceDesign(kind,node.kind);
 }
 
@@ -573,8 +574,8 @@ QString sourceTemplate(const ConnectionProfile& original,const CatalogNode& n){
         return gbaseMaterializedViewTemplate(original,n);
     if (isGenericJdbc(original.driver)) {
         auto syntax=original;
-        syntax.driver=genericJdbcViewDialect(n);
-        if (syntax.driver==K::Unknown || !isSourceRelation(n.kind)) fail("此 JDBC 对象不支持视图定义编辑。");
+        syntax.driver=genericJdbcPostgresObject(n) ? K::PostgreSQL : genericJdbcViewDialect(n);
+        if (syntax.driver==K::Unknown) fail("此 JDBC 对象不支持定义编辑。");
         return sourceTemplate(syntax,n);
     }
     if (original.driver==K::Materialize) return materializeSourceTemplate(n);
@@ -664,8 +665,8 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
 QString rewriteSourceTarget(const QString& sql,const ConnectionProfile& original,const CatalogNode& node){
     if (isGenericJdbc(original.driver)) {
         auto syntax=original;
-        syntax.driver=genericJdbcViewDialect(node);
-        if (syntax.driver==K::Unknown || !isSourceRelation(node.kind)) fail("此 JDBC 对象不支持视图定义编辑。");
+        syntax.driver=genericJdbcPostgresObject(node) ? K::PostgreSQL : genericJdbcViewDialect(node);
+        if (syntax.driver==K::Unknown) fail("此 JDBC 对象不支持定义编辑。");
         return rewriteSourceTarget(sql,syntax,node);
     }
     if (original.driver==K::Materialize) return rewriteMaterializeSource(node,sql);
@@ -1075,6 +1076,11 @@ SourceDesignResult applyGenericJdbcView(const ConnectionProfile& profile,const S
 QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     if (original.driver==K::GBase8a && n.kind=="materializedView")
         return gbaseMaterializedViewCommand(original,n,false);
+    if (isGenericJdbc(original.driver) && genericJdbcPostgresObject(n)) {
+        auto syntax=original;
+        syntax.driver=K::PostgreSQL;
+        return sourceDropSql(syntax,n)+" RESTRICT";
+    }
     if (isGenericJdbc(original.driver))
         return QString(n.kind=="materializedView" ? "DROP MATERIALIZED VIEW " : "DROP VIEW ")+
             genericJdbcViewName(n,genericJdbcViewDialect(n))+" RESTRICT";
@@ -1098,6 +1104,39 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     if (original.driver==K::GBase8a && node.kind=="materializedView")
         return readGbaseMaterializedView(db,original,node,cancel);
     if (isGenericJdbc(original.driver)) {
+        if (genericJdbcPostgresObject(node)) {
+            const auto names=readGenericJdbcNames(db,cancel);
+            if (!genericJdbcPostgresScope(names,node))
+                fail("此操作需要实际连接到 PostgreSQL 12+，并且当前 Catalog 与所选对象一致。");
+            auto scoped=node;
+            scoped.tableProperties["jdbcPostgresWritable"]=genericJdbcPostgresScope(names,node,true);
+            checked(db,"SET search_path = pg_catalog",cancel);
+            auto syntax=original;
+            syntax.driver=K::PostgreSQL;
+            if (node.kind=="trigger") return readTriggerDefinition(db,syntax,scoped,cancel);
+            if (!isRoutineObject(node.kind) || !node.key.toUInt()) fail("请选择带精确 OID 的 JDBC 例程。");
+            const auto result=db.executeBound(
+                "SELECT pg_catalog.pg_get_functiondef(p.oid),p.xmin::text,pg_catalog.pg_get_function_identity_arguments(p.oid),"
+                "p.prorettype IN ('pg_catalog.trigger'::regtype,'pg_catalog.event_trigger'::regtype) "
+                "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
+                "WHERE p.oid=(?::text)::oid AND n.nspname=? AND p.proname=? AND p.prokind::text=?",
+                {node.key,node.schema,node.object,node.kind=="procedure"?"p":"f"},{2,4*1024*1024,1024*1024},cancel);
+            if (result.cancelled || cancel->load()) fail("已停止读取定义。");
+            if (!result.error.isEmpty()) fail(result.error);
+            const auto row=result.rows.value(0);
+            if (result.truncated || result.cellTruncated || result.rows.size()!=1 ||
+                row.value(0).toString().isEmpty() || row.value(1).toString().isEmpty())
+                fail("JDBC 例程定义不可见或身份已变化。");
+            SourceDefinition out;
+            out.node=scoped;
+            out.node.detail=row.value(2).toString();
+            out.sql=row.value(0).toString();
+            out.exists=true;
+            out.creationContext["jdbcPostgresRevision"]=row.value(1).toString();
+            if (row.value(3).toBool()) out.creationContext["pgCallUnavailable"]="触发函数由所属触发器调用。";
+            readPostgresRoutineCall(db,syntax,out,cancel,true);
+            return out;
+        }
         if (genericJdbcViewDialect(node)==K::PostgreSQL) checked(db,"SET search_path = pg_catalog",cancel);
         return readGenericJdbcView(db,original,node,cancel);
     }
@@ -1616,7 +1655,9 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     return out;
 }
 SourceDesignResult applySourceChanges(const ConnectionProfile& original,const SourceDefinition& before,const CatalogNode& node,const QString& sql,bool remove,const Cancellation& cancel){
-    if (isGenericJdbc(original.driver)) return applyGenericJdbcView(original,before,node,sql,remove,cancel);
+    const bool postgresJdbc=isGenericJdbc(original.driver) && genericJdbcPostgresObject(node);
+    if (isGenericJdbc(original.driver) && !postgresJdbc) return applyGenericJdbcView(original,before,node,sql,remove,cancel);
+    if (postgresJdbc && node.kind=="trigger") return applyTriggerChanges(original,before,node,sql,remove,cancel);
     if (original.driver==K::Materialize) return applyMaterializeSource(original,before,node,sql,remove,cancel);
     if (original.driver==K::RisingWave) return applyRisingWaveSource(original,before,node,sql,remove,cancel);
     if ((usesInformixObjectCatalog(original.driver) && (node.kind=="view" || node.kind=="trigger")) ||
@@ -1630,7 +1671,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     if(isPackageMember(node))return applyPackageMember(original,before,node,sql,remove,cancel);
     if(isPackageObject(node.kind))return applyPackageChanges(original,before,node,sql,remove,cancel);
     if(isRoutineObject(node.kind) && hasSpecializedRoutineDesign(original.driver))return applyRoutineChanges(original,before,node,sql,remove,cancel);
-    auto p=original;if(isRoutineObject(node.kind) || (node.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(node.kind=="view")p.driver=viewSqlKind(p.driver);
+    auto p=original;if(postgresJdbc)p.driver=K::PostgreSQL;else if(isRoutineObject(node.kind) || (node.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(node.kind=="view")p.driver=viewSqlKind(p.driver);
 
     if(node.kind=="sequence")return applySequenceChanges(p,before,node,sql,remove,cancel);
     if(node.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return applyTriggerChanges(p,before,node,sql,remove,cancel);
@@ -1643,7 +1684,13 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     QString stagedViewDrop;
     if(node.kind=="trigger" && before.exists && !before.creationContext["charset"].toString().isEmpty())connection.advanced.charset=before.creationContext["charset"].toString();
     if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && mysql(p.driver) && before.exists && !before.creationContext["character_set_client"].toString().isEmpty())connection.advanced.charset=before.creationContext["character_set_client"].toString();
-    try{if(!supportsSourceDesign(original.driver,node.kind))fail("不支持此对象类型");if(p.readOnly)fail("只读连接不能修改对象");if(p.http.enabled)fail("HTTP 隧道不支持对象设计会话，请使用直连或 SSH");if(!supportsSourceDesign(p.driver,node.kind))fail("不支持此对象类型");if(remove && !before.exists)fail("对象尚未创建");
+    try{if(!supportsSourceDesign(original.driver,node))fail("不支持此对象类型");if(p.readOnly)fail("只读连接不能修改对象");if(p.http.enabled)fail("HTTP 隧道不支持对象设计会话，请使用直连或 SSH");if(!supportsSourceDesign(p.driver,node.kind))fail("不支持此对象类型");if(remove && !before.exists)fail("对象尚未创建");
+        if (postgresJdbc) {
+            connection.advanced.initialSql.clear();
+            if (before.exists && (before.node.kind!=node.kind || before.node.database!=node.database ||
+                before.node.schema!=node.schema || before.node.object!=node.object || before.node.key!=node.key))
+                fail("JDBC 例程身份已变化，请重新读取。");
+        }
         if (interSystemsView) {
             if (node.schema.isEmpty() || isSystemCatalogNode(p.driver,node))
                 fail("请选择用户命名空间下的普通视图。");
@@ -1735,6 +1782,18 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 statement = rewriteSourceTarget(QString::fromUtf8(definition),p,node);
             else
                 statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !derbyView && !postgresMaterializedView && !cockroachView && !replaceTdSqlView && !replaceExternalFunction && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")),heatWaveView || ((p.driver==K::HsqlDb || p.driver==K::Impala || hasOlapWorkbench(p.driver) || interSystemsView) && node.kind=="view"));
+            if (postgresJdbc) {
+                const auto words=design::tokens(QString::fromUtf8(definition),p.driver);
+                const auto first=std::find_if(words.cbegin(),words.cend(),[](const auto& part) {
+                    return part.kind!=sql::TokenKind::Comment;
+                });
+                if (first==words.cend() || first->text.compare("CREATE",Qt::CaseInsensitive)!=0 ||
+                    found.ifNotExists || !found.database.isEmpty())
+                    fail("只接受当前 Schema 中单条 CREATE FUNCTION 或 CREATE PROCEDURE 定义。");
+                std::string singleError;
+                if (!sql::isSingleStatement(view,dialect(p.driver),singleError))
+                    fail(QString::fromStdString(singleError));
+            }
         }
         if (p.driver==K::Phoenix) connection.advanced.initialSql.clear();
         if (p.driver==K::Impala) {
@@ -1851,6 +1910,11 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if (p.driver==K::HsqlDb && node.kind=="view" && (node.schema.isEmpty() || isSystemCatalogNode(p.driver,node)))
             fail("请选择 HyperSQL 用户 Schema 中的视图。");
         db=connectDatabase(connection);
+        if (postgresJdbc) {
+            requireGenericJdbcPostgresScope(*db,node,cancel,true);
+            checked(*db,"SET search_path = pg_catalog",cancel);
+            db->setJdbcSerializable(cancel);
+        }
         if (p.driver==K::GBase8a && node.kind=="materializedView") {
             if (remove) {
                 const auto live=readGbaseMaterializedView(*db,p,node,cancel);
@@ -1987,7 +2051,8 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             if (!remove && node.kind == "view" && p.driver == K::SQLServer &&
                 fresh.creationContext["readOnlyDefinition"].toBool())
                 fail(fresh.creationContext["readOnlyReason"].toString());
-            if (fresh.sql != before.sql || fresh.sqlMode != before.sqlMode || fresh.creationContext != before.creationContext)
+            if (fresh.sql != before.sql || fresh.sqlMode != before.sqlMode || fresh.creationContext != before.creationContext ||
+                (postgresJdbc && fresh.node.detail!=before.node.detail))
                 fail("对象已被其他会话修改，请重新读取后核对");
         }
         if(before.exists && !remove && (isRoutineObject(node.kind) || node.kind=="view")) {
@@ -2004,6 +2069,9 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 checked(*db,"SET SESSION collation_connection="+literal(before.creationContext["collation_connection"].toString(),p.driver),cancel);
         }
         QStringList priorOids;if(navidog::usesNativePostgres(p.driver) && isRoutineObject(node.kind))priorOids=pgOids(*db,(usesRenamedPostgresCatalog(original.driver)) ? original : p,node,cancel);
+        if (postgresJdbc && !remove) {
+            checked(*db,"SET LOCAL search_path = pg_catalog, "+quoteIdentifier(node.schema,p.driver),cancel);
+        }
         QStringList triggers;if(p.driver==K::SQLite && before.exists && !remove){auto list=checked(*db,"SELECT sql FROM "+quoteIdentifier(node.schema.isEmpty()?QString("main"):node.schema,p.driver)+".sqlite_schema WHERE type='trigger' AND tbl_name="+literal(node.object,p.driver)+" AND sql IS NOT NULL ORDER BY name",cancel,{4096,4*1024*1024,1048576});if(list.truncated || list.cellTruncated)fail("视图触发器超过完整读取上限，已取消修改");for(auto row:list.rows)triggers<<row[0].toString();}
         if(mysql(p.driver) && before.exists && isRoutineObject(node.kind) && !remove){try{grants=mysqlGrants(*db,p,node,cancel,original.driver==K::GBase8a);}catch(const std::exception& e){fail("无法完整读取例程授权，已取消重建以保留原授权："+QString::fromUtf8(e.what()));}checked(*db,"SET SESSION sql_mode="+literal(before.sqlMode,p.driver),cancel);}
         if(node.kind=="trigger" && before.exists && !remove){restoreMysqlTriggerContext(*db,before,cancel);statement=mysqlTriggerRecreateSql(statement,p,before.creationContext);}
@@ -2073,10 +2141,16 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         }
         auto actualNode=node;
         if (derbyView && !remove) actualNode.key.clear();
+        if (postgresJdbc && !remove) checked(*db,"SET LOCAL search_path = pg_catalog",cancel);
         if(navidog::usesNativePostgres(p.driver) && isRoutineObject(node.kind) && !remove){auto current=pgOids(*db,(usesRenamedPostgresCatalog(original.driver)) ? original : p,node,cancel);if(before.exists && current!=priorOids)fail(original.driver==K::YugabyteDb?"例程重载目录在保存期间发生变化，请重新读取核对。":"已有例程的参数签名发生变化，请新建重载；本次修改已回滚");if(before.exists)actualNode=before.node;else{for(auto oid:current)if(!priorOids.contains(oid))actualNode.key=oid;if(actualNode.key.isEmpty())fail("未能唯一确认新建例程");if(original.driver==K::Doltgres){auto args=actualNode;args.kind="parameters";const auto r=loadCatalog(*db,original,args,cancel);if(!r.error.isEmpty() || r.truncated || r.cancelled)fail("未能完整读取新建例程参数签名："+r.error);actualNode.detail=routineInputTypeSignature(r.nodes);}else{auto r=checked(*db,"SELECT "+PostgresCatalogNames((usesRenamedPostgresCatalog(original.driver)) ? original.driver : p.driver)
     .object("get_function_identity_arguments")+"("+actualNode.key+")",cancel);actualNode.detail=r.rows[0][0].toString();}}}
         if (!remove && p.driver==K::ArgoDb && node.kind=="materializedView")
             actualNode.tableProperties["argoMaterializedV2"]=!statement.startsWith("CREATE MATERIALIZED VIEW",Qt::CaseInsensitive);
+        if (postgresJdbc && !remove) {
+            const auto saved=readSourceDefinition(*db,original,actualNode,cancel);
+            if (before.exists && saved.node.detail!=before.node.detail)
+                fail("例程定义的参数签名发生变化，请新建重载。");
+        }
         if(transaction){commitAttempted=true;transact(TransactionAction::Commit,cancel);transaction=false;}out.applied=true;out.deleted=remove;out.definition.node=actualNode;out.definition.exists=!remove;
         if(!remove && p.driver==K::Impala && actualNode.kind=="function")
             actualNode=impalaFunctionIdentity(actualNode,statement);

@@ -1056,9 +1056,12 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
     std::unique_ptr<Database> db;
     bool tx = false, attempted = false, changed = false, commitAttempted = false, triggerCreated=false;
     QString createdHelper;
-    const auto k = p.driver;
+    const bool generic=isGenericJdbc(p.driver) && genericJdbcPostgresObject(desired);
+    auto syntax=p;
+    if (generic) syntax.driver=K::PostgreSQL;
+    const auto k=syntax.driver;
     CatalogNode n = desired;
-    n.schema = schema(p, n);
+    n.schema = schema(syntax, n);
     try {
         if (!supportsCrossDatabaseTriggers(k))
             fail("此数据库不支持触发器定义设计");
@@ -1066,6 +1069,9 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             fail("触发器修改需要可写的直连或 SSH 连接");
         if (remove && !before.exists)
             fail("触发器尚未创建");
+        if (generic && before.exists && (before.node.database!=n.database || before.node.schema!=n.schema ||
+            before.node.kind!=n.kind || before.node.object!=n.object || before.node.key!=n.key))
+            fail("JDBC 触发器身份已变化，请重新读取。");
         if(!remove && before.creationContext["readOnlyDefinition"].toBool())fail(before.creationContext["readOnlyReason"].toString());
         QStringList sql;
         if (!remove) {
@@ -1076,6 +1082,8 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                 (sql.size() == 2 && (!usesPostgresTriggers(k) || before.exists)))
                 fail("一次仅保存一个触发器；新建 PostgreSQL 触发器可附带一个新触发函数");
             auto h = header(sql.back(), k);
+            if (generic && !h.table.catalog.isEmpty())
+                fail("JDBC 触发器需要使用同一数据库中的 Schema 和表名。");
             if(!h.table.catalog.isEmpty() && h.table.catalog!=p.database)fail("触发器目标表必须位于当前数据库");
             if (h.name.name != n.object || (!h.name.scope.isEmpty() && h.name.scope != n.schema) ||
                 (usesPostgresTriggers(k) && !h.name.scope.isEmpty()))
@@ -1145,6 +1153,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             if(k==K::SapHana && sql.back().trimmed().endsWith(';')){sql.back()=sql.back().trimmed();sql.back().chop(1);}
         }
         auto connection = p;
+        if (generic) connection.advanced.initialSql.clear();
         if (k==K::Derby) {
             if (n.schema.isEmpty() || isSystemCatalogNode(k,n)) fail("请选择 Derby 用户触发器。");
             connection.advanced.initialSql.clear();
@@ -1159,6 +1168,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             connection.advanced.initialSql.clear();
         }
         db = connectDatabase(connection);
+        if (generic) requireGenericJdbcPostgresScope(*db,n,c,true);
         if (k==K::Derby) {
             const auto compiler=before.exists && !remove ? before.creationContext.value("derbyCompileSchema").toString() : n.schema;
             if (compiler.isEmpty()) fail("无法确认 Derby 触发器的编译 Schema。");
@@ -1184,6 +1194,10 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             if (hasGaussDatabaseNode(k)) gaussTransaction(*db,TransactionAction::Begin,c);
             else transaction(*db, TransactionAction::Begin, c);
             tx = true;
+            if (generic) {
+                run(*db,"SET LOCAL search_path = pg_catalog",c);
+                run(*db,"LOCK TABLE "+qualified(n.schema,n.key,k)+" IN SHARE ROW EXCLUSIVE MODE",c);
+            }
             if (k==K::IvorySql) {
                 run(*db, "SET LOCAL ivorysql.identifier_case_switch = normal", c);
                 if (before.exists)
@@ -1191,7 +1205,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             }
         }
         if (before.exists) {
-            const auto fresh = readTriggerDefinition(*db, p, before.node, c);
+            const auto fresh = readTriggerDefinition(*db, syntax, before.node, c);
             if (fresh.sql != before.sql || fresh.creationContext != before.creationContext)
                 fail("触发器已被其他会话修改，请重新读取后核对");
         }
@@ -1217,7 +1231,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
         attempted = true;
         if (remove ||
             (before.exists && (k==K::SQLite || usesPostgresTriggers(k) || isH2Family(k) || k==K::HsqlDb || k==K::Derby))) {
-            run(*db, triggerDropSql(p, before.node), c);
+            run(*db, triggerDropSql(syntax, before.node), c);
             changed = true;
         }
         if (!remove) {
@@ -1235,10 +1249,16 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                 if (!errors.isEmpty())
                     fail("触发器编译失败：\n" + errors);
             }
-            restoreState(*db, p, before, n, c);
+            restoreState(*db, syntax, before, n, c);
             if (k==K::Derby) n.tableProperties.remove("derbyTriggerId");
             if (k==K::XuguDb) n.tableProperties.remove("xuguTriggerId");
             if(k==K::SapHana){n.tableProperties.remove("triggerOid");const auto checked=readTriggerDefinition(*db,p,n,c);if(checked.creationContext.value("valid").toString().compare("TRUE",Qt::CaseInsensitive)!=0)fail("服务器报告触发器处于无效状态");}
+            if (generic) {
+                const auto saved=readTriggerDefinition(*db,syntax,n,c);
+                if (before.exists && (saved.creationContext.value("state")!=before.creationContext.value("state") ||
+                    saved.creationContext.value("comment")!=before.creationContext.value("comment")))
+                    fail("触发器状态或注释未能保留，本次修改已取消。");
+            }
         }
         if (tx) {
             commitAttempted = true;
@@ -1252,7 +1272,8 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
         out.definition.exists = !remove;
         if (!remove)
             try {
-                out.definition = readTriggerDefinition(*db, p, n, c);
+                if (generic) run(*db,"SET search_path = pg_catalog",c);
+                out.definition = readTriggerDefinition(*db, syntax, n, c);
                 if(out.definition.creationContext.value("readOnlyDefinition").toBool())out.warning=out.definition.creationContext["readOnlyReason"].toString();
             } catch (const std::exception &e) {
                 out.refreshError = QString::fromUtf8(e.what());

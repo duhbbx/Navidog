@@ -73,6 +73,10 @@ public:
                                         const Cancellation&) {
         throw std::runtime_error("此驱动没有通用 JDBC 分页接口");
     }
+    virtual QueryResult executeJdbcWithWarnings(const QString&, const QVector<QVariant>&, QueryLimits,
+                                                const Cancellation&) {
+        throw std::runtime_error("此驱动没有通用 JDBC 会话跟踪接口");
+    }
     virtual QueryResult executeJdbcCall(const QString&, const QVector<JdbcCallParameter>&, QueryLimits,
                                         const Cancellation&, bool collectWarnings = false) {
         Q_UNUSED(collectWarnings);

@@ -27,6 +27,7 @@ constexpr bool supportsMaterializedViewRevision(DatabaseKind kind) {
 bool supportsSourceDesign(DatabaseKind,const QString& kind);
 bool supportsSourceDesign(DatabaseKind,const CatalogNode&);
 DatabaseKind genericJdbcViewDialect(const CatalogNode&);
+bool genericJdbcPostgresObject(const CatalogNode&);
 QString genericJdbcViewSaveSql(const CatalogNode&,const QString&,bool existing);
 SourceDefinition materializedViewRevisionDraft(const ConnectionProfile&, const SourceDefinition&, const QString& newName);
 QString sourceTemplate(const ConnectionProfile&,const CatalogNode&);

@@ -931,6 +931,29 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
 }
 
 inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown){
+    using A=NodeAction;
+    if (isGenericJdbc(driver) && genericJdbcPostgresObject(n)) {
+        const bool writable=n.tableProperties.value("jdbcPostgresWritable").toBool();
+        if (n.kind=="functions" || n.kind=="procedures" || n.kind=="triggers")
+            return writable ? QVector<A>{A::NewSource,A::Separator,A::Refresh,A::CopyName}
+                            : QVector<A>{A::Refresh,A::CopyName};
+        if (n.kind=="trigger")
+            return writable ? QVector<A>{A::EditSource,A::TriggerFunction,A::DropSource,A::Separator,A::Refresh,A::CopyName}
+                            : QVector<A>{A::EditSource,A::TriggerFunction,A::Refresh,A::CopyName};
+        auto actions=QVector<A>{A::EditSource,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
+        if (writable) {
+            actions.insert(1,A::CallSource);
+            actions.insert(2,A::DebugSource);
+            actions.insert(3,A::DropSource);
+            actions.insert(4,A::Separator);
+        }
+        return actions;
+    }
+    if (isGenericJdbc(driver) && n.kind=="schema" && n.tableProperties.value("jdbcPostgresAccounts").toBool()) {
+        auto actions=nodeActions(n.kind,opened,driver);
+        actions.prepend(A::ServerAccounts);
+        return actions;
+    }
     if (isGenericJdbc(driver) && (isSourceRelation(n.kind) || n.kind=="views" || n.kind=="materializedViews")) {
         auto actions=nodeActions(n.kind,opened,driver);
         if (genericJdbcViewDialect(n)!=DatabaseKind::Unknown) {
