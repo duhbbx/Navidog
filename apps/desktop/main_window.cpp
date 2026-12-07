@@ -4,6 +4,7 @@
 #include "quesail/sequence_design.hpp"
 #include "quesail/vector_service.hpp"
 #include "main_window.hpp"
+#include "ai_assistant.hpp"
 #include "quesail/query_data_source.hpp"
 #include "query_snippet_controller.hpp"
 #include "mysql_accounts_pane.hpp"
@@ -525,6 +526,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
             &MainWindow::showQuickBackup);
     connect(quickEntries_, &QuickEntryBar::automationRequested, this,
             &MainWindow::showQuickAutomation);
+    connect(quickEntries_, &QuickEntryBar::aiRequested, this, &MainWindow::openAiAssistant);
     connect(quickEntries_, &QuickEntryBar::biRequested, this,
             &MainWindow::showQuickBi);
     connect(navigation_, &NavigationPane::serverAccountsRequested, this,
@@ -807,14 +809,62 @@ int MainWindow::addWorkspaceTab(WorkspacePane *pane, const QString &title, const
     refreshSqlTextAppearances(*pane);
     return index;
 }
+void MainWindow::openAiAssistant() {
+    if (!aiAssistant_) {
+        auto context = [this] {
+            AiQueryContext result;
+            const auto *pane = currentPane();
+            if (!pane || pane->kind != quesail::WorkspaceTabKind::Query)
+                return result;
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                [pane](const auto &p) { return p.id == pane->profileId; });
+            if (profile != profiles_.cend()) {
+                if (quesail::isCommandDatabase(profile->driver) || profile->driver == quesail::DatabaseKind::Ssh)
+                    return result;
+                result.profileId = profile->id;
+                result.profileName = profile->name;
+                result.identity = quesail::metadataIdentity(*profile) + QChar::Null + profile->database;
+                result.driver = profile->driver;
+                result.database = quesail::metadataDatabase(*profile, pane->database);
+                result.schema = pane->schema;
+                result.metadata = metadata_->snapshot(*profile, result.database, result.schema);
+            }
+            const auto cursor = pane->editor->textCursor();
+            if (cursor.hasSelection())
+                result.selection = cursor.selectedText().replace(QChar::ParagraphSeparator, '\n');
+            return result;
+        };
+        auto openDraft = [this](const AiQueryContext &context, const QString &sql) {
+            if (!context.profileId.isEmpty()) {
+                const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                    [&context](const auto &p) { return p.id == context.profileId; });
+                if (profile == profiles_.cend() ||
+                    (quesail::metadataIdentity(*profile) + QChar::Null + profile->database) != context.identity)
+                    return false;
+            }
+            newQuery(sql, context.profileId, context.database, quesail::WorkspaceTabKind::Query,
+                     context.schema, true, false);
+            return true;
+        };
+        aiAssistant_ = new AiAssistant(dataDirectory_, context, [this] { return profiles_; }, openDraft, this);
+        addDockWidget(Qt::RightDockWidgetArea, aiAssistant_);
+        resizeDocks({aiAssistant_}, {405}, Qt::Horizontal);
+        connect(tabs_, &QTabWidget::currentChanged, aiAssistant_, [this] { aiAssistant_->refreshContext(); });
+    }
+    aiAssistant_->show();
+    aiAssistant_->raise();
+    aiAssistant_->refreshContext();
+}
+
 void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                           const QString &explicitDatabase,
                           quesail::WorkspaceTabKind kind,
-                          const QString &explicitSchema, bool forceSqlEditor) {
-    auto id = explicitProfile.isEmpty() ? connection_->currentData().toString()
+                          const QString &explicitSchema, bool forceSqlEditor,
+                          bool useSelectedConnection) {
+    auto id = useSelectedConnection && explicitProfile.isEmpty() ? connection_->currentData().toString()
                                         : explicitProfile;
     QString database = explicitDatabase, schema = explicitSchema;
-    if (explicitProfile.isEmpty() && sql.isEmpty()) {
+    if (useSelectedConnection && explicitProfile.isEmpty() && sql.isEmpty()) {
         auto *item = navigation_->currentItem();
         if (item && !item->data(0, Qt::UserRole).toString().isEmpty()) {
             id = item->data(0, Qt::UserRole).toString();
@@ -2635,6 +2685,9 @@ void MainWindow::setupMenus() {
     settings->setMenuRole(QAction::PreferencesRole);
     settings->setShortcut(QKeySequence("Ctrl+,"));
     tools->addSeparator();
+    auto *assistant = addIconAction(*tools, Icon::Message, "AI 助手", this, &MainWindow::openAiAssistant);
+    assistant->setObjectName("menuAiAssistant");
+    assistant->setShortcut(QKeySequence("Ctrl+Shift+I"));
     addIconAction(*tools, Icon::Plug, "驱动与运行时", this, [this] { openDriverManager(); })
         ->setObjectName("menuDriverStatus");
     updateNodeActions();

@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/quesail/agent">
+        <file alias="SKILL.md">../../skills/quesail/SKILL.md</file>
+    </qresource>
+</RCC>

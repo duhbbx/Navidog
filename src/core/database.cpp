@@ -30,6 +30,7 @@
 #include <mutex>
 #include <QHash>
 #include <QScopeGuard>
+#include <QSet>
 #ifdef QUESAIL_HAS_POSTGRES
 #include <libpq-fe.h>
 #endif
@@ -134,6 +135,36 @@ void validate(const QString& query, sql::Dialect dialect,bool definitionMode=fal
 }
 class SQLiteDatabase final : public Database {
     sqlite3* db_ = nullptr;
+    bool agentRead_ = false;
+
+    static int authorizeAgentRead(void*, int action, const char* object, const char* detail,
+                                  const char* database, const char*) {
+        switch (action) {
+        case SQLITE_SELECT:
+        case SQLITE_RECURSIVE:
+            return SQLITE_OK;
+        case SQLITE_READ:
+            return database && std::strcmp(database, "main") == 0 ? SQLITE_OK : SQLITE_DENY;
+        case SQLITE_FUNCTION: {
+            static const QSet<QByteArray> allowed{
+                "abs", "avg", "cast", "char", "coalesce", "concat", "concat_ws",
+                "count", "date", "datetime", "dense_rank", "first_value", "format",
+                "glob", "group_concat", "hex", "ifnull", "iif", "instr", "json",
+                "json_array", "json_array_length", "json_extract", "json_group_array",
+                "json_group_object", "json_object", "json_quote", "json_type",
+                "json_valid", "julianday", "lag", "last_value", "lead", "length", "like",
+                "lower", "ltrim", "max", "min", "nth_value", "ntile", "nullif",
+                "printf", "quote", "rank", "replace", "round", "row_number", "rtrim",
+                "strftime", "substr", "substring", "sum", "time", "total", "trim",
+                "typeof", "unicode", "unixepoch", "upper", "->", "->>"};
+            return detail && allowed.contains(QByteArray(detail).toLower()) ? SQLITE_OK : SQLITE_DENY;
+        }
+        default:
+            Q_UNUSED(object);
+            return SQLITE_DENY;
+        }
+    }
+
 public:
     explicit SQLiteDatabase(const ConnectionProfile& p) {
         // Existing connections never silently create a mistyped path.
@@ -148,12 +179,40 @@ public:
     QString serverVersion() override { return QString::fromUtf8(sqlite3_libversion()); }
     ~SQLiteDatabase() override { if (db_) sqlite3_close(db_); }
     QueryResult execute(const QString& query, QueryLimits limits, const Cancellation& cancel) override { return executeBound(query,{},limits,cancel); }
+    QueryResult executeAgentRead(const QString &query, QueryLimits limits, const Cancellation &cancel) override {
+        if (sqlite3_db_readonly(db_, "main") != 1)
+            fail("The SQLite connection must be opened read-only.");
+        const auto bytes = query.toUtf8();
+        const auto parsed = sql::lex(std::string_view(bytes.constData(), bytes.size()), sql::Dialect::SQLite);
+        const auto first = std::find_if(parsed.tokens.begin(), parsed.tokens.end(), [](const auto &token) {
+            return token.kind != sql::TokenKind::Comment;
+        });
+        if (!parsed.diagnostics.empty() || first == parsed.tokens.end() ||
+            first->kind != sql::TokenKind::Word)
+            fail("Expected one SELECT or read-only WITH statement.");
+        const auto opening = bytes.mid(first->begin, first->end - first->begin).toUpper();
+        if (opening != "SELECT" && opening != "WITH")
+            fail("Expected one SELECT or read-only WITH statement.");
+        if (sqlite3_db_config(db_, SQLITE_DBCONFIG_TRUSTED_SCHEMA, 0, nullptr) != SQLITE_OK ||
+            sqlite3_set_authorizer(db_, authorizeAgentRead, nullptr) != SQLITE_OK)
+            fail("Could not enable the SQLite read-only policy.");
+        agentRead_ = true;
+        const auto reset = qScopeGuard([this] {
+            agentRead_ = false;
+            sqlite3_set_authorizer(db_, nullptr, nullptr);
+        });
+        return executeBound(query, {}, limits, cancel);
+    }
     QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel) override {
         validate(query, sql::Dialect::SQLite,definitionMode_); Collector c(limits); c.preview = &preview_;
         const auto bytes = query.toUtf8(); sqlite3_stmt* raw = nullptr;const char* tail=nullptr;
-        if (sqlite3_prepare_v2(db_, bytes.constData(), bytes.size(), &raw, &tail) != SQLITE_OK) fail(QString::fromUtf8(sqlite3_errmsg(db_)));
+        if (sqlite3_prepare_v3(db_, bytes.constData(), bytes.size(),
+                               agentRead_ ? SQLITE_PREPARE_NO_VTAB : 0, &raw, &tail) != SQLITE_OK)
+            fail(QString::fromUtf8(sqlite3_errmsg(db_)));
         std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> stmt(raw, sqlite3_finalize);
         if (!stmt) fail("SQL 没有可运行的内容");
+        if (agentRead_ && (!sqlite3_stmt_readonly(stmt.get()) || sqlite3_column_count(stmt.get()) == 0))
+            fail("Expected one SELECT or read-only WITH statement.");
         if(tail){auto remainder=QByteArray(tail);auto parsed=sql::lex(std::string_view(remainder.constData(),remainder.size()),sql::Dialect::SQLite);for(auto token:parsed.tokens)if(token.kind!=sql::TokenKind::Comment)fail("一次只能执行一个完整定义");}
         if(sqlite3_bind_parameter_count(stmt.get())!=parameters.size())fail("绑定参数数量不匹配");
         for(int i=0;i<parameters.size();++i) {
@@ -889,6 +948,9 @@ public:
         if (preview_)
             return database_->executeWithPreview(sql, &values, limits, cancel, preview_);
         return database_->executeBound(sql, values, limits, cancel);
+    }
+    QueryResult executeAgentRead(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
+        return database_->executeAgentRead(sql, limits, cancel);
     }
     QueryResult readPreparedPlan(const QString &sql, QueryLimits limits, const Cancellation &cancel) override {
         return database_->readPreparedPlan(sql, limits, cancel);

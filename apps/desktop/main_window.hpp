@@ -19,6 +19,7 @@ enum class Db2MqtAction;
 enum class CqlTableAction;
 }
 class ApplicationHelp;
+class AiAssistant;
 class ConnectionController;
 class EditorSqlTools;
 class MetadataController;
@@ -78,6 +79,8 @@ class MainWindow final : public QMainWindow {
     quesail::BackgroundTasks* tasks_;
     quesail::ui::TaskCenter* taskCenter_;
     std::unique_ptr<MetadataController> metadata_;
+    AiAssistant *aiAssistant_ = nullptr;
+    void openAiAssistant();
     std::unique_ptr<EditorSqlTools> editorSqlTools_;
     ConnectionController *connectionController_;
     QuerySessionController *querySessions_;
@@ -229,7 +232,8 @@ class MainWindow final : public QMainWindow {
     newQuery(const QString &sql = {}, const QString &profileId = {},
              const QString &database = {},
              quesail::WorkspaceTabKind kind = quesail::WorkspaceTabKind::Query,
-             const QString &schema = {}, bool forceSqlEditor = false);
+             const QString &schema = {}, bool forceSqlEditor = false,
+             bool useSelectedConnection = true);
     void openTableDesigner(QTreeWidgetItem *, bool existing);
     void openTableDesigner(const QString &id, quesail::CatalogNode, bool existing);
     TablePane *createTablePane(const quesail::ConnectionProfile &,

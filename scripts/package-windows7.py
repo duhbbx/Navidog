@@ -13,6 +13,7 @@ stage=root/'dist'/f'Quesail-{platform}'
 if stage.exists():shutil.rmtree(stage)
 stage.mkdir(parents=True)
 shutil.copy2(binary,stage/'quesail.exe')
+shutil.copy2(binary.with_name('quesail-cli.exe'),stage/'quesail-cli.exe')
 for name in ['Qt5Core.dll','Qt5Gui.dll','Qt5Widgets.dll','Qt5Network.dll']:
     shutil.copy2(qt/'bin'/name,stage/name)
 for name in ['libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll']:

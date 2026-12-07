@@ -2,6 +2,7 @@
 #include "operation_monitor.hpp"
 #include "startup_timing.hpp"
 #include "quesail/brand_compatibility.hpp"
+#include "quesail/agent_access.hpp"
 #include "quesail/local_store.hpp"
 #include <QSettings>
 #include <QApplication>
@@ -19,10 +20,6 @@ int main(int argc, char** argv) {
     StartupTiming startup;
     QApplication app(argc, argv);
     startup.mark("qt_application");
-    const auto previousBrand = quesail::previousProductName();
-    app.setApplicationName(previousBrand);
-    app.setOrganizationName(previousBrand);
-    const auto previousData = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     app.setApplicationName("Quesail");
     app.setOrganizationName("Quesail");
     app.setApplicationDisplayName("Quesail");
@@ -59,13 +56,8 @@ int main(int argc, char** argv) {
     if (parser.isSet("verify-app-icon"))
         return applicationIcon.isNull() || applicationIcon.pixmap(32,32).isNull() ? 2 : 0;
 
-    const auto harbor = QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation))
-        .filePath("Harbor/HarborDB");
-    const auto defaultData = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     const auto data = parser.isSet("data-dir") ? parser.value("data-dir") :
-        quesail::hasLocalWorkspace(defaultData) ? defaultData :
-        quesail::hasLocalWorkspace(harbor) ? harbor :
-        quesail::hasLocalWorkspace(previousData) ? previousData : defaultData;
+        quesail::defaultWorkspaceDirectory();
 
     QDir().mkpath(data);
     QLockFile workspaceLock(QDir(data).filePath("harbor.lock"));
@@ -84,6 +76,7 @@ int main(int argc, char** argv) {
         QSettings settings;
         const auto migrated = QStringLiteral("branding/preferences-migrated");
         if (!settings.value(migrated, false).toBool()) {
+            const auto previousBrand = quesail::previousProductName();
             QSettings previous(previousBrand, previousBrand);
             for (const auto& key : previous.allKeys())
                 if (!settings.contains(key)) settings.setValue(key, previous.value(key));

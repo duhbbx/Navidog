@@ -1,4 +1,5 @@
 #include "task_center.hpp"
+#include <QDockWidget>
 #include "ssh_terminal.hpp"
 #include "ssh_pane.hpp"
 #include "redis_browser_pane.hpp"
@@ -147,6 +148,88 @@ class UiTest : public QObject {
     }
 
 private slots:
+    void aiDraftKeepsTheRequestConnection() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        quesail::ConnectionProfile first;
+        first.id = "ai-fixture-first";
+        first.name = "First fixture";
+        first.database = quesail::ensureDemoDatabase(directory.path());
+        auto second = first;
+        second.id = "ai-fixture-second";
+        second.name = "Second fixture";
+        quesail::ProfileStore(quesail::localStorePath(directory.path())).save({first, second});
+
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        QPointer<QTcpSocket> request;
+        QByteArray received;
+        connect(&server, &QTcpServer::newConnection, this, [&] {
+            request = server.nextPendingConnection();
+            connect(request, &QTcpSocket::readyRead, &server, [&] { received += request->readAll(); });
+        });
+
+        QSettings settings;
+        const auto oldEndpoint = settings.value("ai/endpoint");
+        const auto oldModel = settings.value("ai/model");
+        const auto restore = qScopeGuard([&] {
+            if (oldEndpoint.isValid()) settings.setValue("ai/endpoint", oldEndpoint);
+            else settings.remove("ai/endpoint");
+            if (oldModel.isValid()) settings.setValue("ai/model", oldModel);
+            else settings.remove("ai/model");
+        });
+        settings.setValue("ai/endpoint", QString("http://127.0.0.1:%1/v1").arg(server.serverPort()));
+        settings.setValue("ai/model", "fixture");
+
+        MainWindow window(directory.path(), nullptr, nullptr, false);
+        window.resize(1250, 810);
+        window.show();
+        auto *tabs = window.findChild<QTabWidget *>("queryTabs");
+        window.findChild<QToolButton *>("newQuery")->click();
+        auto *original = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(original);
+        original->profileId = first.id;
+        original->database = first.database;
+        original->editor->setPlainText("SELECT id FROM customers;");
+        original->editor->selectAll();
+
+        auto *action = window.findChild<QAction *>("menuAiAssistant");
+        QVERIFY(action);
+        action->trigger();
+        auto *assistant = window.findChild<QDockWidget *>("aiAssistant");
+        QVERIFY(assistant && assistant->isVisible());
+        auto *question = assistant->findChild<QPlainTextEdit *>("aiQuestion");
+        auto *included = assistant->findChild<QCheckBox *>("aiIncludeSelection");
+        QVERIFY(included->isEnabled());
+        included->setChecked(true);
+        question->setPlainText("写一条测试 SQL");
+        assistant->findChild<QPushButton *>("aiSend")->click();
+        QTRY_VERIFY(received.contains("SELECT id FROM customers;"));
+
+        window.findChild<QToolButton *>("newQuery")->click();
+        auto *other = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(other && other != original);
+        other->profileId = second.id;
+        other->database = second.database;
+        other->editor->setPlainText("SELECT 99;");
+
+        const QByteArray answer = R"({"choices":[{"message":{"content":"草稿\n```sql\nSELECT 42;\n```"}}]})";
+        request->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                       QByteArray::number(answer.size()) + "\r\nConnection: close\r\n\r\n" + answer);
+        request->disconnectFromHost();
+        auto *open = assistant->findChild<QPushButton *>("aiOpenDraft");
+        QTRY_VERIFY(open->isEnabled());
+        QSignalSpy execution(&window, &MainWindow::queryFinished);
+        open->click();
+        auto *draft = qobject_cast<QueryPane *>(tabs->currentWidget());
+        QVERIFY(draft && draft != original && draft != other);
+        QCOMPARE(draft->profileId, first.id);
+        QCOMPARE(draft->editor->toPlainText(), QString("SELECT 42;"));
+        QCOMPARE(original->editor->toPlainText(), QString("SELECT id FROM customers;"));
+        QCOMPARE(other->editor->toPlainText(), QString("SELECT 99;"));
+        QCOMPARE(execution.size(), 0);
+    }
+
     void packageEditorsKeepSeparateIdentityAndRestorableDrafts() {
         using namespace quesail;
         for(auto kind:{DatabaseKind::Oracle,DatabaseKind::Dameng,DatabaseKind::MariaDB,DatabaseKind::Firebird,DatabaseKind::OpenGauss,DatabaseKind::Kingbase}) {

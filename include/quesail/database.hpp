@@ -66,6 +66,9 @@ protected:
 public:
     virtual ~Database() = default;
     virtual QueryResult execute(const QString&, QueryLimits, const Cancellation&) = 0;
+    virtual QueryResult executeAgentRead(const QString&, QueryLimits, const Cancellation&) {
+        throw std::runtime_error("This driver has no restricted read-only SQL executor.");
+    }
     virtual QueryResult executeBound(const QString&,const QVector<QVariant>&,QueryLimits,const Cancellation&) {
         throw std::runtime_error("此驱动尚未实现参数绑定");
     }

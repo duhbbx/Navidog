@@ -4,11 +4,12 @@ project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$project_dir"
 build_dir="${QUESAIL_BUILD_DIR:-build}"
 package_dir="${QUESAIL_PACKAGE_DIR:-$project_dir/dist}"
-cmake --build "$build_dir" --target quesail --parallel "${QUESAIL_JOBS:-6}"
+cmake --build "$build_dir" --target quesail quesail-cli --parallel "${QUESAIL_JOBS:-6}"
 stage_dir="$package_dir/Quesail.app"
 if [[ -e "$stage_dir" ]]; then rm -rf -- "$stage_dir"; fi
 mkdir -p "$package_dir"
 ditto "$build_dir/quesail.app" "$stage_dir"
+ditto "$build_dir/quesail-cli" "$stage_dir/Contents/MacOS/quesail-cli"
 jdbc_bundle="$stage_dir/Contents/Resources/jdbc"
 if [[ -d "$jdbc_bundle" ]]; then
   cmake -E rm -rf "$jdbc_bundle"
@@ -59,16 +60,19 @@ fi
 if [[ -d /opt/homebrew/opt/qtsvg/lib ]]; then
   deploy_args+=("-libpath=/opt/homebrew/opt/qtsvg/lib")
 fi
-other_binaries=()
+quesail_cli="$stage_dir/Contents/MacOS/quesail-cli"
+other_binaries=("-executable=$quesail_cli")
 quesail_binary="$stage_dir/Contents/MacOS/quesail"
 if [[ -f "$build_dir/firebird/lib/libfbclient.dylib" ]] &&
    otool -L "$quesail_binary" | grep -Fq '@rpath/firebird/lib/libfbclient.dylib'; then
   ditto "$build_dir/firebird" "$stage_dir/Contents/Frameworks/firebird"
   build_rpath="$(cd "$build_dir" && pwd -P)"
   for rpath in "$build_rpath" "$build_rpath/firebird/lib"; do
-    if otool -l "$quesail_binary" | grep -F "path $rpath " >/dev/null; then
-      install_name_tool -delete_rpath "$rpath" "$quesail_binary"
-    fi
+    for binary in "$quesail_binary" "$quesail_cli"; do
+      if otool -l "$binary" | grep -F "path $rpath " >/dev/null; then
+        install_name_tool -delete_rpath "$rpath" "$binary"
+      fi
+    done
   done
 fi
 obclient="$stage_dir/Contents/Frameworks/libquesail-obclient.dylib"
@@ -199,6 +203,7 @@ codesign --verify --deep --strict "$stage_dir"
 if [[ "${QUESAIL_PACKAGE_SMOKE_TEST:-1}" == 1 ]]; then
   "$stage_dir/Contents/MacOS/quesail" --version
   "$stage_dir/Contents/MacOS/quesail" --verify-app-icon
+  "$quesail_cli" --version
   if [[ -x "$build_dir/jdbc/runtime/bin/java" ]]; then
     "$build_dir/jdbc/runtime/bin/java" -version
   fi

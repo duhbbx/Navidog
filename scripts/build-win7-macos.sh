@@ -20,7 +20,7 @@ cmake -S "$project_dir" -B "$build_dir" -G Ninja \
   -DQUESAIL_SQLITE_SOURCE="$QUESAIL_WIN_DEPS/sqlite-amalgamation-3510000" \
   -DQUESAIL_WITH_POSTGRES=OFF -DQUESAIL_WITH_MYSQL=OFF -DQUESAIL_WITH_ORACLE=OFF \
   -DQUESAIL_WITH_SQLSERVER=OFF -DQUESAIL_BUILD_TESTS=OFF -DBUILD_TESTING=OFF
-cmake --build "$build_dir" --target quesail --parallel "${QUESAIL_JOBS:-6}"
+cmake --build "$build_dir" --target quesail quesail-cli --parallel "${QUESAIL_JOBS:-6}"
 python3 "$project_dir/scripts/package-windows7.py" \
   "$build_dir/quesail.exe" "$QUESAIL_WIN_QT" "$QUESAIL_LEGACY_MINGW_ROOT" "$windows_version"
 python3 "$project_dir/scripts/package-windows-setup.py" "$windows_version" "${QUESAIL_MAKENSIS:-makensis}"

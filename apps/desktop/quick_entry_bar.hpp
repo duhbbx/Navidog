@@ -24,6 +24,7 @@ signals:
     void backupRequested();
     void automationRequested();
     void biRequested();
+    void aiRequested();
 
 private:
     QToolButton *connectionButton_;

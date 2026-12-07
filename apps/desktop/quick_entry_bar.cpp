@@ -62,6 +62,9 @@ QuickEntryBar::QuickEntryBar(QWidget *parent) : OverflowStrip(parent) {
     connect(addAction("BI", "openBi", Icon::Bi), &QToolButton::clicked,
             this, &QuickEntryBar::biRequested);
 
+    connect(addAction("AI 助手", "openAiAssistant", Icon::Message), &QToolButton::clicked,
+            this, &QuickEntryBar::aiRequested);
+
     complete(actions);
     row()->addStretch();
 }

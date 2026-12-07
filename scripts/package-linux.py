@@ -38,6 +38,8 @@ def portable(build_dir, package_dir, label):
         shutil.copy2(source_root / "resources/branding/quesail-256.png", app / "quesail.png")
         executable = build_dir / "quesail"
         shutil.copy2(executable, app / "bin/quesail")
+        cli = build_dir / "quesail-cli"
+        shutil.copy2(cli, app / "bin/quesail-cli")
         service_bus_worker = build_dir / "quesail-servicebus-worker"
         if service_bus_worker.is_file():
             shutil.copy2(service_bus_worker, app / "bin" / service_bus_worker.name)
@@ -46,7 +48,7 @@ def portable(build_dir, package_dir, label):
             target = app / "lib/quesail/jdbc"
             target.mkdir(parents=True, exist_ok=True)
             shutil.copy2(jdbc / "quesail-jdbc-bridge.jar", target)
-        libraries = set(linked_libraries(executable))
+        libraries = set(linked_libraries(executable)) | set(linked_libraries(cli))
         for name in ("libqxcb.so", "libqoffscreen.so", "libqwayland-egl.so", "libqwayland-generic.so", "libqwayland.so"):
             plugin = qt_plugins / "platforms" / name
             if plugin.is_file():
@@ -66,15 +68,16 @@ def portable(build_dir, package_dir, label):
             if not re.match(r"^(?:ld-linux|ld64|lib(?:c|m|mvec|dl|pthread|rt|resolv|util|anl|nss_[^.]*)\.so)", library.name):
                 shutil.copy2(library, app / "lib" / library.name)
         (app / "bin/qt.conf").write_text("[Paths]\nPrefix=..\n")
-        launcher = app / "Quesail"
-        launcher.write_text(
-            '#!/bin/sh\n'
-            'root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
-            'export LD_LIBRARY_PATH="$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
-            'exec "$root/bin/quesail" "$@"\n'
-        )
-        launcher.chmod(0o755)
-        subprocess.run([launcher, "--version"], env=dict(os.environ, QT_QPA_PLATFORM="offscreen"), check=True)
+        for name, binary in (("Quesail", "quesail"), ("quesail-cli", "quesail-cli")):
+            launcher = app / name
+            launcher.write_text(
+                '#!/bin/sh\n'
+                'root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
+                'export LD_LIBRARY_PATH="$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
+                f'exec "$root/bin/{binary}" "$@"\n'
+            )
+            launcher.chmod(0o755)
+            subprocess.run([launcher, "--version"], env=dict(os.environ, QT_QPA_PLATFORM="offscreen"), check=True)
         subprocess.run(["tar", "-czf", package_dir / f"Quesail-{label}-Portable.tar.gz", "-C", work, "Quesail"], check=True)
 
 

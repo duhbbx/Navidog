@@ -20,11 +20,12 @@ set "PATH=%QUESAIL_MINGW_ROOT%\bin;%QUESAIL_QT_ROOT%\bin;%PATH%"
 set "PROJECT_ROOT=%~dp0.."
 cmake -S "%PROJECT_ROOT%" -B "%PROJECT_ROOT%\build-win%WINDOWS_VERSION%-native" -G "MinGW Makefiles" -DQUESAIL_WIN7=ON -DQUESAIL_LEGACY_WINDOWS_VERSION=%WINDOWS_VERSION% -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="%QUESAIL_QT_ROOT%" -DQUESAIL_SQLITE_SOURCE="%QUESAIL_SQLITE_SOURCE%" -DQUESAIL_WITH_POSTGRES=OFF -DQUESAIL_WITH_MYSQL=OFF -DQUESAIL_WITH_ORACLE=OFF -DQUESAIL_WITH_SQLSERVER=OFF -DQUESAIL_BUILD_TESTS=OFF -DBUILD_TESTING=OFF
 if errorlevel 1 exit /b 1
-cmake --build "%PROJECT_ROOT%\build-win%WINDOWS_VERSION%-native" --target quesail --parallel 2
+cmake --build "%PROJECT_ROOT%\build-win%WINDOWS_VERSION%-native" --target quesail quesail-cli --parallel 2
 if errorlevel 1 exit /b 1
 set "DIST=%PROJECT_ROOT%\dist\Quesail-Win%WINDOWS_VERSION%-x64"
 if not exist "%DIST%" mkdir "%DIST%"
 copy /y "%PROJECT_ROOT%\build-win%WINDOWS_VERSION%-native\quesail.exe" "%DIST%\quesail.exe" >nul
+copy /y "%PROJECT_ROOT%\build-win%WINDOWS_VERSION%-native\quesail-cli.exe" "%DIST%\quesail-cli.exe" >nul
 if exist "%QUESAIL_QT_ROOT%\bin\windeployqt.exe" (
   "%QUESAIL_QT_ROOT%\bin\windeployqt.exe" --release --no-translations --no-compiler-runtime "%DIST%\quesail.exe"
   if errorlevel 1 exit /b 1

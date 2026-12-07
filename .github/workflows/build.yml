@@ -144,7 +144,7 @@ jobs:
             "-DQUESAIL_LEGACY_WINDOWS_VERSION=$env:EDITION" -DBUILD_TESTING=OFF `
             -DQUESAIL_WITH_ORACLE=OFF -DQUESAIL_WITH_POSTGRES=OFF -DQUESAIL_WITH_MYSQL=OFF -DQUESAIL_WITH_SQLSERVER=OFF
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build --target quesail --parallel 3
+          cmake --build build --target quesail quesail-cli --parallel 3
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "$env:pythonLocation/python.exe" scripts/package-windows7.py build/quesail.exe $env:QT_ROOT_DIR $mingw $env:EDITION
       - name: Build and deploy modern edition
@@ -167,11 +167,11 @@ jobs:
             "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR" "-DQUESAIL_SQLITE_SOURCE=$env:QUESAIL_SQLITE_SOURCE" `
             -DBUILD_TESTING=OFF -DQUESAIL_BUNDLE_HIREDIS=ON
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build --config Release --target quesail --parallel 3
+          cmake --build build --config Release --target quesail quesail-cli --parallel 3
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $package = "dist/Quesail-Win$env:EDITION-x64"
           New-Item -ItemType Directory -Path $package -Force | Out-Null
-          Copy-Item build/Release/quesail.exe $package
+          Copy-Item build/Release/quesail.exe,build/Release/quesail-cli.exe $package
           if (Test-Path 'build/quesail-servicebus-worker.exe') {
             Copy-Item build/quesail-servicebus-worker.exe $package
           }
