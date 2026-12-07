@@ -1071,6 +1071,10 @@ private slots:
         const auto read=vectorServiceRequest(profile,chromaRecordRead(selected),{2});
         const auto prefix=QByteArray("/api/v2/tenants/research/databases/articles/collections/")+selected.object.toLatin1();
         QCOMPARE(read.path,prefix+"/conditional/get");
+        const auto unsupported=decodeVectorServiceResult(profile.driver,read,404,{},vectorRecordReadLimits,cancellation());
+        QVERIFY(unsupported.error.contains("未提供条件事务接口"));
+        const auto missing=decodeVectorServiceResult(profile.driver,read,404,R"({"error":"Collection not found"})",{},cancellation());
+        QVERIFY(missing.error.contains("Collection not found"));
         const auto snapshot=decodeVectorServiceResult(profile.driver,read,200,
             "{\"read_token\":9007199254740993,\"ids\":[\"record/one\"],\"documents\":[\"original\"]}",
             vectorRecordReadLimits,cancellation());
