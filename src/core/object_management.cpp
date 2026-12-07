@@ -987,7 +987,7 @@ QVector<CatalogObjectChange> materializedViewSettings(K driver, const CatalogNod
         return {Change::SetMaterializedViewRefreshMode};
     if (usesTranswarpWarehouse(driver)) return {Change::SetMaterializedViewRewrite, Change::SetMaterializedViewRefreshMode};
     if (driver==K::Redshift) return node.tableProperties.value("redshiftSubtype").toString()=="ICEBERG MATERIALIZED VIEW"
-        ? QVector<Change>{} : QVector<Change>{Change::SetMaterializedViewRefreshMode};
+        ? QVector<Change>{} : QVector<Change>{Change::SetMaterializedViewRefreshMode,Change::SetMaterializedViewRefreshInterval};
     if (driver==K::Hive || driver==K::Oscar) return {Change::SetMaterializedViewRewrite};
     if (driver == K::TimescaleDb && node.tableProperties.value("timescaleContinuous").toBool())
         return {Change::SetContinuousAggregateMode,Change::SetMaterializedViewOwner,Change::SetMaterializedViewComment};
@@ -1030,6 +1030,7 @@ QString materializedViewSettingName(Change option) {
     case Change::SetMaterializedViewComment: return "注释";
     case Change::SetMaterializedViewRefreshMethod: return "刷新方式";
     case Change::SetMaterializedViewRefreshMode: return "刷新时机";
+    case Change::SetMaterializedViewRefreshInterval: return "自动刷新间隔（秒）";
     case Change::SetMaterializedViewRewrite: return "查询重写";
     case Change::SetMaterializedViewLogging: return "日志模式";
     case Change::SetMaterializedViewParallel: return "查询并行度";
@@ -1048,6 +1049,7 @@ QString materializedViewSettingKey(Change option) {
     case Change::SetMaterializedViewComment: return "comment";
     case Change::SetMaterializedViewRefreshMethod: return "refreshMethod";
     case Change::SetMaterializedViewRefreshMode: return "refreshMode";
+    case Change::SetMaterializedViewRefreshInterval: return "refreshInterval";
     case Change::SetMaterializedViewRewrite: return "rewrite";
     case Change::SetMaterializedViewLogging: return "logging";
     case Change::SetMaterializedViewParallel: return "parallel";
@@ -1270,6 +1272,16 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
             if (value == "COMPLETE" || value == "FORCE" || (value == "FAST" && kind != K::YashanDb))
                 return prefix + " REFRESH " + value;
             if (usesSchemaOnlyJdbc(kind) && value == "NEVER") return prefix + " NEVER REFRESH";
+        }
+        if (kind==K::Redshift && change==Change::SetMaterializedViewRefreshInterval) {
+            if (!node.tableProperties.contains("refreshInterval"))
+                fail("当前物化视图未报告可编辑的自动刷新间隔。");
+            if (value.compare("DEFAULT",Qt::CaseInsensitive)==0) return prefix+" AUTO REFRESH YES";
+            bool numeric=false;
+            const auto seconds=value.toInt(&numeric);
+            if (!numeric || seconds<60 || seconds>86400)
+                fail("请输入 60 到 86400 秒，或输入 DEFAULT 使用服务器默认间隔。");
+            return prefix+" AUTO REFRESH YES INTERVAL "+QString::number(seconds);
         }
         if (kind==K::Redshift && change==Change::SetMaterializedViewRefreshMode) {
             if (!QStringList{"YES","NO"}.contains(value)) fail("请选择 Redshift 自动刷新状态。");
@@ -2058,8 +2070,9 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             add(props,"视图类型",definition.node.tableProperties.value("redshiftSubtype").toString());
             add(props,"所有者",definition.node.tableProperties.value("redshiftOwner").toString());
             add(props,"注释",definition.node.comment);
-            if (definition.node.tableProperties.contains("refreshMode"))
-                details.settings["refreshMode"]=definition.node.tableProperties.value("refreshMode");
+            for (const auto& key:{"refreshMode","refreshInterval"})
+                if (definition.node.tableProperties.contains(key))
+                    details.settings[key]=definition.node.tableProperties.value(key);
             details.warning=definition.creationContext.value("readOnlyReason").toString();
             return details;
         }
@@ -2724,7 +2737,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             return result;
         }
         if (profile.driver==K::Redshift && node.kind=="materializedView" &&
-            (change==Change::RefreshMaterializedView || change==Change::SetMaterializedViewRefreshMode)) {
+            (change==Change::RefreshMaterializedView || !materializedViewSettingKey(change).isEmpty())) {
             auto target=profile;
             target.advanced.initialSql.clear();
             auto database=connectDatabase(target);

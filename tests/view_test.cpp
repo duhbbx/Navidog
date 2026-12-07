@@ -1796,7 +1796,8 @@ private slots:
                 {"database_name","schema_name","table_name","table_type","table_subtype","owner"});
             if (sql.startsWith("SHOW VIEW")) return rows({{"SELECT k FROM ops.events"}});
             if (sql.contains("FROM pg_catalog.pg_class")) return rows({{41}});
-            if (sql.contains("svv_mv_info")) return rows({{"f","t",1}});
+            if (sql.contains("svv_mv_info")) return rows({{"f","t",1,300,"t"}},
+                {"is_stale","autorefresh","state","autorefresh_interval","has_default_autorefresh_interval"});
             return QueryResult{};
         };
         const auto definition=readSourceDefinition(db,profile,view,cancellation());
@@ -1806,6 +1807,16 @@ private slots:
             QString(R"(REFRESH MATERIALIZED VIEW "ops"."rollup")"));
         QCOMPARE(catalogObjectChangeSql(profile,definition.node,CatalogObjectChange::SetMaterializedViewRefreshMode,"NO"),
             QString(R"(ALTER MATERIALIZED VIEW "ops"."rollup" AUTO REFRESH NO)"));
+        using Change=CatalogObjectChange;
+        QCOMPARE(definition.node.tableProperties.value("refreshInterval").toString(),QString("DEFAULT"));
+        QCOMPARE(catalogObjectChangeSql(profile,definition.node,Change::SetMaterializedViewRefreshInterval,"86400"),
+            QString(R"(ALTER MATERIALIZED VIEW "ops"."rollup" AUTO REFRESH YES INTERVAL 86400)"));
+        QCOMPARE(catalogObjectChangeSql(profile,definition.node,Change::SetMaterializedViewRefreshInterval,"DEFAULT"),
+            QString(R"(ALTER MATERIALIZED VIEW "ops"."rollup" AUTO REFRESH YES)"));
+        QVERIFY_EXCEPTION_THROWN(catalogObjectChangeSql(profile,definition.node,Change::SetMaterializedViewRefreshInterval,"59"),
+            std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(catalogObjectChangeSql(profile,view,Change::SetMaterializedViewRefreshInterval,"3600"),
+            std::runtime_error);
         view.database="different_database";
         QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,view,cancellation()),std::runtime_error);
     }

@@ -450,12 +450,16 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
         const auto property = selected();
         const auto target = value();
         try {
-            preview->setPlainText(navidog::catalogObjectChangeSql(*profile, node, property, target) + ";");
+            auto previewNode = node;
+            if (current.contains("refreshInterval"))
+                previewNode.tableProperties["refreshInterval"] = current.value("refreshInterval");
+            preview->setPlainText(navidog::catalogObjectChangeSql(*profile, previewNode, property, target) + ";");
             const bool existingSchedule = current.contains("scheduleId") || current.value("multipleSchedules").toBool();
             const bool canCreateSchedule = property != Change::CreateMaterializedViewSchedule ||
                 (current.value("scheduleVisible").toBool() && !existingSchedule);
             apply->setEnabled(!dialog.saving && canCreateSchedule &&
-                target != current.value(navidog::materializedViewSettingKey(property)).toString());
+                (target != current.value(navidog::materializedViewSettingKey(property)).toString() ||
+                 (property == Change::SetMaterializedViewRefreshInterval && current.value("refreshMode") == "NO")));
         } catch (const std::exception& error) {
             preview->setPlaceholderText(QString::fromUtf8(error.what()));
         }
@@ -518,7 +522,8 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
             name->setText(prior);
             name->setPlaceholderText(property == Change::SetMaterializedViewParallel
                 ? (profile->driver == navidog::DatabaseKind::OceanBaseOracle ? "正整数" : "正整数或 DEFAULT")
-                : property == Change::CreateMaterializedViewSchedule ? "Quartz Cron，例如 0 0 3 * * ?" : QString{});
+                : property == Change::CreateMaterializedViewSchedule ? "Quartz Cron，例如 0 0 3 * * ?"
+                : property == Change::SetMaterializedViewRefreshInterval ? "60–86400 或 DEFAULT" : QString{});
         }
         rebuild();
     };
@@ -542,7 +547,10 @@ void MainWindow::materializedViewSettingsDialog(const QString& id, const navidog
     });
     const auto save = QUuid::createUuid().toString(QUuid::Id128);
     connect(apply, &QPushButton::clicked, &dialog, [&] {
-        if (!service_.changeObject(*profile, node, selected(), save, value())) {
+        auto target = node;
+        if (current.contains("refreshInterval"))
+            target.tableProperties["refreshInterval"] = current.value("refreshInterval");
+        if (!service_.changeObject(*profile, target, selected(), save, value())) {
             status->setText("请等待当前数据库操作完成。");
             status->show();
             return;
