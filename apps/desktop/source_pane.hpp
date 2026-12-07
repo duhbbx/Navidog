@@ -70,6 +70,7 @@ private:
     QLabel *connectionContext_;
     QToolButton *format_, *convert_, *outlineToggle_, *splitButton_ = nullptr;
     QToolButton* materializedViewRevision_ = nullptr;
+    QToolButton* deploymentDefinition_ = nullptr;
     bool outlineBeforeSplit_ = false;
     bool serviceBusy_=false, parameterMetadataLoaded_=false;
     const EditorSqlTools *sqlTools_ = nullptr;

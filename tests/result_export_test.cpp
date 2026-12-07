@@ -3763,7 +3763,8 @@ private slots:
                 if (sql.startsWith("SELECT oid::text,typname"))
                     return mockRows({{"23","int4"},{"1009","_text"}});
                 if (sql.startsWith("SELECT f.id::text,f.language") && sql.contains("f.id::text='42'"))
-                    return mockRows({{"42","javascript",QVariant{},"{23,1009}","23"}});
+                    return mockRows({{"42","javascript","https://user:secret@udf.example:443/path?token=private",
+                                      "{23,1009}","23"}});
                 throw std::runtime_error("Unexpected RisingWave catalog SQL");
             }
             QueryResult executeBound(const QString& sql,const QVector<QVariant>& bindings,QueryLimits,const Cancellation&) override {
@@ -3825,6 +3826,17 @@ private slots:
         const auto resolved=readRisingWaveSource(db,searchHit,token);
         QCOMPARE(resolved.parameters.size(),2);
         QCOMPARE(risingWaveSourceDrop(resolved.node),risingWaveSourceDrop(overloads.nodes[0]));
+        QVERIFY(resolved.sql.contains("https://udf.example:443"));
+        QVERIFY(!resolved.sql.contains("secret") && !resolved.sql.contains("private"));
+        const QString deployment="CREATE FUNCTION sales.convert(value INTEGER, items VARCHAR[]) RETURNS INTEGER "
+            "LANGUAGE javascript AS $$ return value; $$;";
+        QCOMPARE(risingWaveDeploymentDefinition(resolved,deployment),deployment);
+        QString different=deployment;
+        different.replace("value INTEGER","value BIGINT");
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,risingWaveDeploymentDefinition(resolved,different));
+        different=deployment;
+        different.replace("sales.convert","other.convert");
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,risingWaveDeploymentDefinition(resolved,different));
     }
 
     void spannerPostgresUsesNativeObjectAndEditableDataSyntax() {

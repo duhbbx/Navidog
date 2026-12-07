@@ -17,6 +17,7 @@ QString risingWaveIndexDefinition(const QString&, const CatalogNode& source, con
                                   const QString& indexName);
 QStringList risingWaveTableChanges(const ConnectionProfile&, const TableDefinition&, const TableDefinition&);
 SourceDefinition readRisingWaveSource(Database&, const CatalogNode&, const Cancellation&);
+QString risingWaveDeploymentDefinition(const SourceDefinition&, const QString&);
 QString risingWaveSourceTemplate(const CatalogNode&);
 QString risingWaveSourceDrop(const CatalogNode&, bool cascade = false);
 QString rewriteRisingWaveSource(const CatalogNode&, const QString&);

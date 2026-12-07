@@ -8,6 +8,8 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/jdbc_routine_call.hpp"
+#include "navidog/risingwave.hpp"
+#include "navidog/script_document.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 #include "sql_outline.hpp"
@@ -20,6 +22,7 @@
 #include <QStandardItemModel>
 #include <QHeaderView>
 #include <QClipboard>
+#include <QFileDialog>
 #include <QApplication>
 #include <QLabel>
 #include <QSignalBlocker>
@@ -58,6 +61,37 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
         materializedViewRevision_=new navidog::ui::Button("另存新版","reviseMaterializedView",navidog::ui::QuickActionIcon::Add);
         toolbar->addWidget(materializedViewRevision_);
         connect(materializedViewRevision_,&QToolButton::clicked,this,&SourcePane::materializedViewRevisionRequested);
+    }
+    if (p.driver==navidog::DatabaseKind::RisingWave && n.kind=="function") {
+        deploymentDefinition_=new navidog::ui::Button("打开部署 SQL","openRisingWaveDeployment",navidog::ui::QuickActionIcon::Open);
+        toolbar->addWidget(deploymentDefinition_);
+        connect(deploymentDefinition_,&QToolButton::clicked,this,[this] {
+            const auto path=QFileDialog::getOpenFileName(this,"打开 RisingWave 部署 SQL",{},"SQL 文件 (*.sql);;所有文件 (*)");
+            if (path.isEmpty()) return;
+            try {
+                const auto document=navidog::readScriptDocument(path,1024*1024);
+                const auto definition=navidog::risingWaveDeploymentDefinition(baseline,document.text);
+                navidog::ui::Dialog dialog(this);
+                dialog.setWindowTitle("部署定义 · "+baseline.node.object);
+                dialog.resize(850,560);
+                auto* layout=new QVBoxLayout(&dialog);
+                auto* metadata=new QLabel("目录签名  "+baseline.node.object+"("+baseline.node.detail+")");
+                metadata->setTextFormat(Qt::PlainText);
+                metadata->setTextInteractionFlags(Qt::TextSelectableByMouse);
+                metadata->setWordWrap(true);
+                layout->addWidget(metadata);
+                auto* source=new SqlReadOnlyView;
+                source->setDatabaseKind(navidog::DatabaseKind::RisingWave);
+                source->setSourceSql(definition);
+                layout->addWidget(source->withActions(),1);
+                auto* buttons=new QDialogButtonBox(QDialogButtonBox::Close);
+                connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+                layout->addWidget(buttons);
+                dialog.exec();
+            } catch (const std::exception& error) {
+                message->setText(QString::fromUtf8(error.what()));
+            }
+        });
     }
     toolbar->addStretch();toolbar->addWidget(copy);layout->addWidget(tools);
     splitToolRow_ = new QWidget;
