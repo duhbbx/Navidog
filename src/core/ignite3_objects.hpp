@@ -8,6 +8,7 @@ QString ignite3TableId(Database&, const CatalogNode&, const Cancellation&);
 QString ignite3ColumnType(const QString& nativeType, int precision, int scale, int length);
 QString ignite3Identifier(const QString&);
 bool ignite3ScalarColumn(const TableColumn&);
+bool ignite3SqlTemporalPrecisionSupported(const QString& type);
 bool ignite3WritableColumn(const TableColumn&);
 QString ignite3BoundValue(const QString& marker, QVariant&, const TableColumn&);
 TableDefinition readIgnite3Table(Database&, const CatalogNode&, const Cancellation&, bool details);

@@ -240,7 +240,12 @@ public:
             if (columns.size()>4096) fail("Ignite 3 返回的查询列数超出限制");
             for (const auto &col:columns) {
                 out.columns<<QString::fromStdString(col.name());
-                out.columnTypes<<QString::fromLatin1(typeName(col.type()));
+                auto type=QString::fromLatin1(typeName(col.type()));
+                if ((col.type()==Type::TIME || col.type()==Type::DATETIME || col.type()==Type::TIMESTAMP) && col.precision()>=0) {
+                    const auto suffix=type.indexOf(' ');
+                    type.insert(suffix<0 ? type.size() : suffix,"("+QString::number(col.precision())+")");
+                }
+                out.columnTypes<<type;
             }
             while (!cancel->load() && !out.truncated) {
                 for (const auto &tuple:result.current_page()) {

@@ -1756,7 +1756,7 @@ private slots:
         source.kind="table";
         source.name=source.object="orders";
         source.key="71";
-        bool created=false, truncated=false, failInsert=false;
+        bool created=false, truncated=false, failInsert=false, preciseTime=false;
         QString copiedIndex;
         db.answer=[&](const QString& sql) {
             if (sql.startsWith("SELECT SCHEMA_ID")) return rows({{50}});
@@ -1767,8 +1767,10 @@ private slots:
             if (sql.startsWith("SELECT TABLE_ID,TABLE_PK_INDEX_ID"))
                 return target ? rows({{81,82,"Default","default"}}) : rows({{71,72,"Default","default"}});
             if (sql.contains("FROM SYSTEM.TABLE_COLUMNS"))
-                return rows({{"code","INT32",false,-1,-1,-1,0,0},
-                             {"amount","DECIMAL",true,22,7,-1,QVariant{},QVariant{}}});
+                return preciseTime ? rows({{"code","INT32",false,-1,-1,-1,0,0},
+                                           {"amount","TIMESTAMP",true,9,-1,-1,QVariant{},QVariant{}}}) :
+                    rows({{"code","INT32",false,-1,-1,-1,0,0},
+                          {"amount","DECIMAL",true,22,7,-1,QVariant{},QVariant{}}});
             if (sql.contains("FROM SYSTEM.INDEXES")) {
                 if (db.bindings.value(0)==81)
                     return rows({{82,"copy_PK","HASH",true,"AVAILABLE","code",QVariant{}},
@@ -1827,6 +1829,11 @@ private slots:
         const auto rejected=copyIgnite3Table(db,task,{cancellation(),{}});
         QVERIFY(rejected.partial && rejected.rolledBack && !rejected.commitUnknown);
         QCOMPARE(db.statements.back(),QString("ROLLBACK"));
+        preciseTime=true;
+        task.action=TableAction::ExportSql;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,exportIgnite3Table(db,task,{cancellation(),{}}));
+        task.withData=false;
+        QVERIFY(exportIgnite3Table(db,task,{cancellation(),{}}).applied);
     }
 
     void ignite3BindsBinaryAndRejectsLossyTemporalValues() {
@@ -2916,7 +2923,7 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(verifyGbaseMaterializedScope(db,node,cancellation()),std::runtime_error);
     }
     void h2MaterializedCatalogHidesBackingTablesAndUsesNativeScript() {
-        ConnectionProfile p; p.driver=DatabaseKind::H2;
+        ConnectionProfile p; p.driver=DatabaseKind::H2; p.database="mem:fixture";
         ViewCatalog db;
         db.version="2.5.252 (2026-09-23)";
         db.answer=[](const QString& sql) {
@@ -2957,6 +2964,11 @@ private slots:
         const auto ordinary=viewNode("owned","normal");
         QCOMPARE(catalogObjectChangeSql(p,ordinary,CatalogObjectChange::Compile),QString(R"(ALTER VIEW "owned"."normal" RECOMPILE)"));
         QCOMPARE(catalogObjectChangeSql(p,ordinary,CatalogObjectChange::DropCascade),QString(R"(DROP VIEW "owned"."normal" CASCADE)"));
+        p.database="fixture-file";
+        const auto fileDefinition=readSourceDefinition(db,p,view,cancellation());
+        QVERIFY(!fileDefinition.creationContext.value("h2MaterializedRevisionAvailable").toBool());
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(p,fileDefinition,"ROLLOUT"),std::runtime_error);
+        p.database="mem:fixture";
         db.version="2.3.232 (2024-08-11)";
         const auto legacyDefinition=readSourceDefinition(db,p,view,cancellation());
         QCOMPARE(legacyDefinition.sql,d.sql);

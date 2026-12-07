@@ -137,11 +137,13 @@ bool ignite3ScalarColumn(const TableColumn& column) {
     return supported.match(column.type.simplified().toUpper()).hasMatch();
 }
 
-bool ignite3WritableColumn(const TableColumn& column) {
-    if (!ignite3ScalarColumn(column)) return false;
+bool ignite3SqlTemporalPrecisionSupported(const QString& type) {
     static const QRegularExpression timePrecision(R"(\A(?:TIME|TIMESTAMP)\(([4-9])\))");
-    // SQL execution represents these values as millisecond timestamps.
-    return !timePrecision.match(column.type.simplified().toUpper()).hasMatch();
+    return !timePrecision.match(type.simplified().toUpper()).hasMatch();
+}
+
+bool ignite3WritableColumn(const TableColumn& column) {
+    return ignite3ScalarColumn(column) && ignite3SqlTemporalPrecisionSupported(column.type);
 }
 
 QString ignite3BoundValue(const QString& marker, QVariant& value, const TableColumn& column) {
@@ -430,6 +432,10 @@ TableTaskResult exportIgnite3Table(Database& db,const TableTask& task,const Task
     TableTaskResult result;
     const auto& cancel=context.cancel;
     const auto table=readIgnite3Table(db,task.node,cancel,true);
+    // Ignite SQL projects timestamps as milliseconds even when its record API stores nanoseconds.
+    if (task.withData && std::any_of(table.columns.cbegin(),table.columns.cend(),[](const auto& column) {
+        return !ignite3SqlTemporalPrecisionSupported(column.type);
+    })) fail("Ignite 3 SQL 读取会截断亚毫秒时间字段。可以导出表结构，或使用原生记录 API 备份数据。");
     const auto script=ignite3TableScript(table,table.node);
     if (task.path.isEmpty()) fail("请选择输出文件。");
     QSaveFile file(task.path);

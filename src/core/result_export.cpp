@@ -12,6 +12,7 @@
 #include "navidog/result_export.hpp"
 #include "navidog/vector_service.hpp"
 #include "jdbc_catalog.hpp"
+#include "ignite3_objects.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "clickhouse_table.hpp"
 #include "databend_table.hpp"
@@ -119,11 +120,15 @@ QString embeddedJdbcInsertValue(const QVariant& value,const QString& type,Databa
         static const QRegularExpression temporal(R"(\A(?:DATE|(?:TIME|TIMESTAMP)(?:\([0-9]{1,2}\))?(?: WITH (?:LOCAL )?TIME ZONE)?)\z)");
         if (!temporal.match(spelling).hasMatch()) fail("无法验证日期时间字段类型。");
         if (driver==DatabaseKind::Ignite3) {
+            if (!ignite3SqlTemporalPrecisionSupported(spelling))
+                fail("Ignite 3 SQL 导出会截断亚毫秒日期时间，请使用原生记录 API。");
             auto timestamp=scalar;
             if (timestamp.size()>10 && timestamp[10]=='T') timestamp[10]=' ';
             if (timestamp.endsWith('Z')) timestamp.chop(1);
-            static const QRegularExpression trailingZeroes(R"((\.\d{3})0{6}\z)");
+            static const QRegularExpression trailingZeroes(R"((\.\d{3})0+\z)");
             timestamp.replace(trailingZeroes,QStringLiteral("\\1"));
+            static const QRegularExpression subMilliseconds(R"(\.\d{4,}\z)");
+            if (subMilliseconds.match(timestamp).hasMatch()) fail("Ignite 3 SQL 导出只支持毫秒时间精度。");
             auto target=spelling;
             if (target.startsWith("TIMESTAMP") && !target.contains('(')) target.insert(9,"(3)");
             if (target=="TIME") target="TIME(3)";

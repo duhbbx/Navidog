@@ -22,9 +22,10 @@ QString name(const ConnectionProfile& p,const CatalogNode& node) {
 bool h2MaterializedViews(const QString& version) {
     return QVersionNumber::fromString(version)>=QVersionNumber(2,3,230);
 }
-bool h2WritableMaterializedViews(const QString& version) {
-    // Older H2 releases cannot reopen a file database after creating a materialized view (H2 #4380).
-    return QVersionNumber::fromString(version)>=QVersionNumber(2,5,252);
+bool h2WritableMaterializedViews(const ConnectionProfile& profile,const QString& version) {
+    // A reopened file loses materialized view definitions in H2 2.5.252. Older versions can fail to reopen at all.
+    return !profile.h2File && profile.database.startsWith("mem:") && profile.database.size()>4 &&
+        QVersionNumber::fromString(version)>=QVersionNumber(2,5,252);
 }
 bool h2WritableBaseTable(Database& db,const CatalogNode& node,const Cancellation& cancel) {
     if (node.schema.isEmpty() || node.object.isEmpty() || node.schema.compare("INFORMATION_SCHEMA",Qt::CaseInsensitive)==0)
@@ -126,10 +127,10 @@ SourceDefinition readH2MaterializedSource(Database& db,const ConnectionProfile& 
     }
     if (!out.exists) fail("未能读取 H2 物化视图的完整定义。");
     out.creationContext["readOnlyDefinition"]=true;
-    out.creationContext["h2MaterializedRevisionAvailable"]=h2WritableMaterializedViews(db.serverVersion());
+    out.creationContext["h2MaterializedRevisionAvailable"]=h2WritableMaterializedViews(p,db.serverVersion());
     out.creationContext["readOnlyReason"]=out.creationContext.value("h2MaterializedRevisionAvailable").toBool()
         ? "使用另存新版编辑查询。H2 原位替换会与已有存储表冲突。"
-        : "此 H2 版本创建物化视图后可能无法重新打开数据库。另存新版要求 H2 2.5.252 或更新版本。";
+        : "另存新版需要 H2 2.5.252 或更新版本的命名内存数据库。文件库重新打开后无法可靠恢复物化视图。";
     return out;
 }
 

@@ -4,7 +4,7 @@
 
 namespace navidog {
 bool h2MaterializedViews(const QString& serverVersion);
-bool h2WritableMaterializedViews(const QString& serverVersion);
+bool h2WritableMaterializedViews(const ConnectionProfile&,const QString& serverVersion);
 bool h2WritableBaseTable(Database&,const CatalogNode&,const Cancellation&);
 CatalogResult readH2Relations(Database&,const CatalogNode&,const Cancellation&);
 TableDefinition readH2MaterializedColumns(Database&,const ConnectionProfile&,const CatalogNode&,const Cancellation&);
