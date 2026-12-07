@@ -9,6 +9,7 @@
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/statement_templates.hpp"
 #include "navidog/spanner.hpp"
+#include "navidog/risingwave.hpp"
 #include "navidog/hana.hpp"
 #include "navidog/neo4j.hpp"
 #include "navidog/nebula_design.hpp"
@@ -3504,6 +3505,95 @@ private slots:
         auto actions=nodeActions("table",true,profile.driver);
         QVERIFY(actions.contains(NodeAction::AlterTable));
         QVERIFY(actions.contains(NodeAction::TablePermissions));
+    }
+
+    void risingWaveUsesCatalogIdentityAndSingleStatementWrites() {
+        class RisingCatalog final : public Database {
+        public:
+            QString statement;
+            QVector<QVariant> parameters;
+            bool appendOnly=false;
+            bool implicitFlush=false;
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "RisingWave 3.0.0"; }
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                if (sql=="SET RW_IMPLICIT_FLUSH = true") {
+                    implicitFlush=true;
+                    return {};
+                }
+                if (sql.startsWith("SELECT r.id::text,r.definition,"))
+                    return mockRows({{"37","CREATE TABLE orders (id bigint PRIMARY KEY, note varchar)",appendOnly}});
+                if (sql.startsWith("SELECT c.name,c.data_type"))
+                    return mockRows({{"id","bigint",false,1,QVariant{},QVariant{},QVariant{}},
+                                     {"note","character varying",true,2,QVariant{},QVariant{},"order comment"}});
+                if (sql.startsWith("SELECT conname,conkey")) return mockRows({{"orders_pkey","{1}"}});
+                if (sql.startsWith("SELECT f.name,f.id::text"))
+                    return mockRows({{"convert","42","{23,1009}"},{"convert","43","{}"}});
+                if (sql.startsWith("SELECT oid::text,typname"))
+                    return mockRows({{"23","int4"},{"1009","_text"}});
+                if (sql.startsWith("SELECT f.id::text,f.language") && sql.contains("f.id::text='42'"))
+                    return mockRows({{"42","javascript",QVariant{},"{23,1009}","23"}});
+                throw std::runtime_error("Unexpected RisingWave catalog SQL");
+            }
+            QueryResult executeBound(const QString& sql,const QVector<QVariant>& bindings,QueryLimits,const Cancellation&) override {
+                if (!implicitFlush) throw std::runtime_error("Expected persistence setting before write");
+                statement=sql;
+                parameters=bindings;
+                return mockRows({{1}});
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::RisingWave;
+        profile.database="dev";
+        CatalogNode relation;
+        relation.kind="table";
+        relation.schema="sales";
+        relation.object=relation.name="orders";
+        const auto token=cancellation();
+        const auto table=readRisingWaveTable(db,profile,relation,token,false);
+        QCOMPARE(table.node.key,QString("37"));
+        QCOMPARE(table.columns.size(),2);
+        QCOMPARE(table.columns[1].comment,QString("order comment"));
+        const auto create=risingWaveQualifiedDefinition(table.node,table.rawSql,"orders_copy");
+        QVERIFY(create.startsWith("CREATE TABLE \"sales\".\"orders_copy\""));
+        QVERIFY(canChangeRisingWaveRows(profile,table));
+        DataRowChange row;
+        row.original={1,"old"};
+        row.values={1,"new"};
+        row.touched={1};
+        row.state=DataRowState::Modified;
+        const auto committed=writeRisingWaveRows(db,profile,table,{row},token);
+        QVERIFY2(committed.error.isEmpty(),qPrintable(committed.error));
+        QCOMPARE(committed.updated,1);
+        QCOMPARE(db.statement,QString("UPDATE \"sales\".\"orders\" SET \"note\"=$1 WHERE ((\"id\"=$2) AND \"note\" IS NOT DISTINCT FROM $3) RETURNING \"id\""));
+        QCOMPARE(db.parameters,(QVector<QVariant>{"new",1,"old"}));
+        QVERIFY(!writeRisingWaveRows(db,profile,table,{row,row},token).error.isEmpty());
+        db.appendOnly=true;
+        const auto append=readRisingWaveTable(db,profile,relation,token,false);
+        QVERIFY(canInsertRisingWaveRows(profile,append));
+        QVERIFY(!canChangeRisingWaveRows(profile,append));
+        auto definition=table;
+        definition.exists=false;
+        QCOMPARE(risingWaveTableChanges(profile,{},definition).size(),2);
+        auto view=relation;
+        view.kind="materializedView";
+        QVERIFY(sourceTemplate(profile,view).startsWith("CREATE MATERIALIZED VIEW \"sales\".\"orders\""));
+        QVERIFY(nodeActions("schema",true,profile.driver).contains(NodeAction::SearchDatabase));
+        QVERIFY(nodeActions("table",true,profile.driver).contains(NodeAction::AlterTable));
+        auto functions=relation;
+        functions.kind="functions";
+        functions.object.clear();
+        const auto overloads=loadRisingWaveCatalog(db,profile,functions,token);
+        QCOMPARE(overloads.nodes.size(),2);
+        QCOMPARE(risingWaveSourceDrop(overloads.nodes[0]),QString(R"(DROP FUNCTION "sales"."convert"(INT4, TEXT[]))"));
+        QCOMPARE(risingWaveSourceDrop(overloads.nodes[1]),QString(R"(DROP FUNCTION "sales"."convert"())"));
+        auto searchHit=overloads.nodes[0];
+        searchHit.tableProperties.clear();
+        QVERIFY_EXCEPTION_THROWN(risingWaveSourceDrop(searchHit),std::runtime_error);
+        QVERIFY(catalogObjectChangeSql(profile,searchHit,CatalogObjectChange::Drop).startsWith("-- "));
+        const auto resolved=readRisingWaveSource(db,searchHit,token);
+        QCOMPARE(resolved.parameters.size(),2);
+        QCOMPARE(risingWaveSourceDrop(resolved.node),risingWaveSourceDrop(overloads.nodes[0]));
     }
 
     void spannerPostgresUsesNativeObjectAndEditableDataSyntax() {

@@ -1,4 +1,5 @@
 #include "navidog/questdb.hpp"
+#include "navidog/risingwave.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
@@ -392,12 +393,13 @@ class CachedQueryRowsDialog final : public navidog::ui::Dialog {
         grid_->setEnabled(idle);
         const bool quest = target_.driver==navidog::DatabaseKind::QuestDb;
         const bool trino = target_.driver==navidog::DatabaseKind::Dremio || navidog::isTrinoFamily(target_.driver);
-        insert_->setEnabled(idle && (!(quest || trino) || (model_->canInsertSingleRow && !model_->pendingCount())));
+        const bool rising=target_.driver==navidog::DatabaseKind::RisingWave;
+        insert_->setEnabled(idle && (!(quest || trino || rising) || (model_->canInsertSingleRow && !model_->pendingCount())));
         auto removable = !grid_->selectionModel()->selectedIndexes().isEmpty();
-        if ((quest || trino) && removable) {
+        if ((quest || trino || rising) && removable) {
             QSet<int> rows;
             for (const auto& index:grid_->selectionModel()->selectedIndexes()) rows.insert(index.row());
-            removable = trino ? model_->canDeleteStagedRows(rows.values()) :
+            removable = (trino || rising) ? model_->canDeleteStagedRows(rows.values()) :
                 rows.size()==1 && model_->rows[*rows.cbegin()].state==navidog::DataRowState::Inserted;
         }
         if (target_.driver==navidog::DatabaseKind::Tdengine && !navidog::tdengineCanDelete(model_->schema)) {
@@ -465,7 +467,12 @@ public:
         page.result = original;
         page.versions=versions;
         const bool trino = target.driver==navidog::DatabaseKind::Dremio || navidog::isTrinoFamily(target.driver);
-        page.editable = !(quest || trino);
+        const bool rising=target.driver==navidog::DatabaseKind::RisingWave;
+        page.editable = !(quest || trino || rising);
+        if (rising) {
+            page.canInsertSingleRow=navidog::canInsertRisingWaveRows(target,table);
+            page.canUpdateSingleRow=navidog::canChangeRisingWaveRows(target,table);
+        }
         if (trino) {
             page.canInsertSingleRow=table.node.tableProperties.contains("trinoIcebergVersion") ||
                 table.node.tableProperties.contains("prestoDataDdl") ||
@@ -588,7 +595,8 @@ Qt::ItemFlags DataGridModel::flags(const QModelIndex& i)const {
         (canInsertSingleRow && state == State::Inserted) || modifyCql || updateSingle;
     const bool fixedShardKey = state != State::Inserted && column.name == schema.tdSqlShardKey;
     const bool fixedPrimaryKey=state!=State::Inserted && column.primaryKey &&
-        (schema.node.tableProperties.value("gbaseEnforcedPrimaryKey").toBool() ||
+        (schema.node.tableProperties.contains("risingWaveAppendOnly") ||
+         schema.node.tableProperties.value("gbaseEnforcedPrimaryKey").toBool() ||
          schema.node.tableProperties.value("ignite3Transactional").toBool() ||
          schema.node.tableProperties.value("ignite2Transactional").toBool() ||
          schema.node.tableProperties.value("phoenixWritable").toBool());
@@ -612,6 +620,21 @@ bool DataGridModel::setData(const QModelIndex& i,const QVariant& input,int role)
 void DataGridModel::setPage(const navidog::DataPageResult& page){beginResetModel();schema=page.schema;editable=page.editable;canInsertSingleRow=page.canInsertSingleRow;canModifyCqlRow=page.canModifyCqlRow;canUpdateSingleRow=page.canUpdateSingleRow;rows.clear();for(int i=0;i<page.result.rows.size();++i){navidog::DataRowChange row;row.original=row.values=page.result.rows[i];row.version=page.versions.value(i);rows<<row;}endResetModel();emit pendingChanged();}
 void DataGridModel::addRow(){if((!editable && (!canInsertSingleRow || pendingCount())) || rows.size()>=1000)return;int index=rows.size();beginInsertRows({},index,index);navidog::DataRowChange row;row.state=navidog::DataRowState::Inserted;row.values.resize(schema.columns.size());rows<<row;endInsertRows();emit pendingChanged();}
 bool DataGridModel::canDeleteStagedRows(const QVector<int>& selection) const {
+    if (schema.node.tableProperties.contains("risingWaveAppendOnly")) {
+        if (selection.isEmpty() || selection.size()>25) return false;
+        if (selection.size()==1 && rows.value(selection.front()).state==navidog::DataRowState::Inserted)
+            return true;
+        if (!canUpdateSingleRow) return false;
+        const QSet<int> selected(selection.cbegin(),selection.cend());
+        int count=0;
+        for (int i=0;i<rows.size();++i) {
+            const auto state=rows[i].state;
+            if (state==navidog::DataRowState::Inserted || (state==navidog::DataRowState::Modified && !selected.contains(i)))
+                return false;
+            if (state==navidog::DataRowState::Deleted || selected.contains(i)) ++count;
+        }
+        return count<=25;
+    }
     const bool dremio=canUpdateSingleRow && schema.node.tableProperties.contains("dremioSnapshot");
     if (dremio || (canInsertSingleRow && schema.node.tableProperties.value("prestoAcidDelete").toBool())) {
         if (selection.isEmpty() || selection.size()>10) return false;
@@ -711,6 +734,7 @@ bool DataGridModel::canUseDefault(const QModelIndex& index) const {
           schema.node.tableProperties.value("phoenixWritable").toBool() ||
           schema.node.tableProperties.value("informixWritable").toBool() ||
           schema.node.tableProperties.value("verifiedJdbcWritable").toBool() ||
+          schema.node.tableProperties.contains("risingWaveAppendOnly") ||
           schema.node.tableProperties.value("kwdbEngine")=="RELATIONAL" ||
           schema.node.tableProperties.contains("hivePartitionColumns") ||
           schema.node.tableProperties.value("sparkDeltaRowTracking").toBool() ||

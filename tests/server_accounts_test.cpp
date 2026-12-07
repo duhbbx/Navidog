@@ -340,6 +340,28 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(profile,change),std::runtime_error);
     }
 
+    void risingWaveUsesNativeUserAndGrantSyntax() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::RisingWave;
+        profile.database="dev";
+        profile.user="root";
+        ServerAccountChange change;
+        change.principal.name="reporter";
+        change.password="fixture-password";
+        const auto preview=previewServerAccountChange(profile,change);
+        QVERIFY(preview.startsWith("CREATE USER \"reporter\" PASSWORD"));
+        QVERIFY(!preview.contains(change.password));
+        change.action=AccountAction::Grant;
+        change.scope=AccountScope::Relation;
+        change.schema="analytics";
+        change.object="orders";
+        change.privilege="SELECT";
+        QCOMPARE(previewServerAccountChange(profile,change),
+            QString("GRANT SELECT ON TABLE \"analytics\".\"orders\" TO \"reporter\""));
+        change.scope=AccountScope::Membership;
+        QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(profile,change),std::runtime_error);
+    }
+
     void spannerPostgresRoleDdlPreservesDialect() {
         ConnectionProfile profile;
         profile.driver=K::SpannerPostgres;

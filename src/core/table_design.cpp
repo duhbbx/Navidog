@@ -5,6 +5,7 @@
 #include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
+#include "navidog/risingwave.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
 #include "navidog/cnosdb.hpp"
@@ -295,6 +296,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     parts<<n.object;for(auto& part:parts)part=quoteIdentifier(part,p.driver);return parts.join('.');
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
+    if (p.driver==K::RisingWave) return readRisingWaveTable(db,p,node,cancel,details);
     if (p.driver==K::Dremio) return readDremioTable(db,node,cancel,details);
     if (p.driver==K::H2 && node.kind=="materializedView") return readH2MaterializedColumns(db,p,node,cancel);
     if (isTrinoFamily(p.driver)) {
@@ -576,6 +578,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
 }
 QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) {
     if (p.driver==K::KwDb && kwdbTimeSeries(after.node)) return kwdbTimeSeriesTableSql({},after).value(0);
+    if (p.driver==K::RisingWave) return risingWaveTableChanges(p,{},after).value(0);
     if (p.driver==K::QuestDb) return questDbTableChanges({},after).value(0);
     if (p.driver==K::Tdengine) return tdengineTableChanges({},after).value(0);
     if (p.driver==K::IoTDb && p.iotdbTable) return iotdbTableChanges({},after).value(0);
@@ -768,6 +771,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         if (statements.size()>1) fail("连接器 DDL 可能独立提交。请每次保存一项变更。");
         return statements;
     }
+    if (p.driver==K::RisingWave) return risingWaveTableChanges(p,before,input);
     if (p.driver==K::QuestDb) return questDbTableChanges(before,input);
     if (p.driver==K::Tdengine) return tdengineTableChanges(before,input);
     if (p.driver==K::IoTDb && p.iotdbTable) return iotdbTableChanges(before,input);
@@ -1462,6 +1466,16 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if(p.http.enabled)fail("HTTP 隧道不支持表设计会话，请使用直连或 SSH 保存结构");
         if(p.readOnly)fail("只读连接无法保存表结构");
         if(cancel->load()) {result.cancelled=true;return result;}
+        if (p.driver==K::RisingWave) {
+            auto connection=scopeDatabase(p,after.node);
+            connection.advanced.initialSql.clear();
+            db=connectDatabase(connection);
+            if (before.exists) {
+                const auto live=readRisingWaveTable(*db,connection,before.node,cancel,true);
+                if (live.rawSql!=before.rawSql || live.objects!=before.objects || live.comment!=before.comment ||
+                    live.columns!=before.columns) fail("RisingWave 表结构已变化，请重新加载。");
+            }
+        }
         if (p.driver==K::Ignite3 || p.driver==K::Ignite2) {
             auto connection=p;
             connection.advanced.initialSql.clear();

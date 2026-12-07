@@ -250,7 +250,8 @@ void MainWindow::openSource(QTreeWidgetItem* item, bool existing) {
     if (!item) return;
     auto node = item->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>();
     if (!existing && (node.kind == "views" || node.kind == "materializedViews" ||
-                      node.kind == "functions" || node.kind == "procedures" || node.kind == "triggers" || node.kind == "sequences" || node.kind=="packages" || node.kind=="tdRsmas"))
+                      node.kind == "functions" || node.kind == "procedures" || node.kind == "triggers" || node.kind == "sequences" || node.kind=="packages" || node.kind=="tdRsmas" ||
+                      node.kind=="streamSources" || node.kind=="streamSinks"))
         node.kind.chop(1);
     openSource(item->data(0, Qt::UserRole).toString(), std::move(node), existing);
 }
@@ -269,7 +270,7 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
     if (profile == profiles_.cend() || (!navidog::supportsSourceDesign(profile->driver, node.kind) &&
         !((profile->driver==navidog::DatabaseKind::OpenGauss || profile->driver==navidog::DatabaseKind::GaussDb) && existing && navidog::isRoutineObject(node.kind)))) return;
     if (existing && node.kind == "materializedView" &&
-        profile->driver != navidog::DatabaseKind::QuestDb && profile->driver!=navidog::DatabaseKind::GBase8s &&
+        profile->driver != navidog::DatabaseKind::QuestDb && profile->driver!=navidog::DatabaseKind::GBase8s && profile->driver!=navidog::DatabaseKind::RisingWave &&
         profile->driver != navidog::DatabaseKind::ClickHouse && profile->driver!=navidog::DatabaseKind::Snowflake && profile->driver!=navidog::DatabaseKind::DatabricksSql &&
         !navidog::isDistributedPostgres(profile->driver) &&
         !navidog::usesPostgresCatalogDdl(profile->driver) && !navidog::usesStandardMySqlDialect(profile->driver)) {
@@ -287,7 +288,8 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
         if (profile->readOnly || profile->http.enabled) return;
         if(node.kind=="trigger" && node.object!=node.name)node.key=node.object;
         if(node.kind!="packageBody")node.object = navidog::isPackageObject(node.kind)?"new_package":node.kind=="sequence" ? "new_sequence" : node.kind=="trigger" ? "new_trigger" : node.kind == "view" ? "new_view" : node.kind == "materializedView" ? "new_materialized_view" :
-                      node.kind == "function" ? "new_function" : node.kind=="tdRsma" ? "new_rsma" : "new_procedure";
+                      node.kind == "function" ? "new_function" : node.kind=="tdRsma" ? "new_rsma" :
+                      node.kind=="streamSource" ? "new_source" : node.kind=="streamSink" ? "new_sink" : "new_procedure";
         if (node.kind != "packageBody" &&
             (navidog::usesOracleSql(navidog::routineSqlKind(profile->driver)) ||
              profile->driver==navidog::DatabaseKind::Dameng || profile->driver==navidog::DatabaseKind::Db2 ||

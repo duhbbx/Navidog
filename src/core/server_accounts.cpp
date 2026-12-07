@@ -13,6 +13,7 @@ using P = PrincipalKind;
 AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     using K = DatabaseKind;
     switch (kind) {
+    case K::RisingWave: return realm==AccountRealm::Database ? E::RisingWave : E::None;
     case K::PostgreSQL: case K::CustomPostgres: case K::PolarDbPostgres: case K::IvorySql: case K::YugabyteDb: case K::TimescaleDb:
     case K::HighGo: case K::Vastbase: case K::GBase8c: case K::Doltgres: case K::OpenTenBase: case K::Cloudberry: case K::Kingbase: case K::UxDb: case K::OpenGauss: case K::GaussDb: case K::MogDb:
         return E::Postgres;
@@ -81,6 +82,7 @@ QString accountEngineDescription(E engine) {
     case E::Milvus: return "管理 Milvus 用户、角色和集合权限。账号由当前实例管理，修改密码需要验证原密码。";
     case E::Weaviate: return "管理 Weaviate 数据库用户和角色。创建用户或轮换密钥后，服务器仅返回一次新密钥。";
     case E::Nacos: return "管理默认鉴权插件的本地用户、角色和资源权限。新角色需要至少绑定一个用户。";
+    case E::RisingWave: return "管理 RisingWave 用户、登录密码及数据库、Schema 和表的直接权限。";
     case E::Etcd: return "管理 etcd 用户、角色，以及单个键或键前缀的读写权限。";
     case E::HsqlDb: return "管理 HyperSQL 当前数据库的用户、角色、成员和表权限。";
     case E::Dremio: return "管理 Dremio Enterprise 用户、角色和表授权。外部账号的登录密码由身份提供方管理。";
@@ -171,6 +173,8 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
         return false;
     if (engine == E::None || engine == E::File)
         return false;
+    if (engine==E::RisingWave) return principal.kind==P::User && !principal.fixed &&
+        (action==A::Create || action==A::Drop || action==A::Rename || action==A::Password || action==A::Grant || action==A::Revoke);
     if (engine==E::Milvus)
         return (principal.kind==P::User && action==A::Password) || (!principal.fixed &&
             (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke));
@@ -307,6 +311,7 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::Vertica: return {S::Membership,S::Schema,S::Relation,S::Sequence};
     case E::Hana: return {S::Membership,S::Server,S::Schema,S::Relation,S::Sequence,S::Routine};
     case E::Spanner: return kind==P::Role ? QVector<S>{S::Membership,S::Schema,S::Relation,S::Sequence} : QVector<S>{};
+    case E::RisingWave: return kind==P::User ? QVector<S>{S::Database,S::Schema,S::Relation} : QVector<S>{};
     case E::Manticore: return kind==P::User ? QVector<S>{S::Server,S::Relation} : QVector<S>{};
     case E::Impala:
         return kind==P::Role ? QVector<S>{S::Membership,S::Server,S::Database,S::Relation} :
@@ -320,6 +325,12 @@ QVector<S> accountScopes(E engine, P kind) {
 }
 
 QStringList accountPrivileges(E engine, S scope) {
+    if (engine==E::RisingWave) {
+        if (scope==S::Database) return {"CONNECT","CREATE"};
+        if (scope==S::Schema) return {"USAGE","CREATE"};
+        if (scope==S::Relation) return {"SELECT","INSERT","UPDATE","DELETE"};
+        return {};
+    }
     if (engine==E::Nacos) return scope==S::NacosResource ? QStringList{"r","w","rw"} : QStringList{};
     if (engine==E::Etcd) return scope==S::Membership ? QStringList{} : QStringList{"READ","WRITE","READWRITE"};
     if (engine==E::Weaviate && scope==S::Relation)

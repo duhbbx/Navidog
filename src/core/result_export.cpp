@@ -509,7 +509,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const bool clickhouse=kind==DatabaseKind::ClickHouse;
         const bool databend=kind==DatabaseKind::Databend;
         const bool olap=hasOlapWorkbench(kind);
-        const bool typed=kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || kind==DatabaseKind::Ignite3 || kind==DatabaseKind::Ignite2 || isTrinoFamily(kind) || quest || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || usesInformixObjectCatalog(kind) || kind==DatabaseKind::Firebird || kind==DatabaseKind::KwDb || kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
+        const bool typed=kind==DatabaseKind::RisingWave || kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || kind==DatabaseKind::Ignite3 || kind==DatabaseKind::Ignite2 || isTrinoFamily(kind) || quest || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || usesInformixObjectCatalog(kind) || kind==DatabaseKind::Firebird || kind==DatabaseKind::KwDb || kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
             kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
             usesPostgresResultValues(kind) || kind==DatabaseKind::Phoenix || manticore || access || bigquery || spanner || clickhouse || databend || olap || kind==DatabaseKind::SapHana;
@@ -521,7 +521,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             if (typed) {
                 const auto folded = manticore ? manticoreCreatedName(name) :
                     kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) ? QString::fromUtf8(name.toUtf8().toLower()) :
-                    usesPostgresResultValues(kind) || kind==DatabaseKind::SpannerPostgres || usesInformixObjectCatalog(kind) || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || kind==DatabaseKind::Firebird || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || kind==DatabaseKind::Ignite3 || kind==DatabaseKind::Ignite2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
+                    usesPostgresResultValues(kind) || kind==DatabaseKind::SpannerPostgres || kind==DatabaseKind::RisingWave || usesInformixObjectCatalog(kind) || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || kind==DatabaseKind::Firebird || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || kind==DatabaseKind::Ignite3 || kind==DatabaseKind::Ignite2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
@@ -646,7 +646,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields<<phoenixScalarSql(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::SapHana) {
                     fields<<hanaValueSql(value,result.columnTypes.value(column));
-                } else if (kind==DatabaseKind::SpannerPostgres) {
+                } else if (kind==DatabaseKind::SpannerPostgres || kind==DatabaseKind::RisingWave) {
                     auto type=result.columnTypes.value(column).simplified().toLower();
                     if (type=="int8") type="bigint";
                     else if (type=="float4") type="real";
@@ -654,7 +654,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     else if (type=="bool") type="boolean";
                     if (!value.isNull() && value.userType()==QMetaType::QByteArray) {
                         if (type!="bytea" && type!="varbinary")
-                            fail("Spanner PostgreSQL 未知二进制类型无法生成可还原的 INSERT。");
+                            fail("此二进制类型无法生成可还原的 INSERT。");
                         fields<<"'\\x"+QString::fromLatin1(value.toByteArray().toHex())+"'::bytea";
                     } else {
                         fields<<postgresInsertValue(value,type);

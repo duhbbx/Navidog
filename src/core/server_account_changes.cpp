@@ -1197,6 +1197,39 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
         return verb+change.privilege+" ON "+schema+"."+quoteIdentifier(change.object,p.driver)+recipient+
             (change.option?" WITH GRANT OPTION":"");
     }
+    if (engine==E::RisingWave) {
+        const auto quote=[&](const QString& value) {
+            checkName(value,63,false);
+            if (value.toUtf8().size()>63 || value=="rwadmin") fail("请选择有效的 RisingWave 用户对象名。");
+            return quoteIdentifier(value,p.driver);
+        };
+        const auto user=quote(change.principal.name);
+        if ((change.principal.name==p.user || change.principal.name=="root") && change.action!=A::Password)
+            fail("请选择其他 RisingWave 用户。");
+        if (change.action==A::Drop) return "DROP USER "+user;
+        if (change.action==A::Rename) return "ALTER USER "+user+" RENAME TO "+quote(change.extra);
+        if (change.action==A::Create || change.action==A::Password) {
+            if (change.action==A::Password || !change.password.isEmpty()) {
+                checkName(change.password,1024,false);
+                return QString(change.action==A::Create ? "CREATE USER " : "ALTER USER ")+user+" PASSWORD "+
+                    (preview ? QString("'[密码已隐藏]'") : pgLiteral(change.password));
+            }
+            return "CREATE USER "+user;
+        }
+        const auto revoke=change.action==A::Revoke;
+        QString target;
+        if (change.scope==S::Database) target="DATABASE "+quote(p.database);
+        else {
+            CatalogNode node;
+            node.kind="schema";
+            node.schema=change.schema;
+            if (isSystemCatalogNode(p.driver,node)) fail("请选择用户 Schema。");
+            target=change.scope==S::Schema ? "SCHEMA "+quote(change.schema) :
+                "TABLE "+quote(change.schema)+"."+quote(change.object);
+        }
+        return QString(revoke ? "REVOKE " : "GRANT ")+change.privilege+" ON "+target+
+            (revoke ? " FROM " : " TO ")+user+(!revoke && change.option ? " WITH GRANT OPTION" : "");
+    }
     if (engine==E::Spanner) {
         CatalogNode target;
         target.object=change.principal.name;

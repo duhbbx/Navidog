@@ -226,6 +226,7 @@ QString postgresResultType(Oid oid,int modifier) {
 }
 class PostgresDatabase final : public Database {
     const DatabaseKind driver_;
+    const bool risingReadOnly_;
     PGconn* db_ = nullptr;
     ClientCodec codec_;
     QString version_;
@@ -234,7 +235,7 @@ class PostgresDatabase final : public Database {
         if (auto* request = PQgetCancel(db_)) { char error[256]; PQcancel(request, error, sizeof error); PQfreeCancel(request); }
     }
 public:
-    explicit PostgresDatabase(const ConnectionProfile& p):driver_(p.driver),codec_(connectionCharset(p).compare("LATIN1",Qt::CaseInsensitive)==0?"ISO-8859-1":connectionCharset(p)),readTimeout_(p.advanced.readTimeout),writeTimeout_(p.advanced.writeTimeout) {
+    explicit PostgresDatabase(const ConnectionProfile& p):driver_(p.driver),risingReadOnly_(p.driver==DatabaseKind::RisingWave && p.readOnly),codec_(connectionCharset(p).compare("LATIN1",Qt::CaseInsensitive)==0?"ISO-8859-1":connectionCharset(p)),readTimeout_(p.advanced.readTimeout),writeTimeout_(p.advanced.writeTimeout) {
         QVector<QByteArray> keys,values;
         auto add=[&](QByteArray key,QByteArray value){keys<<key;values<<value;};
         add("host",p.ssl.serverName.isEmpty()?p.host.toUtf8():p.ssl.serverName.toUtf8());
@@ -249,7 +250,7 @@ public:
         db_=PQconnectdbParams(keyPointers.constData(),valuePointers.constData(),0);
         if(!db_ || PQstatus(db_)!=CONNECTION_OK){auto error=db_?codec_.decode(PQerrorMessage(db_)):QString("无法创建 PostgreSQL 连接");if(db_)PQfinish(db_);db_=nullptr;fail(error);}
         auto encoding=connectionCharset(p).toUtf8();if(PQsetClientEncoding(db_,encoding.constData())!=0){PQfinish(db_);db_=nullptr;fail("无法设置 PostgreSQL 客户端字符集");}
-        if (p.readOnly) {
+        if (p.readOnly && !risingReadOnly_) {
             auto* r = PQexec(db_, "SET default_transaction_read_only = on");
             const bool ok = r && PQresultStatus(r) == PGRES_COMMAND_OK;
             if (r) PQclear(r);
@@ -297,7 +298,26 @@ public:
     QueryResult execute(const QString& query, QueryLimits limits, const Cancellation& cancel) override { return executeBound(query,{},limits,cancel); }
     QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel) override {
         validate(query, driver_ == DatabaseKind::QuestDb ? sql::Dialect::QuestDb : sql::Dialect::PostgreSQL,
-                 definitionMode_); Collector c(limits,&codec_); c.preview = &preview_; auto bytes = codec_.encode(query);
+                 definitionMode_);
+        if (risingReadOnly_) {
+            const auto bytes=query.toUtf8();
+            const auto parsed=sql::lex(bytes.toStdString(),sql::Dialect::PostgreSQL);
+            QStringList words;
+            for (const auto& token : parsed.tokens)
+                if (token.kind==sql::TokenKind::Word)
+                    words<<QString::fromUtf8(bytes.mid(token.begin,token.end-token.begin)).toUpper();
+            static const QSet<QString> writes{"INSERT","UPDATE","DELETE","MERGE","CREATE","DROP","ALTER",
+                "GRANT","REVOKE","TRUNCATE","FLUSH","COPY","INTO","CALL","VACUUM","RECOVER","COMMENT","ANALYZE"};
+            const auto first=words.value(0);
+            const bool showCreate=first=="SHOW" && words.value(1)=="CREATE";
+            const bool catalog=first=="SHOW" || first=="DESCRIBE" ||
+                ((first=="SELECT" || first=="WITH" || first=="VALUES" || first=="EXPLAIN") &&
+                 std::none_of(words.cbegin(),words.cend(),[](const auto& word) { return writes.contains(word); }));
+            const bool scope=words==QStringList{"BEGIN","READ","ONLY"} || words==QStringList{"COMMIT"} ||
+                words==QStringList{"ROLLBACK"} || (first=="SET" && words.value(1)=="SEARCH_PATH");
+            if (!(showCreate || catalog || scope)) fail("RisingWave 只读连接仅允许读取和切换 Schema。");
+        }
+        Collector c(limits,&codec_); c.preview = &preview_; auto bytes = codec_.encode(query);
         if(parameters.size()>32767)fail("绑定参数过多");
         QVector<QByteArray> storage;QVector<const char*> values;QVector<int> lengths,formats;QVector<Oid> types;
         storage.reserve(parameters.size());

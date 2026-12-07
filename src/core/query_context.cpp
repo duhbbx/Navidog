@@ -15,7 +15,13 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
     if(schema.size()>512 || schema.contains(QChar(0)))throw std::runtime_error("Schema 名称无效");
     if(profile.http.enabled)throw std::runtime_error("HTTP 隧道不保留会话，不能切换默认 Schema；请使用 Schema 限定名称");
     QString sql;
-    if(usesNativePostgres(profile.driver)){
+    if (profile.driver==DatabaseKind::RisingWave) {
+        const auto found=db.executeBound("SELECT 1 FROM rw_catalog.rw_schemas WHERE name=$1",{schema},{2,8192,1024},token);
+        if (found.cancelled || token->load()) throw std::runtime_error("Schema 切换已停止");
+        if (!found.error.isEmpty()) throw std::runtime_error(found.error.toStdString());
+        if (found.rows.size()!=1) throw std::runtime_error("RisingWave Schema 不存在或不可见");
+        sql="SET search_path TO "+quoteIdentifier(schema,profile.driver);
+    } else if(usesNativePostgres(profile.driver)){
         auto checked=db.executeBound("SELECT 1 FROM pg_namespace WHERE nspname=$1 AND has_schema_privilege(oid,'USAGE')",{schema},{},token);
         if(!checked.error.isEmpty())throw std::runtime_error(checked.error.toStdString());
         if(checked.cancelled || token->load())throw std::runtime_error("Schema 切换已停止");

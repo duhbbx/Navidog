@@ -6,6 +6,7 @@
 #include "navidog/oscar.hpp"
 #include "navidog/cnosdb.hpp"
 #include "navidog/kwdb.hpp"
+#include "navidog/risingwave.hpp"
 #include "navidog/iotdb.hpp"
 #include "teradata_source.hpp"
 #include "navidog/analytical_jdbc.hpp"
@@ -82,6 +83,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
+    if (kind==K::RisingWave) return true;
     if (kind==K::Ignite3 || kind==K::Ignite2) return true;
     if (kind==K::Dremio || isTrinoFamily(kind) || usesInformixObjectCatalog(kind) || kind==K::SunDb || kind==K::Oscar || kind==K::KwDb || kind==K::Firebird) return true;
     return kind==K::QuestDb || kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
@@ -111,6 +113,8 @@ QueryResult read(Database& db, const QString& sql, const Cancellation& token, in
 }
 
 QString keyword(const QString& kind) {
+    if (kind=="streamSource") return "SOURCE";
+    if (kind=="streamSink") return "SINK";
     return isPackageObject(kind) ? packageKeyword(kind) : kind == "materializedView" ? "MATERIALIZED VIEW" : kind.toUpper();
 }
 
@@ -384,6 +388,8 @@ struct ObjectRename {
 
 ObjectRename objectRename(K driver, const QString& kind) {
     using M = RenameMethod;
+    if (driver==K::RisingWave && (isSourceRelation(kind) || kind=="streamSource" || kind=="streamSink"))
+        return {driver,M::AlterObject};
     if (driver==K::KwDb && (kind=="view" || kind=="materializedView" || kind=="trigger"))
         return {driver,M::AlterObject};
     if (driver==K::Exasol && (kind=="view" || kind=="function")) return {driver,M::QualifiedObject};
@@ -551,7 +557,7 @@ QString renameSql(const ConnectionProfile& original, const CatalogNode& node, co
     if (strategy.method == M::SqlServerView) fail("SQL Server 视图重命名需要在事务中同步更新服务端定义。");
 
     const auto oldName = tableChild(node.kind) ? node.name : node.object;
-    const bool pgNameLimit = usesNativePostgres(driver) || driver == K::OpenGauss;
+    const bool pgNameLimit = usesNativePostgres(driver) || driver == K::OpenGauss || driver==K::RisingWave;
     const int size = pgNameLimit || driver == K::Oracle ? newName.toUtf8().size() : newName.size();
     const int maximum = pgNameLimit ? 63 : driver == K::Oracle &&
         (profile.version == DatabaseVersion::Oracle11 || profile.detectedVersion == DatabaseVersion::Oracle11) ? 30 :
@@ -850,7 +856,8 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
 QString catalogObjectTypeName(const QString& kind) {
     if (kind == "tablespace" || kind == "tablespaces") return "表空间";
     static const QHash<QString, QString> names{
-        {"tdRsma", "物化聚合"}, {"tdStream", "流"}, {"table", "表"}, {"view", "视图"}, {"materializedView", "物化视图"}, {"function", "函数"},
+        {"tdRsma", "物化聚合"}, {"tdStream", "流"}, {"streamSource","流式来源"}, {"streamSink","流式输出"},
+        {"table", "表"}, {"view", "视图"}, {"materializedView", "物化视图"}, {"function", "函数"},
         {"procedure", "存储过程"}, {"column", "字段"}, {"trigger", "触发器"}, {"index", "索引"},
         {"primaryKey", "主键"}, {"foreignKey", "外键"}, {"check", "检查约束"}, {"schema", "Schema"},
         {"database", "数据库"}, {"sequence", "序列"}, {"package", "包"}, {"packageSpec", "包头"}, {"packageBody", "包体"},
@@ -888,6 +895,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
+    if (driver==K::RisingWave) return kind=="schema" || kind=="table" || kind=="function" || isSourceRelation(kind);
     if (driver==K::Ignite3) return kind=="schema";
     if (driver==K::Trino) return kind=="schema";
     if (driver==K::IoTDb || driver==K::CnosDb || driver==K::Teradata || driver==K::GBase8a || driver==K::ClickHouse || driver==K::Databend || hasOlapWorkbench(driver)) return kind=="database";
@@ -1044,6 +1052,18 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 }
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
+    if (original.driver==K::RisingWave && (supportsSourceDesign(original.driver,node.kind))) {
+        if (original.readOnly || original.http.enabled || isSystemCatalogNode(original.driver,node))
+            fail("请选择可写的 RisingWave 用户对象。");
+        if (change==Change::Drop || (change==Change::DropCascade && supportsObjectCascade(original.driver,node.kind))) {
+            if (node.kind=="function" && !node.tableProperties.contains("risingWaveArgs")) {
+                if (!node.key.toUInt() || node.schema.isEmpty() || node.object.isEmpty())
+                    fail("请刷新 RisingWave 目录后重新选择函数。");
+                return "-- 提交前将按照目录身份核对函数签名并生成 DROP FUNCTION";
+            }
+            return risingWaveSourceDrop(node,change==Change::DropCascade);
+        }
+    }
     if (original.driver==K::KwDb && change==Change::Rename &&
         (node.kind=="view" || node.kind=="materializedView" || node.kind=="trigger")) {
         if (original.readOnly || isSystemCatalogNode(original.driver,node) || newName.trimmed().isEmpty() ||
@@ -1348,6 +1368,59 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
 
 CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProfile& original,
                                               const CatalogNode& node, const Cancellation& cancel) {
+    if (original.driver==K::RisingWave) {
+        CatalogObjectDetails details;
+        try {
+            add(details.properties,"名称",node.name.isEmpty()?node.object:node.name);
+            add(details.properties,"数据库",node.database);
+            add(details.properties,"Schema",node.schema);
+            if (node.kind=="schema" || node.kind=="database") {
+                const auto rows=read(db,definitionSql(original,node),cancel,2);
+                if (rows.rows.size()!=1) fail("RisingWave 命名空间已变化。");
+                add(details.properties,"所有者",rows.rows.front().value(1).toString());
+            } else if (isRoutineObject(node.kind) || node.kind=="streamSource" || node.kind=="streamSink") {
+                const auto source=readRisingWaveSource(db,node,cancel);
+                details.sql=source.sql;
+                details.warning=source.creationContext.value("readOnlyReason").toString();
+            } else {
+                auto relation=node;
+                if (tableChild(node.kind)) {
+                    relation.kind=node.tableProperties.value("risingWaveParentKind",
+                        node.tableProperties.value("parentKind","table")).toString();
+                    if (node.kind=="index" || node.kind=="primaryKey") relation.key.clear();
+                }
+                const auto table=readRisingWaveTable(db,original,relation,cancel,true);
+                if (node.kind=="column") {
+                    const auto field=std::find_if(table.columns.cbegin(),table.columns.cend(),[&](const auto& current) {
+                        return current.name==node.name;
+                    });
+                    if (field==table.columns.cend()) fail("RisingWave 字段已变化。");
+                    add(details.properties,"字段类型",field->type);
+                    add(details.properties,"默认值",field->defaultExpression);
+                    add(details.properties,"注释",field->comment);
+                } else if (node.kind=="index") {
+                    const auto index=std::find_if(table.objects.cbegin(),table.objects.cend(),[&](const auto& current) {
+                        return current.name==node.name;
+                    });
+                    if (index==table.objects.cend()) fail("RisingWave 索引已变化。");
+                    add(details.properties,"索引字段",index->columns.join(", "));
+                    details.sql=index->sql;
+                } else if (node.kind=="primaryKey") {
+                    QStringList keys;
+                    for (const auto column : primaryKeyColumns(table)) keys<<table.columns[column].name;
+                    add(details.properties,"主键字段",keys.join(", "));
+                } else {
+                    add(details.properties,"字段数",QString::number(table.columns.size()));
+                    add(details.properties,"注释",table.comment);
+                    details.sql=table.rawSql;
+                }
+            }
+        } catch (const std::exception& error) {
+            details.cancelled=cancel->load();
+            if (!details.cancelled) details.warning=QString::fromUtf8(error.what());
+        }
+        return details;
+    }
     if (original.driver==K::CnosDb) {
         CatalogObjectDetails details;
         try {
@@ -2673,7 +2746,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         auto sql = catalogObjectChangeSql(profile, node, change, newName);
         if (cancel->load()) { result.cancelled = true; return result; }
         auto targetProfile = profile;
-        if (profile.driver==K::BigQuery) {
+        if (profile.driver==K::BigQuery || profile.driver==K::RisingWave) {
             targetProfile=scopeDatabase(profile,node);
             targetProfile.advanced.initialSql.clear();
         }
@@ -2714,6 +2787,11 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             targetProfile.advanced.initialSql.clear();
         }
         auto db = connectDatabase(targetProfile);
+        if (profile.driver==K::RisingWave && supportsSourceDesign(profile.driver,node.kind) &&
+            (change==Change::Drop || change==Change::DropCascade || change==Change::Rename)) {
+            const auto definition=readRisingWaveSource(*db,node,cancel);
+            sql=catalogObjectChangeSql(targetProfile,definition.node,change,newName);
+        }
         if (profile.driver==K::Exasol && node.kind=="function" && change==Change::Drop) {
             const auto baseline=readSourceDefinition(*db,targetProfile,node,cancel);
             db.reset();
@@ -3148,7 +3226,7 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
     bool transaction = false;
     const auto driver = profile.driver;
     try {
-        const auto commands = catalogBatchDropSql(profile,nodes,cascade);
+        auto commands = catalogBatchDropSql(profile,nodes,cascade);
         if (context.cancel->load()) { result.cancelled=true; return result; }
         const bool damengCascade = driver == K::Dameng && cascade &&
             (nodes.front().kind == "table" || nodes.front().kind == "view");
@@ -3158,6 +3236,10 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
         if (damengCascade || greatSqlViews || sqlServerCascade || driver==K::ManticoreSearch || driver==K::Access)
             target.advanced.initialSql.clear();
         if (driver==K::ManticoreSearch) target.database.clear();
+        if (driver==K::RisingWave) {
+            target=scopeDatabase(profile,nodes.front());
+            target.advanced.initialSql.clear();
+        }
         if (sqlServerCascade && !nodes.front().database.isEmpty()) target.database=nodes.front().database;
         if (driver==K::PolarDbPostgres || driver==K::IvorySql || driver==K::Doltgres || usesPostgresCoordinator(driver)) {
             target.advanced.initialSql.clear();
@@ -3197,6 +3279,12 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
             verifyRoutineIdentity(*db,profile,node,context.cancel);
             if (greatSqlViews) readSourceDefinition(*db,profile,node,context.cancel);
             verifyMaterializedViewIdentity(*db, profile, node, context.cancel);
+        }
+        if (driver==K::RisingWave && supportsSourceDesign(driver,nodes.front().kind)) {
+            for (int i=0; i<nodes.size(); ++i) {
+                const auto definition=readRisingWaveSource(*db,nodes[i],context.cancel);
+                commands[i]=risingWaveSourceDrop(definition.node,cascade);
+            }
         }
         if (combine) {
             read(*db, commands.front(), context.cancel);

@@ -669,7 +669,7 @@ SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
     if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird || kind == K::ManticoreSearch || kind == K::QuestDb ||
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
-    if (kind==K::Kylin || kind==K::KwDb) return {true,true};
+    if (kind==K::Kylin || kind==K::KwDb || kind==K::RisingWave) return {true,true};
     if (isSpanner(kind)) return {false,true};
     if (usesTranswarpWarehouse(kind)) return {false,true};
     if (kind==K::Impala || kind==K::IoTDb) return {true,false};
@@ -779,6 +779,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (driver==K::QuestDb) return {"table","view","materializedView","column","index"};
     if (driver==K::Tdengine) return {"table","view","column","database","function","tdStream","tdRsma"};
     if (driver==K::KwDb) return {"table","view","materializedView","column","index","trigger","procedure","function","schema","database"};
+    if (driver==K::RisingWave) return {"table","view","materializedView","column","index","function","schema","database","streamSource","streamSink"};
     if (driver==K::CnosDb) return {"table","cnosStream","column","database"};
     if (driver==K::Ignite3 || driver==K::Ignite2) return {"table","view","column","schema","index"};
     if (driver==K::IoTDb) return {"table","iotdbDevice","view","column","database","function","trigger"};
@@ -1523,7 +1524,7 @@ void MainWindow::openDatabaseConsole(const QString& id, const navidog::CatalogNo
         options.trackSessionDatabase = !target->http.enabled &&
             (isMySqlFamily(target->driver) || target->driver == K::SQLServer || (target->driver==K::Snowflake || target->driver==K::DatabricksSql));
         if (node.kind == "schema" && !target->http.enabled &&
-            (target->driver == K::PostgreSQL || isTrinoFamily(target->driver) || target->driver==K::Snowflake || target->driver==K::DatabricksSql ||
+            (target->driver == K::PostgreSQL || target->driver==K::RisingWave || isTrinoFamily(target->driver) || target->driver==K::Snowflake || target->driver==K::DatabricksSql ||
              target->driver==K::SparkSql || (target->driver==K::Kyuubi && !target->sparkJdbcSchema.isNull()) ||
              usesSchemaAtConnection(target->driver)))
             options.schema = node.schema;

@@ -7,6 +7,7 @@
 #include "navidog/informix.hpp"
 #include "navidog/kwdb.hpp"
 #include "navidog/questdb.hpp"
+#include "navidog/risingwave.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
 #include "navidog/cnosdb.hpp"
@@ -149,7 +150,7 @@ QString literal(const QVariant& value,K k) {
 }
 void validName(const QString& name,K k) {
     if(name.trimmed().isEmpty() || name.contains(QChar::Null))fail("请填写有效表名");
-    const bool postgres = usesNativePostgres(k);
+    const bool postgres = usesNativePostgres(k) || k==K::RisingWave;
     const auto length = postgres || typedTableData(k) ? name.toUtf8().size() : name.size();
     const int limit = (k==K::Snowflake || k==K::DatabricksSql) ? 255 : k == K::YashanDb ? 64 : postgres ? 63 :
         (k == K::SQLServer || typedTableData(k)) ? 128 : 64;
@@ -290,6 +291,18 @@ QStringList pgwireCopyDefinition(Database& db,const ConnectionProfile& profile,c
 }
 
 QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,const QString& destination={}) {
+    if (p.driver==K::RisingWave) {
+        const auto table=readRisingWaveTable(db,p,node,cancel,true);
+        if (!destination.isEmpty() || table.rawSql.isEmpty()) fail("请选择原始 RisingWave 表定义。");
+        QStringList statements{risingWaveQualifiedDefinition(table.node,table.rawSql,table.node.object)};
+        const auto relation=tableQualifiedName(p,table.node);
+        for (const auto& index : table.objects) statements<<risingWaveIndexDefinition(index.sql,table.node,table.node,index.name);
+        if (!table.comment.isEmpty()) statements<<"COMMENT ON TABLE "+relation+" IS "+literal(table.comment,p.driver);
+        for (const auto& field : table.columns)
+            if (!field.comment.isEmpty())
+                statements<<"COMMENT ON COLUMN "+relation+"."+quoteIdentifier(field.name,p.driver)+" IS "+literal(field.comment,p.driver);
+        return statements;
+    }
     auto target=node;if(!destination.isEmpty())target.object=target.name=destination;
     if (isTrinoFamily(p.driver)) {
         if (!destination.isEmpty()) fail("Trino 表导出需要使用原始表名。");
@@ -596,6 +609,7 @@ QVector<DataRowChange> readKeyedCsv(const TableTask& task, const TableDefinition
             row.touched.insert(column);
             if (!field.quoted && field.value=="\\N") continue;
             if (schema.columns[column].type.compare("blob",Qt::CaseInsensitive)==0 ||
+                schema.columns[column].type.compare("bytea",Qt::CaseInsensitive)==0 ||
                 schema.columns[column].type.startsWith("VARBINARY", Qt::CaseInsensitive)) {
                 if (!field.value.startsWith("base64:")) fail("CSV 二进制值需要 base64: 前缀。");
                 const auto decoded=QByteArray::fromBase64Encoding(field.value.mid(7),QByteArray::AbortOnBase64DecodingErrors);
@@ -685,6 +699,10 @@ bool tableActionRunsInBackground(A action) {
            action == A::GenerateData || action == A::Dictionary;
 }
 bool supportsTableAction(K k,A a) {
+    if (k==K::RisingWave)
+        return a==A::Rename || a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::Check ||
+            a==A::CopyStructure || a==A::CopyData || a==A::ImportCsv || a==A::ExportCsv || a==A::ExportSql ||
+            a==A::Dictionary || a==A::TablePrivileges || a==A::GrantPrivileges || a==A::GenerateData;
     if(k==K::Unknown)return false;
     if (k==K::Ignite3) return a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::Dictionary ||
         a==A::ExportCsv || a==A::ImportCsv || a==A::GenerateData || a==A::ReverseModel;
@@ -796,6 +814,34 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         (tableActionWrites(task.action) || task.action == A::ExportSql))
         fail("ScyllaDB CDC 日志由源表生成，可导出已读取的数据。");
     if(tableActionWrites(task.action) && p.readOnly && !preview)fail("只读连接不能执行此操作");
+    const auto table=tableQualifiedName(p,task.node);
+    const auto k=p.driver;
+    if (k==K::RisingWave) {
+        if (task.node.schema.isEmpty() || (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)))
+            fail("请选择 RisingWave 用户 Schema 下的表。");
+        if (task.action==A::Check) return "DESCRIBE "+table;
+        if (task.action==A::Rename) {
+            validName(task.targetName,k);
+            return "ALTER TABLE "+table+" RENAME TO "+quoteIdentifier(task.targetName,k);
+        }
+        if (task.action==A::Drop) return "DROP TABLE "+table+(task.cascade ? " CASCADE" : "");
+        if (task.action==A::TablePrivileges)
+            return "SELECT unnest(t.acl) AS privilege FROM rw_catalog.rw_tables t JOIN rw_catalog.rw_schemas s ON s.id=t.schema_id "
+                "WHERE s.name="+literal(task.node.schema,k)+" AND t.name="+literal(task.node.object,k)+" ORDER BY privilege";
+        if (task.action==A::GrantPrivileges) {
+            validName(task.grantee,k);
+            if (task.privileges.isEmpty() || std::any_of(task.privileges.cbegin(),task.privileges.cend(),
+                    [](const auto& permission){return !QStringList{"SELECT","INSERT","UPDATE","DELETE"}.contains(permission);}))
+                fail("请选择 RisingWave 表权限。");
+            return QString(task.revoke ? "REVOKE " : "GRANT ")+task.privileges.join(", ")+" ON TABLE "+table+
+                (task.revoke ? " FROM " : " TO ")+quoteIdentifier(task.grantee,k);
+        }
+        if (task.action==A::CopyStructure || task.action==A::CopyData) {
+            validName(task.targetName,k);
+            if (task.targetName==task.node.object) fail("请输入不同的 RisingWave 目标表名。");
+            return "-- 将从当前目录读取表结构，并以 "+quoteIdentifier(task.targetName,k)+" 为目标创建新表";
+        }
+    }
     if((p.driver == K::Dolt || p.driver == K::TdSql || p.driver == K::GoldenDb) && p.http.enabled)
         fail("此数据库的表工具需要直连或 SSH 会话。");
     if ((copiesCatalogTable(p.driver) || typedMySqlTableFiles(p.driver) || usesTypedPgwireValues(p.driver) ||
@@ -806,7 +852,6 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     if(task.action == A::GenerateData && !preview && p.http.enabled)
         fail("HTTP 隧道不支持整批写入事务，请使用直连或 SSH");
     if((p.driver==K::SQLite && task.node.object.startsWith("sqlite_",Qt::CaseInsensitive)) || task.node.schema=="information_schema" || task.node.schema=="pg_catalog" || (navidog::usesNativePostgres(p.driver) && task.node.schema.startsWith("pg_")) || (p.driver==K::Oracle && (task.node.schema=="SYS" || task.node.schema=="SYSTEM")) || task.node.schema=="sys" || (mysql(p.driver) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(task.node.database,Qt::CaseInsensitive))) {if(tableActionWrites(task.action) && !preview)fail("不能通过此菜单修改系统表");}
-    const auto table=tableQualifiedName(p,task.node);const auto k=p.driver;
     if (k==K::Ignite3 && (task.cascade || task.node.schema.isEmpty() ||
         (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node))))
         fail("请选择 Ignite 3 用户表。表删除使用原生 DROP TABLE。");
@@ -1550,9 +1595,9 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         if (a == A::ExportSql && navidog::usesNativePostgres(p.driver)) return postgresDump(p,task,cancel,backgroundProgress);
-        auto connection = (isTrinoFamily(p.driver) || p.driver==K::Db2 || p.driver==K::CnosDb || p.driver==K::KwDb) ? scopeDatabase(p,task.node) : p;
+        auto connection = (isTrinoFamily(p.driver) || p.driver==K::Db2 || p.driver==K::CnosDb || p.driver==K::KwDb || p.driver==K::RisingWave) ? scopeDatabase(p,task.node) : p;
         if (usesInformixObjectCatalog(p.driver)) connection=informixObjectProfile(p,task.node);
-        if (p.driver==K::CnosDb || p.driver==K::KwDb) connection.advanced.initialSql.clear();
+        if (p.driver==K::CnosDb || p.driver==K::KwDb || p.driver==K::RisingWave) connection.advanced.initialSql.clear();
         if (hasAnalyticalJdbcWorkbench(p.driver) || isSpanner(p.driver) || p.driver==K::SapHana || p.driver==K::ClickHouse || p.driver==K::Databend || hasOlapWorkbench(p.driver)) connection.advanced.initialSql.clear();
         if (p.driver==K::BigQuery) {
             connection=scopeDatabase(p,task.node);
@@ -2854,7 +2899,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 "JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS fk ON fk.CONSTRAINT_SCHEMA=r.CONSTRAINT_SCHEMA "
                 "AND fk.CONSTRAINT_NAME=r.CONSTRAINT_NAME WHERE k.TABLE_SCHEMA="+literal(task.node.schema,p.driver)+
                 " AND k.TABLE_NAME="+literal(task.node.object,p.driver);
-            else if (!cql && !isTrinoFamily(p.driver) && p.driver!=K::Dremio && p.driver!=K::QuestDb && p.driver!=K::Tdengine && p.driver!=K::Ignite3 && p.driver!=K::Ignite2) refSql="SELECT r.owner||'.'||r.table_name,f.constraint_name FROM all_constraints f JOIN all_constraints r ON r.owner=f.r_owner AND r.constraint_name=f.r_constraint_name WHERE f.constraint_type='R' AND f.owner="+literal(task.node.schema,p.driver)+" AND f.table_name="+literal(task.node.object,p.driver);
+            else if (!cql && !isTrinoFamily(p.driver) && p.driver!=K::Dremio && p.driver!=K::QuestDb && p.driver!=K::RisingWave && p.driver!=K::Tdengine && p.driver!=K::Ignite3 && p.driver!=K::Ignite2) refSql="SELECT r.owner||'.'||r.table_name,f.constraint_name FROM all_constraints f JOIN all_constraints r ON r.owner=f.r_owner AND r.constraint_name=f.r_constraint_name WHERE f.constraint_type='R' AND f.owner="+literal(task.node.schema,p.driver)+" AND f.table_name="+literal(task.node.object,p.driver);
             if (p.driver==K::Tdengine && schema.engine=="CHILD_TABLE")
                 refs<<QJsonObject{{"table",schema.node.database+'.'+schema.node.tableProperties.value("tdengineStable").toString()},
                                   {"detail","继承超级表字段和标签"}};
@@ -2878,7 +2923,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (!task.generation.preview && p.driver==K::Dremio && !dremioIcebergTable(*db,task.node,cancel))
                 fail("测试数据写入需要可写 Iceberg 表。");
             if (!task.generation.preview && !isTrinoFamily(p.driver) && p.driver!=K::Dremio && p.driver!=K::DatabricksSql && p.driver!=K::CnosDb && p.driver!=K::IoTDb && p.driver!=K::Tdengine &&
-                !singleRequestTransport && !warehouse && !cql && !kwdbSeries) {
+                !singleRequestTransport && !warehouse && !cql && !kwdbSeries && p.driver!=K::RisingWave) {
                 if (p.driver == K::SQLite) {
                     run("BEGIN IMMEDIATE");
                     transaction = true;
@@ -2918,15 +2963,51 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     backgroundProgress({done, total, TaskUnit::Rows,
                                         done == total && p.driver!=K::IoTDb && p.driver!=K::Tdengine ? "正在提交事务" : "正在生成并写入"});
             }, literal, p.driver==K::DatabricksSql ? std::function<void()>(begin) :
+                p.driver==K::RisingWave ? std::function<void()>([&] {
+                    run("SET RW_IMPLICIT_FLUSH = true");
+                    irreversibleStarted=true;
+                }) :
                 warehouse || singleRequestTransport || isTrinoFamily(p.driver) || p.driver==K::Dremio ? std::function<void()>([&] { irreversibleStarted=true; }) : std::function<void()>{});
             if (cql || p.driver==K::Tdengine || p.driver==K::IoTDb || p.driver==K::CnosDb ||
                 kwdbSeries) return out;
             if (!task.generation.preview) {
                 if (cancel->load()) fail("操作已停止");
-                commit();
+                if (p.driver!=K::RisingWave) commit();
                 out.applied = true;
-                out.report = QString("已生成 %1 行，整批写入已提交。").arg(out.rows);
+                out.report = QString("已生成并写入 %1 行。").arg(out.rows);
             }
+        } else if (p.driver==K::RisingWave && (a==A::CopyStructure || a==A::CopyData)) {
+            const auto source=readRisingWaveTable(*db,connection,task.node,cancel,true);
+            static const QRegularExpression connector(R"(\bconnector['"]?\s*=|\bFROM\s+SOURCE\b)",
+                                                       QRegularExpression::CaseInsensitiveOption);
+            if (connector.match(source.rawSql).hasMatch())
+                fail("连接器表需在 SQL 工作区配置独立上游后复制。");
+            const auto target=tableQualifiedName(connection,destination);
+            QStringList fields;
+            for (const auto& field : source.columns)
+                if (field.generatedExpression.isEmpty()) fields<<quoteIdentifier(field.name,p.driver);
+            if (fields.isEmpty()) fail("没有可复制的 RisingWave 普通字段。");
+            irreversibleStarted=true;
+            run(risingWaveQualifiedDefinition(source.node,source.rawSql,destination.object));
+            created=true;
+            destination.key.clear();
+            destinationIdentity=readRisingWaveTable(*db,connection,destination,cancel,false).node.key;
+            if (a==A::CopyData) {
+                run("SET RW_IMPLICIT_FLUSH = true");
+                out.rows=run("INSERT INTO "+target+" ("+fields.join(", ")+") SELECT "+
+                    fields.join(", ")+" FROM "+tableQualifiedName(connection,source.node)).affectedRows;
+            }
+            for (const auto& index : source.objects) {
+                const auto hash=QCryptographicHash::hash((source.node.schema+"/"+destination.object+"/"+index.name).toUtf8(),
+                    QCryptographicHash::Sha256).toHex().left(20);
+                run(risingWaveIndexDefinition(index.sql,source.node,destination,"navidog_idx_"+QString::fromLatin1(hash)));
+            }
+            if (!source.comment.isEmpty()) run("COMMENT ON TABLE "+target+" IS "+literal(source.comment,p.driver));
+            for (const auto& field : source.columns)
+                if (!field.comment.isEmpty())
+                    run("COMMENT ON COLUMN "+target+"."+quoteIdentifier(field.name,p.driver)+" IS "+literal(field.comment,p.driver));
+            out.applied=true;
+            out.report=QString("已创建独立表并复制 %1 行。").arg(out.rows);
         } else if (isSpanner(p.driver) && (a==A::CopyStructure || a==A::CopyData)) {
             const auto originals=spannerTableDdl(*db,p,task.node,cancel);
             const auto ddl=spannerTableCopySql(p,task.node,destination,originals);
@@ -3292,7 +3373,10 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             protectSourceFile(p, task.path);
             if (backgroundProgress) backgroundProgress({0, 0, TaskUnit::Rows, "正在读取表定义"});
             QSaveFile output(task.path);if(!output.open(QIODevice::WriteOnly))fail(output.errorString());auto write=[&](const QByteArray& bytes){if(cancel->load())fail("操作已停止");if(output.write(bytes)!=bytes.size())fail(output.errorString());};
-            if(p.driver==K::Doltgres) begin();
+            if (p.driver==K::RisingWave) {
+                run("BEGIN READ ONLY");
+                transaction=true;
+            } else if(p.driver==K::Doltgres) begin();
             else if(navidog::usesNativePostgres(p.driver)){
                 run(p.driver==K::CockroachDb ? "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY"
                                               : "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
@@ -3371,12 +3455,14 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     for (const auto key:primaryKeyColumns(schema)) ordering<<projected[key];
                     if (ordering.isEmpty()) ordering=projected;
                 }
-                if ((isSpanner(p.driver) || p.driver==K::SapHana) && (a==A::ExportCsv || task.withData)) {
+                if ((isSpanner(p.driver) || p.driver==K::SapHana || p.driver==K::RisingWave) && (a==A::ExportCsv || task.withData)) {
                     for (const auto& field : schema.columns) {
                         projected<<quoteIdentifier(field.name,p.driver);
                         expectedColumns<<field.name;
                     }
                     for (const auto field : primaryKeyColumns(schema)) ordering<<projected[field];
+                    if (ordering.isEmpty() && p.driver==K::RisingWave)
+                        for (const auto& field : projected) ordering<<"CAST("+field+" AS TEXT)";
                     if (ordering.isEmpty()) fail("整表导出需要读取主键，请检查目录权限。");
                 }
                 if (p.driver==K::Redshift && a==A::ExportCsv) {
@@ -3550,7 +3636,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     if ((p.driver==K::Ignite3 || igniteCursor) &&
                         (page.columns!=expectedColumns || page.truncated || page.cellTruncated))
                         fail("Ignite 导出期间字段发生变化或超过完整结果上限。");
-                    if (p.driver==K::Redshift || p.driver==K::ManticoreSearch || p.driver==K::Access || isSpanner(p.driver) || p.driver==K::SapHana || p.driver==K::DuckDb || p.driver==K::HsqlDb || p.driver==K::Derby) {
+                    if (p.driver==K::Redshift || p.driver==K::ManticoreSearch || p.driver==K::Access || isSpanner(p.driver) || p.driver==K::SapHana || p.driver==K::DuckDb || p.driver==K::HsqlDb || p.driver==K::Derby || p.driver==K::RisingWave) {
                         if (page.columns!=expectedColumns || page.truncated || page.cellTruncated)
                             fail("导出期间字段发生变化或数据超出完整读取范围。");
                         if (a==A::ExportSql) {
@@ -3560,7 +3646,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                                 if (field==schema.columns.cend()) fail("导出字段目录已变化。");
                                 page.columnTypes<<field->type;
                             }
-                            const bool scoped=isSpanner(p.driver) || p.driver==K::SapHana || p.driver==K::DuckDb || p.driver==K::HsqlDb;
+                            const bool scoped=isSpanner(p.driver) || p.driver==K::SapHana || p.driver==K::DuckDb || p.driver==K::HsqlDb || p.driver==K::RisingWave;
                             const auto inserts=p.driver==K::Derby ? projectTableInsert(page,derbyInsertSchema,p.driver).result :
                                 scoped ? projectTableInsert(page,schema,p.driver).result : page;
                             write(exportInsertRows(inserts,p.driver,(scoped || p.driver==K::Derby) ? schema.node.schema : QString{},task.node.object,cancel));
@@ -3675,6 +3761,40 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             }
             out.rows=selections.size();
             out.applied=true;
+            out.report=QString("已导入 %1 行。").arg(out.rows);
+        } else if (a==A::ImportCsv && p.driver==K::RisingWave) {
+            const auto schema=readRisingWaveTable(*db,connection,task.node,cancel,false);
+            if (!canInsertRisingWaveRows(connection,schema)) fail("请选择由 SQL 管理的 RisingWave 可写表。");
+            auto input=task;
+            input.maxRows=qMin(input.maxRows,1000);
+            const auto rows=readKeyedCsv(input,schema,cancel);
+            if (rows.isEmpty()) fail("CSV 没有可导入的数据。");
+            const auto selected=rows.front().touched;
+            QStringList fields,values;
+            QVector<QVariant> bindings;
+            for (int i=0;i<schema.columns.size();++i)
+                if (selected.contains(i)) fields<<quoteIdentifier(schema.columns[i].name,p.driver);
+            if (fields.isEmpty() || fields.size()*rows.size()>10000) fail("每批最多导入 10000 个字段值。");
+            qsizetype bytes=0;
+            for (const auto& row : rows) {
+                QStringList markers;
+                for (int i=0;i<schema.columns.size();++i) {
+                    if (!selected.contains(i)) continue;
+                    const auto& value=row.values[i];
+                    bytes+=value.userType()==QMetaType::QByteArray ? value.toByteArray().size() : value.toString().toUtf8().size();
+                    if (bytes>8*1024*1024) fail("本批 CSV 超过 8 MiB 写入上限。");
+                    markers<<bindDataColumn(bindings,value,p.driver,schema.columns[i]);
+                }
+                values<<"("+markers.join(", ")+")";
+            }
+            run("SET RW_IMPLICIT_FLUSH = true");
+            irreversibleStarted=true;
+            const auto inserted=db->executeBound("INSERT INTO "+tableQualifiedName(connection,schema.node)+" ("+
+                fields.join(", ")+") VALUES "+values.join(", "),bindings,{1,8192,1024},cancel);
+            if (inserted.cancelled || cancel->load()) fail("导入已停止，请刷新确认写入状态。");
+            if (!inserted.error.isEmpty()) fail(inserted.error);
+            out.applied=true;
+            out.rows=inserted.affectedRows;
             out.report=QString("已导入 %1 行。").arg(out.rows);
         }else if(a==A::ImportCsv && p.driver==K::KwDb && kwdbTimeSeries(
             readKwDbTable(*db,connection,task.node,cancel,false).node)) {
@@ -3854,7 +3974,12 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.result=run("SHOW GRANT USER "+quoteIdentifier(current,p.driver)+" ON TABLE "+tableQualifiedName(connection,task.node));
             out.applied=true;
         }else {
-            if(a==A::DeleteRows){bool transactional=p.driver!=K::CnosDb && p.driver!=K::IoTDb && p.driver!=K::Tdengine && p.driver!=K::DatabricksSql && p.driver!=K::ManticoreSearch && p.driver!=K::QuestDb && p.driver!=K::BigQuery && p.driver!=K::Spanner && !warehouse;if(mysql(p.driver)){auto engine=run("SELECT engine FROM information_schema.tables WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver));transactional=!engine.rows.isEmpty() && engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive)==0;}if(transactional)begin();}
+            if (a==A::DeleteRows && p.driver==K::RisingWave) {
+                const auto table=readRisingWaveTable(*db,connection,task.node,cancel,false);
+                if (table.node.tableProperties.value("risingWaveAppendOnly").toBool())
+                    fail("仅追加的 RisingWave 表不能清空。");
+                run("SET RW_IMPLICIT_FLUSH = true");
+            } else if(a==A::DeleteRows){bool transactional=p.driver!=K::CnosDb && p.driver!=K::IoTDb && p.driver!=K::Tdengine && p.driver!=K::DatabricksSql && p.driver!=K::ManticoreSearch && p.driver!=K::QuestDb && p.driver!=K::BigQuery && p.driver!=K::Spanner && !warehouse;if(mysql(p.driver)){auto engine=run("SELECT engine FROM information_schema.tables WHERE table_schema="+literal(task.node.database,p.driver)+" AND table_name="+literal(task.node.object,p.driver));transactional=!engine.rows.isEmpty() && engine.rows[0][0].toString().compare("InnoDB",Qt::CaseInsensitive)==0;}if(transactional)begin();}
             if(a==A::Truncate && (p.driver==K::SQLite || usesPostgresCatalogDdl(p.driver)))begin();
             if(a==A::BuildBI){auto schema=readTableDefinition(*db,p,task.node,cancel,false);if(std::none_of(schema.columns.begin(),schema.columns.end(),[&](auto c){return c.name==task.dimension;}))fail("分组字段不存在");}
             if(tableActionWrites(a) && !transaction)irreversibleStarted=true;
@@ -3908,10 +4033,13 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 out.rolledBack=!committing;
             } catch(...) { db.reset();out.rolledBack=!committing; }
         }
-        const bool guardedCopy = p.driver==K::Phoenix || verifiesCopyIdentity(p.driver);
+        const bool guardedCopy = p.driver==K::Phoenix || p.driver==K::RisingWave || verifiesCopyIdentity(p.driver);
         if (created && db && guardedCopy && !out.commitUnknown && !destinationIdentity.isEmpty()) {
             try {
-                if (queryEditTableIdentity(*db, destination, cancellation(), p.driver) == destinationIdentity) {
+                const auto current=p.driver==K::RisingWave ?
+                    readRisingWaveTable(*db,scopeDatabase(p,destination),destination,cancellation(),false).node.key :
+                    queryEditTableIdentity(*db,destination,cancellation(),p.driver);
+                if (current==destinationIdentity) {
                     checked(*db, "DROP TABLE " + tableQualifiedName(p, destination), cancellation());
                     created = false;
                 }

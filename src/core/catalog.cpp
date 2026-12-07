@@ -29,6 +29,7 @@
 #include "navidog/catalog.hpp"
 #include "navidog/vector_service.hpp"
 #include "navidog/questdb.hpp"
+#include "navidog/risingwave.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
 #include "navidog/cnosdb.hpp"
@@ -1037,6 +1038,14 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (p.driver==DatabaseKind::RisingWave && n.kind=="schema")
+    return "SELECT s.name,u.name AS owner FROM rw_catalog.rw_schemas s LEFT JOIN rw_catalog.rw_users u ON u.id=s.owner "
+           "WHERE s.name="+sqlLiteral(n.schema,p);
+  if (p.driver==DatabaseKind::RisingWave && n.kind=="database")
+    return "SELECT d.name,u.name AS owner FROM rw_catalog.rw_databases d LEFT JOIN rw_catalog.rw_users u ON u.id=d.owner "
+           "WHERE d.name="+sqlLiteral(n.database,p);
+  if (p.driver==DatabaseKind::RisingWave && QStringList{"table","view","materializedView","streamSource","streamSink"}.contains(n.kind))
+    return risingWaveDefinitionSql(n);
   if (supportsVectorService(p.driver))
     return vectorServiceCommandText(vectorServiceCommand(p.driver, n, true));
   if (p.driver==DatabaseKind::Dremio) {
@@ -1443,6 +1452,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (p.driver == DatabaseKind::RabbitMq) return loadRabbitMqCatalog(db, n, cancel);
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::RocketMq) return loadRocketMqCatalog(db,n,cancel);
+  if (p.driver == DatabaseKind::RisingWave) return loadRisingWaveCatalog(db,p,n,cancel);
   if (isStreamingSql(p.driver)) {
     CatalogResult out;
     if (cancel->load()) { out.cancelled = true; return out; }

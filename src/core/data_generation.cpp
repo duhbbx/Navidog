@@ -688,8 +688,8 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     if (!task.generation.preview && isMySqlFamily(driver) && driver != K::Dolt &&
         table.engine.compare("InnoDB", Qt::CaseInsensitive) != 0)
         fail("写入整批数据需要 InnoDB 事务表");
-    const auto charset = (iotdb || cnos)?QString("utf8"):dbCharset(db, driver, table, cancel);
-    const auto foreign = (cql || tdengine || iotdb || cnos || driver==K::QuestDb) ? QVector<TableObject>{} : readForeignKeys(db, profile, table, cancel, literal);
+    const auto charset = (iotdb || cnos || driver==K::RisingWave)?QString("utf8"):dbCharset(db, driver, table, cancel);
+    const auto foreign = (cql || tdengine || iotdb || cnos || driver==K::QuestDb || driver==K::RisingWave) ? QVector<TableObject>{} : readForeignKeys(db, profile, table, cancel, literal);
     const auto keys = driver==K::ClickHouse ? QVector<QVector<int>>{} : uniqueKeys(table, driver);
     QVector<Field> fields;
     QSet<QString> known;
@@ -983,11 +983,11 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             if (!insertIndices.contains(key)) fail("请为 Phoenix 行键配置生成值："+table.columns[key].name);
     const QString prefix = (phoenix?"UPSERT INTO ":"INSERT INTO ") + tableName;
     if (insertColumns.isEmpty() && (usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) ||
-                                     driver==K::ManticoreSearch || driver==K::QuestDb || driver==K::Ignite3 || driver==K::Ignite2))
+                                     driver==K::ManticoreSearch || driver==K::QuestDb || driver==K::Ignite3 || driver==K::Ignite2 || driver==K::RisingWave))
         fail("此引擎至少需要一列显式值才能使用本工具写入");
     const bool snowflake=driver==K::Snowflake;
     const auto header = prefix + " (" + insertColumns.join(", ") + (snowflake ? ") SELECT " : ") VALUES ");
-    const int batchSize = warehouse || trino ? 1000 : driver==K::Access || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || snowflake || phoenix || insertIndices.isEmpty() ? 1 :
+    const int batchSize = warehouse || trino || driver==K::RisingWave ? 1000 : driver==K::Access || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || snowflake || phoenix || insertIndices.isEmpty() ? 1 :
         std::max(1, std::min(250, 900 / int(insertIndices.size())));
     QVector<QVariant> arguments;
     QStringList tuples;
@@ -1031,7 +1031,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         }
         if (bytes > batchBytesLimit) fail("生成的单行数据超过写入内存上限");
         if (tuples.size() >= (driver==K::Teradata ? 1 : batchSize) || batchBytes + bytes > batchBytesLimit) {
-            if (warehouse || trino) fail("生成数据超出单条写入上限。");
+            if (warehouse || trino || driver==K::RisingWave) fail("生成数据超出单条写入上限。");
             flush();
         }
         if (phoenix) requirePhoenixNewRow(db,profile,table,values,cancel);
@@ -1050,7 +1050,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 if (value.userType()==QMetaType::QByteArray || fields[index].definition->type=="BINARY")
                     fail("QuestDB 的 PGWire 不能生成二进制字段");
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
-            } else if (trino || isH2Family(driver) || driver==K::HsqlDb || driver==K::Derby || driver==K::Ignite3 || driver==K::Ignite2 || driver==K::KwDb || driver==K::Access || isSpanner(driver) || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a) {
+            } else if (trino || isH2Family(driver) || driver==K::HsqlDb || driver==K::Derby || driver==K::Ignite3 || driver==K::Ignite2 || driver==K::KwDb || driver==K::RisingWave || driver==K::Access || isSpanner(driver) || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a) {
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
             } else if (driver == K::SQLServer) {
                 markers << literal(value, driver);

@@ -7,6 +7,7 @@
 #include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
+#include "navidog/risingwave.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
 #include "navidog/cnosdb.hpp"
@@ -399,6 +400,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
+    if (driver==DatabaseKind::RisingWave) return true;
     if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) return true;
     return isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby || driver==DatabaseKind::Dremio || isTrinoFamily(driver) || usesInformixObjectCatalog(driver) || usesVerifiedJdbcBaseTables(driver) || driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Phoenix ||
@@ -984,6 +986,32 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         const auto relation = simpleSelect(text, kind,profile.iotdbTable);
         if (!relation)
             return {};
+        if (kind==K::RisingWave) {
+            CatalogNode node;
+            node.kind="table";
+            node.database=profile.database;
+            const auto identifier=[&](int index) {
+                return relation->identifiers[index].startsWith('"') ? relation->names[index] : relation->names[index].toLower();
+            };
+            node.object=node.name=identifier(relation->names.size()-1);
+            if (relation->names.size()==2) node.schema=identifier(0);
+            else {
+                const auto current=database.execute("SELECT current_schema()",{2,8192,1024},cancel);
+                if (!current.error.isEmpty() || current.cancelled || current.rows.size()!=1) return {};
+                node.schema=current.rows.front().value(0).toString();
+                if (node.schema.isEmpty()) return {};
+            }
+            if (isSystemCatalogNode(kind,node)) return {};
+            auto table=readRisingWaveTable(database,profile,node,cancel,false);
+            QueryDataSource source{table.node.database,table.node.schema,node.object,relation->filter};
+            if (!snapshot || !canInsertRisingWaveRows(profile,table) || snapshot->truncated ||
+                snapshot->cellTruncated || snapshot->cancelled || !snapshot->error.isEmpty()) return source;
+            QStringList fields;
+            for (const auto& field : table.columns) fields<<field.name;
+            if (snapshot->columns!=fields) return source;
+            source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(table),{}});
+            return source;
+        }
         if (kind==K::Dremio) {
             if (relation->names.size()<2) return {};
             auto parts=relation->names;

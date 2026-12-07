@@ -705,6 +705,17 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
         }
         break;
     }
+    case E::RisingWave:
+        for (const auto& row : read(db,"SELECT name,is_super,can_login FROM rw_catalog.rw_users ORDER BY name",cancel).rows) {
+            const auto name=row.value(0).toString();
+            if (name.isEmpty()) continue;
+            const auto truth=[](const QVariant& value) {
+                return QStringList{"t","true","1"}.contains(value.toString().toLower());
+            };
+            out.principals<<ServerPrincipal{name,{},P::User,truth(row.value(1)) ? "超级用户" :
+                truth(row.value(2)) ? "可登录" : "停用",name==p.user || name=="root" || name=="rwadmin"};
+        }
+        break;
     case E::Manticore:
         for (const auto& name : firstColumn(read(db,"SHOW USERS",cancel)))
             if (!name.isEmpty()) out.principals<<ServerPrincipal{name,{},P::User,"用户",name==p.user};
@@ -1185,6 +1196,21 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
         appendRows(details,read(db,"SELECT ROLE_NAME,IS_GRANTABLE FROM SYS.GRANTED_ROLES WHERE GRANTEE="+key,cancel),"所属角色");
         appendRows(details,read(db,"SELECT PRIVILEGE,SCHEMA_NAME,OBJECT_NAME,IS_GRANTABLE FROM SYS.GRANTED_PRIVILEGES WHERE GRANTEE="+key,cancel),"直接授权");
         break;
+    case E::RisingWave: {
+        const auto prefix=literal(principal.name+'=');
+        const auto catalog=[&](const QString& sql,const QString& label) {
+            readSection(details.notice,cancel,label,[&] {
+                appendRows(details,read(db,"SELECT name,grant_entry FROM ("+sql+
+                    ") privileges WHERE left(grant_entry,length("+prefix+"))="+prefix+
+                    " ORDER BY name,grant_entry",cancel),label);
+            });
+        };
+        catalog("SELECT name,unnest(acl) AS grant_entry FROM rw_catalog.rw_databases","数据库权限");
+        catalog("SELECT name,unnest(acl) AS grant_entry FROM rw_catalog.rw_schemas","Schema 权限");
+        catalog("SELECT s.name||'.'||r.name AS name,unnest(r.acl) AS grant_entry "
+                "FROM rw_catalog.rw_relations r JOIN rw_catalog.rw_schemas s ON s.id=r.schema_id","对象权限");
+        break;
+    }
     case E::Spanner: {
         if (p.driver==DatabaseKind::SpannerPostgres) {
             const auto grantee=literal(principal.name);
@@ -1508,6 +1534,9 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
         }
         return schemas;
     }
+    case E::RisingWave:
+        return firstColumn(read(db,"SELECT name FROM rw_catalog.rw_schemas WHERE name NOT IN "
+            "('rw_catalog','pg_catalog','information_schema') ORDER BY name",cancel));
     case E::Hana: return firstColumn(read(db,"SELECT SCHEMA_NAME FROM SYS.SCHEMAS ORDER BY SCHEMA_NAME",cancel));
     case E::Spanner: {
         QStringList names;
@@ -1614,6 +1643,9 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::RisingWave && scope==S::Relation)
+        return firstColumn(read(db,"SELECT r.name FROM rw_catalog.rw_tables r JOIN rw_catalog.rw_schemas s ON s.id=r.schema_id "
+            "WHERE s.name="+literal(schema)+" ORDER BY r.name",cancel));
     if (engine==E::Derby && scope==S::Relation)
         return firstColumn(read(db,"SELECT t.TABLENAME FROM SYS.SYSTABLES t JOIN SYS.SYSSCHEMAS s "
             "ON s.SCHEMAID=t.SCHEMAID WHERE t.TABLETYPE IN ('T','V') AND s.SCHEMANAME="+literal(schema)+

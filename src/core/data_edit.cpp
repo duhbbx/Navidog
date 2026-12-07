@@ -6,6 +6,7 @@
 #include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
+#include "navidog/risingwave.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
 #include "navidog/cnosdb.hpp"
@@ -65,7 +66,7 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
         return QString("{ndg_b%1:String}").arg(args.size());
     if (k == K::SQLServer || k==K::Access || k==K::BigQuery || isTrinoFamily(k) || usesTranswarpWarehouse(k) || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
         return "?";
-    return ((usesNativePostgres(k) || k == K::DuckDb || k == K::QuestDb || k==K::KwDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
+    return ((usesNativePostgres(k) || isStreamingSql(k) || k == K::DuckDb || k == K::QuestDb || k==K::KwDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
 QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const TableColumn& column){
     if (k==K::Dremio) return dremioScalarSql(value,column.type);
@@ -1072,11 +1073,12 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
             return condition==DataFilter::Contains ? "STRPOS("+expression+", "+text+") > 0" :
                 "STARTS_WITH("+expression+", "+text+")";
         }
-        if (kind==K::SpannerPostgres) {
-            if (!spannerPostgresScalarColumn(info) || info.type.compare("bytea",Qt::CaseInsensitive)==0)
+        if (kind==K::SpannerPostgres || kind==K::RisingWave) {
+            if (kind==K::SpannerPostgres && (!spannerPostgresScalarColumn(info) || info.type.compare("bytea",Qt::CaseInsensitive)==0))
                 fail("请选择可转换为文本的 Spanner PostgreSQL 字段。");
             const auto text=bind(args,value.toString(),kind);
-            return "STRPOS(CAST("+column+" AS TEXT), "+text+")"+
+            return (kind==K::RisingWave ? "POSITION("+text+" IN CAST("+column+" AS TEXT))" :
+                "STRPOS(CAST("+column+" AS TEXT), "+text+")")+
                 (condition==DataFilter::Contains ? " > 0" : " = 1");
         }
         if (kind==K::Access) {
@@ -1916,6 +1918,7 @@ std::optional<EditableQuerySnapshot> trinoEditableQuerySnapshot(Database& db,
 }
 
 bool supportsDataBrowsing(DatabaseKind kind) {
+    if (kind==K::RisingWave) return true;
     return supportsDataEditing(kind) || kind==K::Dremio || kind==K::CnosDb || kind==K::IoTDb || kind==K::Tdengine || kind==K::QuestDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind==K::Databend || kind==K::Kylin || kind==K::Hive || kind == K::ClickHouse || isTrinoFamily(kind) || isCqlFamily(kind);
 }
 QString bindDataColumn(QVector<QVariant>& bindings, const QVariant& value, DatabaseKind driver, const TableColumn& column) {
@@ -2139,6 +2142,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             cached.database.reset();
             cached.schemaAge.invalidate();
             auto target=usesInformixObjectCatalog(p.driver) ? informixObjectProfile(p,request.node) : p;
+            if (p.driver==K::RisingWave) target=scopeDatabase(p,request.node);
             if (p.driver==K::Access) {
                 target.readOnly=true;
                 target.advanced.initialSql.clear();
@@ -2453,7 +2457,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     const auto &value = request.afterKey[j];
                     const bool nullableSort = !keys.contains(key) && out.schema.columns[key].nullable;
                     const bool nullsLast = nullableSort && (explicitNullsLast(k) ||
-                        (usesNativePostgres(k) || usesOracleSql(k) ? !descending : descending));
+                        (usesNativePostgres(k) || k==K::RisingWave || usesOracleSql(k) ? !descending : descending));
                     if (isNull(value)) {
                         if (!nullableSort)
                             fail("分页主键不能为 NULL");
@@ -2496,6 +2500,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             }
         }
         if (k==K::KwDb && kwdbTimeSeries(out.schema.node) && order.isEmpty()) order << columns.front() + " ASC";
+        if (k==K::RisingWave && order.isEmpty())
+            for (const auto& column : columns) order<<"CAST("+column+" AS TEXT) ASC";
         auto from = " FROM " + (analytical ? analyticalDataName(out.schema.node, k)
                                            : tableQualifiedName(p, out.schema.node));
         if (!predicates.isEmpty())
@@ -2554,7 +2560,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             else sql="SELECT * FROM ("+sql+") WHERE ROWNUM <= "+upper;
         } else if (k==K::Hive) {
             sql+=QString(" LIMIT %1,%2").arg(request.offset).arg(request.pageSize+1);
-        } else if (hasAnalyticalJdbcWorkbench(k) || k==K::Kylin || isSpanner(k) || k==K::SapHana || k==K::Snowflake || k==K::DatabricksSql || k==K::Impala || usesTranswarpWarehouse(k)) {
+        } else if (hasAnalyticalJdbcWorkbench(k) || k==K::Kylin || k==K::RisingWave || isSpanner(k) || k==K::SapHana || k==K::Snowflake || k==K::DatabricksSql || k==K::Impala || usesTranswarpWarehouse(k)) {
             if (k==K::Impala && request.offset && order.isEmpty()) fail("请选择可排序字段以继续翻页。");
             sql+=QString(" LIMIT %1").arg(request.pageSize+1);
             if (!out.keyset && request.offset) sql+=QString(" OFFSET %1").arg(request.offset);
@@ -2574,6 +2580,13 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         if(out.result.rows.size()>request.pageSize)out.result.rows.removeLast();
         if(versioned || warehouseVersioned || !trinoVersion.isEmpty() || prestoDelete){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows){out.versions<<row.takeLast().toString();}}
         else out.versions.resize(out.result.rows.size());
+        if (k==K::RisingWave) {
+            out.canInsertSingleRow=canInsertRisingWaveRows(p,out.schema);
+            out.canUpdateSingleRow=canChangeRisingWaveRows(p,out.schema) && !out.result.cellTruncated && !out.result.truncated;
+            out.readOnlyReason=out.canUpdateSingleRow ? "每次提交可新增一行、修改一行或删除最多 25 行。" :
+                out.canInsertSingleRow ? "此表可新增一行。修改和删除需要完整主键及字段。" : "此 RisingWave 对象仅供查看。";
+            return out;
+        }
         if (dremioWrite) {
             out.schema.node.tableProperties["dremioIceberg"]=true;
             out.canInsertSingleRow=true;
@@ -2659,6 +2672,21 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
     return out;
 }
 DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinition& schema,const QVector<DataRowChange>& changes,const Cancellation& cancel) {
+    if (p.driver==K::RisingWave) {
+        DataCommitResult result;
+        try {
+            if (!canInsertRisingWaveRows(p,schema)) fail("请选择可写的 RisingWave 用户表。");
+            if (cancel->load()) { result.cancelled=true; return result; }
+            auto profile=scopeDatabase(p,schema.node);
+            profile.advanced.initialSql.clear();
+            auto db=connectDatabase(profile);
+            return writeRisingWaveRows(*db,profile,schema,changes,cancel);
+        } catch (const std::exception& error) {
+            result.error=QString::fromUtf8(error.what());
+            result.cancelled=cancel->load();
+            return result;
+        }
+    }
     if (p.driver==K::BigQuery) {
         DataCommitResult result;
         try {

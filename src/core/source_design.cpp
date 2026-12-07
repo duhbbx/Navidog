@@ -9,6 +9,7 @@
 #include "navidog/informix.hpp"
 #include "navidog/kwdb.hpp"
 #include "navidog/questdb.hpp"
+#include "navidog/risingwave.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
 #include "teradata_source.hpp"
@@ -497,6 +498,7 @@ QStringList mysqlGrants(Database& db,const ConnectionProfile& p,const CatalogNod
 }
 }
 bool supportsSourceDesign(K kind,const QString& object){
+    if (kind==K::RisingWave) return isSourceRelation(object) || object=="function" || object=="streamSource" || object=="streamSink";
     if ((usesInformixObjectCatalog(kind) && object=="trigger") || (kind==K::GBase8s && object=="materializedView")) return true;
     if (kind==K::KwDb) return isSourceRelation(object) || isRoutineObject(object) || object=="trigger";
     if (kind==K::QuestDb) return isSourceRelation(object);
@@ -515,6 +517,7 @@ bool supportsSourceDesign(K kind,const QString& object){
          usesOracleSql(kind) || kind==K::SQLServer);
 }
 QString sourceTemplate(const ConnectionProfile& original,const CatalogNode& n){
+    if (original.driver==K::RisingWave) return risingWaveSourceTemplate(n);
     if ((usesInformixObjectCatalog(original.driver) && (n.kind=="view" || n.kind=="trigger")) ||
         (original.driver==K::GBase8s && n.kind=="materializedView"))
         return informixSourceTemplate(original,n);
@@ -598,6 +601,7 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
     return n.kind=="function"?"CREATE FUNCTION "+name+"(@p_value int)\nRETURNS int AS\nBEGIN\n    RETURN @p_value;\nEND":"CREATE PROCEDURE "+name+" @p_value int AS\nBEGIN\n    SELECT @p_value AS result;\nEND";
 }
 QString rewriteSourceTarget(const QString& sql,const ConnectionProfile& original,const CatalogNode& node){
+    if (original.driver==K::RisingWave) return rewriteRisingWaveSource(node,sql);
     if (original.driver==K::KwDb) return kwdbRewriteSource(node,sql);
     if (original.driver==K::IoTDb) return iotdbSourceStatement(original,node,sql,false,true);
     if (original.driver==K::Tdengine) return tdengineSourceStatement(node,sql,false,true);
@@ -761,6 +765,12 @@ QString oracleRoutineCallSql(const ConnectionProfile& profile, const SourceDefin
 }
 
 QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& definition){
+    if (original.driver==K::RisingWave && definition.node.kind=="function") {
+        QStringList arguments;
+        for (const auto& type : definition.node.tableProperties.value("risingWaveArgs").toStringList())
+            arguments<<"CAST(NULL AS "+type+")";
+        return "SELECT "+qualified(original,definition.node)+"("+arguments.join(", ")+");";
+    }
     if (original.driver==K::Dremio) {
         QStringList arguments;
         for (const auto& parameter:definition.parameters)
@@ -818,6 +828,7 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
     auto sql=setup.join('\n');if(!sql.isEmpty())sql+='\n';sql+=(n.kind=="function"?((navidog::usesNativePostgres(p.driver) && hasOutput) || (p.driver==K::DuckDb && definition.creationContext["tableMacro"].toBool())?"SELECT * FROM ":"SELECT "):"CALL ")+name+"("+args.join(", ")+");";if(!outputs.isEmpty())sql+="\nSELECT "+outputs.join(", ")+";";return sql;
 }
 QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
+    if (original.driver==K::RisingWave) return risingWaveSourceDrop(n);
     if (original.driver==K::KwDb) return kwdbSourceDrop(n);
     if (original.driver==K::Tdengine) return tdengineSourceDrop(n);
     if (original.driver==K::IoTDb) return iotdbSourceDrop(original,n);
@@ -833,6 +844,7 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
 if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?qualified(original,n):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && (isH2Family(p.driver) || p.driver==K::HsqlDb)?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
+    if (original.driver==K::RisingWave) return readRisingWaveSource(db,node,cancel);
     if (original.driver==K::H2 && node.kind=="materializedView") return readH2MaterializedSource(db,original,node,cancel);
     if (original.driver==K::Dremio && node.kind=="function") return readDremioFunction(db,node,cancel);
     if ((usesInformixObjectCatalog(original.driver) && (node.kind=="view" || node.kind=="trigger")) ||
@@ -1345,6 +1357,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     return out;
 }
 SourceDesignResult applySourceChanges(const ConnectionProfile& original,const SourceDefinition& before,const CatalogNode& node,const QString& sql,bool remove,const Cancellation& cancel){
+    if (original.driver==K::RisingWave) return applyRisingWaveSource(original,before,node,sql,remove,cancel);
     if ((usesInformixObjectCatalog(original.driver) && (node.kind=="view" || node.kind=="trigger")) ||
         (original.driver==K::GBase8s && node.kind=="materializedView"))
         return applyInformixSource(original,before,node,sql,remove,cancel);

@@ -1,4 +1,5 @@
 #include "navidog/questdb.hpp"
+#include "navidog/risingwave.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
 #include "navidog/cnosdb.hpp"
@@ -35,7 +36,7 @@ bool pg(K k) { return usesPostgresCompatibleSql(k) && k != K::CockroachDb; }
 bool oracle(K k) { return usesOracleSql(k) || k == K::Dameng; }
 bool jdbc(K k) { return usesJdbcCatalog(k) || isManualJdbc(k) || k == K::Access; }
 bool noForeignKeys(K k) {
-    return isTrinoFamily(k) || isCqlFamily(k) || k==K::Phoenix || k == K::ClickHouse || k == K::Ignite3 || k==K::Ignite2 || k == K::Tdengine || k==K::IoTDb ||
+    return isTrinoFamily(k) || isCqlFamily(k) || k==K::Phoenix || k==K::RisingWave || k == K::ClickHouse || k == K::Ignite3 || k==K::Ignite2 || k == K::Tdengine || k==K::IoTDb ||
            k == K::Databend || k == K::CnosDb || k == K::BigQuery || k==K::Impala || (isHiveThrift(k) && k!=K::Hive) || k == K::Redis || k == K::Valkey || isMongoFamily(k);
 }
 bool sqlTableEngine(K k) {
@@ -132,6 +133,21 @@ bool truth(const QVariant& value) {
 QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, CatalogNode scope, const Cancellation& cancel) {
     QVector<CatalogNode> out;
     const auto k=p.driver;
+    if (k==K::RisingWave) {
+        if (scope.schema.isEmpty() || isSystemCatalogNode(k,scope)) design::fail("请选择 RisingWave 用户 Schema。");
+        auto folder=scope;
+        folder.kind="tables";
+        folder.object.clear();
+        const auto catalog=loadRisingWaveCatalog(db,p,folder,cancel);
+        if (catalog.cancelled || catalog.truncated || !catalog.error.isEmpty() || catalog.nodes.size()>2000)
+            design::fail("RisingWave 用户表目录未完整读取。"+catalog.error);
+        for (const auto& node : catalog.nodes) {
+            if (scope.kind=="table" && scope.object!=node.object) continue;
+            auto table=readRisingWaveTable(db,p,node,cancel,false);
+            out<<std::move(table.node);
+        }
+        return out;
+    }
     if (k==K::Ignite2) {
         if (scope.schema.isEmpty() || isSystemCatalogNode(k,scope)) design::fail("请选择 Ignite 2 用户 Schema。");
         const auto single=scope.kind=="table";
@@ -496,6 +512,7 @@ BulkTableInventory inspect(Database& db,const ConnectionProfile& profile,const C
 }
 
 bool supportsBulkTables(DatabaseKind k,const QString& node) {
+    if (k==K::RisingWave) return node=="schema" || node=="tables" || node=="table";
     if (isTrinoFamily(k)) return node=="schema" || node=="tables" || node=="table";
     if (k==K::KwDb) return node=="database" || node=="schema" || node=="tables" || node=="table";
     if (k==K::IoTDb || k==K::CnosDb) return node=="database" || node=="tables";
@@ -548,6 +565,22 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         out.statements<<std::move(statement);
         out.affected<<std::move(affected);
     };
+    if (k==K::RisingWave) {
+        out.notes<<"RisingWave 逐表执行。失败时已执行的表会保留结果。";
+        if (action==A::DeleteRows) out.beforeTransaction<<"SET RW_IMPLICIT_FLUSH = true";
+        for (int i=0;i<in.tables.size();++i) {
+            const auto& table=in.tables[i];
+            if (!table.key.toUInt() || isSystemCatalogNode(k,table)) {
+                out.blockers<<label(table)+" 缺少用户表身份。";
+                continue;
+            }
+            if (action==A::DeleteRows && table.tableProperties.value("risingWaveAppendOnly").toBool())
+                out.blockers<<label(table)+" 为仅追加表，不能清空。";
+            out.dependencyProof<<QStringList{label(table),table.key};
+            add(QString(action==A::Drop ? "DROP TABLE " : "DELETE FROM ")+qualified[i],{out.tables[i]});
+        }
+        return out;
+    }
     if (k==K::Ignite3 || k==K::Ignite2) {
         if (action==A::DeleteRows) out.transaction="JDBC_TX";
         for (int i=0;i<in.tables.size();++i) {
