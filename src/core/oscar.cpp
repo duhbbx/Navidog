@@ -1,11 +1,9 @@
 #include "navidog/oscar.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/view_design.hpp"
-#include "navidog/sql.hpp"
 #include "jdbc_catalog.hpp"
 #include <QJsonArray>
 #include <QRegularExpression>
-#include <algorithm>
 #include <stdexcept>
 
 namespace navidog {
@@ -35,27 +33,6 @@ QString materializedHeader(const ConnectionProfile& profile, const CatalogNode& 
         " TABLESPACE " + quoteIdentifier(options.value("tablespace").toString(), kind) +
         " BUILD IMMEDIATE REFRESH COMPLETE ON DEMAND " +
         QString(options.value("rewrite").toBool() ? "ENABLE" : "DISABLE") + " QUERY REWRITE AS";
-}
-bool hasMaterializedHeader(const QString& statement, const QString& header) {
-    const auto input = statement.toUtf8();
-    const auto expected = header.toUtf8();
-    const auto tokens = [](const QByteArray& bytes) {
-        auto parsed = sql::lex(bytes.toStdString(), sql::Dialect::Oracle);
-        QVector<QByteArray> words;
-        if (!parsed.diagnostics.empty())
-            return words;
-        for (const auto& token : parsed.tokens) {
-            if (token.kind == sql::TokenKind::Comment) continue;
-            const auto text = bytes.mid(token.begin, token.end - token.begin);
-            words << (token.kind == sql::TokenKind::Word ? text.toUpper() : text);
-        }
-        return words;
-    };
-    const auto expectedWords = tokens(expected);
-    const auto words = tokens(input);
-    return !expectedWords.isEmpty() && words.size() > expectedWords.size() &&
-        std::equal(expectedWords.cbegin(), expectedWords.cend(), words.cbegin()) &&
-        (words[expectedWords.size()] == "SELECT" || words[expectedWords.size()] == "WITH");
 }
 QJsonObject oscarMaterializedOptions(Database& db, const CatalogNode& node,
                                     const QVector<QVariant>& view, const Cancellation& cancel) {
@@ -193,11 +170,13 @@ SourceDefinition readOscarView(Database& db, const ConnectionProfile& profile,
                 if (cancel->load()) throw;
             }
         }
+        definition.creationContext["readOnlyDefinition"]=true;
+        definition.creationContext["oscarMaterializedRevisionAvailable"]=!options.isEmpty();
         if (options.isEmpty()) {
-            definition.creationContext["readOnlyDefinition"]=true;
-            definition.creationContext["readOnlyReason"]="定义编辑适用于已填充、按需全量刷新且无独立授权、索引、触发器或注释的自有物化视图。";
+            definition.creationContext["readOnlyReason"]="另存新版适用于已填充、按需全量刷新且无独立授权、索引、触发器或注释的自有物化视图。";
         } else {
             definition.creationContext["oscarMaterializedOptions"]=options;
+            definition.creationContext["readOnlyReason"]="使用另存新版编辑查询。OSCAR 的物化视图删除可能无法回滚。";
             definition.sql=materializedHeader(profile,node,options)+"\n"+definition.sql;
         }
         return definition;
@@ -248,65 +227,4 @@ QString oscarMaterializedViewRefreshSql(const ConnectionProfile& profile, const 
     return R"(CALL "PUBLIC"."DBMS_MVIEW"."REFRESH"(')"+name.replace("'","''")+"', 'C')";
 }
 
-SourceDesignResult replaceOscarMaterializedView(Database& db, const ConnectionProfile& profile,
-    const SourceDefinition& before, const CatalogNode& node, const QString& statement,
-    const Cancellation& cancel) {
-    SourceDesignResult out;
-    out.definition = before;
-    bool transaction = false;
-    bool committing = false;
-    try {
-        const auto options = before.creationContext.value("oscarMaterializedOptions").toObject();
-        if (profile.driver != kind || profile.readOnly || profile.http.enabled || !before.exists ||
-            options.isEmpty() || node.kind != "materializedView" || before.node.kind != node.kind ||
-            node.object != before.node.object || node.schema != before.node.schema ||
-            node.database != before.node.database || node.key != before.node.key ||
-            node.key.isEmpty() || isSystemCatalogNode(kind,node))
-            fail("请选择可编辑且已重新读取的神通物化视图。");
-        std::string error;
-        if (!sql::isSingleStatement(statement.toUtf8().toStdString(),sql::Dialect::Oracle,error) ||
-            !hasMaterializedHeader(statement,materializedHeader(profile,node,options)))
-            fail("请保留生成的名称、列名、表空间和刷新选项，只修改 AS 后的查询。");
-        const auto check = [&](const QueryResult& result, const Cancellation& token) {
-            if (result.cancelled || token->load()) fail("操作已停止");
-            if (!complete(result)) fail(result.error.isEmpty() ? QString("神通返回了不完整的执行结果。") : result.error);
-        };
-        const auto ddl = db.jdbcMetadata(JdbcMetadata::TransactionalDdl,{}, {},{1,4096,1024},cancel);
-        check(ddl,cancel);
-        if (ddl.rows.size() != 1 || ddl.rows.front().value(0).toString() != "true")
-            fail("当前 JDBC 连接不保证 DDL 可回滚，请使用确认过的迁移流程。");
-        check(db.transaction(TransactionAction::Begin,cancel),cancel);
-        transaction=true;
-        const auto name = viewQualifiedName(profile,node);
-        // Some OSCAR versions parse LOCK TABLE without taking a lock. Require serializable DDL instead.
-        check(db.executeDefinition("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",{1,4096,1024},cancel),cancel);
-        const auto fresh = readOscarView(db,profile,before.node,cancel);
-        if (fresh.sql != before.sql || fresh.creationContext != before.creationContext || fresh.node.key != node.key)
-            fail("物化视图或其设置已经变化，请重新读取。");
-        check(db.executeDefinition("DROP MATERIALIZED VIEW "+name+" RESTRICT",{1,4096,1024},cancel),cancel);
-        check(db.executeDefinition(statement,{1,4096,1024},cancel),cancel);
-        auto replacement = node;
-        replacement.key.clear();
-        auto after = readOscarView(db,profile,replacement,cancel);
-        if (after.node.key.isEmpty() || after.node.key == node.key ||
-            after.creationContext.value("oscarMaterializedOptions").toObject() != options)
-            fail("服务器未确认新定义保留原有设置，本次修改已取消。");
-        committing=true;
-        check(db.transaction(TransactionAction::Commit,cancel),cancel);
-        transaction=false;
-        out.definition=std::move(after);
-        out.applied=true;
-    } catch (const std::exception& error) {
-        out.error=QString::fromUtf8(error.what());
-        out.cancelled=cancel->load();
-        if (transaction) {
-            try {
-                const auto rollback=db.transaction(TransactionAction::Rollback,cancellation());
-                out.rolledBack=complete(rollback) && !committing;
-            } catch (const std::exception&) {}
-            out.partial=!out.rolledBack;
-        }
-    }
-    return out;
-}
 }

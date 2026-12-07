@@ -22,7 +22,7 @@ inline bool isRoutineObject(const QString& kind) {return kind=="function" || kin
 inline bool isPackageMember(const CatalogNode& n) {return isRoutineObject(n.kind) && !n.tableProperties.value("packageName").toString().isEmpty();}
 inline bool isSourceRelation(const QString& kind) {return kind=="view" || kind=="materializedView";}
 constexpr bool supportsMaterializedViewRevision(DatabaseKind kind) {
-    return kind==DatabaseKind::PrestoSql || kind==DatabaseKind::H2 || kind==DatabaseKind::GBase8a;
+    return kind==DatabaseKind::PrestoSql || kind==DatabaseKind::H2 || kind==DatabaseKind::GBase8a || kind==DatabaseKind::Oscar;
 }
 bool supportsSourceDesign(DatabaseKind,const QString& kind);
 bool supportsSourceDesign(DatabaseKind,const CatalogNode&);

@@ -538,6 +538,8 @@ SourceDefinition materializedViewRevisionDraft(const ConnectionProfile& profile,
     if (profile.driver==K::H2 && original.creationContext.contains("h2MaterializedRevisionAvailable") &&
         !original.creationContext.value("h2MaterializedRevisionAvailable").toBool())
         fail("另存物化视图需要 H2 2.5.252 或更新版本的命名内存数据库。");
+    if (profile.driver==K::Oscar && !original.creationContext.value("oscarMaterializedRevisionAvailable").toBool())
+        fail(original.creationContext.value("readOnlyReason").toString());
     if (newName.trimmed()!=newName || newName.isEmpty() || newName.toUtf8().size()>(gbase?64:128) ||
         newName.compare(prior.object,Qt::CaseInsensitive)==0 ||
         std::any_of(newName.cbegin(),newName.cend(),[](QChar character) { return character.unicode()<32; }) ||
@@ -1735,7 +1737,6 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         const bool cockroachView = node.kind == "materializedView" && p.driver==K::CockroachDb;
         const bool postgresMaterializedView = node.kind == "materializedView" && (usesPostgresCatalogDdl(p.driver) ||
             p.driver==K::YugabyteDb || usesPostgresJdbcBindings(p.driver));
-        const bool oscarMaterializedView = node.kind == "materializedView" && p.driver==K::Oscar;
         const bool clickHouseMaterializedView = node.kind == "materializedView" && p.driver == K::ClickHouse;
         const bool heatWaveView = node.kind == "materializedView" && usesStandardMySqlDialect(p.driver);
         const bool oceanBaseView = node.kind == "materializedView" && p.driver == K::OceanBase;
@@ -1753,7 +1754,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             before.node.database!=node.database || before.node.schema!=node.schema))
             fail("编辑目标与原对象不一致，请重新打开对象；重命名请使用导航菜单");
         if ((hasOlapWorkbench(p.driver) || hasAnalyticalJdbcWorkbench(p.driver)) && isSystemCatalogNode(p.driver,node)) fail("此菜单只操作用户对象。");
-        if(!remove && before.exists && node.kind=="materializedView" && !clickHouseMaterializedView && !heatWaveView && !postgresMaterializedView && !cockroachView && !oscarMaterializedView && p.driver!=K::Snowflake && p.driver!=K::DatabricksSql && p.driver!=K::BigQuery && p.driver!=K::Trino)
+        if(!remove && before.exists && node.kind=="materializedView" && !clickHouseMaterializedView && !heatWaveView && !postgresMaterializedView && !cockroachView && p.driver!=K::Snowflake && p.driver!=K::DatabricksSql && p.driver!=K::BigQuery && p.driver!=K::Trino)
             fail("修改物化视图定义请先生成专用迁移 SQL");
         QString statement;if(!remove){if(sql.contains(QChar(0)))fail("对象定义包含空字符");const auto bytes=sql.toUtf8();if(bytes.size()>4*1024*1024)fail("定义超过 4 MB");
             const auto span=definitionSpan(bytes,p.driver);
@@ -1783,8 +1784,6 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 statement=QString::fromUtf8(definition);
             } else if (clickHouseMaterializedView && before.exists)
                 statement = clickHouseMaterializedViewAlterSql(p, node, QString::fromUtf8(definition), before.sql);
-            else if (oscarMaterializedView && before.exists)
-                statement = rewriteSourceTarget(QString::fromUtf8(definition),p,node);
             else
                 statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !derbyView && !postgresMaterializedView && !cockroachView && !replaceTdSqlView && !replaceExternalFunction && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")),heatWaveView || ((p.driver==K::HsqlDb || p.driver==K::Impala || hasOlapWorkbench(p.driver) || interSystemsView) && node.kind=="view"));
             if (postgresJdbc) {
@@ -1963,8 +1962,6 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if (p.driver==K::SunDb || p.driver==K::Oscar || p.driver==K::XuguDb) applyQuerySchema(*db,p,node.schema,cancel);
         if (p.driver==K::Oscar && node.kind=="materializedView" && !oscarMaterializedCatalogAvailable(*db,cancel))
             fail("当前神通版本或账号未提供物化视图目录。");
-        if (oscarMaterializedView && before.exists && !remove)
-            return replaceOscarMaterializedView(*db,connection,before,node,statement,cancel);
         if (p.driver==K::Phoenix) {
             if (!phoenixGlobalSession(*db,cancel)) fail("请使用 Apache Phoenix 的全局会话操作此定义。");
             if (before.exists) {
