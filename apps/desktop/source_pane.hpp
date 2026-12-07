@@ -26,6 +26,7 @@ public:
     QToolButton* debug;
     void startDebugger(const navidog::ConnectionProfile&);
     bool debugging()const;
+    bool canTrialTrinoDraft() const;
     QLineEdit* name;
     QToolButton *save,*reload,*stop,*copy,*run,*compile,*properties;
     QToolButton* query;

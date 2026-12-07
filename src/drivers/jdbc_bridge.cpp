@@ -501,9 +501,10 @@ private:
         const auto bytes = query.toUtf8();
         const std::string_view source(bytes.constData(), size_t(bytes.size()));
         std::string error;
-        const bool trinoValidation=definitionMode_ && dialect_==sql::Dialect::Trino &&
-            query.startsWith("EXPLAIN (TYPE VALIDATE) WITH FUNCTION ",Qt::CaseInsensitive);
-        if (!cypher_ && !trinoValidation && !(definitionMode_ && (sql::isCompoundDefinition(source, dialect_) || sql::isPackageDefinition(source, sql::Dialect::Oracle))) &&
+        const bool trinoInline=definitionMode_ && dialect_==sql::Dialect::Trino &&
+            (query.startsWith("EXPLAIN (TYPE VALIDATE) WITH FUNCTION ",Qt::CaseInsensitive) ||
+             (isolated_ && query.startsWith("WITH FUNCTION \"navidog_preview_function\"",Qt::CaseInsensitive)));
+        if (!cypher_ && !trinoInline && !(definitionMode_ && (sql::isCompoundDefinition(source, dialect_) || sql::isPackageDefinition(source, sql::Dialect::Oracle))) &&
             !sql::isSingleStatement(source, dialect_, error))
             fail(QString::fromStdString(error));
         if (accessReadOnly_ && !accessReadOnlyStatement(query))

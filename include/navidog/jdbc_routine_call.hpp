@@ -17,7 +17,8 @@ QString jdbcDebugCallSql(DatabaseKind, const SourceDefinition&, const QHash<int,
 JdbcRoutineCall jdbcRoutineCall(DatabaseKind, const SourceDefinition&, const QHash<int,JdbcRoutineArgument>&);
 QueryResult executeJdbcRoutine(const ConnectionProfile&, const SourceDefinition&,
                                  const QHash<int,JdbcRoutineArgument>&, const Cancellation&,
-                                 bool trace = false);
+                                 bool trace = false, const QString& trialSql = {});
+QueryResult executeTrinoRoutineTrial(Database&, const SourceDefinition&, const JdbcRoutineCall&, const Cancellation&);
 QueryResult executeSunDbRoutineTrace(Database&, const JdbcRoutineCall&, const Cancellation&);
 QVector<CatalogNode> readSqlServerRoutineParameters(Database&, const CatalogNode&, const Cancellation&);
 QString sqlServerRoutineCallSql(const SourceDefinition&, const QHash<int,JdbcRoutineArgument>&);

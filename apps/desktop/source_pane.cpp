@@ -156,7 +156,7 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     const bool debugSupported=!navidog::isPackageMember(node) && navidog::isRoutineObject(node.kind) &&
         supportedAtelierSource && (backend!=navidog::DebugBackend::None || navidog::supportsAssistedRoutineDebug(profile.driver));
     const bool debugLoaded = !spl || navidog::canTraceSplDefinition(baseline);
-    debug->setVisible(debugSupported);debug->setEnabled(debugSupported && debugLoaded && ready && parameterMetadataLoaded_ && baseline.exists && !dirty());
+    debug->setVisible(debugSupported);debug->setEnabled(debugSupported && debugLoaded && ready && parameterMetadataLoaded_ && baseline.exists && (!dirty() || canTrialTrinoDraft()));
     if (debugger && spl) sections_->setTabVisible(sections_->indexOf(debugger), debugLoaded);
     save->setEnabled(writable && ready && dirty());reload->setEnabled(!activeDebug && !busy && (baseline.exists || baseline.creationContext.value("packageRecovery").toBool() || baseline.creationContext.value("packageCreateOutcomeUncertain").toBool()));
     stop->setEnabled(busy && (loading || saving));
@@ -218,7 +218,11 @@ void SourcePane::openSqlTool(EditorSqlTool tool) {
         sqlTools_->open(*this, *editor, tool, profileId, database, node.schema);
 }
 
-void SourcePane::startDebugger(const navidog::ConnectionProfile& p){if(!debugger || !loaded || !parameterMetadataLoaded_ || needsReload || !baseline.exists || dirty())return;profile=p;debugger->activate(p,baseline);}
+bool SourcePane::canTrialTrinoDraft() const {
+    return profile.driver==navidog::DatabaseKind::Trino && !profile.readOnly && !profile.http.enabled &&
+        !serviceBusy_ && !debugging() && loaded && !needsReload && baseline.exists && parameterMetadataLoaded_;
+}
+void SourcePane::startDebugger(const navidog::ConnectionProfile& p){if(!debugger || !loaded || !parameterMetadataLoaded_ || needsReload || !baseline.exists || (dirty() && !canTrialTrinoDraft()))return;profile=p;debugger->activate(p,baseline);}
 bool SourcePane::debugging()const{return debugger && debugger->active();}
 
 QString SourcePane::tabTitle() const {

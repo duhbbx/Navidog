@@ -6,6 +6,7 @@
 
 Navidog 是使用 C++ 和 Qt Widgets 开发的原生数据库工作台。可以在一个桌面应用里管理数据库连接、编写和执行 SQL、查看执行计划，以及设计关系数据库结构。
 
+[0.58.77 Trino 函数草稿试跑](docs/release-0.58.77.md) ·
 [0.58.76 Redshift 例程诊断](docs/release-0.58.76.md)
 
 [0.58.75 虚谷 XuguDB 例程输出追踪](docs/release-0.58.75.md)

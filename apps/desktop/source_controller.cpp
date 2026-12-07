@@ -2,6 +2,7 @@
 #include "navidog/package_design.hpp"
 #include "navidog/routine_design.hpp"
 #include "navidog/jdbc_routine_call.hpp"
+#include "navidog/vendor_routines.hpp"
 #include "result_grid.hpp"
 #include "result_model.hpp"
 #include "database_job.hpp"
@@ -712,7 +713,7 @@ void MainWindow::dropSource(QTreeWidgetItem* item) {
 }
 namespace {
 void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connection,
-                     const navidog::SourceDefinition& definition, bool trace) {
+                     const navidog::SourceDefinition& definition, bool trace, const QString& trialSql = {}) {
     namespace ui = navidog::ui;
     using Mode = navidog::JdbcRoutineArgumentMode;
     ui::Dialog dialog(parent);
@@ -721,16 +722,19 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     const bool postgres = navidog::usesTypedPgwireValues(connection.driver) || navidog::usesPostgresJdbcBindings(connection.driver);
     const bool db2 = connection.driver==navidog::DatabaseKind::Db2;
     const bool teradata = connection.driver==navidog::DatabaseKind::Teradata;
+    const bool trinoTrial = trace && connection.driver==navidog::DatabaseKind::Trino;
     dialog.setObjectName(mysql ? "mysqlRoutineCall" : sqlServer ? "sqlServerRoutineCall" :
         postgres ? "postgresRoutineCall" : db2 ? "db2RoutineCall" : "jdbcRoutineCall");
-    dialog.setWindowTitle(QString(trace ? "跟踪调用 " : "调用 ") + ((mysql || teradata) ? definition.node.database : definition.node.schema) + "." + definition.node.object);
+    dialog.setWindowTitle(QString(trinoTrial ? "试跑函数草稿 " : trace ? "跟踪调用 " : "调用 ") + ((mysql || teradata) ? definition.node.database : definition.node.schema) + "." + definition.node.object);
     dialog.resize(800, 620);
     auto* layout = new QVBoxLayout(&dialog);
     auto* note = new QLabel("调用使用独立会话并自动提交。文本无需加引号，二进制值使用十六进制。");
     if (sqlServer) note->setText(note->text()+" 有声明默认值的输入参数可选择默认值。");
     if (postgres) note->setText(note->text()+" 可省略末尾带默认值的参数。重载例程需要全部输入参数。");
     if (db2) note->setText(note->text()+" Db2 调用使用已选择的签名，需要填写全部输入参数。");
-    if (trace) {
+    if (trinoTrial) {
+        note->setText("在独立会话中以当前账号权限试跑草稿。参数类型须与原函数一致，文本无需加引号，二进制值使用十六进制。");
+    } else if (trace) {
         const auto hint = connection.driver == navidog::DatabaseKind::Redshift
             ? " 此次调用将读取 Redshift 的查询诊断及本次存储过程消息。"
             : navidog::supportsJdbcRoutineTrace(connection.driver)
@@ -782,7 +786,8 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     preview->setSqlToolsEnabled(false,false);
     preview->setHighlightDialect(mysql ? navidog::sql::compiler::Dialect::MySQL :
         sqlServer ? navidog::sql::compiler::Dialect::SQLServer : postgres ? navidog::sql::compiler::Dialect::PostgreSQL :
-        db2 ? navidog::sql::compiler::Dialect::Db2 : navidog::sql::compiler::Dialect::Oracle);
+        db2 ? navidog::sql::compiler::Dialect::Db2 : trinoTrial ? navidog::sql::compiler::Dialect::Trino :
+        navidog::sql::compiler::Dialect::Oracle);
     preview->setMaximumHeight(100);
     layout->addWidget(preview);
     auto* results = new QTabWidget;
@@ -814,7 +819,12 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
             current.insert(it.key(),{mode,it->value->text()});
         }
         try {
-            preview->setPlainText(mysql ? navidog::mysqlRoutineCallSql(connection.driver,definition,current) :
+            if (trinoTrial) {
+                auto draft=definition;
+                draft.sql=trialSql;
+                preview->setPlainText(navidog::trinoRoutineTrialSql(draft));
+                navidog::jdbcRoutineCall(connection.driver,definition,current);
+            } else preview->setPlainText(mysql ? navidog::mysqlRoutineCallSql(connection.driver,definition,current) :
                 sqlServer ? navidog::sqlServerRoutineCallSql(definition,current) :
                 postgres ? navidog::postgresRoutineCallSql(definition,current) :
                 navidog::jdbcRoutineCall(connection.driver,definition,current).sql);
@@ -848,11 +858,11 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
             page->deleteLater();
         }
         results->hide();
-        runDatabaseJob(&dialog,[connection,definition,parameters=current,cancel=token,mysql,sqlServer,postgres,trace] {
+        runDatabaseJob(&dialog,[connection,definition,parameters=current,cancel=token,mysql,sqlServer,postgres,trace,trialSql] {
             if (mysql) return navidog::executeMySqlRoutine(connection,definition,parameters,cancel);
             if (sqlServer) return navidog::executeSqlServerRoutine(connection,definition,parameters,cancel);
             if (postgres) return navidog::executePostgresRoutine(connection,definition,parameters,cancel,trace);
-            return navidog::executeJdbcRoutine(connection,definition,parameters,cancel,trace);
+            return navidog::executeJdbcRoutine(connection,definition,parameters,cancel,trace,trialSql);
         },[&](std::optional<navidog::QueryResult> result,const QString& error) {
             const bool cancelled=token && token->load();
             token.reset();
@@ -872,8 +882,7 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
             const auto append = [&](navidog::QueryResult part) {
                 clipped |= part.truncated || part.cellTruncated;
                 if (part.columns.isEmpty()) return;
-                const bool traceResult = trace && (part.columns == QStringList{"会话跟踪"} ||
-                    (connection.driver == navidog::DatabaseKind::Redshift && part.columns.value(0) == "会话跟踪"));
+                const bool traceResult = trace && part.columns.value(0) == "会话跟踪";
                 auto* grid = new ui::ObjectGrid;
                 auto* model = new ResultModel(grid);
                 model->setResult(std::move(part));
@@ -980,7 +989,9 @@ QString prepareOracleCall(QWidget* parent, const navidog::ConnectionProfile& pro
 }
 
 void MainWindow::callSource(SourcePane* pane, bool trace) {
-    if (tabs_->indexOf(pane) < 0 || !pane->run->isEnabled()) return;
+    const bool trinoTrial = trace && pane->profile.driver==navidog::DatabaseKind::Trino;
+    if (tabs_->indexOf(pane) < 0 ||
+        (trinoTrial ? !pane->canTrialTrinoDraft() : !pane->run->isEnabled())) return;
     const auto& node = pane->baseline.node;
     if (navidog::isSourceRelation(node.kind)) {
         QTreeWidgetItem item;
@@ -1002,7 +1013,7 @@ void MainWindow::callSource(SourcePane* pane, bool trace) {
                 showError("无法调用例程","例程调用需要可写的数据库连接。");
                 return;
             }
-            showRoutineCall(this,*target,pane->baseline,trace);
+            showRoutineCall(this,*target,pane->baseline,trace,trinoTrial ? pane->editor->toPlainText() : QString{});
         }
         return;
     }

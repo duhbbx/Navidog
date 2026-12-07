@@ -517,30 +517,60 @@ QString vendorRoutineCompileSql(const ConnectionProfile& p,const CatalogNode& n)
     if(p.driver!=K::SapHana || n.kind!="procedure")fail("此例程没有独立编译操作");
     return "ALTER PROCEDURE "+qualified(p,n)+" RECOMPILE";
 }
-QString trinoRoutineValidationSql(const SourceDefinition& definition) {
-    if (!definition.exists || definition.node.kind!="function") fail("请选择已保存的 Trino 用户函数。");
+namespace {
+QString trinoInlineRoutineSql(const SourceDefinition& definition, bool validate) {
+    const auto& node=definition.node;
+    if (!definition.exists || node.kind!="function" || node.key.isEmpty() || isSystemCatalogNode(K::Trino,node))
+        fail("请选择已保存的 Trino 用户函数。");
     const Tokens tokens(definition.sql,K::Trino);
     const auto declaration=header(tokens,K::Trino);
     if (declaration.kind!="function" || declaration.body<0 ||
         (!tokens.word(declaration.body,"RETURN") && !tokens.word(declaration.body,"BEGIN")))
-        fail("只可校验具备完整 SQL 主体的 Trino 函数。");
-    if (normalizedType(trinoSignature(declaration.types))!=normalizedType(definition.node.key))
-        fail("函数签名已变化，请重新读取。");
+        fail("只可试跑具备完整 SQL 主体的 Trino 函数。");
+    if (normalizedType(trinoSignature(declaration.types))!=normalizedType(node.key))
+        fail("函数签名已变化。请保留原参数类型，或保存新的重载后试跑。");
+    const QStringList scope{node.database,node.schema,node.object};
+    for (qsizetype i=1;i<=declaration.parts.size();++i) {
+        if (declaration.parts[declaration.parts.size()-i].compare(scope[scope.size()-i],Qt::CaseInsensitive)!=0)
+            fail("试跑定义的函数名称与所选对象不同。");
+    }
     singleDefinition(tokens,K::Trino,declaration);
     auto bytes=tokens.bytes;
     if (tokens.text(tokens.values.size()-1)==";") bytes.truncate(tokens.values.last().begin);
+    else bytes.truncate(tokens.values.last().end); // A trailing line comment must not swallow the SELECT.
     for (int i=declaration.body-2;i>=0;--i) {
         if (tokens.values[i].begin<static_cast<std::size_t>(declaration.end)) break;
         if (tokens.word(i,"SECURITY") && (tokens.word(i+1,"INVOKER") || tokens.word(i+1,"DEFINER")))
             bytes.remove(tokens.values[i].begin,tokens.values[i+1].end-tokens.values[i].begin);
         if (tokens.word(i,"LANGUAGE") && !tokens.word(i+1,"SQL"))
-            fail("非 SQL 函数请使用相应运行时的校验。");
+            fail("仅 SQL 函数支持内联试跑。");
     }
-    const auto local=q(declaration.parts.back(),K::Trino);
+    const QString testName="navidog_preview_function";
+    if (!validate) {
+        for (int i=0;i<tokens.values.size();++i) {
+            const auto token=tokens.text(i);
+            if (i>=declaration.body && QString(token).remove('"').compare(testName,Qt::CaseInsensitive)==0)
+                fail("函数定义中已使用内联试跑名称。");
+            if (tokens.values[i].kind==sql::TokenKind::Symbol && token=="?")
+                fail("函数定义不可包含未绑定的占位符。");
+        }
+    }
+    const auto local=q(validate ? declaration.parts.back() : testName,K::Trino);
     bytes.replace(0,declaration.end,("WITH FUNCTION "+local).toUtf8());
     QStringList arguments;
-    for (const auto& type : declaration.types) arguments << "CAST(NULL AS "+type+")";
-    return "EXPLAIN (TYPE VALIDATE) "+QString::fromUtf8(bytes)+"\nSELECT "+local+"("+arguments.join(", ")+")";
+    for (const auto& type:declaration.types)
+        arguments << (validate ? "CAST(NULL AS " : "CAST(? AS ")+type+")";
+    const auto select="\nSELECT "+local+"("+arguments.join(", ")+")";
+    return validate ? "EXPLAIN (TYPE VALIDATE) "+QString::fromUtf8(bytes)+select :
+        QString::fromUtf8(bytes)+select+" AS RESULT";
+}
+}
+QString trinoRoutineValidationSql(const SourceDefinition& definition) {
+    return trinoInlineRoutineSql(definition,true);
+}
+
+QString trinoRoutineTrialSql(const SourceDefinition& definition) {
+    return trinoInlineRoutineSql(definition,false);
 }
 
 void validateTrinoRoutine(Database& database,const ConnectionProfile& profile,const CatalogNode& node,

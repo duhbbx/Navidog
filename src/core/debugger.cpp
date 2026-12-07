@@ -139,7 +139,7 @@ QString logName(K k, const QString &schema = {}) {
 QString castText(K k, const QString &name) {
     if (k == K::SQLServer)
         return "CONVERT(nvarchar(max), " + name + ")";
-    if (usesOracleSql(k) || supportsJdbcRoutineTrace(k))
+    if (usesOracleSql(k) || k == K::SunDb || k == K::XuguDb || k == K::Redshift)
         return "TO_CHAR(" + name + ")";
     if (isMySqlFamily(k))
         return "CAST(" + name + " AS CHAR)";
@@ -247,6 +247,8 @@ DebugCapabilities debugCapabilities(K k, const QString &version) {
         c.summary = "使用 DBMS_OUTPUT.PUT_LINE 记录变量，通过 JDBC 查看同一次调用的输出和诊断消息。";
     } else if (k == K::Redshift) {
         c.summary = "跟踪函数调用的查询状态、耗时和错误；存储过程还可通过 RAISE NOTICE 查看变量。";
+    } else if (k == K::Trino) {
+        c.summary = "使用当前编辑内容内联试跑 SQL 函数，查看返回值、错误及耗时。";
     } else
         c.summary = databaseKindName(k) +
                     " 没有 Navidog "
@@ -715,7 +717,7 @@ QString splTraceStartSql(const QString &serverPath) {
     return "SET DEBUG FILE TO " + lit(serverPath, K::Informix) + ";\nTRACE ON;\n";
 }
 bool canInsertRoutineTrace(K kind, const SourceDefinition& definition) {
-    return kind != K::Redshift || definition.node.kind == "procedure";
+    return kind != K::Trino && (kind != K::Redshift || definition.node.kind == "procedure");
 }
 
 QString debugOutputSql(K kind, const QStringList &variables,

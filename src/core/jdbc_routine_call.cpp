@@ -6,6 +6,9 @@
 #include "navidog/database_tools.hpp"
 #include "navidog/debugger.hpp"
 #include "navidog/redshift_routines.hpp"
+#include "navidog/vendor_routines.hpp"
+
+#include <QElapsedTimer>
 
 #include <QRegularExpression>
 #include <QScopeGuard>
@@ -409,9 +412,35 @@ QueryResult executeSunDbRoutineTrace(Database& db, const JdbcRoutineCall& call,
     return result;
 }
 
+QueryResult executeTrinoRoutineTrial(Database& db, const SourceDefinition& definition,
+                                     const JdbcRoutineCall& call, const Cancellation& cancel) {
+    const auto statement=trinoRoutineTrialSql(definition);
+    QVector<QVariant> bindings;
+    for (const auto& parameter:call.parameters) bindings << parameter.value;
+    QElapsedTimer timer;
+    timer.start();
+    QueryResult result;
+    try {
+        result=db.executeDefinition(statement,{1,2*1024*1024,1024*1024},cancel,bindings);
+    } catch (const std::exception& error) {
+        result.error=QString::fromUtf8(error.what());
+    }
+    if (result.cancelled || cancel->load()) {
+        result.cancelled=true;
+        return result;
+    }
+    QueryResult diagnostics;
+    diagnostics.columns={"会话跟踪","值"};
+    diagnostics.rows={{"函数参数签名",definition.node.key},
+        {"调用方式","内联草稿（当前账号）"}, {"客户端耗时（ms）",timer.elapsed()},
+        {"执行状态",result.error.isEmpty() ? "完成" : "错误"}};
+    result.moreResults << std::move(diagnostics);
+    return result;
+}
+
 QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDefinition& definition,
                                  const QHash<int,JdbcRoutineArgument>& args, const Cancellation& cancel,
-                                 bool trace) {
+                                 bool trace, const QString& trialSql) {
     const bool db2 = profile.driver == DatabaseKind::Db2;
     const bool teradata = profile.driver == DatabaseKind::Teradata;
     const bool redshift = profile.driver == DatabaseKind::Redshift;
@@ -449,6 +478,11 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
         if (now.name != before.name || now.detail != before.detail ||
             now.tableProperties.value("defaulted") != before.tableProperties.value("defaulted"))
             fail("例程参数已变化，请重新读取后调用。");
+    }
+    if (trace && trino) {
+        auto draft=current;
+        if (!trialSql.isNull()) draft.sql=trialSql;
+        return executeTrinoRoutineTrial(*db,draft,call,cancel);
     }
     if (trace && redshift)
         return executeRedshiftRoutineTrace(*db, current, call, cancel);

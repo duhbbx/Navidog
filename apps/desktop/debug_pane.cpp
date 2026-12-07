@@ -651,13 +651,14 @@ void DebugPane::updateControls() {
     for (auto *button : {splStartButton_, splStopButton_, splOpenButton_})
         showControl(button, spl);
     showControl(splCallButton_, spl || jdbcTrace);
-    splCallButton_->setText(jdbcTrace ? "跟踪例程调用" : "生成调用 SQL");
+    const bool trinoTrial=profile_.driver == navidog::DatabaseKind::Trino;
+    splCallButton_->setText(trinoTrial ? "试跑函数草稿" : jdbcTrace ? "跟踪例程调用" : "生成调用 SQL");
     splStartButton_->setEnabled(writableSpl);
     splStopButton_->setEnabled(writableSpl);
     const bool callableJdbcTrace = jdbcTrace && definition_.exists &&
         !profile_.readOnly && !profile_.http.enabled;
     splCallButton_->setEnabled((loadedSpl || callableJdbcTrace) &&
-        source_->toPlainText() == definition_.sql);
+        (trinoTrial || source_->toPlainText() == definition_.sql));
     code_->setVisible(native);
     code_->setProperty("debugWatchUnavailable", mysqlCopy);
     bpView_->setColumnHidden(3, mysqlCopy);
@@ -1514,6 +1515,10 @@ void DebugPane::showGuide() {
         "① 在测试例程的可执行语句区插入追踪开始，可按需插入变量追踪和结束语句。\n\n"
         "② 核对并保存例程，生成调用 SQL，填入测试参数后执行。\n\n"
         "③ 从数据库服务器取回日志，在此打开、选择和复制。测试结束后移除追踪语句。"
+        : profile_.driver == navidog::DatabaseKind::Trino ?
+        "① 在定义页修改 SQL 函数体并保留原参数类型。\n\n"
+        "② 点击“试跑函数草稿”，填写参数后执行。\n\n"
+        "③ 查看返回值、错误和耗时。试跑使用当前账号的权限。"
         : profile_.driver == navidog::DatabaseKind::Redshift && definition_.node.kind == "function" ?
         "① 点击“跟踪例程调用”，并提供明确的参数值。\n\n"
         "② 执行后对照返回值或报错。\n\n"

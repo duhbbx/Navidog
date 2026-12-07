@@ -37,11 +37,17 @@ public:
     QStringList queries;
     QStringList querySchemas;
     QVector<JdbcMetadata> metadataRequests;
+    QVector<QVariant> lastBindings;
     void setQuerySchema(const QString& schema,const Cancellation&) override { querySchemas<<schema; }
     QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
         queries<<sql;
         if(replies.isEmpty()){QueryResult r;r.error="unexpected query";return r;}
         auto r=replies.takeFirst();return r;
+    }
+    QueryResult executeBound(const QString& sql,const QVector<QVariant>& values,QueryLimits limits,
+                             const Cancellation& cancel) override {
+        lastBindings=values;
+        return execute(sql,limits,cancel);
     }
     QueryResult jdbcMetadata(JdbcMetadata kind,const QString&,const QString&,QueryLimits,const Cancellation&) override {
         metadataRequests<<kind;
@@ -734,6 +740,54 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(vendorRoutineChangeSql(p,d,n,other,false),std::runtime_error);
         const auto python=QString(sql).replace("RETURN p_value;","LANGUAGE PYTHON AS $$\n# body;\nreturn p_value\n$$;");
         QVERIFY(!vendorRoutineChangeSql(p,d,n,python,false).isEmpty());
+    }
+    void trinoDraftTrialKeepsDefinitionLocalAndPreservesCallDiagnostics() {
+        auto profileValue=profile(DatabaseKind::Trino);
+        auto definition=SourceDefinition{};
+        definition.exists=true;
+        definition.node=node();
+        definition.node.key="(integer)";
+        definition.sql=QStringLiteral(
+            "CREATE FUNCTION app.owned.owned_routine(p_value integer) RETURNS integer\n"
+            "SECURITY DEFINER\nBEGIN RETURN p_value * 7; END; -- local note");
+        CatalogNode parameter;
+        parameter.name="p_value";
+        parameter.detail="IN integer";
+        definition.parameters.append(parameter);
+        auto input=QHash<int,JdbcRoutineArgument>{{0,{JdbcRoutineArgumentMode::Value,"5"}}};
+        const auto call=jdbcRoutineCall(profileValue.driver,definition,input);
+        const auto trial=trinoRoutineTrialSql(definition);
+        QVERIFY(trial.startsWith(R"(WITH FUNCTION "navidog_preview_function"(p_value integer))"));
+        QVERIFY(trial.contains("RETURN p_value * 7;"));
+        QVERIFY(!trial.contains("SECURITY DEFINER"));
+        QVERIFY(trial.endsWith(R"(SELECT "navidog_preview_function"(CAST(? AS integer)) AS RESULT)"));
+
+        MetadataDatabase database;
+        database.replies << rows({{35}},{"RESULT"});
+        const auto result=executeTrinoRoutineTrial(database,definition,call,cancellation());
+        QCOMPARE(database.queries,QStringList{trial});
+        QCOMPARE(database.lastBindings,QVector<QVariant>{"5"});
+        QCOMPARE(result.rows,rows({{35}}).rows);
+        QCOMPARE(result.moreResults.size(),1);
+        QCOMPARE(result.moreResults.front().rows.front().value(1).toString(),QString("(integer)"));
+
+        QueryResult error;
+        error.error="division by zero";
+        database.replies << error;
+        const auto failed=executeTrinoRoutineTrial(database,definition,call,cancellation());
+        QCOMPARE(failed.error,error.error);
+        QCOMPARE(failed.moreResults.size(),1);
+
+        for (const auto& bad:QStringList{
+                definition.sql+"\nDROP TABLE t",
+                QString(definition.sql).replace("app.owned","other.owned"),
+                QString(definition.sql).replace("p_value * 7","?"),
+                QString(definition.sql).replace("p_value integer","p_value bigint"),
+                QString(definition.sql).replace("p_value * 7","navidog_preview_function(p_value)")}) {
+            auto invalid=definition;
+            invalid.sql=bad;
+            QVERIFY_EXCEPTION_THROWN(trinoRoutineTrialSql(invalid),std::runtime_error);
+        }
     }
     void redshiftCatalogAndDefinitionPreserveOverloadIdentity() {
         auto p=profile(DatabaseKind::Redshift);MetadataDatabase db;auto folder=node();folder.kind="functions";
