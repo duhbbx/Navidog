@@ -1855,6 +1855,23 @@ public:
     }
     key("tableComment");
     value(d.tableComment);
+    if (!d.mysqlStorageOptions.empty()) {
+      key("mysqlStorageOptions");
+      out << '[';
+      bool first = true;
+      for (const auto &option : d.mysqlStorageOptions) {
+        if (!first) out << ',';
+        first = false;
+        out << "{\"name\":";
+        value(option.name);
+        key("value");
+        value(option.value);
+        key("quoted");
+        value(option.kind == TokenKind::String);
+        out << '}';
+      }
+      out << ']';
+    }
     if (d.mysqlNdbStorage) {
       const auto &storage = *d.mysqlNdbStorage;
       key("mysqlNdbStorage");

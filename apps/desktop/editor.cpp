@@ -522,9 +522,15 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
           name->setData(item.end, Qt::UserRole + 2);
           name->setData(item.cursor, Qt::UserRole + 3);
           name->setData(item.selection, Qt::UserRole + 4);
-          name->setToolTip(item.detail.toHtmlEscaped());
-          auto *detail = new QStandardItem(labels.value(item.kind, item.kind) +
-                                           (item.detail.isEmpty()?QString{}:" · " + item.detail));
+          auto description = labels.value(item.kind, item.kind);
+          if (!item.detail.isEmpty()) description += " · " + item.detail;
+          auto summary = description;
+          if (!item.comment.isEmpty()) summary += " · " + item.comment.simplified();
+          const auto tooltip = item.comment.isEmpty() ? description : description + "\n" + item.comment;
+          auto *detail = new QStandardItem(summary);
+          const auto tooltipHtml = "<p style=\"white-space:pre-wrap\">" + tooltip.toHtmlEscaped() + "</p>";
+          name->setToolTip(tooltipHtml);
+          detail->setToolTip(tooltipHtml);
           detail->setForeground(QColor("#778995"));
           model->setItem(row,0,name);
           model->setItem(row++,1,detail);

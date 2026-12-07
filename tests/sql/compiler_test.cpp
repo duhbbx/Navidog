@@ -13814,6 +13814,54 @@ void formattingConfiguration() {
     bool threw=false;try{parseFormatStyle(bad);}catch(const std::exception&){threw=true;}CHECK(threw);
   }
 }
+void formattingOceanBaseDdlOptions() {
+  using namespace std::string_literals;
+  const auto dialect = Dialect::OceanBase;
+  const auto options = "DEFAULT CHARSET = utf8mb4 ROW_FORMAT = DYNAMIC COMPRESSION = 'zstd_1.3.8' "
+      "REPLICA_NUM = 1 BLOCK_SIZE = 16384 USE_BLOOM_FILTER = FALSE "
+      "ENABLE_MACRO_BLOCK_BLOOM_FILTER = FALSE TABLET_SIZE = 134217728 PCTFREE = "s;
+  const auto source = "CREATE TABLE `__mv_container` (`id` int(11) DEFAULT NULL) " + options + "10;\n" +
+      "CREATE TABLE `绿码的` (`id` int(11) NOT NULL, PRIMARY KEY (`id`)) ORGANIZATION INDEX " + options + "0;";
+  const auto parsed = compile(dialect, source);
+  success(*parsed);
+  CHECK(parsed->statements[0].ddl->mysqlStorageOptions.size() == 8);
+  CHECK(parsed->statements[1].ddl->mysqlStorageOptions.size() == 9);
+  CHECK(generateSql(parsed->model, dialect).ok());
+  CHECK(!generateSql(parsed->model, Dialect::PostgreSQL).ok());
+
+  auto style = parseFormatStyle("ColumnLimit: 52\nDdlOptions: Fit\nAssignmentAlignment: None");
+  const auto fit = formatSql(dialect, source, style);
+  CHECK(fit.ok() && fit.syntaxSupported);
+  CHECK(fit.sql.find("\n  ORGANIZATION INDEX\n  DEFAULT CHARSET = utf8mb4\n  ROW_FORMAT = DYNAMIC") != std::string::npos);
+  CHECK(fit.sql.find("TABLET_SIZE = 134217728\n  PCTFREE = 0;") != std::string::npos);
+  CHECK(formatSql(dialect, fit.sql, style).sql == fit.sql);
+  CHECK(compile(dialect, fit.sql)->ok());
+  for (auto limit : {0u, 240u}) {
+    style.columnLimit = limit;
+    style.ddlOptions = ListLayout::Inline;
+    CHECK(formatSql(dialect, source, style).sql.find(") ORGANIZATION INDEX DEFAULT CHARSET") != std::string::npos);
+  }
+  style.ddlOptions = ListLayout::Vertical;
+  CHECK(formatSql(dialect, "CREATE SEQUENCE seq START WITH 1 INCREMENT BY 2;", style)
+      .sql.find("\n  START WITH 1\n  INCREMENT BY 2;") != std::string::npos);
+
+  const auto alignment = "UPDATE t SET a = 1, aaaaaaa = 2, bbb = 334;";
+  style.assignmentAlignment = AssignmentAlignment::None;
+  CHECK(formatSql(Dialect::MySQL, alignment, style).sql.find("  a = 1,\n  aaaaaaa = 2,\n  bbb = 334") != std::string::npos);
+  style.assignmentAlignment = AssignmentAlignment::Equals;
+  CHECK(formatSql(Dialect::MySQL, alignment, style).sql.find("  a       = 1,\n  aaaaaaa = 2,\n  bbb     = 334") != std::string::npos);
+  style.assignmentAlignment = AssignmentAlignment::EqualsAndValues;
+  const auto aligned = formatSql(Dialect::MySQL, alignment, style);
+  CHECK(aligned.sql.find("  a       =   1,\n  aaaaaaa =   2,\n  bbb     = 334") != std::string::npos);
+  CHECK(formatSql(Dialect::MySQL, aligned.sql, style).sql == aligned.sql);
+  style.blankLinesBetweenStatements = 0;
+  const auto setters = formatSql(Dialect::MySQL, "SET @a = 1; SET @aaaaaaa = 2; SET @bbb = 334;", style);
+  CHECK(setters.ok() && setters.syntaxSupported);
+  CHECK(setters.sql == "SET @a       =   1;\nSET @aaaaaaa =   2;\nSET @bbb     = 334;");
+  CHECK(parseFormatStyle("AlignAssignments: false").assignmentAlignment == AssignmentAlignment::None);
+  CHECK(parseFormatStyle("AssignmentAlignment: EqualsAndValues\nAlignAssignments: false").assignmentAlignment ==
+      AssignmentAlignment::EqualsAndValues);
+}
 void formattingTypeModifiers() {
   const std::string alter =
       "ALTER TABLE `ai_video_saas`.`测试` CHANGE COLUMN `column_10` `column_te` datetime NULL, "
@@ -14236,6 +14284,7 @@ int main() {
       {"DuckDB list lambdas bind case-sensitive lexical parameters", duckDbListLambdas},
       {"DuckDB wildcard modifiers preserve expansion and binding order",duckDbWildcardModifiers},
       {"formatting configuration",formattingConfiguration},
+      {"OceanBase table options and configurable alignment",formattingOceanBaseDdlOptions},
       {"Spanner views preserve declared security modes and source ranges", spannerViewSecurityModel},
       {"Spanner views retain binding-based dependencies across catalog layers", spannerViewDependencyModel},
       {"formatting keeps column length and precision with their type", formattingTypeModifiers},

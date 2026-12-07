@@ -30,7 +30,7 @@ FormatStyle formatPreset(std::string_view name) {
     style.selectList = style.insertColumns = style.updateAssignments =
         style.functionArguments = style.routineParameters = ListLayout::Fit;
     style.valuesRows = ListLayout::Inline;
-    style.alignAssignments = false;
+    style.assignmentAlignment = AssignmentAlignment::None;
     style.blankLinesBetweenStatements = 0;
     return style;
   }
@@ -38,7 +38,7 @@ FormatStyle formatPreset(std::string_view name) {
     style.indentWidth = 4;
     style.continuationIndentWidth = 4;
     style.selectList = style.insertColumns = style.updateAssignments =
-        style.ddlColumns = style.routineParameters = ListLayout::Vertical;
+        style.ddlColumns = style.ddlOptions = style.routineParameters = ListLayout::Vertical;
     style.alignAliases = true;
     return style;
   }
@@ -99,6 +99,23 @@ FormatStyle parseFormatStyle(std::string_view config, FormatStyle style) {
   for (const auto &[key, value] : entries) {
     if (key == "BasedOnStyle")
       continue;
+    if (key == "AlignAssignments") {
+      const bool align = boolValue(value);
+      if (!seen.count("AssignmentAlignment"))
+        style.assignmentAlignment = align ? AssignmentAlignment::Equals : AssignmentAlignment::None;
+      continue;
+    }
+    if (key == "AssignmentAlignment") {
+      if (value == "None") style.assignmentAlignment = AssignmentAlignment::None;
+      else if (value == "Equals") style.assignmentAlignment = AssignmentAlignment::Equals;
+      else if (value == "EqualsAndValues") style.assignmentAlignment = AssignmentAlignment::EqualsAndValues;
+      else throw std::invalid_argument("expected None, Equals or EqualsAndValues");
+      continue;
+    }
+    if (key == "DdlOptions") {
+      style.ddlOptions = listValue(value);
+      continue;
+    }
 #define UINT_OPTION(name, field, min, max)                                     \
   if (key == name) {                                                           \
     style.field = unsignedValue(value, max, min);                              \
@@ -132,8 +149,7 @@ FormatStyle parseFormatStyle(std::string_view config, FormatStyle style) {
                                                          spacesInParentheses)
                             BOOL_OPTION(
                                 "AlignAliases",
-                                alignAliases) BOOL_OPTION("AlignAssignments",
-                                                          alignAssignments)
+                                alignAliases)
                                 BOOL_OPTION(
                                     "FormatRoutineBodies",
                                     formatRoutineBodies) BOOL_OPTION("FinalNewl"
@@ -221,9 +237,7 @@ std::string dumpFormatStyle(const FormatStyle &s) {
                           "SpacesAroundOperators", spacesAroundOperators)
                           WRITE("SpaceAfterComma", spaceAfterComma) WRITE(
                               "SpacesInParentheses", spacesInParentheses)
-                              WRITE("AlignAliases", alignAliases) WRITE(
-                                  "AlignAssignments",
-                                  alignAssignments) WRITE("FormatRoutineBodies",
+                              WRITE("AlignAliases", alignAliases) WRITE("FormatRoutineBodies",
                                                           formatRoutineBodies)
                                   WRITE("FinalNewline", finalNewline)
 #undef WRITE
@@ -239,7 +253,12 @@ std::string dumpFormatStyle(const FormatStyle &s) {
                                                       WRITE("FunctionArguments",
                                                             functionArguments)
 #undef WRITE
-                                                          out
+  out << "DdlOptions: " << list(s.ddlOptions) << '\n'
+      << "AssignmentAlignment: "
+      << (s.assignmentAlignment == AssignmentAlignment::None ? "None" :
+          s.assignmentAlignment == AssignmentAlignment::Equals ? "Equals" : "EqualsAndValues")
+      << '\n';
+  out
       << "KeywordCase: "
       << (s.keywordCase == KeywordCase::Upper   ? "Upper"
           : s.keywordCase == KeywordCase::Lower ? "Lower"

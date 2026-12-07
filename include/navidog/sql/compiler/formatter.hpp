@@ -4,6 +4,7 @@ namespace navidog::sql::compiler {
 enum class KeywordCase { Preserve, Upper, Lower };
 enum class ListLayout { Inline, Fit, Vertical };
 enum class CommaPosition { Trailing, Leading };
+enum class AssignmentAlignment { None, Equals, EqualsAndValues };
 enum class LineEnding { Preserve, LF, CRLF };
 struct FormatStyle {
   unsigned indentWidth = 2, continuationIndentWidth = 2, tabWidth = 4,
@@ -12,16 +13,17 @@ struct FormatStyle {
        breakBeforeBooleanOperators = true, indentSubqueries = true,
        indentCaseBranches = true, spacesAroundOperators = true,
        spaceAfterComma = true, spacesInParentheses = false,
-       alignAliases = false, alignAssignments = true,
+       alignAliases = false,
        formatRoutineBodies = true, finalNewline = false;
   unsigned blankLinesBetweenStatements = 1, maxEmptyLines = 1;
   KeywordCase keywordCase = KeywordCase::Upper;
   ListLayout selectList = ListLayout::Fit, insertColumns = ListLayout::Fit,
              valuesRows = ListLayout::Vertical,
              updateAssignments = ListLayout::Vertical,
-             ddlColumns = ListLayout::Vertical,
+             ddlColumns = ListLayout::Vertical, ddlOptions = ListLayout::Fit,
              routineParameters = ListLayout::Vertical,
              functionArguments = ListLayout::Fit;
+  AssignmentAlignment assignmentAlignment = AssignmentAlignment::Equals;
   CommaPosition commaPosition = CommaPosition::Trailing;
   LineEnding lineEnding = LineEnding::Preserve;
 };

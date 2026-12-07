@@ -10,6 +10,7 @@
 #include "navidog/catalog.hpp"
 #include "navidog/package_design.hpp"
 #include "navidog/database_sql.hpp"
+#include "navidog/mysql_event_design.hpp"
 #include "navidog/sql/compiler/dialect_features.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/snowflake_catalog.hpp"
@@ -226,20 +227,21 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         settings.rows.isEmpty() || settings.rows[0][0].toInt() == 0;
     out.searchPath = QStringList{p.database};
     tables = "SELECT table_schema,table_name,CASE WHEN table_type='VIEW' THEN "
-             "'view' ELSE 'table' END,'' FROM information_schema.tables WHERE "
+             "'view' ELSE 'table' END,CASE WHEN table_type='VIEW' THEN NULL ELSE table_comment END "
+             "FROM information_schema.tables WHERE "
              "table_schema=" +
              database + " ORDER BY table_name";
     columns = "SELECT "
               "table_schema,table_name,ordinal_position,column_name,column_"
               "type,CASE WHEN is_nullable='NO' AND extra NOT LIKE '%GENERATED%' THEN 1 ELSE 0 END,"
-              "CASE WHEN UPPER(extra) LIKE '%INVISIBLE%' THEN 1 ELSE 0 END "
+              "CASE WHEN UPPER(extra) LIKE '%INVISIBLE%' THEN 1 ELSE 0 END,column_comment "
               "FROM information_schema.columns WHERE table_schema=" +
               database + " ORDER BY table_name,ordinal_position";
     routines =
         "SELECT "
         "r.routine_schema,r.routine_name,LOWER(r.routine_type),r.data_type,r."
         "specific_name,COUNT(CASE WHEN p.ordinal_position>0 THEN 1 "
-        "END),COUNT(CASE WHEN p.ordinal_position>0 THEN 1 END),0 FROM "
+        "END),COUNT(CASE WHEN p.ordinal_position>0 THEN 1 END),0,r.routine_comment FROM "
         "information_schema.routines r LEFT JOIN information_schema.parameters "
         "p ON p.specific_schema=r.routine_schema AND "
         "p.specific_name=r.specific_name AND p.routine_type=r.routine_type "
@@ -247,7 +249,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         database +
         " GROUP BY "
         "r.routine_schema,r.routine_name,r.routine_type,r.data_type,r.specific_"
-        "name ORDER BY r.routine_name";
+        "name,r.routine_comment ORDER BY r.routine_name";
     parameters =
         "SELECT "
         "r.routine_schema,r.routine_name,LOWER(r.routine_type),r.specific_name,"
@@ -287,7 +289,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
              "WHERE pk.conrelid=c.oid AND pk.contype='p' AND pk.convalidated AND NOT pk.condeferrable "
              "AND i.indisvalid AND i.indisready AND i.indimmediate),"
              "CASE WHEN c.relkind='r' AND NOT c.relrowsecurity THEN 1 ELSE 0 END,"
-             "CASE WHEN c.relkind='f' THEN 1 ELSE 0 END "
+             "CASE WHEN c.relkind='f' THEN 1 ELSE 0 END,pg_catalog.obj_description(c.oid,'pg_class') "
              "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind "
              "IN('r','p','v','m','f') AND " +
              relationFilter +
@@ -298,7 +300,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         QStringLiteral("SELECT n.nspname,c.relname,a.attnum,a.attname,") +
         metadata_detail::postgresAttributeTypeSql +
         ",CASE WHEN a.attnotnull AND "+generated+"='' THEN 1 ELSE 0 END,"
-        "CASE "+generated+" WHEN 's' THEN 'stored' WHEN 'v' THEN 'virtual' WHEN '' THEN 'ordinary' END "
+        "CASE "+generated+" WHEN 's' THEN 'stored' WHEN 'v' THEN 'virtual' WHEN '' THEN 'ordinary' END,"
+        "pg_catalog.col_description(c.oid,a.attnum) "
         "FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid "
         "JOIN pg_namespace n ON n.oid=c.relnamespace " + metadata_detail::postgresAttributeTypeJoins +
         "WHERE a.attnum>0 AND NOT "
@@ -316,7 +319,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         count +
         "-p.pronargdefaults-CASE WHEN p.provariadic<>0 THEN 1 ELSE 0 END," +
         count +
-        ",CASE WHEN p.provariadic<>0 THEN 1 ELSE 0 END,p.prokind,p.provolatile,CASE WHEN p.proretset THEN 1 ELSE 0 END FROM pg_proc p JOIN "
+        ",CASE WHEN p.provariadic<>0 THEN 1 ELSE 0 END,p.prokind,p.provolatile,CASE WHEN p.proretset THEN 1 ELSE 0 END,"
+        "pg_catalog.obj_description(p.oid,'pg_proc') FROM pg_proc p JOIN "
         "pg_namespace n ON n.oid=p.pronamespace WHERE " +
         routineFilter +
         " AND has_function_privilege(p.oid,'EXECUTE') ORDER BY "
@@ -550,6 +554,9 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         "p.parameter_id>0 ORDER BY o.object_id,p.parameter_id";
   } else
     throw std::runtime_error("metadata collection unavailable for this driver");
+  const bool mysqlComments = isMySqlFamily(p.driver);
+  const bool postgresComments = usesNativePostgres(p.driver);
+  out.commentsRead = mysqlComments || postgresComments;
   QMap<QPair<QString, QString>, int> relations;
   QHash<QString, int> routineIds;
   auto tableRows = query(tables, 20000);
@@ -561,6 +568,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     o.name = row[1].toString();
     o.kind = row[2].toString();
     o.database = p.database;
+    if (out.commentsRead) o.comments = row.value(mysqlComments ? 3 : 8).toString();
     if (heatWave && o.kind == "view" && !cancel->load() && elapsed.elapsed() < 5000) {
       CatalogNode view;
       view.kind = "view";
@@ -585,6 +593,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     auto found = relations.constFind({row[0].toString(), row[1].toString()});
     if (found != relations.cend()) {
       MetadataColumn column{row[3].toString(),row[4].toString(),{},row[2].toInt()};
+      if (out.commentsRead) column.comments = row.value(7).toString();
       column.nonNullKnown=row.size()>5 && row[5].toInt()==1 && out.objects[*found].kind=="table";
       if ((isMySqlFamily(p.driver) || p.driver == DatabaseKind::Oracle) && row.size() > 6)
         column.hidden = row[6].toInt() == 1;
@@ -611,6 +620,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     o.minArgs = row[5].toInt();
     o.maxArgs = row[6].toInt();
     o.variadic = row[7].toBool();
+    if (out.commentsRead) o.comments = row.value(mysqlComments ? 8 : 11).toString();
     using RK=sql::compiler::RoutineKind;using FV=sql::compiler::FunctionVolatility;
     if(o.kind=="procedure")o.routineKind=RK::Procedure;
     else if(isMySqlFamily(p.driver))o.routineKind=RK::Scalar;
@@ -639,6 +649,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     routineIds.insert(o.key, out.objects.size());
     out.objects << o;
   }
+  out.commentsComplete = out.commentsRead && out.tablesComplete && out.columnsComplete && out.routinesComplete;
   if (!parameters.isEmpty()) {
     auto rows = query(parameters, 50000);
     out.routinesComplete &= !rows.truncated && !rows.cellTruncated;
@@ -759,13 +770,17 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
   // independently complete table/column/routine validation. Never read data.
   QString extraObjects;
   if(isMySqlFamily(p.driver)) {
-    extraObjects="SELECT '',schema_name,'database','',schema_name FROM information_schema.schemata UNION ALL "
-      "SELECT table_schema,index_name,'index',table_name,CONCAT(table_name,':',index_name) FROM information_schema.statistics WHERE table_schema="+database+
+    extraObjects="SELECT '',schema_name,'database','',schema_name,NULL FROM information_schema.schemata UNION ALL "
+      "SELECT table_schema,index_name,'index',table_name,CONCAT(table_name,':',index_name),MAX(index_comment) "
+      "FROM information_schema.statistics WHERE table_schema="+database+
       " GROUP BY table_schema,table_name,index_name UNION ALL "
-      "SELECT trigger_schema,trigger_name,'trigger',event_object_table,trigger_name FROM information_schema.triggers WHERE trigger_schema="+database+
-      " UNION ALL SELECT event_schema,event_name,'event','',event_name FROM information_schema.events WHERE event_schema="+database;
+      "SELECT trigger_schema,trigger_name,'trigger',event_object_table,trigger_name,NULL "
+      "FROM information_schema.triggers WHERE trigger_schema="+database;
+    if (p.driver != DatabaseKind::OceanBase || supportsMysqlEventServer(p.driver, out.serverVersion))
+      extraObjects += " UNION ALL SELECT event_schema,event_name,'event','',event_name,event_comment "
+                      "FROM information_schema.events WHERE event_schema="+database;
     if (p.driver == DatabaseKind::MariaDB)
-      extraObjects += " UNION ALL SELECT table_schema,table_name,'sequence','',table_name "
+      extraObjects += " UNION ALL SELECT table_schema,table_name,'sequence','',table_name,table_comment "
                       "FROM information_schema.tables WHERE table_type='SEQUENCE' AND table_schema=" + database;
   } else if(usesNativePostgres(p.driver)) {
     extraObjects="SELECT ''::text,datname::text,'database'::text,''::text,oid::text FROM pg_database WHERE datallowconn AND has_database_privilege(oid,'CONNECT') UNION ALL "+
@@ -821,7 +836,9 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
       for(const auto &row:rows.rows) {
         if(row.size()<5)throw std::runtime_error("invalid extra object metadata shape");
         MetadataObject o;o.schema=row[0].toString();o.name=row[1].toString();o.kind=row[2].toString();o.type=row[3].toString();o.database=p.database;
-        o.key=metadataObjectFingerprint(o.kind,o.schema,row[4].toString());out.objects.push_back(std::move(o));
+        o.key=metadataObjectFingerprint(o.kind,o.schema,row[4].toString());
+        if (mysqlComments) o.comments = row.value(5).toString();
+        out.objects.push_back(std::move(o));
       }
     } catch(const std::exception &) {out.objectWarning="其他对象目录未完成；已读取的表、字段和例程仍可使用";}
   } else if(!extraObjects.isEmpty())out.objectWarning="本轮其他对象候选读取已延后";

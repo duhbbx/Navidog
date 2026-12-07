@@ -48,6 +48,10 @@ QString literal(QString value, Family family) {
     return (family == Family::PostgreSql || family==Family::Yugabyte ? "E'" : "'") + value + "'";
 }
 
+QString mysqlTablespaceCreate(const QString& name, const QString& datafile) {
+    return "CREATE TABLESPACE " + name + " ADD DATAFILE " + datafile + " ENGINE=InnoDB";
+}
+
 QString damengIndexPlacement(const QString& definition, const QString& target, const ConnectionProfile& profile) {
     const auto bytes = definition.trimmed().toUtf8();
     const std::string_view source(bytes.constData(), bytes.size());
@@ -1263,7 +1267,7 @@ QString tablespaceSql(const ConnectionProfile& profile, const CatalogNode& node,
                 (quota == "UNLIMITED" ? QString{} : " MAXSIZE " + quota) + segmentClause;
         }
         if (family == Family::MySql)
-            return "CREATE TABLESPACE " + name + " ADD DATAFILE " + location() + " ENGINE=InnoDB";
+            return mysqlTablespaceCreate(name, location());
         if (family == Family::Dameng)
             return "CREATE TABLESPACE " + name + " DATAFILE " + location() + fileSize();
         if (family == Family::Db2) {
@@ -1671,6 +1675,40 @@ CatalogObjectDetails readTablespaceDetails(Database& db, const ConnectionProfile
         }
         result.settings["files"] = selectable;
         if (files.truncated || files.cellTruncated) result.warning = "数据文件信息过多，已截断部分结果。";
+        if (family == Family::MySql && !reserved(node, family)) {
+            if (node.detail == "General" && !files.truncated && !files.cellTruncated && files.rows.size() == 1) {
+                const auto path = files.rows.front().value(0).toString();
+                if (!path.isEmpty()) {
+                    result.sql = mysqlTablespaceCreate(identifier(node.object, profile), literal(path, family));
+                    const auto encryption = fields.value("encryption").toString();
+                    if (encryption == "Y" || encryption == "N")
+                        result.sql += " ENCRYPTION=" + literal(encryption, family);
+                    const auto autoExtend = fields.value("autoExtendBytes").toLongLong();
+                    if (autoExtend > 0)
+                        result.sql += " AUTOEXTEND_SIZE=" + QString::number(autoExtend);
+                    result.sql += ';';
+                    add("SQL 来源", "根据 InnoDB 目录重建");
+                }
+            } else if (node.detail == "Single") {
+                const auto parts = node.object.split('/');
+                if (parts.size() == 2 && !parts[0].isEmpty() && !parts[1].isEmpty() &&
+                    !parts[1].contains("#P#", Qt::CaseInsensitive)) {
+                    const auto table = quoteIdentifier(parts[0], profile.driver) + '.' +
+                        quoteIdentifier(parts[1], profile.driver);
+                    try {
+                        const auto ddl = read(db, "SHOW CREATE TABLE " + table, cancel, {}, 1);
+                        if (!ddl.truncated && !ddl.cellTruncated && ddl.rows.size() == 1) {
+                            result.sql = ddl.rows.front().value(1).toString();
+                            if (!result.sql.isEmpty()) add("SQL 来源", "所属表的原生建表定义");
+                        }
+                    } catch (const std::exception& error) {
+                        if (cancel->load()) throw;
+                        if (!result.warning.isEmpty()) result.warning += '\n';
+                        result.warning += "无法读取所属表的建表定义。\n" + QString::fromUtf8(error.what());
+                    }
+                }
+            }
+        }
     } catch (const std::exception& error) {
         result.cancelled = cancel->load();
         if (!result.cancelled) result.error = QString::fromUtf8(error.what());

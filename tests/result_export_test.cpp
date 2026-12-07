@@ -463,7 +463,12 @@ public:
         if (dolt() && sql == "SELECT DOLT_HASHOF('HEAD'), DOLT_HASHOF_TABLE(?)" &&
             args == QVector<QVariant>{"items"})
             return mockRows({{head,workingTable}});
-        if (args != QVector<QVariant>{"sample","items"})
+        const bool mySqlStorageLookup = sql.contains("CAST(CONCAT(IF(@@lower_case_table_names=0") &&
+            (sql.contains("FROM information_schema.INNODB_TABLESPACES") ||
+             sql.contains("FROM information_schema.INNODB_SYS_TABLES"));
+        const auto expectedScope = mySqlStorageLookup
+            ? QVector<QVariant>{"sample","sample","items","items"} : QVector<QVariant>{"sample","items"};
+        if (args != expectedScope)
             throw std::runtime_error("MySQL fixture lookup escaped its scope");
         if (goldenDb() && sql.startsWith("SELECT @@server_uuid,o.OBJECT_ID,o.DATA_OBJECT_ID"))
             return canReadIdentity ? mockRows({{"goldendb-catalog",id,tablet}}) : QueryResult{};

@@ -265,7 +265,7 @@ class Completer {
            CompletionKind kind, int priority,
            std::size_t caret = std::string::npos, std::size_t selection = 0,
            SourceRange replacement = {std::size_t(-1), std::size_t(-1)},
-           std::string_view filterText = {}) {
+           std::string_view filterText = {}, std::string_view comment = {}) {
     stop();
     auto wanted = fold(prefix);
     if (parameterPrefix && !wanted.empty() && wanted[0] == '@')
@@ -297,7 +297,7 @@ class Completer {
       caret = insert.size();
     result.items.push_back({std::move(label), std::move(insert),
                             std::move(detail), kind, replacement, caret,
-                            selection, priority});
+                            selection, priority, std::string(comment)});
   }
   bool opaqueAtCursor(const Token &t) const {
     if (t.kind != TokenKind::String && t.kind != TokenKind::BinaryLiteral && t.kind != TokenKind::Comment)
@@ -9172,6 +9172,7 @@ class Completer {
       std::string name, alias;
       ValueType type;
       bool qualifiedOnly;
+      std::string comment;
     };
     std::vector<Column> columns;
     std::map<std::string, std::size_t> counts;
@@ -9276,7 +9277,7 @@ class Completer {
               !(mySqlFullText ? possibleMySqlFullTextColumn(col.type, col.sqlType.get())
                               : possibleSqlServerFullTextColumn(col.type, col.sqlType.get()))))
           continue;
-        columns.push_back({col.name, relation.alias, col.type, qualifiedOnly});
+        columns.push_back({col.name, relation.alias, col.type, qualifiedOnly, col.comment});
       }
     }
     for (const auto &col : columns) {
@@ -9288,7 +9289,7 @@ class Completer {
       const auto label = qualified ? col.alias + "." + col.name : col.name;
       const auto insert = qualified ? spelling(col.alias) + "." + name : name;
       add(label, insert, col.alias + " · " + valueTypeName(col.type),
-          CompletionKind::Column, 120);
+          CompletionKind::Column, 120, std::string::npos, 0, {std::size_t(-1), std::size_t(-1)}, {}, col.comment);
     }
     if (qualifier.empty() && !property) {
       const auto after=skipHorizontal(result.replacement.end);
@@ -9808,7 +9809,7 @@ class Completer {
       add(label, insert, ns + (catalog->current() ? "" : " · cached"),
           table.kind == ObjectKind::Table ? CompletionKind::Table
             :table.kind==ObjectKind::MaterializedView?CompletionKind::MaterializedView:CompletionKind::View,
-          110);
+          110, std::string::npos, 0, {std::size_t(-1), std::size_t(-1)}, {}, table.comment);
     }
     if (qualifier.empty())
       for (const auto &schema : schemas)
@@ -9873,7 +9874,8 @@ class Completer {
         !tenantObject && !o.schema.empty() && key(o.schema)!=key(names.schema) && !mysql(dialect);
       const auto label=(qualify?o.schema+".":std::string{})+o.name;
       auto insert=(qualify?spelling(o.schema)+".":std::string{})+spelling(o.name,quotedPrefix);
-      add(label,insert,(o.parent.empty()?o.detail:o.parent+" · "+o.detail)+(catalog->current()?"":" · cached"),completion,125);
+      add(label,insert,(o.parent.empty()?o.detail:o.parent+" · "+o.detail)+(catalog->current()?"":" · cached"),completion,125,
+          std::string::npos, 0, {std::size_t(-1), std::size_t(-1)}, {}, o.comment);
     };
     if(kind==CatalogObjectKind::Table || kind==CatalogObjectKind::View || kind==CatalogObjectKind::MaterializedView) {
       const auto type = kind == CatalogObjectKind::Table ? ObjectKind::Table
@@ -9881,8 +9883,11 @@ class Completer {
       const auto completion = type == ObjectKind::Table ? CompletionKind::Table
           : type == ObjectKind::View ? CompletionKind::View : CompletionKind::MaterializedView;
       std::set<std::string> schemas;
-      for (const auto &table : matchingRelations(type, schemas))
-        emit({kind, table.database, table.schema, table.name, {}, {}}, completion);
+      for (const auto &table : matchingRelations(type, schemas)) {
+        CatalogObjectDefinition object{kind, table.database, table.schema, table.name, {}, {}};
+        object.comment = table.comment;
+        emit(std::move(object), completion);
+      }
       return;
     }
     if(kind==CatalogObjectKind::Function || kind==CatalogObjectKind::Procedure) {
@@ -9898,7 +9903,10 @@ class Completer {
       for(std::size_t i=0;i<std::min(list.size(),options.maxCatalogEntries);++i) {
         const auto &r = list[i];
         if (tableValued && (r.kind == RoutineKind::TableFunction) != *tableValued) continue;
-        emit({kind,r.database,r.schema,r.name,{},std::to_string(r.minArguments)+"…"+std::to_string(r.maxArguments)+" arguments"},kind==CatalogObjectKind::Function?CompletionKind::Function:CompletionKind::Procedure);
+        CatalogObjectDefinition object{kind, r.database, r.schema, r.name, {},
+            std::to_string(r.minArguments) + "…" + std::to_string(r.maxArguments) + " arguments"};
+        object.comment = r.comment;
+        emit(std::move(object), kind == CatalogObjectKind::Function ? CompletionKind::Function : CompletionKind::Procedure);
       }
       return;
     }
@@ -10029,13 +10037,13 @@ class Completer {
     }
     auto call = [&](const std::string &label, const std::string &name,
                     const std::string &detail, CompletionKind kind,
-                    int priority) {
+                    int priority, std::string_view comment = {}) {
       auto end = result.replacement.end;
       while (end < source.size() && (source[end] == ' ' || source[end] == '\t'))
         ++end;
       const bool parentheses = bareCall || (end < source.size() && source[end] == '(');
       add(label, name + (parentheses ? "" : "()"), detail, kind, priority,
-          parentheses ? name.size() : name.size() + 1);
+          parentheses ? name.size() : name.size() + 1, 0, {std::size_t(-1), std::size_t(-1)}, {}, comment);
     };
     if (nameSite.mysqlIndexExpression) {
       if (qualifier.empty() && !quotedPrefix && !parameterPrefix) {
@@ -10173,10 +10181,11 @@ class Completer {
       const auto detail = std::to_string(r.minArguments) + ".." + (r.variadic ? "*" : std::to_string(r.maxArguments)) +
           " args" + std::string(category) + (onDb2Path ? " · SQL path" : "");
       if (dialect == Dialect::Firebird && procedure && r.minArguments == 0)
-        add(label + r.name, name, detail, CompletionKind::Procedure, 100);
+        add(label + r.name, name, detail, CompletionKind::Procedure, 100,
+            std::string::npos, 0, {std::size_t(-1), std::size_t(-1)}, {}, r.comment);
       else
         call(label + r.name, name, detail, procedure ? CompletionKind::Procedure : CompletionKind::Function,
-             onDb2Path ? 125 : 100);
+             onDb2Path ? 125 : 100, r.comment);
     };
     const bool handlerRead = nameSite.mysqlHandlerExpression ||
         (cursorQuery && cursorQuery->mysqlHandler &&

@@ -328,6 +328,7 @@ MetadataCatalog::listObjects(const sql::compiler::NameResolutionContext &ctx,
                    composite || enumeration || tableType || kind == K::Sequence ? std::string{} : o.type.toStdString(),
                    composite ? "composite type" : enumeration ? "enumeration" :
                    tableType ? "SQL Server table type" : kind == K::Sequence ? o.type.toStdString() : ""});
+    out.back().comment = o.comments.toStdString();
   }
   return out;
 }
@@ -435,6 +436,7 @@ MetadataCatalog::matchingRelations(const sql::compiler::NameResolutionContext &c
     t.database = o.database.toStdString();
     t.schema = o.schema.toStdString();
     t.name = o.name.toStdString();
+    t.comment = o.comments.toStdString();
     t.kind = o.kind == "table"  ? sql::compiler::ObjectKind::Table
              : o.kind == "view" ? sql::compiler::ObjectKind::View
                                 : sql::compiler::ObjectKind::MaterializedView;
@@ -476,6 +478,7 @@ MetadataCatalog::matchingRoutines(const sql::compiler::NameResolutionContext &ct
                    std::size_t(o.maxArgs), procedure, o.variadic,
                    valueType(o.type, snapshot_->driver),o.routineKind,o.volatility});
     routine.packageName = std::move(package);
+    routine.comment = o.comments.toStdString();
     routine.oracleSqlMacro = o.oracleSqlMacro;
   }
   return out;
@@ -539,6 +542,7 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
     table.database = object.database.toStdString();
     table.schema = object.schema.toStdString();
     table.name = object.name.toStdString();
+    table.comment = object.comments.toStdString();
     table.kind = object.kind == "view" ? sql::compiler::ObjectKind::View
                  : object.kind == "materializedView"
                      ? sql::compiler::ObjectKind::MaterializedView
@@ -566,6 +570,7 @@ MetadataCatalog::findTable(const sql::compiler::NameResolutionContext &ctx,
     table.rowSecurityDisabledKnown = object.rowSecurityDisabledKnown && object.kind == "table";
     for (const auto &column : object.columns) {
       sql::compiler::ColumnDefinition definition{column.name.toStdString(),valueType(column.type,snapshot_->driver)};
+      definition.comment = column.comments.toStdString();
       definition.nonNullKnown = object.kind == "table" && (column.nonNullKnown ||
           (table.damengGeneratedColumn && definition.name == table.damengGeneratedColumn->name));
       definition.postgresGenerated = column.postgresGenerated;
@@ -676,6 +681,7 @@ MetadataCatalog::findRoutines(const sql::compiler::NameResolutionContext &ctx,
                                 std::size_t(std::max(0, o.maxArgs)), procedure,
                                 o.variadic, valueType(o.type, snapshot_->driver), o.routineKind, o.volatility};
       routine.packageName = o.packageName.toStdString();
+      routine.comment = o.comments.toStdString();
       routine.oracleSqlMacro = o.oracleSqlMacro;
       const auto driver = snapshot_->driver;
       if (usesNativePostgres(driver) || usesOracleSql(driver) || driver == DatabaseKind::SQLServer ||

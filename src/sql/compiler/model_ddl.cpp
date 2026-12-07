@@ -939,6 +939,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     if (!out.names.empty()) out.names = {out.name};
     out.duckDbMacro = std::move(macro);
   }
+  out.mysqlStorageOptions = in.mysqlStorageOptions;
   out.tableComment = in.tableComment;
   out.tableCommentOrigin = in.tableCommentOrigin;
   out.mysqlNdbTable = in.mysqlNdbTable;

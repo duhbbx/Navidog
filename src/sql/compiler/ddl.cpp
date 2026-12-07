@@ -1290,13 +1290,55 @@ bool Parser::mysqlEngineOrCommentOption(DdlSyntax &d) {
   return true;
 }
 
+bool Parser::mysqlStorageOption(DdlSyntax &d) {
+  const auto option = asciiUpper(current().value);
+  if (current().kind != TokenKind::Word) return false;
+  const bool oceanBase = context_.dialect == Dialect::OceanBase;
+  const bool numeric = oceanBase && (option == "REPLICA_NUM" || option == "BLOCK_SIZE" ||
+      option == "TABLET_SIZE" || option == "PCTFREE");
+  const bool boolean = oceanBase && (option == "USE_BLOOM_FILTER" ||
+      option == "ENABLE_MACRO_BLOCK_BLOOM_FILTER");
+  const bool organization = oceanBase && option == "ORGANIZATION";
+  if (!numeric && !boolean && !organization && option != "ROW_FORMAT" && option != "COMPRESSION")
+    return false;
+  take();
+  if (!organization) eat("=");
+  const auto token = current();
+  const auto value = asciiUpper(token.value);
+  bool valid = false;
+  if (numeric)
+    valid = token.kind == TokenKind::Number && token.value.find_first_not_of("0123456789") == std::string::npos;
+  else if (option == "COMPRESSION")
+    valid = token.kind == TokenKind::String || (oceanBase && token.kind == TokenKind::Word);
+  else if (boolean)
+    valid = token.kind == TokenKind::Word && (value == "TRUE" || value == "FALSE");
+  else if (organization)
+    valid = token.kind == TokenKind::Word && (value == "INDEX" || value == "HEAP");
+  else
+    valid = token.kind == TokenKind::Word && (value == "DEFAULT" || value == "DYNAMIC" ||
+      value == "COMPRESSED" || value == "REDUNDANT" || value == "COMPACT" ||
+      value == "FIXED" || value == "PAGED");
+  if (!valid) fail("invalid value for table option " + option);
+  take();
+  if (token.kind == TokenKind::Word && option != "COMPRESSION")
+    context_.ddlOptionKeywords.push_back(token.range);
+  const bool duplicate = std::any_of(d.mysqlStorageOptions.begin(), d.mysqlStorageOptions.end(),
+      [&](const auto &entry) { return entry.name == option; });
+  if (duplicate) fail("duplicate table option " + option);
+  d.mysqlStorageOptions.push_back({option, token.kind,
+      token.kind == TokenKind::Word && option != "COMPRESSION" ? value : token.value});
+  return true;
+}
+
 void Parser::tableOptions(DdlSyntax &d) {
   const auto g = ddlGrammar();
   bool afterComma = false;
+  std::vector<SourceRange> options;
   while (true) {
+    const auto begin = current().range.begin;
     if (customTableOption(d) || vendorTableOption(d) || distributionOption(d) || tiDbTtlOption(d)) {
       // The option was recorded with its source range.
-    } else if (g.mysql && mysqlEngineOrCommentOption(d)) {
+    } else if (g.mysql && (mysqlEngineOrCommentOption(d) || mysqlStorageOption(d))) {
       // The storage engine or comment was recorded.
     } else if (g.mysql && (at("DEFAULT") || at("CHARACTER") || at("CHARSET") ||
                            at("COLLATE"))) {
@@ -1337,7 +1379,9 @@ void Parser::tableOptions(DdlSyntax &d) {
       break;
     }
     afterComma = g.tidb && eat(",");
+    options.push_back({begin, previous().range.end});
   }
+  if (!options.empty()) context_.ddlOptionLists.push_back(std::move(options));
 }
 ExprId Parser::sequenceIntegerLiteral(bool allowSign) {
   std::optional<Token> sign;
@@ -1380,7 +1424,9 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
   const auto offer = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
+  std::vector<SourceRange> ranges;
   while (true) {
+    const auto begin = current().range.begin;
     if (completionNameAhead()) {
       auto &choices = nameCompletionProbe_->keywords;
       if (!used(Option::Start) && !(g.sqlserver && alter)) choices.emplace_back("START WITH");
@@ -1470,7 +1516,9 @@ void Parser::sequenceOptions(DdlSyntax &d, bool alter) {
     if (g.sqlserver && kind==SequenceOptionKind::Cache &&
         current().kind!=TokenKind::Number && !at("+") && !at("-")) value=false;
     d.sequenceOptions.push_back({kind, value ? ((oceanBaseOracle || oceanBaseMySql) ? sequenceIntegerLiteral(true) : expression()) : 0});
+    ranges.push_back({begin, previous().range.end});
   }
+  if (!ranges.empty()) context_.ddlOptionLists.push_back(std::move(ranges));
   if ((oceanBaseOracle || oceanBaseMySql) && alter && !completionNameAhead()) {
     if (d.sequenceOptions.empty()) fail("ALTER SEQUENCE requires an option");
     if (used(Option::Start) && !used(Option::Restart)) fail("ALTER SEQUENCE START WITH requires RESTART");

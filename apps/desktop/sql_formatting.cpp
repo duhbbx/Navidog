@@ -121,12 +121,19 @@ QString example(sc::Dialect dialect, int type) {
     return "select t.id,t.name,case when t.score>=60 then '通过' else '待提高' "
            "end as result from students t left join classes c on "
            "c.id=t.class_id where t.active=1 and t.score>0 order by t.id;";
-  if (type == 2)
+  if (type == 2) {
+    QString options;
+    if (dialect == sc::Dialect::OceanBase)
+      options = " organization index default charset = utf8mb4 row_format = dynamic "
+                "compression = 'zstd_1.3.8' replica_num = 1 block_size = 16384";
+    else if (dialect == sc::Dialect::MySQL || dialect == sc::Dialect::MariaDB)
+      options = " engine = InnoDB default charset = utf8mb4 row_format = dynamic comment = '学生成绩'";
     return "create table students(id integer primary key,name "
-           "varchar(80),score decimal(6,2),constraint ck_score "
-           "check(score>=0));insert into students(id,name,score) "
+           "varchar(80),score decimal(6,2),constraint ck_score check(score>=0))" +
+           options + ";insert into students(id,name,score) "
            "values(1,'示例',90),(2,'预览',80);update students set "
            "name='示例',score=95 where id=1;";
+  }
   switch (dialect) {
   case sc::Dialect::MySQL:
   case sc::Dialect::MariaDB:
@@ -159,7 +166,7 @@ QString label(const QString &key) {
       {"IndentWidth", "缩进宽度"},
       {"ContinuationIndentWidth", "续行缩进"},
       {"TabWidth", "Tab 宽度"},
-      {"ColumnLimit", "目标行宽（0 为不限）"},
+      {"ColumnLimit", "每行最长字符（0 为不限）"},
       {"KeywordCase", "关键字大小写"},
       {"UseTabs", "使用 Tab 缩进"},
       {"FinalNewline", "文件末尾换行"},
@@ -171,6 +178,7 @@ QString label(const QString &key) {
       {"ValuesRows", "VALUES 行"},
       {"UpdateAssignments", "UPDATE 赋值"},
       {"DdlColumns", "DDL 字段"},
+      {"DdlOptions", "DDL 对象选项"},
       {"RoutineParameters", "函数 / 过程参数"},
       {"FunctionArguments", "函数调用参数"},
       {"CommaPosition", "逗号位置"},
@@ -183,7 +191,7 @@ QString label(const QString &key) {
       {"SpaceAfterComma", "逗号后空格"},
       {"SpacesInParentheses", "括号内空格"},
       {"AlignAliases", "对齐 AS 别名"},
-      {"AlignAssignments", "对齐赋值符号"},
+      {"AssignmentAlignment", "等号与赋值对齐"},
       {"FormatRoutineBodies", "格式化已识别的 PostgreSQL 美元引号函数体"}};
   return names.value(key, key);
 }
@@ -972,6 +980,10 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
         combo->addItem("保留原样", "Preserve");
         combo->addItem("大写", "Upper");
         combo->addItem("小写", "Lower");
+      } else if (key == "AssignmentAlignment") {
+        combo->addItem("不补齐空格", "None");
+        combo->addItem("对齐等号", "Equals");
+        combo->addItem("对齐等号，值右对齐", "EqualsAndValues");
       } else if (key == "CommaPosition") {
         combo->addItem("行末", "Trailing");
         combo->addItem("行首", "Leading");
@@ -986,16 +998,18 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       }
       control = combo;
     }
+    if (key == "ColumnLimit")
+      control->setToolTip("在 SQL 允许换行的位置限制行宽。长字符串、标识符和其他不可拆开的内容可能超过限制。");
     control->setObjectName("format" + key);
     controls.insert(key, control);
     int tab = key == "RoutineParameters" || key == "FormatRoutineBodies" ? 3
               : (key.contains("List") || key.contains("Columns") ||
-                 key == "ValuesRows" || key == "UpdateAssignments" ||
+                 key == "ValuesRows" || key == "UpdateAssignments" || key == "DdlOptions" ||
                  key == "FunctionArguments" || key == "CommaPosition")
                   ? 1
               : (key.startsWith("Break") || key.startsWith("IndentS") ||
                  key.startsWith("IndentC") || key.startsWith("Space") ||
-                 key.startsWith("Align"))
+                 key.startsWith("Align") || key == "AssignmentAlignment")
                   ? 2
                   : 0;
     forms[tab]->addRow(label(key), control);

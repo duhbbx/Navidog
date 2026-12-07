@@ -75,6 +75,7 @@ struct FToken {
   bool wrappedStatementStart = false;
   bool oracleForallDmlStart = false;
   std::optional<std::size_t> pgDirectiveEnd;
+  std::size_t ddlOptionListEnd = 0, ddlOptionEnd = 0;
   bool is(std::string_view value) const {
     return opaque == 0 && !identifier && kind == TokenKind::Word && up == value;
   }
@@ -246,7 +247,7 @@ public:
   bool atStart = true;
   struct Alignment {
     std::size_t offset;
-    unsigned group;
+    unsigned group, valueWidth;
   };
   std::vector<Alignment> alignment;
   Writer(const FormatStyle &style, const FormatOptions &options,
@@ -297,7 +298,9 @@ public:
     atStart = true;
     column = 0;
   }
-  void mark(unsigned group) { alignment.push_back({text.size(), group}); }
+  void mark(unsigned group, unsigned valueWidth = 0) {
+    alignment.push_back({text.size(), group, valueWidth});
+  }
   void align() {
     if (alignment.empty())
       return;
@@ -307,7 +310,7 @@ public:
         starts.push_back(i + 1);
     struct Item {
       std::size_t offset, line;
-      unsigned col, group;
+      unsigned col, group, valueWidth;
     };
     std::vector<Item> items;
     for (const auto &mark : alignment) {
@@ -318,35 +321,39 @@ public:
                        width(std::string_view(text).substr(
                                  starts[line], mark.offset - starts[line]),
                              style.tabWidth),
-                       mark.group});
+                       mark.group, mark.valueWidth});
     }
     std::vector<std::pair<std::size_t, unsigned>> pads;
     for (std::size_t i = 0; i < items.size();) {
       auto end = i + 1;
-      unsigned max = items[i].col;
+      unsigned max = items[i].col, maxValue = items[i].valueWidth;
       while (end < items.size() && items[end].group == items[i].group &&
              items[end].line == items[end - 1].line + 1) {
         max = std::max(max, items[end].col);
+        maxValue = std::max(maxValue, items[end].valueWidth);
         ++end;
       }
+      const auto valuePad = [maxValue](const Item &item) {
+        return item.valueWidth ? maxValue - item.valueWidth : 0u;
+      };
       bool fits = true;
       for (auto j = i; j < end; ++j) {
         const auto finish = items[j].line + 1 < starts.size()
                                 ? starts[items[j].line + 1]
                                 : text.size();
-        if (max - items[j].col > 80 ||
-            (style.columnLimit &&
-             width(std::string_view(text).substr(
-                       starts[items[j].line], finish - starts[items[j].line]),
-                   style.tabWidth) +
-                     max - items[j].col >
-                 style.columnLimit))
+        const auto padding = max - items[j].col + valuePad(items[j]);
+        const auto line = std::string_view(text).substr(starts[items[j].line], finish - starts[items[j].line]);
+        if (padding > 80 || (style.columnLimit &&
+            width(line.substr(0, line.find_first_of("\r\n")), style.tabWidth) + padding > style.columnLimit))
           fits = false;
       }
       if (fits && end - i > 1)
-        for (auto j = i; j < end; ++j)
+        for (auto j = i; j < end; ++j) {
           if (max > items[j].col)
             pads.push_back({items[j].offset, max - items[j].col});
+          if (const auto padding = valuePad(items[j]))
+            pads.push_back({items[j].offset + 1, padding});
+        }
       i = end;
     }
     std::string aligned;
@@ -409,7 +416,7 @@ struct State {
   unsigned base = 0;
   std::size_t depth = 0;
   unsigned group = 0;
-  bool join = false, listVertical = false;
+  bool join = false, listVertical = false, assignmentSeen = false;
   std::string ddl;
 };
 struct Paren {
@@ -438,6 +445,8 @@ class Layout {
   std::vector<FToken> &tokens;
   std::vector<std::size_t> matching;
   std::vector<std::size_t> flatWidths, clauseEnds;
+  std::size_t ddlListEnd = 0, ddlOptionEnd = 0;
+  bool ddlVertical = false, ddlAssignmentSeen = false;
   Writer out;
   State state;
   std::vector<Paren> parens;
@@ -1002,7 +1011,27 @@ public:
       throw Failure{DiagnosticCode::ExpectedToken,
                     "missing closing parenthesis", tokens[stack.back()].range};
   }
+  unsigned assignmentValueWidth(std::size_t at) const {
+    if (style.assignmentAlignment != AssignmentAlignment::EqualsAndValues || at + 1 >= tokens.size())
+      return 0;
+    const auto &value = tokens[at + 1];
+    auto end = at + 2;
+    if ((value.symbol("+") || value.symbol("-")) && end < tokens.size() && tokens[end].kind == TokenKind::Number)
+      ++end;
+    else if (value.kind != TokenKind::Number && value.kind != TokenKind::String &&
+             !value.is("TRUE") && !value.is("FALSE") && !value.is("NULL"))
+      return 0;
+    if (end < tokens.size() && end != ddlOptionEnd && !tokens[end].symbol(",") &&
+        !tokens[end].symbol(";") && !tokens[end].is("WHERE") && !tokens[end].is("RETURNING") &&
+        !tokens[end].is("OUTPUT") && !tokens[end].is("ORDER") && !tokens[end].is("LIMIT"))
+      return 0;
+    if (value.raw.find_first_of("\r\n") != std::string::npos)
+      return 0;
+    return width(value.raw, style.tabWidth) +
+        (end == at + 3 ? width(tokens[at + 2].raw, style.tabWidth) : 0);
+  }
   std::string format() {
+    std::optional<unsigned> standaloneSetGroup;
     for (std::size_t i = 0; i < tokens.size(); ++i) {
       tick();
       auto &t = tokens[i];
@@ -1028,6 +1057,7 @@ public:
         continue;
       }
       if (t.opaque == 1) {
+        standaloneSetGroup.reset();
         newLine(0);
         out.raw(t.raw);
         newLine(0);
@@ -1105,7 +1135,19 @@ public:
         statementStart = false;
         continue;
       }
+      if (t.ddlOptionListEnd) {
+        ddlListEnd = t.ddlOptionListEnd;
+        const auto terminatorWidth = ddlListEnd < tokens.size() && tokens[ddlListEnd].symbol(";") ? 1u : 0u;
+        ddlVertical = vertical(style.ddlOptions, i, ddlListEnd, out.column + terminatorWidth);
+      }
+      if (t.ddlOptionEnd) {
+        ddlOptionEnd = t.ddlOptionEnd;
+        ddlAssignmentSeen = false;
+        if (ddlVertical) newLine(state.base + style.continuationIndentWidth);
+      }
       if (t.symbol(",")) {
+        if (top() && state.clause == Clause::Set)
+          state.assignmentSeen = false;
         const bool multi = listMultiline(i);
         const auto target =
             !parens.empty() && parens.size() > state.depth
@@ -1385,7 +1427,9 @@ public:
         indent = std::max(indent, blockIndent());
         state.base = indent;
         state.depth = parens.size();
-        state.group = groups++;
+        if (!t.is("SET")) standaloneSetGroup.reset();
+        state.group = standaloneSetGroup ? *standaloneSetGroup : groups++;
+        if (t.is("SET")) standaloneSetGroup = state.group;
         if (t.is("SELECT") || t.is("WITH"))
           state.kind = Kind::Select;
         else if (t.is("INSERT") || ((mysql(dialect) || dialect == Dialect::SQLite) && t.is("REPLACE")) ||
@@ -1401,8 +1445,10 @@ public:
           state.kind = Kind::Alter;
         else if (t.is("MERGE"))
           state.kind = Kind::Merge;
-        else
+        else {
           state.kind = Kind::Other;
+          if (t.is("SET")) state.clause = Clause::Set;
+        }
         if (dialect == Dialect::Firebird && t.is("EXECUTE") && next(i, "BLOCK")) {
           routine = routineHeader = true;
           routineBase = indent;
@@ -1552,14 +1598,20 @@ public:
           out.column + width(t.raw, style.tabWidth) + 1 > style.columnLimit &&
           i && (tokens[i - 1].symbol(",") || t.is("AND") || t.is("OR")))
         newLine(state.base + style.continuationIndentWidth);
-      if ((style.alignAliases && t.is("AS") && state.clause == Clause::Select &&
-           top()) ||
-          (style.alignAssignments && t.symbol("=") &&
-           state.clause == Clause::Set && top())) {
+      const bool ddlAssignment = ddlVertical && i < ddlListEnd && !ddlAssignmentSeen;
+      const bool sqlAssignment = state.clause == Clause::Set && !state.assignmentSeen;
+      const bool alignAssignment = style.assignmentAlignment != AssignmentAlignment::None &&
+          t.symbol("=") && top() && (ddlAssignment || sqlAssignment);
+      if ((style.alignAliases && t.is("AS") && state.clause == Clause::Select && top()) ||
+          alignAssignment) {
         out.indent(indent);
         if (wantSpace(i))
           out.space();
-        out.mark(state.group);
+        if (alignAssignment) {
+          if (ddlAssignment) ddlAssignmentSeen = true;
+          else state.assignmentSeen = true;
+        }
+        out.mark(state.group, alignAssignment ? assignmentValueWidth(i) : 0);
         out.raw(spelling(t));
       } else
         emit(i);
@@ -1724,6 +1776,26 @@ FormatResult runFormat(Dialect dialect, std::string source,
       if(expression.kind!=ExprKind::TypedLiteral || !expression.castType || expression.castType->name.size()!=1)continue;
       const auto &part=expression.castType->name[0];const auto spelling=asciiUpper(ast->ast.identifier(part.identifier));
       if(!part.quoted && (spelling=="DATE" || spelling=="TIME" || spelling=="TIMESTAMP" || spelling=="INTERVAL"))names.erase(part.range.begin);
+    }
+    const auto tokenAt = [&](std::size_t offset) {
+      return std::lower_bound(tokens.begin(), tokens.end(), offset,
+          [](const auto &token, std::size_t at) { return token.range.begin < at; });
+    };
+    for (const auto &list : ast->ddlOptionLists) {
+      const auto first = tokenAt(list.front().begin);
+      if (first == tokens.end() || first->range.begin != list.front().begin) continue;
+      first->ddlOptionListEnd = tokenAt(list.back().end) - tokens.begin();
+      for (const auto &option : list) {
+        const auto token = tokenAt(option.begin);
+        if (token == tokens.end() || token->range.begin != option.begin) continue;
+        token->contextualKeyword = true;
+        token->ddlOptionEnd = tokenAt(option.end) - tokens.begin();
+      }
+    }
+    for (const auto keyword : ast->ddlOptionKeywords) {
+      const auto token = tokenAt(keyword.begin);
+      if (token != tokens.end() && token->range.begin == keyword.begin)
+        token->contextualKeyword = true;
     }
     const FToken *previous = nullptr;
     for (auto &token : tokens) {

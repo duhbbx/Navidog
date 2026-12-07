@@ -22,6 +22,7 @@ struct CompletionItem {
   SourceRange replacement;
   std::size_t cursor = 0, selection = 0; // UTF-8 offsets in insertText.
   int priority = 0;
+  std::string comment;
 };
 struct CompletionOptions {
   LanguageOptions language;

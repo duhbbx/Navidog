@@ -740,6 +740,7 @@ protected:
   virtual void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) {}
   void tableOptions(DdlSyntax &);
   bool mysqlEngineOrCommentOption(DdlSyntax &);
+  bool mysqlStorageOption(DdlSyntax &);
   BasicSpannerInterleave<QualifiedName> spannerInterleaveClause();
   void createDdl(Statement &, DdlSyntax &);
   virtual void tableStorePrefix(DdlSyntax &) {}

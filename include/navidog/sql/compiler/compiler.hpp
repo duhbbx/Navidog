@@ -5305,6 +5305,11 @@ template<class Name> struct BasicVerticaProjection {
   SourceRange origin;
 };
 
+struct MySqlTableStorageOption {
+  std::string name;
+  TokenKind kind;
+  std::string value;
+};
 template <class Name, class Qualified> struct BasicDdl {
   std::shared_ptr<const BasicHsqlDbTemporal<Name>> hsqlDbTemporal;
   std::shared_ptr<const BasicVerticaProjection<Name>> verticaProjection;
@@ -5422,6 +5427,7 @@ template <class Name, class Qualified> struct BasicDdl {
   bool sqlServerCreateOrAlter = false;
   std::optional<MySqlLoadableFunction> mysqlLoadableFunction;
   std::shared_ptr<const BasicDuckDbMacro<Name, Qualified>> duckDbMacro;
+  std::vector<MySqlTableStorageOption> mysqlStorageOptions;
   std::optional<std::string> tableComment;
   SourceRange tableCommentOrigin;
   std::shared_ptr<const MySqlNdbTableOptions> mysqlNdbTable;
@@ -5953,6 +5959,7 @@ struct ColumnDefinition {
   std::optional<HsqlDbRowBoundary> hsqlDbBoundary;
   bool derbyIdentityAlways = false;
   std::optional<CnosDbColumnRole> cnosDbRole;
+  std::string comment;
 };
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &,Dialect);
 ColumnDefinition declaredColumn(const BasicColumnSpec<std::string,std::vector<std::string>> &, DialectProfile);
@@ -6048,6 +6055,7 @@ struct TableDefinition {
   // and covering columns as declared in the script.
   using YdbIndexes = std::map<std::string, std::vector<std::string>, std::less<>>;
   std::shared_ptr<const YdbIndexes> ydbIndexes;
+  std::string comment;
 };
 struct ProceduralRecordField {
   std::shared_ptr<const TableDefinition> owner, nested;
@@ -6125,6 +6133,7 @@ struct RoutineDefinition {
   bool proceduralUnqualified = true;
   std::optional<OracleSqlMacroKind> oracleSqlMacro;
   std::optional<bool> damengCalculate = {};
+  std::string comment;
 };
 bool oracleLocalRoutineMatches(const RoutineDefinition &, const std::vector<std::string> &);
 enum class SemanticEnvironment { Sql, ProceduralScalar, ProceduralCondition };
@@ -6257,6 +6266,7 @@ struct CatalogObjectDefinition {
   std::shared_ptr<const TableDefinition> sqlServerTableType = {};
   std::shared_ptr<const SqlType> h2SequenceType = {};
   std::shared_ptr<const std::vector<CnosDbDatabaseOption>> cnosDbDatabaseOptions;
+  std::string comment;
 };
 // Providers receive dialect-normalized names. Database-specific catalogue
 // matching (e.g. MySQL lower_case_table_names) belongs to the snapshot
@@ -6924,6 +6934,8 @@ struct Compilation {
   ASTContext ast;
   std::vector<SourceRange>
       identifierRanges; // Source roles for non-destructive formatting.
+  std::vector<std::vector<SourceRange>> ddlOptionLists;
+  std::vector<SourceRange> ddlOptionKeywords;
   std::vector<SelectStatement> statements;
   ModelProgram model;
   std::vector<Diagnostic> diagnostics;

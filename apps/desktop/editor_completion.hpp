@@ -8,6 +8,7 @@
 struct EditorCompletionItem {
   QString label, insertText, detail, kind;
   int begin = 0, end = 0, cursor = 0, selection = 0;
+  QString comment;
 };
 struct EditorCompletionResult {
   QVector<EditorCompletionItem> items;

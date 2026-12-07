@@ -215,6 +215,7 @@ void CompletionTask::run() {
       out.label = QString::fromStdString(item.label);
       out.insertText = QString::fromStdString(item.insertText);
       out.detail = QString::fromStdString(item.detail);
+      out.comment = QString::fromStdString(item.comment).trimmed();
       out.kind = QString::fromLatin1(sc::completionKindName(item.kind));
       out.begin=documentPosition(item.replacement.begin);
       out.end=documentPosition(item.replacement.end);

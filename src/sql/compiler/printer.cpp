@@ -8105,6 +8105,16 @@ void Printer::tableOptions(const ModelStatement &q, const ModelDdl &d) {
     put(" COMMENT=");
     literal(*d.tableComment);
   }
+  for (const auto &[name, kind, value] : d.mysqlStorageOptions) {
+    if (!mysql() || (dialect != Dialect::OceanBase && name != "ROW_FORMAT" && name != "COMPRESSION"))
+      fail("the target cannot preserve the table storage option " + name);
+    put(" ");
+    put(name);
+    put(name == "ORGANIZATION" ? " " : "=");
+    if (kind == TokenKind::String) literal(value);
+    else if (kind == TokenKind::Word || kind == TokenKind::Number) put(value);
+    else fail("invalid table storage option", DiagnosticCode::InvalidQueryShape);
+  }
   if (!d.tablespace.empty()) {
     put(" TABLESPACE ");
     identifier(d.tablespace);

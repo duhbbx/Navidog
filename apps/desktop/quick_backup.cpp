@@ -27,6 +27,7 @@
 #include "navidog/firebird_schema_export.hpp"
 #include "navidog/db2_schema_export.hpp"
 #include "navidog/dolt_database_export.hpp"
+#include "navidog/oceanbase_dump.hpp"
 #include "navidog/cql_schema_export.hpp"
 #include "navidog/clickhouse_database_export.hpp"
 #include "navidog/snowflake_catalog.hpp"
@@ -262,6 +263,16 @@ QString exportServerDatabase(const navidog::ConnectionProfile& profile, const QS
         QTemporaryFile options;
         if (!options.open()) return options.errorString();
         const bool maria = profile.driver == DatabaseKind::MariaDB;
+        const bool oceanBase = profile.driver == DatabaseKind::OceanBase;
+        navidog::OceanBaseDumpObjects oceanBaseObjects;
+        if (oceanBase) {
+            try {
+                auto db = navidog::connectDatabase(profile);
+                oceanBaseObjects = navidog::readOceanBaseDumpObjects(*db, profile, task.cancel);
+            } catch (const std::exception& error) {
+                return QString::fromUtf8(error.what());
+            }
+        }
         const auto mode = !profile.tls ? "DISABLED" :
             profile.ssl.verification == navidog::SslVerification::Identity ? "VERIFY_IDENTITY" :
             profile.ssl.verification == navidog::SslVerification::CertificateAuthority ? "VERIFY_CA" : "REQUIRED";
@@ -292,7 +303,13 @@ QString exportServerDatabase(const navidog::ConnectionProfile& profile, const QS
         if (profile.driver == DatabaseKind::TdSql)
             args << "--complete-insert" << "--column-statistics=0" << "--skip-lock-tables" << "--skip-add-locks"
                  << "--skip-triggers";
-        else if (profile.driver == DatabaseKind::GoldenDb)
+        else if (oceanBase) {
+            args << "--column-statistics=0" << "--skip-lock-tables" << "--skip-add-locks"
+                 << "--routines" << "--triggers" << "--skip-add-drop-trigger"
+                 << (oceanBaseObjects.events ? "--events" : "--skip-events");
+            for (const auto& table : oceanBaseObjects.ignoredTables)
+                args << "--ignore-table=" + table;
+        } else if (profile.driver == DatabaseKind::GoldenDb)
             args << "--complete-insert" << "--column-statistics=0" << "--skip-lock-tables" << "--skip-add-locks"
                  << "--routines" << "--triggers" << "--skip-add-drop-trigger";
         else
@@ -303,6 +320,9 @@ QString exportServerDatabase(const navidog::ConnectionProfile& profile, const QS
         auto env = QProcessEnvironment::systemEnvironment();
         env.remove("MYSQL_PWD");
         result = runBackupClient(backupClient(maria ? "mariadb-dump" : "mysqldump"), args, env, &output, task);
+        if (result.isEmpty() && !oceanBaseObjects.definitions.isEmpty() &&
+            output.write(oceanBaseObjects.definitions) != oceanBaseObjects.definitions.size())
+            return output.errorString();
     }
     if (!result.isEmpty()) return result;
     if (!output.flush() || output.size() == 0) return "备份文件为空或无法写入";
