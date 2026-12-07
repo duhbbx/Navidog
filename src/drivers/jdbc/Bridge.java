@@ -727,14 +727,18 @@ public final class Bridge {
             return;
         }
         var metadata = connection.getMetaData();
-        if (kind == 18) {
+        if (kind == 18 || kind == 30) {
             request.checkCancelled();
+            boolean supported = metadata.supportsTransactions() && (kind == 18 ||
+                (metadata.supportsDataDefinitionAndDataManipulationTransactions() &&
+                 !metadata.dataDefinitionCausesTransactionCommit() &&
+                 !metadata.dataDefinitionIgnoredInTransactions()));
             response.data.writeInt(1);
             response.data.writeInt(1);
-            writeText(response.data, "TRANSACTION_SUPPORT");
+            writeText(response.data, kind == 18 ? "TRANSACTION_SUPPORT" : "TRANSACTIONAL_DDL");
             writeText(response.data, "BOOLEAN");
             response.data.writeInt(1);
-            new Cell(metadata.supportsTransactions() ? "true" : "false", null, false).write(response.data);
+            new Cell(supported ? "true" : "false", null, false).write(response.data);
             finish(response, 0, 206, false, false);
             return;
         }

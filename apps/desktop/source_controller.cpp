@@ -348,6 +348,11 @@ void MainWindow::saveSource(SourcePane* pane) {
     if(pane->baseline.exists && node.kind=="trigger" &&
        (pane->profile.driver==navidog::DatabaseKind::H2 || pane->profile.driver==navidog::DatabaseKind::H2Legacy || pane->profile.driver==navidog::DatabaseKind::Db2) &&
        navidog::ui::MessageDialog::question(this,"修改触发器",navidog::triggerDesignHint(pane->profile.driver)+"\n继续保存？",QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)return;
+    if (pane->baseline.exists && node.kind=="materializedView" && pane->profile.driver==navidog::DatabaseKind::Oscar &&
+        navidog::ui::MessageDialog::question(this,"重建物化视图",
+            "保存会在可串行化事务内核对并重建物化视图，同时重新计算数据。存在依赖或设置变化时会取消。继续保存？",
+            QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes)
+        return;
     if (!guarded) return;
     const auto target = databaseToolProfile(pane->profileId, node);
     if (!target || !guarded || sourceWorkspace(pane)->property("closingWorkspace").toBool() ||

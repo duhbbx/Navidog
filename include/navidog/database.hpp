@@ -19,7 +19,8 @@ enum class JdbcMetadata : quint8 {
     AccessTables = 14, AccessQueries = 15, AccessProperties = 16, PhoenixTablePermissions = 17, TransactionSupport = 18,
     GenericCapabilities = 19, GenericSchemas = 20, GenericRelations = 21, GenericColumns = 22,
     GenericPrimaryKeys = 23, GenericIndexes = 24, GenericForeignKeys = 25,
-    GenericFunctions = 26, GenericProcedures = 27, GenericFunctionColumns = 28, GenericProcedureColumns = 29
+    GenericFunctions = 26, GenericProcedures = 27, GenericFunctionColumns = 28, GenericProcedureColumns = 29,
+    TransactionalDdl = 30
 };
 enum class IrisSourceAction : quint8 { ReadMethod, SaveMethod, CompileMethod, ReadTrigger, SaveTrigger, CompileTrigger, ReadQuery, SaveQuery, CompileQuery, ExportDdl, ValidateIndexes, TuneCacheTable };
 struct IrisSourceRequest {

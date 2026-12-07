@@ -60,6 +60,11 @@ public:
         bindings = values;
         return execute(sql, limits, cancel);
     }
+    QueryResult transaction(TransactionAction action, const Cancellation&) override {
+        const auto sql = action == TransactionAction::Begin ? "BEGIN" :
+            action == TransactionAction::Commit ? "COMMIT" : "ROLLBACK";
+        return execute(sql,{},cancellation());
+    }
     QueryResult jdbcMetadata(JdbcMetadata type,const QString& schema,const QString& name,QueryLimits,
                              const Cancellation&) override {
         return metadata ? metadata(type,schema,name) : QueryResult{};
@@ -1848,6 +1853,81 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(catalogObjectChangeSql(profile,node,CatalogObjectChange::SetMaterializedViewRewrite,"Y"),std::runtime_error);
         node.key="43";
         QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,node,cancellation()),std::runtime_error);
+    }
+    void oscarMaterializedDefinitionRebuildKeepsOptionsAndRollsBack() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Oscar;
+        auto node = viewNode("OPS", "DAILY");
+        node.database = "OWNED";
+        node.kind = "materializedView";
+        node.key = "42";
+        const auto cancel = cancellation();
+        ViewCatalog db;
+        bool created = false;
+        bool dependency = false;
+        bool privileged = false;
+        bool transactionalDdl = true;
+        db.metadata = [&](JdbcMetadata type, const QString&, const QString&) {
+            return type == JdbcMetadata::TransactionalDdl ?
+                rows({{transactionalDdl ? "true" : "false"}}) : QueryResult{};
+        };
+        db.answer = [&](const QString& sql) -> QueryResult {
+            if (sql.startsWith("SELECT MVIEWOID, REFRESHMODE"))
+                return rows({{created ? 43 : 42, "D", true, "2026-01-01", QVariant{}, "C", "2026-01-01"}});
+            if (sql.startsWith("SELECT CURRENT_DATABASE(), CURRENT_USER_ID()"))
+                return rows({{"OWNED", 7, 7, "DATA", !privileged}});
+            if (sql.startsWith("SELECT ATTNAME FROM INFO_SCHEM.V_SYS_ATTRIBUTE"))
+                return rows({{"ID"}});
+            if (sql.contains("SYS_GET_VIEWDEF"))
+                return rows({{created ? "SELECT ID + 1 AS ID FROM SRC" : "SELECT ID FROM SRC"}});
+            if (sql.startsWith("DROP MATERIALIZED VIEW") && dependency) {
+                QueryResult result;
+                result.error = "dependent view";
+                return result;
+            }
+            if (sql.startsWith("CREATE MATERIALIZED VIEW"))
+                created = true;
+            return {};
+        };
+        const auto before = readOscarView(db,profile,node,cancel);
+        QVERIFY(!before.creationContext.value("readOnlyDefinition").toBool());
+        QVERIFY(before.sql.contains("\"DAILY\" (\"ID\")"));
+        QVERIFY(before.sql.contains("TABLESPACE \"DATA\" BUILD IMMEDIATE REFRESH COMPLETE ON DEMAND ENABLE QUERY REWRITE"));
+        auto update = before.sql;
+        update.replace("SELECT ID FROM SRC","SELECT ID + 1 AS ID FROM SRC");
+        db.statements.clear();
+        auto alteredOptions = update;
+        alteredOptions.replace("ENABLE QUERY REWRITE","DISABLE QUERY REWRITE");
+        const auto refused = replaceOscarMaterializedView(db,profile,before,node,alteredOptions,cancel);
+        QVERIFY(!refused.applied);
+        QVERIFY(db.statements.isEmpty());
+        transactionalDdl = false;
+        QVERIFY(!replaceOscarMaterializedView(db,profile,before,node,update,cancel).applied);
+        QVERIFY(db.statements.isEmpty());
+        transactionalDdl = true;
+
+        dependency = true;
+        const auto failed = replaceOscarMaterializedView(db,profile,before,node,update,cancel);
+        QVERIFY(!failed.applied);
+        QVERIFY(failed.rolledBack);
+        QCOMPARE(db.statements.back(), QString("ROLLBACK"));
+        QVERIFY(!created);
+        db.statements.clear();
+        privileged = true;
+        const auto stale = replaceOscarMaterializedView(db,profile,before,node,update,cancel);
+        QVERIFY(!stale.applied);
+        QVERIFY(stale.rolledBack);
+        QVERIFY(!db.statements.contains("DROP MATERIALIZED VIEW \"OPS\".\"DAILY\" RESTRICT"));
+
+        privileged = dependency = false;
+        db.statements.clear();
+        const auto saved = replaceOscarMaterializedView(db,profile,before,node,update,cancel);
+        QVERIFY2(saved.applied,qPrintable(saved.error));
+        QCOMPARE(saved.definition.node.key, QString("43"));
+        QCOMPARE(saved.definition.sql, update);
+        QCOMPARE(db.statements.front(), QString("BEGIN"));
+        QCOMPARE(db.statements[1], QString("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"));
+        QCOMPARE(db.statements.back(), QString("COMMIT"));
     }
     void sunDbKeepsViewColumnAliasesAndRejectsChangingIdentity() {
         ConnectionProfile profile;
