@@ -819,6 +819,8 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         QStringList names;
         for (const auto* column : columns) names << column->name;
         add(fields, "字段", names.join(", "));
+        if (profile.driver==K::Dremio)
+            add(fields,"约束类型","Iceberg 查询规划提示，不校验数据唯一性");
         return;
     }
     const auto object = std::find_if(definition.objects.cbegin(), definition.objects.cend(), [&](const auto& item) {

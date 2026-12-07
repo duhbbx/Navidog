@@ -1259,7 +1259,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           table->data(0, Qt::UserRole + 2).value<navidog::CatalogNode>().kind !=
               "table")
         table = table->parent();
-      auto label = kind == "primaryKey"                    ? QString("主键")
+      auto label = kind == "primaryKey" || kind == "primaryKeys"                    ? QString("主键")
                    : kind == "columns" || kind == "column" ? QString("字段")
                    : kind == "indexes" || kind == "index"  ? QString("索引")
                    : kind == "foreignKeys" || kind == "foreignKey"

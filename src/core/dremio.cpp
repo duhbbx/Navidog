@@ -1,5 +1,9 @@
 #include "dremio.hpp"
 #include <QDateTime>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QMap>
+#include <QtEndian>
 #include <QCryptographicHash>
 #include <QRegularExpression>
 #include <QSet>
@@ -57,7 +61,7 @@ QHash<QString,QString> catalogPaths(Database& db,const Cancellation& cancel) {
 }
 QString fieldSql(const TableColumn& column) {
     if (column.name.trimmed().isEmpty() || column.name.contains(QChar::Null) ||
-        !dremioScalarType(column.type) || column.primaryKey || column.autoIncrement ||
+        !dremioScalarType(column.type) || column.autoIncrement ||
         !column.defaultExpression.isEmpty() || !column.generatedExpression.isEmpty() ||
         !column.comment.isEmpty() || !column.collation.isEmpty() || !column.attributes.isEmpty())
         fail("通用设计器仅支持 Dremio 标量字段。其他字段选项请通过原生 SQL 管理。");
@@ -144,13 +148,90 @@ QString dremioScalarSql(const QVariant& value,const QString& type) {
     return cast(dremioString(text));
 }
 
+namespace {
+std::optional<QueryResult> dremioTableProperties(Database& db,const CatalogNode& node,const Cancellation& cancel) {
+    if (node.kind!="table" || node.schema.isEmpty() || isSystemCatalogNode(kind,node)) return {};
+    auto result=db.execute("SHOW TBLPROPERTIES "+dremioObjectName(node),{1024,4*1024*1024,65536},cancel);
+    if (result.cancelled || cancel->load()) fail("Dremio 查询已停止。");
+    if (!result.error.isEmpty() || result.truncated || result.cellTruncated ||
+        !result.columns.contains("table_property_name",Qt::CaseInsensitive) ||
+        !result.columns.contains("table_property_value",Qt::CaseInsensitive)) return {};
+    return result;
+}
+
+// The dremio.primary_key value is a JSON string containing a Base64 Arrow
+// Schema FlatBuffer. Only Schema.fields and Field.name are needed here.
+QStringList dremioPrimaryFields(const QString& property) {
+    const auto encoded=property.trimmed();
+    if (encoded.size()>65536 || !encoded.startsWith('"') || !encoded.endsWith('"'))
+        fail("Dremio 主键元数据格式无效。");
+    const auto array=QJsonDocument::fromJson("["+encoded.toUtf8()+"]").array();
+    if (array.size()!=1 || !array.first().isString()) fail("Dremio 主键元数据格式无效。");
+    const auto value=array.first().toString();
+    const auto decoded=QByteArray::fromBase64Encoding(value.toLatin1(),QByteArray::AbortOnBase64DecodingErrors);
+    if (!decoded || QString::fromLatin1(decoded.decoded.toBase64())!=value)
+        fail("Dremio 主键元数据的 Base64 无效。");
+    const auto& bytes=decoded.decoded;
+    const auto available=[&](qint64 pos,qint64 size) {
+        if (pos<0 || size<0 || pos>bytes.size() || size>bytes.size()-pos)
+            fail("Dremio 主键元数据超出边界。");
+    };
+    const auto word=[&](qint64 pos) {
+        available(pos,4);
+        return qFromLittleEndian<quint32>(bytes.constData()+pos);
+    };
+    const auto half=[&](qint64 pos) {
+        available(pos,2);
+        return qFromLittleEndian<quint16>(bytes.constData()+pos);
+    };
+    const auto follow=[&](qint64 pos) {
+        const auto offset=word(pos);
+        if (offset<4) fail("Dremio 主键元数据的引用无效。");
+        const auto destination=pos+offset;
+        available(destination,4);
+        return destination;
+    };
+    const auto tableField=[&](qint64 table,int slot) -> std::optional<qint64> {
+        available(table,4);
+        const auto vtable=table-qFromLittleEndian<qint32>(bytes.constData()+table);
+        const auto length=half(vtable), object=half(vtable+2);
+        available(vtable,length);
+        available(table,object);
+        if (length<4 || length%2 || object<4) fail("Dremio 主键元数据的表结构无效。");
+        const auto entry=4+slot*2;
+        if (entry+2>length) return {};
+        const auto offset=half(vtable+entry);
+        if (offset==0) return {};
+        if (offset<4 || offset+4>object) fail("Dremio 主键元数据的字段引用无效。");
+        return follow(table+offset);
+    };
+    const auto vector=tableField(follow(0),1);
+    if (!vector) return {};
+    const auto count=word(*vector);
+    if (count>512) fail("Dremio 主键字段超过读取上限。");
+    available(*vector+4,qint64(count)*4);
+    QStringList fields;
+    QSet<QString> seen;
+    for (quint32 i=0;i<count;++i) {
+        const auto field=tableField(follow(*vector+4+qint64(i)*4),0);
+        if (!field) fail("Dremio 主键字段缺少名称。");
+        const auto length=word(*field);
+        if (length<1 || length>4096) fail("Dremio 主键字段名称无效。");
+        available(*field+4,qint64(length)+1);
+        const auto text=bytes.mid(*field+4,length);
+        const auto name=QString::fromUtf8(text);
+        const auto folded=name.toCaseFolded();
+        if (bytes.at(*field+4+length)!=0 || name.toUtf8()!=text || name.contains(QChar::Null) || seen.contains(folded))
+            fail("Dremio 主键字段名称重复或格式无效。");
+        fields<<name;
+        seen.insert(folded);
+    }
+    return fields;
+}
+}
+
 bool dremioIcebergTable(Database& db,const CatalogNode& node,const Cancellation& cancel) {
-    if (node.kind!="table" || node.schema.isEmpty() || isSystemCatalogNode(kind,node)) return false;
-    const auto metadata=db.execute("SHOW TBLPROPERTIES "+dremioObjectName(node),{512,1048576,16384},cancel);
-    if (metadata.cancelled || cancel->load()) fail("Dremio 查询已停止。");
-    return metadata.error.isEmpty() && !metadata.truncated && !metadata.cellTruncated &&
-        metadata.columns.contains("table_property_name",Qt::CaseInsensitive) &&
-        metadata.columns.contains("table_property_value",Qt::CaseInsensitive);
+    return dremioTableProperties(db,node,cancel).has_value();
 }
 
 QString dremioIcebergSnapshot(Database& db,const CatalogNode& node,const Cancellation& cancel) {
@@ -213,6 +294,17 @@ CatalogResult loadDremioCatalog(Database& db, const CatalogNode& parent, const C
             }
         } else if (parent.kind=="table" || parent.kind=="view") {
             add("columns","字段");
+            if (parent.kind=="table" && !isSystemCatalogNode(kind,parent))
+                add("primaryKeys","主键");
+        } else if (parent.kind=="primaryKeys") {
+            auto relation=parent;
+            relation.kind="table";
+            const auto table=readDremioTable(db,relation,cancel,true);
+            if (!table.node.tableProperties.value("dremioPrimaryKnown").toBool())
+                fail("当前数据集未公开 Dremio Iceberg 主键属性。");
+            const auto primary=table.node.tableProperties.value("dremioPrimaryFields").toStringList();
+            if (!primary.isEmpty())
+                add("primaryKey","PRIMARY KEY",false).detail=primary.join(", ");
         } else if (parent.kind=="columns") {
             const auto definition=readDremioTable(db,parent,cancel,false);
             for (const auto& field:definition.columns)
@@ -270,6 +362,31 @@ TableDefinition readDremioTable(Database& db,const CatalogNode& node,const Cance
             if (ddl.rows.size()!=1 || ddl.truncated || ddl.cellTruncated) fail("未完整读取 Dremio 视图定义。");
             definition.rawSql=ddl.rows.front().value(indexOf(ddl.columns,u"sql_definition")).toString();
         } else if (node.kind=="table") {
+            if (const auto metadata=dremioTableProperties(db,node,cancel)) {
+                const auto propertyName=indexOf(metadata->columns,u"TABLE_PROPERTY_NAME");
+                const auto propertyValue=indexOf(metadata->columns,u"TABLE_PROPERTY_VALUE");
+                std::optional<QStringList> primary;
+                for (const auto& property:metadata->rows) {
+                    if (property.value(propertyName).toString()!="dremio.primary_key") continue;
+                    if (primary) fail("Dremio 返回了重复的主键属性。");
+                    primary=dremioPrimaryFields(property.value(propertyValue).toString());
+                }
+                QStringList fields;
+                for (const auto& id:primary.value_or(QStringList{})) {
+                    auto field=std::find_if(definition.columns.begin(),definition.columns.end(),[&](const auto& candidate) {
+                        return candidate.name.compare(id,Qt::CaseInsensitive)==0;
+                    });
+                    if (field==definition.columns.end() ||
+                        std::count_if(definition.columns.cbegin(),definition.columns.cend(),[&](const auto& candidate) {
+                            return candidate.name.compare(id,Qt::CaseInsensitive)==0;
+                        })!=1)
+                        fail("Dremio 主键与数据集字段不匹配，请重新读取。");
+                    fields<<field->name;
+                    field->primaryKey=fields.size();
+                }
+                definition.node.tableProperties["dremioPrimaryKnown"]=true;
+                definition.node.tableProperties["dremioPrimaryFields"]=fields;
+            }
             // SHOW CREATE TABLE is limited to Nessie. A DESCRIBE result still
             // permits read-only inspection of other sources.
             const auto ddl=db.execute("SHOW CREATE TABLE "+name,{2,2*1024*1024,1024*1024},cancel);
@@ -292,6 +409,7 @@ QStringList dremioTableChanges(const TableDefinition& before,const TableDefiniti
     const auto name=dremioObjectName(node);
     const auto alter="ALTER TABLE "+name+" ";
     QStringList columns,statements,kept,expected;
+    QMap<int,QString> primary;
     QSet<QString> unique,original;
     if (before.exists && (before.node.schema!=node.schema || before.node.object!=node.object))
         fail("表身份已变化，请刷新。");
@@ -299,6 +417,11 @@ QStringList dremioTableChanges(const TableDefinition& before,const TableDefiniti
         const auto folded=column.name.toCaseFolded();
         if (unique.contains(folded)) fail("Dremio 字段名称重复。");
         unique.insert(folded);
+        if (column.primaryKey) {
+            if (column.primaryKey<1 || primary.contains(column.primaryKey))
+                fail("Dremio 主键字段顺序无效。");
+            primary.insert(column.primaryKey,column.name);
+        }
         if (!before.exists) { columns<<fieldSql(column); continue; }
         if (column.originalName.isEmpty()) {
             if (!column.nullable) fail("Dremio 不能为已有表增加 NOT NULL 字段。");
@@ -311,19 +434,35 @@ QStringList dremioTableChanges(const TableDefinition& before,const TableDefiniti
         if (old==before.columns.cend() || original.contains(old->name)) fail("字段来源已变化，请刷新。");
         original.insert(old->name);
         kept<<old->name;
-        if (column!=*old) {
-            auto field=column;
+        auto field=column;
+        field.primaryKey=old->primaryKey;
+        if (field!=*old) {
             field.nullable=true;
             statements<<alter+"CHANGE COLUMN "+quoteIdentifier(old->name,kind)+" "+fieldSql(field)+
                 (column.nullable!=old->nullable ? (column.nullable ? " DROP NOT NULL" : " NOT NULL") : "");
         }
     }
-    if (!before.exists) return {"CREATE TABLE "+name+" ("+columns.join(", ")+")"};
+    if (!before.exists) {
+        if (!primary.isEmpty()) fail("请先创建 Iceberg 表，再设置主键。");
+        return {"CREATE TABLE "+name+" ("+columns.join(", ")+")"};
+    }
     for (const auto& old:before.columns) {
         if (original.contains(old.name)) expected<<old.name;
         else statements<<alter+"DROP COLUMN "+quoteIdentifier(old.name,kind);
     }
     if (kept!=expected) fail("Dremio 不支持在此处调整已有字段顺序。");
+    const QStringList newPrimary(primary.values());
+    const auto oldPrimary=before.node.tableProperties.value("dremioPrimaryFields").toStringList();
+    if (newPrimary!=oldPrimary) {
+        if (!before.node.tableProperties.value("dremioPrimaryKnown").toBool())
+            fail("Dremio 主键属性未完整读取，请刷新表结构。");
+        if (!statements.isEmpty())
+            fail("请将 Dremio 主键和字段变更分开保存。");
+        for (int i=1;i<=primary.size();++i)
+            if (!primary.contains(i)) fail("Dremio 主键字段顺序必须连续。");
+        statements<<alter+(newPrimary.isEmpty()?QString("DROP PRIMARY KEY"):
+            "ADD PRIMARY KEY ("+formatIdentifierList(newPrimary,kind)+")");
+    }
     if (statements.size()>1) fail("Dremio DDL 独立提交，请每次保存一项变更。");
     return statements;
 }

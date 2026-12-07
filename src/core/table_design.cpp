@@ -1791,8 +1791,21 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if(rebuild && !checked(*db,"PRAGMA foreign_key_check",cancel).rows.isEmpty())fail("修改后存在外键不一致，已取消保存");
         if(transaction) {commitAttempted=true;transact(TransactionAction::Commit,cancel);transaction=false;}
         result.definition=after;result.definition.exists=true;
-        // Do not report committed DDL as failed merely because metadata refresh failed.
-        try {result.definition=readTableDefinition(*db,p,after.node,cancel);}catch(const std::exception& e) {result.refreshError=QString::fromUtf8(e.what());result.definition.detailsLoaded=false;for(auto& c:result.definition.columns)c.originalName=c.name;for(auto& o:result.definition.objects)o.originalName=o.name;}
+        // Acknowledged DDL and the refreshed catalog have separate outcomes.
+        try {
+            auto refreshed=readTableDefinition(*db,p,after.node,cancel);
+            if (p.driver==K::Dremio && before.exists && primary(before)!=primary(after)) {
+                if (!refreshed.node.tableProperties.value("dremioPrimaryKnown").toBool() ||
+                    primary(refreshed)!=primary(after))
+                    fail("Dremio 已接受主键变更，但目录尚未确认结果，请重新读取。");
+            }
+            result.definition=std::move(refreshed);
+        } catch(const std::exception& e) {
+            result.refreshError=QString::fromUtf8(e.what());
+            result.definition.detailsLoaded=false;
+            for(auto& c:result.definition.columns)c.originalName=c.name;
+            for(auto& o:result.definition.objects)o.originalName=o.name;
+        }
     } catch(const std::exception& e) {
         result.error=QString::fromUtf8(e.what());result.cancelled=cancel->load();
         if(transaction && db) {try {transact(TransactionAction::Rollback,cancellation());result.rolledBack=true;}catch(...) {db.reset();if(!commitAttempted)result.rolledBack=true;} }

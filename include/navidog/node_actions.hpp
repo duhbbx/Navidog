@@ -271,6 +271,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="view") return {A::Preview,A::NewQuery,A::EditSource,A::DropSource,A::Definition,A::ObjectProperties,A::Refresh,A::CopyName};
         if (kind=="columns") return {A::NewTableChild,A::Refresh,A::CopyName};
         if (kind=="column") return {A::EditTableChild,A::DeleteTableChild,A::Definition,A::Refresh,A::CopyName};
+        if (kind=="primaryKeys") return {A::NewTableChild,A::Refresh};
+        if (kind=="primaryKey") return {A::EditTableChild,A::DeleteTableChild,A::ObjectProperties,A::CopyName};
     }
     if (hasAnalyticalJdbcWorkbench(driver)) {
         if (kind=="database" && driver==DatabaseKind::GBase8a) return {opened?A::CloseDatabase:A::OpenDatabase,

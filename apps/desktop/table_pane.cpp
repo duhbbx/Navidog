@@ -314,13 +314,14 @@ bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int ro
     const bool accessPrimary=driver_==navidog::DatabaseKind::Access && i.column()==3 && (flags(i)&Qt::ItemIsUserCheckable);
     if (!columns[i.row()].protectedReason.isEmpty() && i.column()!=6 && !accessPrimary) return false;
     auto& c=columns[i.row()];
-    if(role==Qt::CheckStateRole){bool yes=value.toInt()==Qt::Checked;if(i.column()==2){if(c.primaryKey && !yes)return false;c.nullable=!yes;}else if(i.column()==3){
+    if(role==Qt::CheckStateRole){bool yes=value.toInt()==Qt::Checked;if(i.column()==2){if(c.primaryKey && !yes && driver_!=navidog::DatabaseKind::Dremio)return false;c.nullable=!yes;}else if(i.column()==3){
         if(yes && !c.primaryKey) {
             int last = 0;
             for (const auto& column : columns) last = qMax(last, column.primaryKey);
             c.primaryKey = last + 1;
-            c.nullable = driver_==navidog::DatabaseKind::Phoenix && std::any_of(columns.cbegin(),columns.cend(),
-                [](const auto& column){return !column.originalName.isEmpty();});
+            if (driver_!=navidog::DatabaseKind::Dremio)
+                c.nullable = driver_==navidog::DatabaseKind::Phoenix && std::any_of(columns.cbegin(),columns.cend(),
+                    [](const auto& column){return !column.originalName.isEmpty();});
         } else if (!yes && c.primaryKey) {
             const auto removed = std::exchange(c.primaryKey, 0);
             for (auto& column : columns)
@@ -649,6 +650,10 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         properties->hide();
     }
     if (navidog::usesSparkObjectDialect(p.driver) || p.driver==K::Databend) fields->setColumnHidden(3,true);
+    if (p.driver==K::Dremio) {
+        fields->setColumnHidden(3,!existing);
+        fields->horizontalHeader()->setSectionResizeMode(3,QHeaderView::ResizeToContents);
+    }
     if (p.driver==K::Access) {
         fields->setColumnHidden(6,true);
         fields->setColumnHidden(11,true);
@@ -1335,7 +1340,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     }
     menu.execAt(fields->viewport()->mapToGlobal(at),fields);});
     if (p.driver == K::TdSql) baseline.tdSqlLayout = "single";
-    if(!existing){navidog::TableColumn c;c.name="id";c.type=p.driver==K::SpannerPostgres?"bigint":(p.driver==K::BigQuery || p.driver==K::Spanner)?"INT64":p.driver==K::Access?"LONG":navidog::usesOracleSql(p.driver)?"NUMBER":p.driver==K::ManticoreSearch?"BIGINT":p.driver==K::ClickHouse?"UInt64":"INTEGER";c.primaryKey=(p.driver==K::Databend || p.driver==K::GBase8a || p.driver==K::QuestDb || p.driver==K::Materialize)?0:1;c.nullable=false;
+    if(!existing){navidog::TableColumn c;c.name="id";c.type=p.driver==K::SpannerPostgres?"bigint":(p.driver==K::BigQuery || p.driver==K::Spanner)?"INT64":p.driver==K::Access?"LONG":navidog::usesOracleSql(p.driver)?"NUMBER":p.driver==K::ManticoreSearch?"BIGINT":p.driver==K::ClickHouse?"UInt64":"INTEGER";c.primaryKey=(p.driver==K::Databend || p.driver==K::GBase8a || p.driver==K::QuestDb || p.driver==K::Materialize || p.driver==K::Dremio)?0:1;c.nullable=false;
         if (p.driver==K::QuestDb) {
             c.name="ts";
             c.type="TIMESTAMP";

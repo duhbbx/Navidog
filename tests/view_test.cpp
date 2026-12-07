@@ -2115,6 +2115,54 @@ private slots:
         ambiguous.schema="lake.country.example";
         QVERIFY_EXCEPTION_THROWN(viewQualifiedName(profile,ambiguous),std::runtime_error);
     }
+    void dremioIcebergPrimaryKeysAreReadAndChangedInOneStatement() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Dremio;
+        auto node=viewNode("lake","sales");
+        node.kind="table";
+        ViewCatalog db;
+        const auto property=QString(R"json("EAAAAAgACAAAAAQAAAAAAAwAAAAIAAAAAAAAAAIAAAAYAAAAJAAAAAYACAAEAAAAAAAAAAAAAAAQAAAAFAAAAAAAAAAAAAAAIAAAABQAAAACAAAASUQAAAAAAAAAAAAABQAAAGxhYmVsAAAAAAAAAA==")json");
+        auto stored=property;
+        db.answer=[&](const QString& sql) {
+            if (sql.startsWith("DESCRIBE TABLE")) return rows({{"id","INT","YES",10,0},{"label","VARCHAR","YES",0,0}},
+                {"COLUMN_NAME","DATA_TYPE","IS_NULLABLE","NUMERIC_PRECISION","NUMERIC_SCALE"});
+            if (sql.startsWith("SHOW TBLPROPERTIES")) return (stored.isEmpty()
+                ? rows({},{"TABLE_PROPERTY_NAME","TABLE_PROPERTY_VALUE"})
+                : rows({{"dremio.primary_key",stored}},{"TABLE_PROPERTY_NAME","TABLE_PROPERTY_VALUE"}));
+            QueryResult unsupported;
+            unsupported.error="SHOW CREATE requires a versioned catalog";
+            return unsupported;
+        };
+        const auto token=cancellation();
+        const auto original=readTableDefinition(db,profile,node,token);
+        QCOMPARE(original.columns[0].primaryKey,1);
+        QCOMPARE(original.columns[1].primaryKey,2);
+        QVERIFY(original.columns[0].nullable);
+        auto folder=node;
+        folder.kind="primaryKeys";
+        const auto directory=loadCatalog(db,profile,folder,token);
+        QCOMPARE(directory.nodes.size(),1);
+        QCOMPARE(directory.nodes.front().detail,QString("id, label"));
+        auto reordered=original;
+        reordered.columns[0].primaryKey=2;
+        reordered.columns[1].primaryKey=1;
+        QCOMPARE(tableChangeSql(profile,original,reordered),
+                 QStringList({R"(ALTER TABLE "lake"."sales" ADD PRIMARY KEY ("label", "id"))"}));
+        auto removed=original;
+        removed.columns[0].primaryKey=removed.columns[1].primaryKey=0;
+        QCOMPARE(tableChangeSql(profile,original,removed),
+                 QStringList({R"(ALTER TABLE "lake"."sales" DROP PRIMARY KEY)"}));
+        stored.clear();
+        const auto without=readTableDefinition(db,profile,node,token);
+        auto added=without;
+        added.columns[0].primaryKey=1;
+        QCOMPARE(tableChangeSql(profile,without,added),
+                 QStringList({R"(ALTER TABLE "lake"."sales" ADD PRIMARY KEY ("id"))"}));
+        added.columns[1].name="changed";
+        QVERIFY_EXCEPTION_THROWN(tableChangeSql(profile,without,added),std::runtime_error);
+        stored=QString(R"json("AAAA")json");
+        QVERIFY_EXCEPTION_THROWN(readTableDefinition(db,profile,node,token),std::runtime_error);
+    }
     void dremioFieldChangesCommitIndependently() {
         ConnectionProfile profile; profile.driver=DatabaseKind::Dremio;
         TableDefinition input;
