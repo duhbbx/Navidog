@@ -1,6 +1,7 @@
 #include "h2_objects.hpp"
 #include "hsql_objects.hpp"
 #include "derby_objects.hpp"
+#include "ignite3_objects.hpp"
 #include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
@@ -47,7 +48,7 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
-    return usesInformixObjectCatalog(kind) || usesVerifiedJdbcBaseTables(kind) || kind == K::Firebird || kind==K::HsqlDb || kind==K::Derby || isH2Family(kind) || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a || kind==K::Phoenix || usesSchemaOnlyJdbc(kind) ||
+    return usesInformixObjectCatalog(kind) || usesVerifiedJdbcBaseTables(kind) || kind == K::Firebird || kind==K::HsqlDb || kind==K::Derby || kind==K::Ignite3 || isH2Family(kind) || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a || kind==K::Phoenix || usesSchemaOnlyJdbc(kind) ||
         usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) ||
         usesPostgresCoordinator(kind) || kind==K::Snowflake || kind==K::DatabricksSql;
 }
@@ -68,6 +69,7 @@ QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const Table
     if (k==K::Dremio) return dremioScalarSql(value,column.type);
     if (k==K::Phoenix) return phoenixScalarSql(value,column.type);
     auto marker=bind(args,value,k);
+    if (k==K::Ignite3) return ignite3BoundValue(marker,args.last(),column);
     if (k==K::Redshift && jdbcEditableScalarColumn(column)) {
         const auto type=column.type.simplified().toUpper();
         static const QRegularExpression valid(R"(\A[A-Z][A-Z0-9 ]*(?:\([0-9]+(?:,\s*[0-9]+)?\))?\z)");
@@ -1090,7 +1092,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
         const QString type = isMySqlFamily(kind) ? "CHAR" : usesOracleSql(kind) ? "VARCHAR2(4000)"
             : kind == K::SQLServer ? "NVARCHAR(MAX)" : kind == K::Firebird ? "VARCHAR(8191)"
             : (kind == K::Db2 || kind==K::Derby) ? "VARCHAR(32672)" : (kind == K::Dameng || usesVerifiedJdbcBaseTables(kind)) ? "VARCHAR(4000)"
-            : (kind==K::DatabricksSql || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala) ? "STRING" : kind==K::SapHana ? "NVARCHAR(5000)" : kind==K::HsqlDb ? "VARCHAR(32768)" : isH2Family(kind) || kind == K::Trino ? "VARCHAR" : "TEXT";
+            : (kind==K::DatabricksSql || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala) ? "STRING" : kind==K::SapHana ? "NVARCHAR(5000)" : kind==K::HsqlDb ? "VARCHAR(32768)" : isH2Family(kind) || kind == K::Trino || kind==K::Ignite3 ? "VARCHAR" : "TEXT";
         return "CAST(" + column + " AS " + type + ") LIKE " + bind(args, pattern, kind) + " ESCAPE '!'";
     }
     default: fail("筛选方式无效");
@@ -1264,6 +1266,10 @@ QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, co
     if (kind==K::HsqlDb)
         return hsqlWritableBaseTable(db,table,cancel) ? QString{} :
             QString("HyperSQL 只允许编辑本地持久的 MEMORY 或 CACHED 普通表。");
+    if (kind==K::Ignite3) {
+        const auto id=ignite3TableId(db,table,cancel);
+        return id.isEmpty() || id!=table.key ? QString("请选择身份未变化的 Ignite 3 用户表。") : QString{};
+    }
     if (isH2Family(kind))
         return h2EditRestriction(db, table, cancel);
     if (kind == K::OceanBaseOracle) {
@@ -2165,6 +2171,12 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     definition.node.tableProperties["hsqlTransactional"]=true;
                 if (k==K::Derby && restriction.isEmpty())
                     definition.node.tableProperties["derbyTransactional"]=true;
+                if (k==K::Ignite3 && restriction.isEmpty()) {
+                    definition.node.tableProperties["ignite3Transactional"]=true;
+                    if (!std::all_of(definition.columns.cbegin(),definition.columns.cend(),ignite3WritableColumn) ||
+                        primaryKeyColumns(definition).isEmpty())
+                        restriction="Ignite 3 编辑需要支持的标量字段和完整主键。";
+                }
                 if ((k==K::Snowflake || k==K::DatabricksSql) && restriction.isEmpty())
                     definition.node.tableProperties["queryEditIdentity"]=definition.node.key;
                 if ((k==K::Db2 || hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k) || k==K::HighGo || usesGaussWireCatalog(k) || usesPostgresCoordinator(k)) && restriction.isEmpty()) {
@@ -2794,7 +2806,11 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (!std::all_of(schema.columns.cbegin(),schema.columns.cend(),gbaseScalarColumn))
                 fail("GBase 8a 数据编辑需要完整的标量字段快照。");
         }
-        if (p.driver==K::HsqlDb || p.driver==K::Derby) connection.advanced.initialSql.clear();
+        if (p.driver==K::HsqlDb || p.driver==K::Derby || p.driver==K::Ignite3) connection.advanced.initialSql.clear();
+        if (p.driver==K::Ignite3 &&
+            (schema.node.key.isEmpty() || !std::all_of(schema.columns.cbegin(),schema.columns.cend(),ignite3WritableColumn) ||
+             primaryKeyColumns(schema).isEmpty()))
+            fail("Ignite 3 提交需要完整的标量字段快照、表身份及主键。");
         if ((usesVerifiedJdbcBaseTables(p.driver) || p.driver==K::HsqlDb || p.driver==K::Derby) &&
             (!std::all_of(schema.columns.cbegin(),schema.columns.cend(),jdbcEditableScalarColumn) ||
              primaryKeyColumns(schema).isEmpty()))
@@ -3015,6 +3031,9 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (p.driver==K::Phoenix && change.state==DataRowState::Modified &&
                 std::any_of(touched.cbegin(),touched.cend(),[&](int field){return schema.columns[field].primaryKey>0;}))
                 fail("Phoenix 行键在记录创建后固定。");
+            if (p.driver==K::Ignite3 && change.state==DataRowState::Modified &&
+                std::any_of(touched.cbegin(),touched.cend(),[&](int field){return schema.columns[field].primaryKey>0;}))
+                fail("Ignite 3 不支持更新主键值。");
             if (p.driver==K::GBase8a && change.state==DataRowState::Modified &&
                 std::any_of(touched.cbegin(),touched.cend(),[&](int field){return schema.columns[field].primaryKey>0;}))
                 fail("GBase 8a 全局 HASH 主键值不可更新。");
@@ -3100,7 +3119,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     fields << cols[key];
                     values << "DEFAULT";
                 }
-                if (fields.isEmpty() && p.driver==K::Derby) {
+                if (fields.isEmpty() && (p.driver==K::Derby || p.driver==K::Ignite3)) {
                     fields<<cols.front();
                     values<<"DEFAULT";
                 }
@@ -3162,7 +3181,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     fail("缺少行版本；请重新加载后核对");
                 sql += " AND xmin::text = " + bind(args, change.version, p.driver);
             }
-            if ((p.driver==K::HsqlDb || (p.driver==K::Snowflake &&
+            if ((p.driver==K::HsqlDb || p.driver==K::Ignite3 || (p.driver==K::Snowflake &&
                 !schema.node.tableProperties.value("snowflakeHybrid").toBool())) && change.state!=DataRowState::Inserted) {
                 for (int field=0;field<schema.columns.size();++field) {
                     const auto& value=change.original[field];

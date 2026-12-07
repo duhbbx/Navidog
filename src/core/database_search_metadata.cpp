@@ -15,6 +15,7 @@
 #include "navidog/vendor_routines.hpp"
 #include "navidog/manticore.hpp"
 #include "database_search_internal.hpp"
+#include "ignite3_objects.hpp"
 #include "table_design_internal.hpp"
 #include <QHash>
 #include <QJsonDocument>
@@ -443,6 +444,82 @@ MetadataSnapshot collectManticore(Database& db,const ConnectionProfile& p,const 
         }
     }
     return result;
+}
+
+MetadataSnapshot collectIgnite3(Database& db, const ConnectionProfile& profile, const QString& schema,
+                               const Cancellation& cancel, bool fields, bool indexes) {
+    MetadataSnapshot snapshot;
+    snapshot.driver=profile.driver;
+    snapshot.profileId=profile.id;
+    snapshot.database=profile.database;
+    snapshot.schema=schema;
+    snapshot.identity=metadataIdentity(profile);
+    snapshot.key=metadataKey(profile,profile.database,schema);
+    snapshot.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+    snapshot.verified=true;
+    snapshot.tablesComplete=snapshot.routinesComplete=snapshot.columnsComplete=true;
+    snapshot.commentsComplete=snapshot.commentsRead=snapshot.definitionsRead=snapshot.definitionsComplete=true;
+    if (schema.isEmpty()) return snapshot;
+    const auto list=[&](const CatalogNode& folder) {
+        auto result=loadCatalog(db,profile,folder,cancel);
+        if (result.cancelled || cancel->load()) design::fail("Ignite 3 搜索已停止。");
+        if (!result.error.isEmpty()) design::fail(result.error);
+        return result;
+    };
+    const auto record=[&](const CatalogNode& node) {
+        MetadataObject object;
+        object.kind=node.kind;
+        object.database=profile.database;
+        object.schema=schema;
+        object.name=node.name;
+        object.type=node.detail;
+        object.key=node.key;
+        if (node.kind=="index") object.packageName=node.object;
+        return object;
+    };
+    CatalogNode folder;
+    folder.kind="connection";
+    const auto schemas=list(folder);
+    const auto found=std::find_if(schemas.nodes.cbegin(),schemas.nodes.cend(),[&](const auto& node) {return node.schema==schema;});
+    if (found==schemas.nodes.cend()) return snapshot;
+    snapshot.objects<<record(*found);
+    folder.kind=schema=="SYSTEM" ? "views" : "tables";
+    folder.schema=schema;
+    const auto tables=list(folder);
+    snapshot.tablesComplete=!tables.truncated;
+    for (const auto& node:tables.nodes) {
+        auto object=record(node);
+        if (fields) {
+            try {
+                const auto definition=readIgnite3Table(db,node,cancel,false);
+                for (const auto& field:definition.columns) {
+                    MetadataColumn column;
+                    column.name=field.name;
+                    column.type=field.type;
+                    column.ordinal=object.columns.size();
+                    column.nonNullKnown=node.kind=="table" && !field.nullable;
+                    object.columns<<std::move(column);
+                }
+            } catch (const std::exception& error) {
+                if (cancel->load()) throw;
+                snapshot.columnsComplete=false;
+                snapshot.objectWarning=QString::fromUtf8(error.what()).left(512);
+            }
+        }
+        snapshot.objects<<std::move(object);
+        if (indexes && node.kind=="table") {
+            auto indexFolder=node;
+            indexFolder.kind="indexes";
+            const auto entries=list(indexFolder);
+            snapshot.tablesComplete&=!entries.truncated;
+            for (const auto& index:entries.nodes) snapshot.objects<<record(index);
+        }
+        if (snapshot.objects.size()>10000) {
+            snapshot.tablesComplete=false;
+            break;
+        }
+    }
+    return snapshot;
 }
 
 MetadataSnapshot collect(Database& db, const ConnectionProfile& p, const QString& schema,

@@ -983,7 +983,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             if (!insertIndices.contains(key)) fail("请为 Phoenix 行键配置生成值："+table.columns[key].name);
     const QString prefix = (phoenix?"UPSERT INTO ":"INSERT INTO ") + tableName;
     if (insertColumns.isEmpty() && (usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) ||
-                                     driver==K::ManticoreSearch || driver==K::QuestDb))
+                                     driver==K::ManticoreSearch || driver==K::QuestDb || driver==K::Ignite3))
         fail("此引擎至少需要一列显式值才能使用本工具写入");
     const bool snowflake=driver==K::Snowflake;
     const auto header = prefix + " (" + insertColumns.join(", ") + (snowflake ? ") SELECT " : ") VALUES ");
@@ -1050,7 +1050,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 if (value.userType()==QMetaType::QByteArray || fields[index].definition->type=="BINARY")
                     fail("QuestDB 的 PGWire 不能生成二进制字段");
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
-            } else if (trino || isH2Family(driver) || driver==K::HsqlDb || driver==K::Derby || driver==K::KwDb || driver==K::Access || driver==K::Spanner || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a) {
+            } else if (trino || isH2Family(driver) || driver==K::HsqlDb || driver==K::Derby || driver==K::Ignite3 || driver==K::KwDb || driver==K::Access || driver==K::Spanner || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a) {
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
             } else if (driver == K::SQLServer) {
                 markers << literal(value, driver);

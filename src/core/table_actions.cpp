@@ -1,6 +1,7 @@
 #include "h2_objects.hpp"
 #include "hsql_objects.hpp"
 #include "derby_objects.hpp"
+#include "ignite3_objects.hpp"
 #include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/kwdb.hpp"
@@ -86,7 +87,7 @@ bool verifiesCopyIdentity(K kind) {
         kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::Dolt || kind==K::TdSql ||
         kind==K::GoldenDb || kind==K::CustomMySql || kind==K::YugabyteDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Spanner || kind==K::SapHana;
 }
-bool usesTableTransaction(K kind) { return kind==K::HsqlDb || kind==K::Derby || usesVerifiedJdbcBaseTables(kind) || usesInformixObjectCatalog(kind) || hasAnalyticalJdbcWorkbench(kind) || kind==K::Access || kind==K::Spanner || kind==K::SapHana || kind == K::Firebird || kind==K::Snowflake || kind==K::DatabricksSql ||
+bool usesTableTransaction(K kind) { return kind==K::HsqlDb || kind==K::Derby || kind==K::Ignite3 || usesVerifiedJdbcBaseTables(kind) || usesInformixObjectCatalog(kind) || hasAnalyticalJdbcWorkbench(kind) || kind==K::Access || kind==K::Spanner || kind==K::SapHana || kind == K::Firebird || kind==K::Snowflake || kind==K::DatabricksSql ||
     usesPostgresJdbcBindings(kind) || copiesCatalogTable(kind); }
 bool typedTableData(K kind) { return usesOracleSql(kind) || kind == K::Db2 || usesSchemaOnlyJdbc(kind); }
 bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
@@ -95,6 +96,7 @@ bool typedMySqlTableFiles(K kind) {
            kind == K::PolarDbXStandard || kind == K::GreatSql || kind == K::Dolt || kind == K::TdSql || kind == K::GoldenDb;
 }
 bool csvBinaryField(const QString& type, K kind) {
+    if (kind==K::Ignite3) return type.section('(',0,0).compare("VARBINARY",Qt::CaseInsensitive)==0;
     if (typedMySqlTableFiles(kind) && type.section('(',0,0).compare("BIT",Qt::CaseInsensitive) == 0) return true;
     if (kind == K::SQLServer && (type.compare("geography", Qt::CaseInsensitive) == 0 || type.compare("hierarchyid", Qt::CaseInsensitive) == 0)) return true;
     if (kind==K::SapHana) return type.section('(',0,0).toUpper()=="VARBINARY" || type.section('(',0,0).toUpper()=="BINARY";
@@ -626,6 +628,10 @@ QString pageSql(const ConnectionProfile& p,const CatalogNode& n,qint64 offset,
         if (ordering.isEmpty()) fail("Derby 完整导出需要可稳定排序的字段。");
         return sql+" ORDER BY "+ordering.join(", ")+QString(" OFFSET %1 ROWS FETCH NEXT 250 ROWS ONLY").arg(offset);
     }
+    if (p.driver==K::Ignite3) {
+        if (ordering.isEmpty()) fail("Ignite 3 完整导出需要可稳定排序的主键。");
+        return sql+" ORDER BY "+ordering.join(", ")+QString(" LIMIT 250 OFFSET %1").arg(offset);
+    }
     if (p.driver == K::Db2)
         return sql + " AS NDG_SOURCE ORDER BY " +
             (ordering.isEmpty() ? QString("RID_BIT(NDG_SOURCE)") : ordering.join(", ")) +
@@ -678,6 +684,8 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if (k==K::Ignite3) return a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::Dictionary ||
+        a==A::ExportCsv || a==A::ImportCsv || a==A::GenerateData || a==A::ReverseModel;
     if (k==K::Derby) return a!=A::Repair && a!=A::BuildBI;
     if (k==K::HsqlDb) return a!=A::Analyze && a!=A::Check && a!=A::Repair && a!=A::Optimize && a!=A::BuildBI;
     if (isH2Family(k)) return a!=A::Check && a!=A::Repair && a!=A::Optimize && a!=A::BuildBI;
@@ -795,6 +803,9 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         fail("HTTP 隧道不支持整批写入事务，请使用直连或 SSH");
     if((p.driver==K::SQLite && task.node.object.startsWith("sqlite_",Qt::CaseInsensitive)) || task.node.schema=="information_schema" || task.node.schema=="pg_catalog" || (navidog::usesNativePostgres(p.driver) && task.node.schema.startsWith("pg_")) || (p.driver==K::Oracle && (task.node.schema=="SYS" || task.node.schema=="SYSTEM")) || task.node.schema=="sys" || (mysql(p.driver) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(task.node.database,Qt::CaseInsensitive))) {if(tableActionWrites(task.action) && !preview)fail("不能通过此菜单修改系统表");}
     const auto table=tableQualifiedName(p,task.node);const auto k=p.driver;
+    if (k==K::Ignite3 && (task.cascade || task.node.schema.isEmpty() ||
+        (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node))))
+        fail("请选择 Ignite 3 用户表。表删除使用原生 DROP TABLE。");
     if (k==K::Derby) {
         if (task.cascade || task.node.schema.isEmpty() ||
             (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)))
@@ -1606,7 +1617,14 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.applied=true;
             return out;
         }
+        if (p.driver==K::Ignite3) connection.advanced.initialSql.clear();
         db = connectDatabase(connection);
+        QString igniteIdentity;
+        if (p.driver==K::Ignite3 && tableActionWrites(a) && !(a==A::GenerateData && task.generation.preview)) {
+            igniteIdentity=ignite3TableId(*db,task.node,cancel);
+            if (igniteIdentity.isEmpty() || (!task.node.key.isEmpty() && task.node.key!=igniteIdentity))
+                fail("Ignite 3 目标表身份已变化，请刷新目录。");
+        }
         QString derbyIdentity;
         if (p.driver==K::Derby && tableActionWrites(a)) {
             derbyIdentity=derbyTableId(*db,task.node,cancel);
@@ -2310,6 +2328,9 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 run(mysql(p.driver) && p.driver != K::TdSql ? "START TRANSACTION" :
                     p.driver==K::SQLServer ? "BEGIN TRANSACTION" : "BEGIN");
             transaction=true;
+            if (p.driver==K::Ignite3 && tableActionWrites(a) &&
+                ignite3TableId(*db,task.node,cancel)!=igniteIdentity)
+                fail("Ignite 3 目标表身份已变化，请刷新目录。");
             if (p.driver==K::Derby) {
                 run("LOCK TABLE "+tableQualifiedName(p,task.node)+(tableActionWrites(a)?" IN EXCLUSIVE MODE":" IN SHARE MODE"));
                 if (tableActionWrites(a) && derbyTableId(*db,task.node,cancel)!=derbyIdentity)
@@ -2806,7 +2827,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 "JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS fk ON fk.CONSTRAINT_SCHEMA=r.CONSTRAINT_SCHEMA "
                 "AND fk.CONSTRAINT_NAME=r.CONSTRAINT_NAME WHERE k.TABLE_SCHEMA="+literal(task.node.schema,p.driver)+
                 " AND k.TABLE_NAME="+literal(task.node.object,p.driver);
-            else if (!cql && !isTrinoFamily(p.driver) && p.driver!=K::Dremio && p.driver!=K::QuestDb && p.driver!=K::Tdengine) refSql="SELECT r.owner||'.'||r.table_name,f.constraint_name FROM all_constraints f JOIN all_constraints r ON r.owner=f.r_owner AND r.constraint_name=f.r_constraint_name WHERE f.constraint_type='R' AND f.owner="+literal(task.node.schema,p.driver)+" AND f.table_name="+literal(task.node.object,p.driver);
+            else if (!cql && !isTrinoFamily(p.driver) && p.driver!=K::Dremio && p.driver!=K::QuestDb && p.driver!=K::Tdengine && p.driver!=K::Ignite3) refSql="SELECT r.owner||'.'||r.table_name,f.constraint_name FROM all_constraints f JOIN all_constraints r ON r.owner=f.r_owner AND r.constraint_name=f.r_constraint_name WHERE f.constraint_type='R' AND f.owner="+literal(task.node.schema,p.driver)+" AND f.table_name="+literal(task.node.object,p.driver);
             if (p.driver==K::Tdengine && schema.engine=="CHILD_TABLE")
                 refs<<QJsonObject{{"table",schema.node.database+'.'+schema.node.tableProperties.value("tdengineStable").toString()},
                                   {"detail","继承超级表字段和标签"}};
@@ -3263,7 +3284,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 begin();
                 run("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
             }
-            else if ((p.driver==K::HsqlDb || p.driver==K::Derby) && (a==A::ExportCsv || task.withData)) begin();
+            else if ((p.driver==K::HsqlDb || p.driver==K::Derby || p.driver==K::Ignite3) && (a==A::ExportCsv || task.withData)) begin();
             else if(p.driver==K::SQLite || p.driver==K::Access || p.driver==K::Spanner || (p.driver==K::Redshift && a==A::ExportCsv) || nativeCsv(p.driver))begin();
             else if (p.driver==K::Db2 && (a == A::ExportCsv || (a == A::ExportSql && task.withData))) {
                 run("SET CURRENT ISOLATION RR");
@@ -3315,6 +3336,14 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     }
                 }
                 QStringList projected, expectedColumns, ordering;
+                if (p.driver==K::Ignite3 && a==A::ExportCsv) {
+                    for (const auto& field:schema.columns) {
+                        projected<<ignite3Identifier(field.name);
+                        expectedColumns<<field.name;
+                    }
+                    for (const auto key:primaryKeyColumns(schema)) ordering<<projected[key];
+                    if (ordering.isEmpty()) ordering=projected;
+                }
                 if ((p.driver==K::Spanner || p.driver==K::SapHana) && (a==A::ExportCsv || task.withData)) {
                     for (const auto& field : schema.columns) {
                         projected<<quoteIdentifier(field.name,p.driver);
@@ -3656,7 +3685,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             const bool typedPgwireImport=(p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::KwDb);
             const bool snowflakeImport=p.driver==K::Snowflake;
             const bool databricksImport=p.driver==K::DatabricksSql;
-            const bool typed = isH2Family(p.driver) || p.driver==K::Derby || p.driver==K::HsqlDb || p.driver==K::QuestDb || hasAnalyticalJdbcWorkbench(p.driver) || typedTableData(p.driver) || p.driver==K::Access || p.driver==K::Spanner || p.driver==K::SapHana || sqlServerImport || typedPgwireImport ||
+            const bool typed = isH2Family(p.driver) || p.driver==K::Derby || p.driver==K::HsqlDb || p.driver==K::Ignite3 || p.driver==K::QuestDb || hasAnalyticalJdbcWorkbench(p.driver) || typedTableData(p.driver) || p.driver==K::Access || p.driver==K::Spanner || p.driver==K::SapHana || sqlServerImport || typedPgwireImport ||
                 usesPostgresJdbcBindings(p.driver) || snowflakeImport || databricksImport;
             const bool bound = usesVerifiedJdbcBaseTables(p.driver) || usesInformixObjectCatalog(p.driver) || nativeCsv(p.driver) || typed || exactMySqlFiles;
             if (p.driver == K::Oracle) {

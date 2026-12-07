@@ -99,11 +99,12 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         QVector<A> a={opened?A::Disconnect:A::Connect,A::Separator,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::Separator};
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
         if(usesOracleSql(driver) || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss ||
-           supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana)a<<A::NewSchema;
+           supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Ignite3)a<<A::NewSchema;
         if (driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::NewDatabase;
         a<<A::NewQuery;
         if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access || driver==DatabaseKind::QuestDb || driver==DatabaseKind::KwDb || driver==DatabaseKind::Tdengine || driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
+        if (driver==DatabaseKind::Ignite3) a<<A::DatabaseConsole<<A::SearchDatabase;
         if (driver==DatabaseKind::NebulaGraph) a<<A::DesignGraphObject;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
@@ -339,7 +340,20 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (QStringList{"views","columns","primaryKeys","foreignKeys","indexes","checks"}.contains(kind)) return {A::Refresh,A::CopyName};
         if (QStringList{"column","foreignKey","primaryKey","index","check"}.contains(kind)) return {A::ObjectProperties,A::CopyName};
     }
-    if(driver==DatabaseKind::Ignite2 || driver==DatabaseKind::Ignite3) {
+    if(driver==DatabaseKind::Ignite3) {
+        if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
+            A::DropNamespace,A::DropCascade,A::NewQuery,A::DatabaseConsole,A::NewTable,
+            A::SearchDatabase,A::Refresh,A::CopyName};
+        if (kind=="tables") return {A::NewTable,A::Refresh,A::CopyName};
+        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
+            A::AlterTable,A::DropTable,A::DeleteRows,A::ImportTable,A::ExportTable,A::GenerateTableData,
+            A::Dictionary,A::TableModel,A::Refresh,A::CopyName};
+        if (kind=="view") return {A::Preview,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
+        if (QStringList{"views","columns","primaryKeys","indexes"}.contains(kind)) return {A::Refresh,A::CopyName};
+        if (QStringList{"column","primaryKey","index"}.contains(kind)) return {A::ObjectProperties,A::CopyName};
+        return {A::CopyName};
+    }
+    if(driver==DatabaseKind::Ignite2) {
         if(kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::Refresh,A::CopyName};
         if(kind=="table" || kind=="view") return {A::Preview,A::NewQuery,A::Refresh,A::CopyName};
         if(QStringList{"tables","views","columns"}.contains(kind))return {A::Refresh,A::CopyName};
@@ -910,6 +924,11 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
         n.tableProperties.value("teradataRoutineMetadataOnly").toBool())
         return {NodeAction::ObjectProperties,NodeAction::Separator,NodeAction::Refresh,NodeAction::CopyName};
     if (driver==DatabaseKind::Derby && n.kind=="schema" && n.schema=="APP") actions.removeAll(NodeAction::DropNamespace);
+    if (driver==DatabaseKind::Ignite3 && isSystemCatalogNode(driver,n)) {
+        actions.removeAll(NodeAction::NewTable);
+        actions.removeAll(NodeAction::ClearAllTables);
+        actions.removeAll(NodeAction::DropAllTables);
+    }
     const bool oceanBaseDatabase = driver == DatabaseKind::OceanBase && n.kind == "database";
     if (!oceanBaseDatabase && (n.kind == "database" || n.kind == "schema") &&
         isSystemCatalogNode(driver, n)) {

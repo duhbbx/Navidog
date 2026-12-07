@@ -135,6 +135,14 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const QString &schema,
                                  const Cancellation &cancel, bool searchOnly, bool includeSystemObjects) {
   if (p.driver==DatabaseKind::Spanner) return collectSpannerMetadata(db,p,schema,cancel,searchOnly);
+  if (p.driver==DatabaseKind::Ignite3) {
+    const auto resolved=schema.isEmpty() ? (p.database.isEmpty()?QString("PUBLIC"):p.database) : schema;
+    auto out=search_detail::collectIgnite3(db,p,resolved,cancel,true,false);
+    out.schema=schema;
+    out.key=metadataKey(p,p.database,schema);
+    out.searchPath<<resolved;
+    return out;
+  }
   if (p.driver==DatabaseKind::BigQuery)
     return collectBigQueryMetadata(db,p,schema,cancel,true,searchOnly,false);
   if (p.driver==DatabaseKind::Access)

@@ -1,4 +1,5 @@
 #include "h2_objects.hpp"
+#include "ignite3_objects.hpp"
 #include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "teradata_source.hpp"
@@ -512,27 +513,48 @@ CatalogResult loadIgniteCatalog(Database &db,const CatalogNode &parent,const Can
   CatalogResult out;
   if (cancel->load()) { out.cancelled=true; return out; }
   if (parent.kind=="schema") {
-    out.nodes << child(parent,"tables","表");
+    if (parent.schema=="SYSTEM") out.nodes << child(parent,"views","系统视图");
+    else out.nodes << child(parent,"tables","表");
     return out;
   }
-  if (parent.kind=="table") {
+  if (parent.kind=="table" || parent.kind=="view") {
     out.nodes << child(parent,"columns","字段");
+    if (parent.kind=="table")
+      out.nodes << child(parent,"primaryKeys","主键") << child(parent,"indexes","索引");
     return out;
   }
   QString statement,kind;
   QVector<QVariant> parameters;
   if (parent.kind=="connection") {
-    statement="SELECT SCHEMA_NAME FROM SYSTEM.SCHEMAS ORDER BY SCHEMA_NAME";
+    statement="SELECT SCHEMA_NAME,SCHEMA_ID FROM SYSTEM.SCHEMAS ORDER BY SCHEMA_NAME";
     kind="schema";
   } else if (parent.kind=="tables") {
-    statement="SELECT TABLE_NAME, ZONE_NAME FROM SYSTEM.TABLES WHERE SCHEMA_NAME=? ORDER BY TABLE_NAME";
+    statement="SELECT TABLE_NAME,TABLE_ID,ZONE_NAME,STORAGE_PROFILE FROM SYSTEM.TABLES WHERE SCHEMA_NAME=? ORDER BY TABLE_NAME";
     parameters={parent.schema};
     kind="table";
+  } else if (parent.kind=="views" && parent.schema=="SYSTEM") {
+    statement="SELECT VIEW_NAME,VIEW_ID,VIEW_TYPE FROM SYSTEM.SYSTEM_VIEWS WHERE SCHEMA_NAME=? ORDER BY VIEW_NAME";
+    parameters={parent.schema};
+    kind="view";
+  } else if (parent.kind=="columns" && parent.schema=="SYSTEM") {
+    statement="SELECT c.VIEW_NAME,c.COLUMN_TYPE,c.COLUMN_PRECISION,c.COLUMN_SCALE,c.COLUMN_LENGTH "
+              "FROM SYSTEM.SYSTEM_VIEW_COLUMNS c JOIN SYSTEM.SYSTEM_VIEWS v ON v.VIEW_ID=c.VIEW_ID "
+              "WHERE v.SCHEMA_NAME=? AND v.VIEW_NAME=?";
+    parameters={parent.schema,parent.object};
+    kind="column";
   } else if (parent.kind=="columns") {
-    statement="SELECT COLUMN_NAME, COLUMN_TYPE, PK_COLUMN_ORDINAL FROM SYSTEM.TABLE_COLUMNS "
+    statement="SELECT COLUMN_NAME,COLUMN_TYPE,COLUMN_PRECISION,COLUMN_SCALE,COLUMN_LENGTH,PK_COLUMN_ORDINAL FROM SYSTEM.TABLE_COLUMNS "
               "WHERE SCHEMA_NAME=? AND TABLE_NAME=? ORDER BY COLUMN_ORDINAL";
     parameters={parent.schema,parent.object};
     kind="column";
+  } else if (parent.kind=="primaryKeys" || parent.kind=="indexes") {
+    const bool primary=parent.kind=="primaryKeys";
+    statement="SELECT i.INDEX_NAME,i.INDEX_ID,i.INDEX_TYPE,i.INDEX_COLUMNS,i.INDEX_STATE "
+              "FROM SYSTEM.INDEXES i JOIN SYSTEM.TABLES t ON t.TABLE_ID=i.TABLE_ID "
+              "WHERE t.SCHEMA_NAME=? AND t.TABLE_NAME=? AND i.INDEX_ID "+
+              QString(primary?"=":"<>")+" t.TABLE_PK_INDEX_ID ORDER BY i.INDEX_NAME";
+    parameters={parent.schema,parent.object};
+    kind=primary?"primaryKey":"index";
   } else {
     return out;
   }
@@ -542,9 +564,18 @@ CatalogResult loadIgniteCatalog(Database &db,const CatalogNode &parent,const Can
   out.truncated=result.truncated||result.cellTruncated;
   if (!out.error.isEmpty() || out.cancelled) return out;
   for (const auto &row:result.rows) {
-    auto detail=row.value(1).toString();
-    if (kind=="column" && row.value(2).isValid() && row.value(2).toInt()>=0) detail+=" · PK";
-    out.nodes << child(parent,kind,row.value(0).toString(),kind!="column",detail);
+    auto detail=row.value(2).toString();
+    if (kind=="column") {
+      detail=ignite3ColumnType(row.value(1).toString(),row.value(2).toInt(),row.value(3).toInt(),row.value(4).toInt());
+      if (row.value(5).isValid() && !row.value(5).isNull()) detail+=" · PK";
+    } else if (kind=="primaryKey" || kind=="index") {
+      detail+=" · "+row.value(3).toString()+" · "+row.value(4).toString();
+    }
+    const auto expands=kind=="schema" || kind=="table" || kind=="view";
+    auto node=child(parent,kind,row.value(0).toString(),expands,detail);
+    if (kind!="column") node.key=row.value(1).toString();
+    if (kind=="table") node.tableProperties["ignite3StorageProfile"]=row.value(3).toString();
+    out.nodes << std::move(node);
   }
   return out;
 }

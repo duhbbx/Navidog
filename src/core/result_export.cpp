@@ -113,11 +113,26 @@ QString embeddedJdbcInsertValue(const QVariant& value,const QString& type,Databa
         if (!numeric.match(scalar).hasMatch()) fail("无法精确还原数值缓存。");
         return scalar;
     }
-    if (QStringList{"DATE","TIME","TIMESTAMP","TIME WITH TIME ZONE","TIMESTAMP WITH TIME ZONE"}.contains(base)) {
-        static const QRegularExpression temporal(R"(\A(?:DATE|(?:TIME|TIMESTAMP)(?:\([0-9]{1,2}\))?(?: WITH TIME ZONE)?)\z)");
+    if (QStringList{"DATE","TIME","TIMESTAMP","TIME WITH TIME ZONE","TIMESTAMP WITH TIME ZONE","TIMESTAMP WITH LOCAL TIME ZONE"}.contains(base)) {
+        static const QRegularExpression temporal(R"(\A(?:DATE|(?:TIME|TIMESTAMP)(?:\([0-9]{1,2}\))?(?: WITH (?:LOCAL )?TIME ZONE)?)\z)");
         if (!temporal.match(spelling).hasMatch()) fail("无法验证日期时间字段类型。");
+        if (driver==DatabaseKind::Ignite3) {
+            auto timestamp=scalar;
+            if (timestamp.size()>10 && timestamp[10]=='T') timestamp[10]=' ';
+            if (timestamp.endsWith('Z')) timestamp.chop(1);
+            static const QRegularExpression trailingZeroes(R"((\.\d{3})0{6}\z)");
+            timestamp.replace(trailingZeroes,QStringLiteral("\\1"));
+            auto target=spelling;
+            if (target.startsWith("TIMESTAMP") && !target.contains('(')) target.insert(9,"(3)");
+            if (target=="TIME") target="TIME(3)";
+            return "CAST("+literal(timestamp,driver)+" AS "+target+")";
+        }
         return "CAST("+literal(scalar,driver)+" AS "+spelling+")";
     }
+    if (driver==DatabaseKind::Ignite3 && base=="UUID")
+        return "CAST("+literal(scalar,driver)+" AS UUID)";
+    if (driver==DatabaseKind::Ignite3 && (base=="PERIOD" || base=="DURATION"))
+        fail("Ignite 3 区间缓存值请使用 CSV 或 JSON 导出。");
     if (spelling.contains("ARRAY") || spelling.contains("OBJECT") || spelling.startsWith("ROW") ||
         spelling=="XML") fail("SQL 导出需要能精确还原的标量字段。");
     return literal(value,driver);
@@ -493,7 +508,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const bool clickhouse=kind==DatabaseKind::ClickHouse;
         const bool databend=kind==DatabaseKind::Databend;
         const bool olap=hasOlapWorkbench(kind);
-        const bool typed=kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || isTrinoFamily(kind) || quest || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || usesInformixObjectCatalog(kind) || kind==DatabaseKind::Firebird || kind==DatabaseKind::KwDb || kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
+        const bool typed=kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || kind==DatabaseKind::Ignite3 || isTrinoFamily(kind) || quest || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || usesInformixObjectCatalog(kind) || kind==DatabaseKind::Firebird || kind==DatabaseKind::KwDb || kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
             kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
             usesPostgresResultValues(kind) || kind==DatabaseKind::Phoenix || manticore || access || bigquery || spanner || clickhouse || databend || olap || kind==DatabaseKind::SapHana;
@@ -505,7 +520,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             if (typed) {
                 const auto folded = manticore ? manticoreCreatedName(name) :
                     kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) ? QString::fromUtf8(name.toUtf8().toLower()) :
-                    usesPostgresResultValues(kind) || usesInformixObjectCatalog(kind) || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || kind==DatabaseKind::Firebird || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
+                    usesPostgresResultValues(kind) || usesInformixObjectCatalog(kind) || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || kind==DatabaseKind::Firebird || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || kind==DatabaseKind::Ignite3 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
@@ -514,6 +529,11 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         }
         if (header) {
             write("-- Navidog: cached result only; binary values preserved.\n");
+            if (kind==DatabaseKind::Ignite3 &&
+                std::any_of(result.columnTypes.cbegin(),result.columnTypes.cend(),[](const auto& type) {
+                    return type.contains("WITH LOCAL TIME ZONE");
+                }))
+                write("-- Ignite 3: execute with the client statement time zone set to UTC.\n");
             if (kind == DatabaseKind::Oracle)
                 write("-- SQL*Plus: run SET DEFINE OFF and SET SQLBLANKLINES ON before importing.\n");
             if (result.truncated || result.cellTruncated)
@@ -587,7 +607,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields<<cnosDbLiteral(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::QuestDb) {
                     fields<<questDbInsertLiteral(value,result.columnTypes.value(column));
-                } else if (kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby) {
+                } else if (kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || kind==DatabaseKind::Ignite3) {
                     fields<<embeddedJdbcInsertValue(value,result.columnTypes.value(column),kind);
                 } else if (isH2Family(kind)) {
                     const auto type=result.columnTypes.value(column).trimmed().toUpper();

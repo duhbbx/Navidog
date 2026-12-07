@@ -137,11 +137,16 @@ class IgniteDatabase final : public Database {
     std::string schema_;
     std::chrono::milliseconds timeout_;
     bool autoCommit_=true;
+    bool transactionOutcomeUnknown_=false;
 public:
     explicit IgniteDatabase(const ConnectionProfile &p)
         : client_(start(p)),schema_(p.database.isEmpty()?"PUBLIC":p.database.toStdString()),
           timeout_(std::chrono::seconds(p.advanced.readTimeout>0?p.advanced.readTimeout:60)) {}
-    TransactionState transactionState() const override { return transaction_?TransactionState::Active:TransactionState::Idle; }
+    TransactionState transactionState() const override {
+        if (transactionOutcomeUnknown_) return TransactionState::Unknown;
+        return transaction_?TransactionState::Active:TransactionState::Idle;
+    }
+    bool healthy() const override { return !transactionOutcomeUnknown_; }
     QString serverVersion() override { return {}; }
     void setAutoCommit(bool enabled) override { if (!transaction_ || !enabled) autoCommit_=enabled; }
     void setQuerySchema(const QString &schema,const Cancellation &cancel) override {
@@ -162,14 +167,20 @@ public:
     QueryResult transaction(TransactionAction action,const Cancellation &cancel) override {
         QueryResult result;
         if (cancel->load()) { result.cancelled=true; return result; }
+        if (transactionOutcomeUnknown_) {
+            result.error="Ignite 3 未能确认先前事务结果，请重新连接并核对数据。";
+            return result;
+        }
         try {
             if (action==TransactionAction::Begin) {
                 if (!transaction_) transaction_.emplace(client_.get_transactions().begin());
             } else if (transaction_ && action!=TransactionAction::None) {
                 auto active=std::move(*transaction_);
                 transaction_.reset();
+                transactionOutcomeUnknown_=true;
                 if (action==TransactionAction::Commit) active.commit();
                 else active.rollback();
+                transactionOutcomeUnknown_=false;
             }
         } catch (const std::exception &error) { result.error=QString::fromUtf8(error.what()); }
         return result;
@@ -182,6 +193,10 @@ public:
         native::Collector collector(limits);
         auto &out=collector.result;
         if (cancel->load()) { out.cancelled=true; return out; }
+        if (transactionOutcomeUnknown_) {
+            out.error="Ignite 3 未能确认先前事务结果，请重新连接并核对数据。";
+            return out;
+        }
         try {
             native::validate(sql,sql::Dialect::PostgreSQL);
             std::vector<ignite::primitive> parameters;

@@ -45,6 +45,8 @@ QVariant TableObjectModel::data(const QModelIndex& i,int role)const{if(!i.isVali
     if(kind==O::Check && c==1)return o.expression;if(kind==O::Trigger && c==1)return o.sql.simplified();return {};
 }
 Qt::ItemFlags TableObjectModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid() || i.row()>=objects.size())return f;auto& o=objects[i.row()];int c=i.column();if(!o.protectedReason.isEmpty())return f;
+    if (driver==K::Ignite3 && kind==O::Index)
+        return c==0 || c==1 || c==3 ? f|Qt::ItemIsEditable : f;
     if (driver==K::Databend && kind==O::Index) return c<2 ? f|Qt::ItemIsEditable : f;
     if (driver==K::Phoenix && kind==O::Index) {
         if (o.originalName.isEmpty() && (c==0 || c==1 || c==3)) return f|Qt::ItemIsEditable;
@@ -92,7 +94,7 @@ bool TableObjectModel::setData(const QModelIndex& i,const QVariant& v,int role){
                 o.tablespace.clear();
             }
         }else if(kind==O::ForeignKey && c==7)o.deferrable=checked;else if(kind==O::ForeignKey && c==8){o.initiallyDeferred=checked;if(checked)o.deferrable=true;}else o.enabled=checked;
-    }else if(role==Qt::EditRole){if(!(f&Qt::ItemIsEditable))return false;auto text=v.toString();try{if(c==0)o.name=text.trimmed();else if(kind==O::Index){if(c==1)o.expression=text.trimmed();if(c==3){o.method=text.trimmed();if(driver==K::Dameng && o.method=="FULLTEXT")o.unique=false;}if(c==4){if(driver==K::Snowflake)o.referenceColumns=navidog::parseIdentifierList(text);else o.predicate=text.trimmed();}if(c==5)o.comment=text;if(c==6)o.sql=text.trimmed();if(isTablespaceColumn(c))o.tablespace=text.trimmed();}
+    }else if(role==Qt::EditRole){if(!(f&Qt::ItemIsEditable))return false;auto text=v.toString();try{if(c==0)o.name=text.trimmed();else if(kind==O::Index){if(c==1){o.expression=text.trimmed();if(driver==K::Ignite3)o.columns.clear();}if(c==3){o.method=text.trimmed();if(driver==K::Dameng && o.method=="FULLTEXT")o.unique=false;}if(c==4){if(driver==K::Snowflake)o.referenceColumns=navidog::parseIdentifierList(text);else o.predicate=text.trimmed();}if(c==5)o.comment=text;if(c==6)o.sql=text.trimmed();if(isTablespaceColumn(c))o.tablespace=text.trimmed();}
         else if(kind==O::ForeignKey){if(c==1)o.columns=navidog::parseIdentifierList(text);if (c == 2 && o.referenceSchema != text.trimmed()) {
             o.referenceSchema = text.trimmed();
             o.referenceTable.clear();
@@ -120,5 +122,6 @@ QStringList TableObjectModel::choices(int c)const {if(kind==O::ForeignKey && (c=
         if(driver==K::Firebird)return {"NO ACTION","CASCADE","SET NULL","SET DEFAULT"};if(driver==K::SQLServer || driver==K::Dameng)return {"NO ACTION","CASCADE","SET NULL","SET DEFAULT"};if(navidog::isMySqlFamily(driver))return {"NO ACTION","RESTRICT","CASCADE","SET NULL"};return {"NO ACTION","RESTRICT","CASCADE","SET NULL","SET DEFAULT"};}
     if (kind==O::Index && c==3 && driver==K::GBase8a) return {"HASH","GLOBAL HASH"};
     if (kind==O::Index && c==3 && driver==K::Phoenix) return {"GLOBAL","LOCAL"};
+    if (kind==O::Index && c==3 && driver==K::Ignite3) return {"SORTED","HASH"};
     if(kind==O::Index && c==3){if(driver==K::BigQuery)return {"SEARCH","VECTOR IVF","VECTOR TREE_AH"};if(driver==K::Dameng)return {"NORMAL","FULLTEXT"};if(driver==K::DuckDb)return {"ART"};if(driver==K::TiDB)return {"BTREE"};if(driver==K::GoldenDb)return {"BTREE","GLOBAL","FULLTEXT"};if(navidog::isMySqlFamily(driver))return {"BTREE","HASH","FULLTEXT","SPATIAL"};if(driver==K::PostgreSQL)return {"btree","hash","gin","gist","spgist","brin"};if(driver==K::CockroachDb)return {"btree","gin"};if(driver==K::YugabyteDb)return {"lsm"};if(driver==K::OpenGauss || navidog::usesPostgresTableDesignJdbc(driver))return {"btree","hash","gin","gist"};if(driver==K::Firebird)return {"ASCENDING","DESCENDING"};if(driver==K::SQLServer)return {"NONCLUSTERED","CLUSTERED"};}return {};
 }

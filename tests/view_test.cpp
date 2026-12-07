@@ -1,6 +1,7 @@
 #include "navidog/informix.hpp"
 #include "../src/core/hsql_objects.hpp"
 #include "../src/core/derby_objects.hpp"
+#include "../src/core/ignite3_objects.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/node_actions.hpp"
@@ -52,6 +53,69 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void ignite3ReadsExactCatalogAndLimitsDdlToNativeOperations() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Ignite3;
+        CatalogNode table;
+        table.kind="table";
+        table.schema="Mixed";
+        table.object="orders";
+        table.key="71";
+        ViewCatalog db;
+        db.answer=[](const QString& sql) {
+            if (sql.startsWith("SELECT TABLE_ID,TABLE_PK_INDEX_ID"))
+                return rows({{71,72,"Default","default"}});
+            if (sql.contains("FROM SYSTEM.TABLE_COLUMNS"))
+                return rows({{"code","INT32",false,-1,-1,-1,0,0},
+                             {"amount","DECIMAL",true,22,7,-1,QVariant{},QVariant{}}});
+            if (sql.contains("FROM SYSTEM.INDEXES"))
+                return rows({{72,"orders_PK","HASH",true,"AVAILABLE","code",QVariant{}},
+                             {74,"amount_ix","SORTED",false,"AVAILABLE","amount","DESC_NULLS_FIRST"}});
+            return QueryResult{};
+        };
+        const auto definition=readIgnite3Table(db,table,cancellation(),true);
+        QCOMPARE(definition.node.key,QString("71"));
+        QCOMPARE(definition.columns[1].type,QString("DECIMAL(22,7)"));
+        QCOMPARE(definition.primaryKeyName,QString("orders_PK"));
+        QCOMPARE(ignite3IndexSql(table,definition.objects.front()),
+            QString(R"(CREATE INDEX "amount_ix" ON "Mixed"."orders" USING SORTED ("amount" DESC NULLS FIRST))"));
+        QVERIFY(ignite3CreateTable(definition).contains(R"(PRIMARY KEY USING HASH ("code"))"));
+        QVERIFY(ignite3CreateTable(definition).contains(R"(COLOCATE BY ("code") ZONE "Default" STORAGE PROFILE 'default')"));
+        auto draft=definition;
+        draft.columns[1].type="DECIMAL(25,7)";
+        QCOMPARE(tableChangeSql(profile,definition,draft),
+            (QStringList{QString(R"(ALTER TABLE "Mixed"."orders" ALTER COLUMN "amount" SET DATA TYPE DECIMAL(25,7))")}));
+        draft.columns[1].nullable=false;
+        QVERIFY_EXCEPTION_THROWN(tableChangeSql(profile,definition,draft),std::runtime_error);
+        draft=definition;
+        draft.objects[0].expression=R"("amount" ASC)";
+        QVERIFY_EXCEPTION_THROWN(tableChangeSql(profile,definition,draft),std::runtime_error);
+        draft.objects[0].name="amount_asc";
+        QCOMPARE(tableChangeSql(profile,definition,draft),(QStringList{
+            QString(R"(CREATE INDEX "amount_asc" ON "Mixed"."orders" USING SORTED ("amount" ASC))"),
+            QString(R"(DROP INDEX "Mixed"."amount_ix")")}));
+        table.key="73";
+        QVERIFY_EXCEPTION_THROWN(readIgnite3Table(db,table,cancellation(),false),std::runtime_error);
+        QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Schema,"Mixed",true),QString("DROP SCHEMA \"Mixed\" CASCADE;"));
+        QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Schema,"SYSTEM",true),std::runtime_error);
+    }
+
+    void ignite3BindsBinaryAndRejectsLossyTemporalValues() {
+        TableColumn column;
+        column.type="VARBINARY(10)";
+        QVariant value="00ff";
+        QCOMPARE(ignite3BoundValue("?",value,column),QString("CAST(? AS VARBINARY(10))"));
+        QCOMPARE(value.toByteArray(),QByteArray::fromHex("00ff"));
+        column.type="TIMESTAMP(3) WITH LOCAL TIME ZONE";
+        QVariant stamp="2026-12-07T00:00:00.123000000Z";
+        QCOMPARE(ignite3BoundValue("?",stamp,column),QString("CAST(? AS TIMESTAMP(3) WITH LOCAL TIME ZONE)"));
+        QCOMPARE(stamp.toString(),QString("2026-12-07 00:00:00.123"));
+        QVariant precise="2026-12-07T00:00:00.123000001Z";
+        QVERIFY_EXCEPTION_THROWN(ignite3BoundValue("?",precise,column),std::runtime_error);
+        column.type="TIMESTAMP(9)";
+        QVERIFY(!ignite3WritableColumn(column));
+    }
+
     void derbyReadsNativeViewIdentityAndMaintainsRestrictedMenus() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Derby;

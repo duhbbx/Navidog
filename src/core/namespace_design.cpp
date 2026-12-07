@@ -1,4 +1,5 @@
 #include "navidog/analytical_jdbc.hpp"
+#include "ignite3_objects.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
 #include "navidog/neo4j.hpp"
@@ -169,6 +170,8 @@ std::optional<QString> editableKeyspaceReplication(const KeyspaceSettings& setti
 }
 bool protectedSchema(DatabaseKind kind, const QString& name) {
     const auto upper = name.toUpper();
+    if (kind==DatabaseKind::Ignite3)
+        return QStringList{"SYSTEM","DEFINITION_SCHEMA","INFORMATION_SCHEMA"}.contains(name);
     if (isCqlFamily(kind)) return isSystemKeyspace(name);
     if (kind == DatabaseKind::Db2) return upper.startsWith("SYS") || upper == "NULLID" || upper == "SQLJ";
     if (kind==DatabaseKind::Doltgres) return upper.startsWith("PG_") || upper=="INFORMATION_SCHEMA" || upper=="DOLT";
@@ -224,6 +227,7 @@ static QString qualifiedTrinoSchema(const ConnectionProfile& profile, const QStr
 }
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
+    if (driver==DatabaseKind::Ignite3) return kind==NamespaceKind::Schema;
     if (isTrinoFamily(driver)) return kind==NamespaceKind::Schema;
     if (driver==DatabaseKind::Teradata || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Neo4j || driver==DatabaseKind::Databend || driver==DatabaseKind::Tdengine || driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) return kind==NamespaceKind::Database;
     if (driver==DatabaseKind::Phoenix) return kind==NamespaceKind::Schema;
@@ -247,6 +251,10 @@ bool supportsNamespaceDrop(DatabaseKind driver,NamespaceKind kind) {
 QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,bool cascade) {
     require(!profile.readOnly,"只读连接不能删除数据库或 Schema。");
     require(supportsNamespaceDrop(profile.driver,kind),"此驱动不支持删除该类型对象。");
+    if (profile.driver==DatabaseKind::Ignite3) {
+        require(!protectedSchema(profile.driver,name),"请选择 Ignite 3 用户 Schema。");
+        return "DROP SCHEMA "+ignite3Identifier(name)+(cascade?" CASCADE;":" RESTRICT;");
+    }
     if (isTrinoFamily(profile.driver)) {
         require(!cascade || profile.driver!=DatabaseKind::PrestoSql,"PrestoSQL 350 只能删除空 Schema。");
         return "DROP SCHEMA " + qualifiedTrinoSchema(profile, name) + (cascade ? " CASCADE;" : " RESTRICT;");
@@ -692,6 +700,10 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     require(!p.readOnly,"只读连接不能创建数据库或 Schema。");
     require(supportsNamespace(p.driver,d.kind),"此驱动不支持直接创建该类型对象。");
+    if (p.driver==DatabaseKind::Ignite3) {
+        require(!protectedSchema(p.driver,d.name.trimmed()),"请选择 Ignite 3 用户 Schema 名称。");
+        return "CREATE SCHEMA "+ignite3Identifier(d.name.trimmed())+";";
+    }
     if (p.driver==DatabaseKind::Teradata) {
         CatalogNode node;
         node.kind="database";

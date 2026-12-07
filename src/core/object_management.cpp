@@ -43,6 +43,7 @@
 #include "navidog/sequence_design.hpp"
 #include "navidog/trigger_design.hpp"
 #include "navidog/object_management.hpp"
+#include "ignite3_objects.hpp"
 #include "jdbc_catalog.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/namespace_design.hpp"
@@ -80,6 +81,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
+    if (kind==K::Ignite3) return true;
     if (kind==K::Dremio || isTrinoFamily(kind) || usesInformixObjectCatalog(kind) || kind==K::SunDb || kind==K::Oscar || kind==K::KwDb || kind==K::Firebird) return true;
     return kind==K::QuestDb || kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
@@ -625,6 +627,8 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
     auto table = node;
     table.kind = "table";
     table.name = table.object;
+    if (profile.driver==K::Ignite3 && (node.kind=="index" || node.kind=="primaryKey"))
+        table.key.clear();
     if (node.kind == "table" && isMySqlFamily(profile.driver)) {
         try {
             const auto result = read(db, definitionSql(profile, table), cancel, 2);
@@ -637,6 +641,17 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
     }
     const auto definition = readTableDefinition(db, profile, table, cancel, node.kind != "column");
     auto& fields = details.properties;
+    if (node.kind=="table" && profile.driver==K::Ignite3) {
+        add(fields,"表标识",definition.node.key);
+        add(fields,"分布区",definition.node.tableProperties.value("ignite3Zone").toString());
+        add(fields,"存储配置",definition.node.tableProperties.value("ignite3StorageProfile").toString());
+        add(fields,"主键类型",definition.node.tableProperties.value("ignite3PrimaryMethod").toString());
+        details.sql=ignite3CreateTable(definition)+";";
+        for (const auto& index:definition.objects) {
+            if (index.enabled) details.sql+="\n\n"+ignite3IndexSql(definition.node,index)+";";
+        }
+        details.warning="结构按系统目录生成。Ignite 3.1 SQL 目录未公开字段默认表达式。";
+    }
     if (node.kind=="table" && profile.driver==K::Derby) {
         add(fields,"表标识",definition.node.key);
         try {
@@ -829,6 +844,7 @@ QString catalogObjectTypeName(const QString& kind) {
     return names.value(kind, kind);
 }
 bool supportsObjectProperties(K driver, const QString& kind) {
+    if (driver==K::Ignite3) return QStringList{"schema","table","view","column","primaryKey","index"}.contains(kind);
     if (driver==K::SapHana) return QStringList{"schema","table","view","column","index","primaryKey","foreignKey","check",
         "function","procedure","sequence","trigger"}.contains(kind);
     if (driver==K::Neo4j) return kind=="database";
@@ -854,6 +870,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
+    if (driver==K::Ignite3) return kind=="schema";
     if (driver==K::Trino) return kind=="schema";
     if (driver==K::IoTDb || driver==K::CnosDb || driver==K::Teradata || driver==K::GBase8a || driver==K::ClickHouse || driver==K::Databend || hasOlapWorkbench(driver)) return kind=="database";
     if (driver==K::Phoenix) return kind=="table" || kind=="view";
@@ -1608,6 +1625,40 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     add(props, "连接", profile.name);
     add(props, "数据库", database.isEmpty() ? "—" : database);
     add(props, "Schema", schema.isEmpty() ? "—" : schema);
+    if (profile.driver==K::Ignite3 &&
+        (node.kind=="schema" || node.kind=="view" || (node.kind=="column" && schema=="SYSTEM"))) {
+        try {
+            if (node.kind=="schema") {
+                const auto entry=db.executeBound("SELECT SCHEMA_ID,SCHEMA_NAME FROM SYSTEM.SCHEMAS WHERE SCHEMA_NAME=?",
+                    {schema},{2,8192,2048},cancel);
+                if (entry.cancelled || cancel->load()) { details.cancelled=true; return details; }
+                if (!entry.error.isEmpty()) fail(entry.error);
+                const auto id=entry.rows.value(0).value(0).toString();
+                if (entry.rows.size()!=1 || entry.truncated || entry.cellTruncated ||
+                    (!node.key.isEmpty() && node.key!=id)) fail("Ignite 3 Schema 身份已经变化。");
+                add(props,"Schema 标识",id);
+            } else {
+                auto view=node;
+                view.kind="view";
+                const auto definition=readIgnite3Table(db,view,cancel,false);
+                add(props,"视图标识",definition.node.key);
+                add(props,"视图类型",definition.node.detail);
+                if (node.kind=="view") add(props,"字段数",QString::number(definition.columns.size()));
+                else {
+                    const auto column=std::find_if(definition.columns.cbegin(),definition.columns.cend(),[&](const auto& field) {
+                        return field.name==node.name;
+                    });
+                    if (column==definition.columns.cend()) fail("Ignite 3 系统视图字段已变化。");
+                    add(props,"字段类型",column->type);
+                    add(props,"允许 NULL",column->nullable?"是":"否");
+                }
+            }
+        } catch (const std::exception& error) {
+            details.cancelled=cancel->load();
+            if (!details.cancelled) details.error=QString::fromUtf8(error.what());
+        }
+        return details;
+    }
     if (profile.driver==K::Kylin) {
         if (node.kind=="table" || node.kind=="view" || node.kind=="column") {
             auto relation=node;

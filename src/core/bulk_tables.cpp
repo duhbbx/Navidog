@@ -528,6 +528,21 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         out.statements<<std::move(statement);
         out.affected<<std::move(affected);
     };
+    if (k==K::Ignite3) {
+        if (action==A::DeleteRows) out.transaction="JDBC_TX";
+        for (int i=0;i<in.tables.size();++i) {
+            const auto& table=in.tables[i];
+            if (table.key.isEmpty() || table.schema.isEmpty() || isSystemCatalogNode(k,table)) {
+                out.blockers<<label(table)+" 缺少可核对的 Ignite 3 用户表标识。";
+                continue;
+            }
+            out.dependencyProof<<QStringList{label(table),table.key};
+            add(QString(action==A::Drop ? "DROP TABLE " : "DELETE FROM ")+qualified[i],{out.tables[i]});
+        }
+        out.notes<<(action==A::Drop ? "Ignite 3 表 DDL 逐项提交，失败时列出已完成的表。" :
+            "Ignite 3 在同一原生事务中清空所选表。");
+        return out;
+    }
     if (isRedisFamily(k)) {
         out.blockers<<"Redis 工作台已禁用清库命令";
         return out;
@@ -914,7 +929,8 @@ BulkTableResult executeBulkTablePlan(const ConnectionProfile& p,const CatalogNod
             }
             if (!names.isEmpty()) run(*db,"LOCK TABLE "+names.join(", ")+" IN ACCESS EXCLUSIVE MODE",task.cancel);
         }
-        if (target.driver==K::SQLite || pg(target.driver) || !approved.beforeTransaction.isEmpty()) verify();
+        if (target.driver==K::SQLite || pg(target.driver) || (target.driver==K::Ignite3 && active) ||
+            !approved.beforeTransaction.isEmpty()) verify();
         for (const auto& constraint:approved.temporaryConstraints) run(*db,constraint.first,task.cancel);
         const int total=approved.statements.size();
         for (int i=0;i<total;++i) {
