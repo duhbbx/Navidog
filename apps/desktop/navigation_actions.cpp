@@ -159,6 +159,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::ServiceBusCommands:
   case A::PubSubCommands:
   case A::MqttCommands: return Icon::Message;
+  case A::SalesforceQuery: return Icon::Query;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
   case A::VectorCommands:
@@ -912,6 +913,11 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setObjectName("contextKafkaCommands");
       break;
     }
+    case A::SalesforceQuery:
+      added=addIconAction(menu,Icon::Query,"查询对象记录",this,[this,id,node] {
+        newQuery("SELECT FIELDS(ALL) FROM "+node.object+" LIMIT 100",id);
+      });
+      break;
     case A::MqttCommands: {
       auto* commands=addIconMenu(menu,Icon::Message,"MQTT 消息");
       const auto filter=node.kind=="mqttTopic"?node.object:QString("#");

@@ -13,6 +13,7 @@ Navidog is a native database workbench built with C++ and Qt Widgets. Manage con
 
 [0.57.43 TiDB object operations and table constraints](docs/release-0.57.43.md)
 
+- [0.58.56 Salesforce SOQL and object directory](docs/release-0.58.56.md)
 - [0.58.55 MQTT topics and message workspace](docs/release-0.58.55.md)
 - [0.58.54 Google Cloud Pub/Sub message workspace](docs/release-0.58.54.md)
 - [0.58.53 Azure Service Bus AMQP message workspace](docs/release-0.58.53.md)

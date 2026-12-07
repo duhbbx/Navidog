@@ -20,6 +20,7 @@
 #include "navidog/service_bus_commands.hpp"
 #include "navidog/pubsub_commands.hpp"
 #include "navidog/mqtt_commands.hpp"
+#include "navidog/salesforce_commands.hpp"
 #include "../src/drivers/rabbitmq_stomp.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
@@ -274,6 +275,22 @@ private slots:
         const auto entry=QJsonDocument::fromJson(previewSql(profile,folders.nodes.last()).toUtf8()).object();
         QCOMPARE(entry.value("resource").toString(),"consumers");
         QCOMPARE(entry.value("vhost").toString(),"team/a");
+    }
+
+    void salesforceQueriesUseTheDetectedApiAndTrustedLocators() {
+        const auto api=salesforceApiPath("API-68.0");
+        QCOMPARE(api,QByteArray("/services/data/v68.0"));
+        QCOMPARE(salesforceQueryPath(api,"SELECT Id FROM Contact"),
+            QByteArray("/services/data/v68.0/query?q=SELECT%20Id%20FROM%20Contact"));
+        QCOMPARE(salesforceQueryPath(api,"SELECT Id FROM Account",false,true),
+            QByteArray("/services/data/v68.0/queryAll?q=SELECT%20Id%20FROM%20Account"));
+        QCOMPARE(salesforceNextPath(api,"/services/data/v68.0/query/01gFixture-4000"),
+            QByteArray("/services/data/v68.0/query/01gFixture-4000"));
+        QVERIFY_EXCEPTION_THROWN(salesforceNextPath(api,"//other.example/services/data/v68.0/query/fake"),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(salesforceNextPath(api,"/services/data/v67.0/query/01gFixture-4000"),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(salesforceDescribePath(api,"Account/../Contact"),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(salesforceQueryPath(api,"UPDATE Contact"),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(salesforceQueryPath(api,"SELECT Id FROM Account",true,true),std::runtime_error);
     }
 
     void mqttCommandsAndFramesPreserveBinary() {

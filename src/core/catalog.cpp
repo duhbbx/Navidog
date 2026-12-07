@@ -30,6 +30,7 @@
 #include "navidog/spark_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
 #include "navidog/catalog.hpp"
+#include "navidog/salesforce_commands.hpp"
 #include "navidog/vector_service.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/risingwave.hpp"
@@ -990,6 +991,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   }
   if (usesRemoteSqliteDialect(p.driver) && (node.kind=="table" || node.kind=="view"))
     return "SELECT * FROM main." + quoteIdentifier(node.object, p.driver) + " LIMIT 200";
+  if (p.driver==DatabaseKind::Salesforce) return salesforcePreviewCommand(node);
   if (p.driver==DatabaseKind::Mqtt && node.kind=="mqttTopics")
     return R"({"operation":"topics","filter":"#","seconds":3})";
   if (p.driver==DatabaseKind::Mqtt && node.kind=="mqttTopic")

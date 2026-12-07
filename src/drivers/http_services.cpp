@@ -1,3 +1,4 @@
+#include "navidog/salesforce_commands.hpp"
 #include "navidog/pubsub_commands.hpp"
 #include "navidog/sqs_commands.hpp"
 #include "navidog/service_bus_commands.hpp"
@@ -1044,6 +1045,164 @@ class HttpServiceDatabase final : public Database {
                 documentText(out,message.value("attributes").toObject())})) break;
         }
         result.truncated|=values.size()>=operation.count;
+    }
+
+    void salesforceOperation(const QString& script,const QJsonObject& request,native::Collector& out,const Cancellation& cancel) {
+        auto& result=out.result;
+        const auto api=salesforceApiPath(version_);
+        if (script.toUtf8().size()>16*1024) fail("Salesforce 命令超过长度上限。");
+        const auto op=request.value("operation").toString();
+        if (!request.isEmpty() && op.isEmpty()) fail("Salesforce JSON 命令需要 operation。");
+        const auto read=[&](const QByteArray& path) {
+            const auto response=transport_.request("GET",path,{},headers_,cancel,timeout_);
+            if (response.cancelled) throw Interrupted{};
+            const auto doc=QJsonDocument::fromJson(response.body);
+            if (response.status!=200) {
+                const auto errors=doc.array();
+                const auto error=errors.isEmpty()?doc.object():errors.first().toObject();
+                const auto message=error.value("message").toString().simplified().left(1024);
+                const auto code=error.value("errorCode").toString().left(128);
+                fail(QString("Salesforce HTTP %1").arg(response.status)+
+                    (code.isEmpty()?QString{}:" · "+code)+(message.isEmpty()?QString{}:" · "+message));
+            }
+            if (!doc.isObject()) fail("Salesforce 未返回有效 JSON 对象。");
+            return doc.object();
+        };
+        if (request.contains("tooling") && !request.value("tooling").isBool()) fail("tooling 须为布尔值。");
+        const bool tooling=request.value("tooling").toBool();
+        const auto appendObject=[&](const QJsonObject& entry) {
+            auto attributes=entry;
+            attributes.remove("attributes");
+            const auto name=attributes.value("name").toString();
+            return out.add({name,attributes.value("label").toString(),documentText(out,attributes)});
+        };
+        if (op=="objects" || op=="describe") {
+            QJsonArray entries;
+            result.columns=QStringList{"API 名称","标签","属性"};
+            if (op=="objects") {
+                const auto document=read(api+(tooling?"/tooling/sobjects/":"/sobjects/"));
+                if (!document.value("sobjects").isArray()) fail("Salesforce 未返回对象目录。");
+                entries=document.value("sobjects").toArray();
+            } else {
+                const auto object=request.value("object").toString();
+                const auto document=read(salesforceDescribePath(api,object,tooling));
+                if (document.value("name").toString()!=object || !document.value("fields").isArray())
+                    fail("Salesforce 未确认对象及字段。");
+                const auto field=request.value("field").toString();
+                auto summary=document;
+                summary.remove("fields");
+                summary.remove("childRelationships");
+                if (field.isEmpty()) entries.append(summary);
+                for (const auto& item:document.value("fields").toArray())
+                    if (field.isEmpty() || item.toObject().value("name").toString()==field) entries.append(item);
+                if (entries.isEmpty()) fail("找不到指定字段。");
+            }
+            for (const auto& item:entries)
+                if (cancel->load() || !appendObject(item.toObject())) break;
+            return;
+        }
+
+        if (!op.isEmpty() && op!="query" && op!="queryAll" && op!="queryMore")
+            fail("Salesforce 支持 SOQL SELECT 或对象浏览命令。");
+        auto path=op=="queryMore"?salesforceNextPath(api,request.value("locator").toString(),tooling):
+            salesforceQueryPath(api,op.isEmpty()?script:request.value("soql").toString(),tooling,op=="queryAll");
+        QSet<QByteArray> visited;
+        const int pageLimit=50;
+        for (int page=0;page<pageLimit && !cancel->load();++page) {
+            if (visited.contains(path)) fail("Salesforce 返回了重复查询页。");
+            visited.insert(path);
+            const auto reply=read(path);
+            if (!reply.value("records").isArray() || !reply.value("done").isBool()) fail("Salesforce 查询结果格式无效。");
+            const auto records=reply.value("records").toArray();
+            if (result.columns.isEmpty() && !records.isEmpty()) {
+                for (const auto& row:records) {
+                    const auto fields=row.toObject().keys();
+                    for (const auto& field:fields) {
+                        if (field=="attributes" || result.columns.contains(field)) continue;
+                        if (result.columns.size()>=512) fail("Salesforce 查询字段超过 512 列。");
+                        result.columns<<field;
+                    }
+                }
+            }
+            for (const auto& row:records) {
+                if (cancel->load()) break;
+                if (!row.isObject()) fail("Salesforce 返回了无效记录。");
+                const auto record=row.toObject();
+                for (auto field=record.constBegin();field!=record.constEnd();++field)
+                    if (field.key()!="attributes" && !result.columns.contains(field.key()))
+                        fail("Salesforce 查询结果在分页时改变了字段，请缩小查询范围或显式选择字段。");
+                QVector<QVariant> cells;
+                cells.reserve(result.columns.size());
+                for (const auto& name:result.columns) {
+                    const auto value=record.value(name);
+                    if (value.isNull() || value.isUndefined()) cells<<QVariant{};
+                    else if (value.isDouble() || value.isBool()) cells<<value.toVariant();
+                    else {
+                        auto bytes=value.isObject()?QJsonDocument(value.toObject()).toJson(QJsonDocument::Compact):
+                            value.isArray()?QJsonDocument(value.toArray()).toJson(QJsonDocument::Compact):value.toString().toUtf8();
+                        if (bytes.size()>out.limits.maxCellBytes) {
+                            bytes.truncate(out.limits.maxCellBytes);
+                            result.cellTruncated=true;
+                        }
+                        cells<<QString::fromUtf8(bytes);
+                    }
+                }
+                if (!out.add(std::move(cells))) break;
+            }
+            if (reply.value("done").toBool()) break;
+            if (result.truncated || result.rows.size()>=out.limits.maxRows || page+1==pageLimit) {
+                result.truncated=true;
+                break;
+            }
+            path=salesforceNextPath(api,reply.value("nextRecordsUrl").toString(),tooling);
+        }
+        if (result.columns.isEmpty()) result.columns=QStringList{"记录"};
+    }
+
+    CatalogResult salesforceCatalog(const CatalogNode& parent,const Cancellation& cancel) {
+        CatalogResult out;
+        if (cancel->load()) { out.cancelled=true; return out; }
+        if (parent.kind=="connection") {
+            auto node=parent;
+            node.kind="salesforceObjects";
+            node.name="Salesforce 对象";
+            node.expandable=true;
+            out.nodes<<node;
+            return out;
+        }
+        const bool root=parent.kind=="salesforceObjects";
+        if (!root && parent.kind!="salesforceObject") return out;
+        try {
+            const auto api=salesforceApiPath(version_);
+            const auto target=root?api+"/sobjects/":salesforceDescribePath(api,parent.object);
+            const auto response=readJson(target,cancel).object();
+            if (!root && response.value("name")!=parent.object) fail("Salesforce 未确认指定对象。");
+            const auto array=response.value(root?"sobjects":"fields");
+            if (!array.isArray()) fail("Salesforce 目录格式无效。");
+            for (const auto& entry:array.toArray()) {
+                if (cancel->load()) break;
+                if (out.nodes.size()>=5000) { out.truncated=true; break; }
+                const auto object=entry.toObject();
+                const auto name=object.value("name").toString();
+                if (name.isEmpty() || name.size()>255) continue;
+                auto node=parent;
+                node.kind=root?"salesforceObject":"salesforceField";
+                if (root) {
+                    node.object=name;
+                    node.tableProperties["queryable"]=object.value("queryable").toBool();
+                }
+                node.name=name;
+                node.detail=object.value(root?"label":"type").toString().left(256);
+                node.expandable=root;
+                out.nodes<<std::move(node);
+            }
+        } catch (const Interrupted&) {
+            out.cancelled=true;
+        } catch (const std::exception& error) {
+            out.error=QString::fromUtf8(error.what());
+        }
+        out.cancelled|=cancel->load();
+        return out;
     }
 
     void messageOperation(const QJsonObject &command, native::Collector &out, const Cancellation &cancel) {
@@ -2154,6 +2313,11 @@ public:
                 hbaseOperation(command,out,cancel);
                 return std::move(out.result);
             }
+            if (info_.kind==K::Salesforce && operation!="info") {
+                salesforceOperation(script,command,out,cancel);
+                out.result.cancelled=cancel->load();
+                return std::move(out.result);
+            }
             if (info_.kind==K::Pulsar && operation!="info") {
                 pulsarOperation(command,out,cancel);
                 return std::move(out.result);
@@ -2209,6 +2373,18 @@ public:
         return std::move(out.result);
     }
     CatalogResult nativeCatalog(const CatalogNode &parent,const Cancellation &cancel) override {
+        if (info_.kind==K::Salesforce && parent.kind!="httpServiceInfo") {
+            auto catalog=salesforceCatalog(parent,cancel);
+            if (parent.kind=="connection" && !catalog.cancelled) {
+                auto info=parent;
+                info.kind="httpServiceInfo";
+                info.name="服务信息";
+                info.detail=version_;
+                info.expandable=false;
+                catalog.nodes.prepend(info);
+            }
+            return catalog;
+        }
         CatalogResult out;
         out.cancelled = cancel->load();
         if (usesRemoteSqliteDialect(info_.kind) && parent.kind != "connection")
