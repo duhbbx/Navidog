@@ -156,7 +156,8 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::NatsCommands:
   case A::ArtemisCommands:
   case A::SqsCommands:
-  case A::ServiceBusCommands: return Icon::Message;
+  case A::ServiceBusCommands:
+  case A::PubSubCommands: return Icon::Message;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
   case A::VectorCommands:
@@ -908,6 +909,29 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       draft(Icon::Export,"发布消息",publish,true);
       added=commands->menuAction();
       added->setObjectName("contextKafkaCommands");
+      break;
+    }
+    case A::PubSubCommands: {
+      auto* commands=addIconMenu(menu,Icon::Message,"Pub/Sub 消息");
+      const auto draft=[&](Icon icon,const QString& label,QJsonObject request) {
+        request["resource"]=node.object;
+        request["confirm"]="";
+        auto* action=addIconAction(*commands,icon,label,this,[this,id,request] {
+          newQuery(QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Indented)),id);
+        });
+        action->setEnabled(!readOnly);
+        if (request.value("operation")=="pull")
+          action->setToolTip("读取会暂时占用消息，确认截止后可能重新投递。");
+      };
+      if (node.kind=="pubSubTopic") {
+        draft(Icon::Query,"临时订阅新消息",{{"operation","subscribe"},{"seconds",10},{"count",10}});
+        draft(Icon::Export,"发布消息",{{"operation","publish"},{"body",""}});
+      } else {
+        draft(Icon::Views,"预览一批消息",{{"operation","pull"},{"count",10},{"seconds",10}});
+        draft(Icon::Search,"按消息 ID 过滤接收结果",{{"operation","pull"},{"messageId",""},{"count",20}});
+      }
+      added=commands->menuAction();
+      added->setObjectName("contextPubSubCommands");
       break;
     }
     case A::ServiceBusCommands: {

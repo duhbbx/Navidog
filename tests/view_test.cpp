@@ -18,6 +18,7 @@
 #include "navidog/artemis_commands.hpp"
 #include "navidog/sqs_commands.hpp"
 #include "navidog/service_bus_commands.hpp"
+#include "navidog/pubsub_commands.hpp"
 #include "../src/drivers/rabbitmq_stomp.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
@@ -272,6 +273,24 @@ private slots:
         const auto entry=QJsonDocument::fromJson(previewSql(profile,folders.nodes.last()).toUtf8()).object();
         QCOMPARE(entry.value("resource").toString(),"consumers");
         QCOMPARE(entry.value("vhost").toString(),"team/a");
+    }
+
+    void pubSubCommandsScopeProjectAndPreserveBinary() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::PubSub;
+        profile.database="fixture-project";
+        QCOMPARE(pubSubResourcePath(profile,"owned%events",true),QByteArray("/v1/projects/fixture-project/topics/owned%25events"));
+        QVERIFY_EXCEPTION_THROWN(pubSubResourcePath(profile,"projects/other-project/topics/test",true),std::runtime_error);
+        const auto read=parsePubSubCommand(profile,{{"operation","subscribe"},{"resource","owned-events"},
+            {"confirm","owned-events"},{"count",20}}, {3,4096,256});
+        QVERIFY(read.ephemeral);
+        QCOMPARE(read.body.value("maxMessages").toInt(),3);
+        const QJsonObject publish{{"operation","publish"},{"resource","owned-events"},{"confirm","owned-events"},
+            {"body_b64","AP8="},{"attributes",QJsonObject{{"fixture","value"}}}};
+        const auto request=parsePubSubCommand(profile,publish,{});
+        QCOMPARE(request.body.value("messages").toArray().first().toObject().value("data").toString(),"AP8=");
+        profile.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(parsePubSubCommand(profile,publish,{}),std::runtime_error);
     }
 
     void serviceBusMessageCommandsKeepManagementAndDataCredentialsSeparate() {

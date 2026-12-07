@@ -1,3 +1,4 @@
+#include "navidog/pubsub_commands.hpp"
 #include "navidog/sqs_commands.hpp"
 #include "navidog/service_bus_commands.hpp"
 #include "navidog/artemis_commands.hpp"
@@ -913,6 +914,138 @@ class HttpServiceDatabase final : public Database {
         result.truncated|=rows.size()>=operation.request.value("MaxNumberOfMessages").toInt();
     }
 
+    QJsonObject pubSubRequest(const QByteArray& method,const QByteArray& path,const QJsonObject& request,int timeout,
+                              const Cancellation& cancel,QueryResult* effect=nullptr) {
+        auto headers=headers_;
+        headers<<qMakePair(QByteArray("Content-Type"),QByteArray("application/json"));
+        const auto body=method=="GET" || method=="DELETE"?QByteArray{}:QJsonDocument(request).toJson(QJsonDocument::Compact);
+        native::HttpResponse response;
+        try {
+            response=transport_.request(method,path,body,headers,cancel,timeout);
+        } catch (...) {
+            if (!effect) throw;
+            effect->executionUnknown=true;
+            effect->error="Pub/Sub 请求状态未知，请先核对。";
+            return {};
+        }
+        const auto document=QJsonDocument::fromJson(response.body);
+        if (effect && (response.cancelled || response.status>=500 ||
+            (response.status==200 && !document.isObject()))) {
+            effect->executionUnknown=true;
+            effect->error="Pub/Sub 请求状态未知，请先核对。";
+            return {};
+        }
+        if (response.cancelled) throw Interrupted{};
+        if (method=="DELETE" && (response.status==404 || response.status==204)) return {};
+        if (response.status!=200 || !document.isObject())
+            fail(QString("Pub/Sub 请求失败（HTTP %1），请检查资源与 IAM 权限。").arg(response.status));
+        return document.object();
+    }
+
+    void pubSubOperation(const QJsonObject& input,native::Collector& out,const Cancellation& cancel) {
+        using O=PubSubCommand::Operation;
+        const auto operation=parsePubSubCommand(profile_,input,out.limits);
+        auto& result=out.result;
+        const auto target=QString::fromUtf8(QByteArray::fromPercentEncoding(operation.path.mid(4)));
+        const auto clip=[&](const QString& value) {
+            const auto limit=qMax(1,out.limits.maxCellBytes/int(sizeof(QChar)));
+            result.cellTruncated|=value.size()>limit;
+            return value.left(limit);
+        };
+        if (operation.operation==O::Publish) {
+            const auto reply=pubSubRequest("POST",operation.path+":publish",operation.body,timeout_,cancel,&result);
+            if (result.executionUnknown) return;
+            const auto ids=reply.value("messageIds").toArray();
+            if (ids.size()!=1 || ids.first().toString().isEmpty()) {
+                result.executionUnknown=true;
+                result.error="Pub/Sub 未返回消息 ID，请核对发布结果。";
+                return;
+            }
+            result.affectedRows=1;
+            result.columns=QStringList{"Topic","消息 ID"};
+            out.add({clip(target),clip(ids.first().toString())});
+            return;
+        }
+        auto subscription=operation.path;
+        QString temporary;
+        QString cleanupWarning;
+        const auto cleanup=[&] {
+            if (temporary.isEmpty()) return;
+            // Remove only a subscription we confirmed creating with our unique label.
+            try {
+                const auto cleanupCancel=cancellation();
+                const auto config=pubSubRequest("GET",subscription,{},qMin(timeout_,5000),cleanupCancel);
+                if (config.value("name").toString()!=temporary ||
+                    config.value("labels").toObject().value("navidog-preview").toString()!=temporary.section("navidog-preview-",-1))
+                    fail("订阅标识已变化。");
+                pubSubRequest("DELETE",subscription,{},qMin(timeout_,5000),cleanupCancel);
+            } catch (...) {
+                cleanupWarning="临时订阅未确认清除，将按配置自动过期。"+temporary;
+            }
+        };
+        if (operation.ephemeral) {
+            if (pubSubRequest("GET",operation.path,{},timeout_,cancel).value("name").toString()!=target)
+                fail("Pub/Sub 未确认现有 Topic。");
+            const auto label=QUuid::createUuid().toString(QUuid::Id128);
+            const auto name="navidog-preview-"+label;
+            subscription=pubSubResourcePath(profile_,name,false);
+            const QJsonObject body{{"topic",target},{"ackDeadlineSeconds",10},{"messageRetentionDuration","600s"},
+                {"expirationPolicy",QJsonObject{{"ttl","86400s"}}},
+                {"labels",QJsonObject{{"navidog-preview",label}}}};
+            const auto created=pubSubRequest("PUT",subscription,body,timeout_,cancel,&result);
+            temporary=QString::fromUtf8(subscription.mid(4));
+            if (result.executionUnknown) {
+                result.error+=" 可能创建了临时订阅 "+temporary+"，它将在一天不活动后过期。";
+                return;
+            }
+            if (created.value("name").toString()!=temporary || created.value("topic").toString()!=target ||
+                created.value("labels").toObject().value("navidog-preview")!=label) {
+                result.executionUnknown=true;
+                result.error="临时订阅未确认，请核对 "+temporary+"。";
+                return;
+            }
+        } else {
+            const auto config=pubSubRequest("GET",subscription,{},timeout_,cancel);
+            if (config.value("name").toString()!=target || config.value("detached").toBool() ||
+                !config.value("pushConfig").toObject().value("pushEndpoint").toString().isEmpty() ||
+                !config.value("bigqueryConfig").toObject().isEmpty() ||
+                !config.value("cloudStorageConfig").toObject().isEmpty() ||
+                !config.value("bigtableConfig").toObject().isEmpty())
+                fail("请选择现有的 Pull 订阅。");
+            if (!config.value("deadLetterPolicy").toObject().isEmpty() || config.value("enableMessageOrdering").toBool())
+                fail("已启用死信或消息排序的订阅请通过 Topic 的独立临时订阅检查。");
+        }
+
+        result.columns=QStringList{"消息 ID","排序键","发布时间","投递次数","消息体","属性"};
+        QJsonObject reply;
+        if (!cancel->load())
+            reply=pubSubRequest("POST",subscription+":pull",operation.body,(operation.seconds+1)*1000,cancel,&result);
+        cleanup();
+        if (!cleanupWarning.isEmpty()) result.error+=cleanupWarning;
+        if (result.executionUnknown || cancel->load()) {
+            result.cancelled=cancel->load() && result.error.isEmpty();
+            return;
+        }
+        const auto values=reply.value("receivedMessages").toArray();
+        for (const auto& value:values) {
+            if (cancel->load()) break;
+            const auto row=value.toObject(), message=row.value("message").toObject();
+            const auto id=message.value("messageId").toString(), key=message.value("orderingKey").toString();
+            if (id.isEmpty()) fail("Pub/Sub 响应缺少消息 ID。");
+            if ((!operation.filterId.isEmpty() && operation.filterId!=id) ||
+                (!operation.orderingKey.isEmpty() && operation.orderingKey!=key)) continue;
+            const auto encoded=message.value("data");
+            const auto bytes=QByteArray::fromBase64Encoding(encoded.toString().toLatin1(),QByteArray::AbortOnBase64DecodingErrors);
+            if ((!encoded.isUndefined() && !encoded.isString()) || !bytes) fail("Pub/Sub 消息体编码无效。");
+            const auto size=qMin<qsizetype>(bytes.decoded.size(),out.limits.maxCellBytes);
+            result.cellTruncated|=size<bytes.decoded.size();
+            if (!out.add({clip(id),clip(key),clip(message.value("publishTime").toString()),
+                row.value("deliveryAttempt").toInt(),bytes.decoded.left(size),
+                documentText(out,message.value("attributes").toObject())})) break;
+        }
+        result.truncated|=values.size()>=operation.count;
+    }
+
     void messageOperation(const QJsonObject &command, native::Collector &out, const Cancellation &cancel) {
         const auto op = command.value("operation").toString();
         const auto resource = command.value("resource").toString();
@@ -940,15 +1073,19 @@ class HttpServiceDatabase final : public Database {
                 const auto data=sqsRequest("GetQueueAttributes",{{"QueueUrl",url},{"AttributeNames",QJsonArray{"All"}}},0,cancel);
                 items.append(QJsonObject{{"name",url},{"attributes",data.value("Attributes")}});
             }
-        } else if (info_.kind == K::PubSub && (op == "topics" || op == "subscriptions")) {
-            auto path = "/v1/projects/" + resourceId(profile_.database) + "/" + op.toLatin1();
+        } else if (info_.kind==K::PubSub) {
+            if (op!="topics" && op!="subscriptions") {
+                pubSubOperation(command,out,cancel);
+                return;
+            }
+            auto path="/v1/projects/"+resourceId(profile_.database)+"/"+op.toLatin1();
             if (resource.isEmpty()) {
-                path += "?pageSize=" + QByteArray::number(count);
-                if (!token.isEmpty()) path += "&pageToken=" + QUrl::toPercentEncoding(token);
-                const auto response = readJson(path,cancel).object();
-                items = response.value(op).toArray();
-                next = response.value("nextPageToken").toString();
-            } else items.append(readJson(path + "/" + resourceId(resource.section('/', -1)),cancel).object());
+                path+="?pageSize="+QByteArray::number(count);
+                if (!token.isEmpty()) path+="&pageToken="+QUrl::toPercentEncoding(token);
+                const auto response=readJson(path,cancel).object();
+                items=response.value(op).toArray();
+                next=response.value("nextPageToken").toString();
+            } else items.append(readJson(pubSubResourcePath(profile_,resource,op=="topics"),cancel).object());
         } else if (info_.kind==K::ServiceBus && (op=="peek" || op=="follow" || op=="publish")) {
             const auto request=serviceBusMessageCommand(profile_,command,out.limits);
             const bool topicTarget=request.value("Queue").toString().isEmpty();
@@ -2231,6 +2368,7 @@ public:
                 }
                 if (info_.kind==K::Sqs) node.kind="sqsQueue";
                 if (info_.kind==K::ServiceBus && parent.key=="queues") node.kind="serviceBusQueue";
+                if (info_.kind==K::PubSub) node.kind=parent.key=="topics"?"pubSubTopic":"pubSubSubscription";
                 node.expandable = false;
                 if (info_.kind == K::ServiceBus && parent.key == "topics" && parent.kind == "messageGroup") {
                     node.kind = "serviceBusTopic";
