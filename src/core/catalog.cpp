@@ -990,6 +990,11 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   }
   if (usesRemoteSqliteDialect(p.driver) && (node.kind=="table" || node.kind=="view"))
     return "SELECT * FROM main." + quoteIdentifier(node.object, p.driver) + " LIMIT 200";
+  if (p.driver==DatabaseKind::Mqtt && node.kind=="mqttTopics")
+    return R"({"operation":"topics","filter":"#","seconds":3})";
+  if (p.driver==DatabaseKind::Mqtt && node.kind=="mqttTopic")
+    return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","subscribe"},{"filter",node.object},
+        {"retainedOnly",true},{"count",1},{"seconds",3}}).toJson(QJsonDocument::Compact));
   if (isHttpMetadataService(p.driver) || p.driver==DatabaseKind::Mqtt) return R"({"operation":"info"})";
   if (p.driver == DatabaseKind::RabbitMq) return rabbitMqCommand(node);
   if (isEtcd(p.driver)) return etcdCommand(node);

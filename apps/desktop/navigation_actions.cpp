@@ -157,7 +157,8 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::ArtemisCommands:
   case A::SqsCommands:
   case A::ServiceBusCommands:
-  case A::PubSubCommands: return Icon::Message;
+  case A::PubSubCommands:
+  case A::MqttCommands: return Icon::Message;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
   case A::VectorCommands:
@@ -909,6 +910,23 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       draft(Icon::Export,"发布消息",publish,true);
       added=commands->menuAction();
       added->setObjectName("contextKafkaCommands");
+      break;
+    }
+    case A::MqttCommands: {
+      auto* commands=addIconMenu(menu,Icon::Message,"MQTT 消息");
+      const auto filter=node.kind=="mqttTopic"?node.object:QString("#");
+      const auto draft=[&](Icon icon,const QString& label,const QJsonObject& request,bool writes=false) {
+        auto* action=addIconAction(*commands,icon,label,this,[this,id,request] {
+          newQuery(QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Indented)),id);
+        });
+        action->setEnabled(!writes || !readOnly);
+      };
+      draft(Icon::Views,"预览保留消息",{{"operation","subscribe"},{"filter",filter},{"retainedOnly",true},{"seconds",3}});
+      draft(Icon::Query,"订阅消息",{{"operation","subscribe"},{"filter",filter},{"seconds",5}});
+      draft(Icon::Export,"发布消息",{{"operation","publish"},{"topic",node.kind=="mqttTopic"?node.object:QString{}},
+            {"confirm",""},{"body",""},{"retain",false}},true);
+      added=commands->menuAction();
+      added->setObjectName("contextMqttCommands");
       break;
     }
     case A::PubSubCommands: {

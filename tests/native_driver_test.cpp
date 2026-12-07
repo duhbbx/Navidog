@@ -5776,7 +5776,7 @@ private slots:
             const auto db = connectDatabase(profile);
             QCOMPARE(db->serverVersion(),QString("MQTT 3.1.1"));
             const auto catalog = loadCatalog(*db,profile,{},token);
-            QCOMPARE(catalog.nodes.size(),1);
+            QCOMPARE(catalog.nodes.size(),2);
             const auto result = db->execute(previewSql(profile,catalog.nodes.front()),{},token);
             QVERIFY2(result.error.isEmpty(),qPrintable(result.error));
             QCOMPARE(result.rows.value(0).value(1).toString(),QString("已连接"));

@@ -19,6 +19,7 @@
 #include "navidog/sqs_commands.hpp"
 #include "navidog/service_bus_commands.hpp"
 #include "navidog/pubsub_commands.hpp"
+#include "navidog/mqtt_commands.hpp"
 #include "../src/drivers/rabbitmq_stomp.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
@@ -273,6 +274,25 @@ private slots:
         const auto entry=QJsonDocument::fromJson(previewSql(profile,folders.nodes.last()).toUtf8()).object();
         QCOMPARE(entry.value("resource").toString(),"consumers");
         QCOMPARE(entry.value("vhost").toString(),"team/a");
+    }
+
+    void mqttCommandsAndFramesPreserveBinary() {
+        QVERIFY(mqttTopicMatches("events/#","events"));
+        QVERIFY(mqttTopicMatches("events/+/done","events//done"));
+        QVERIFY(!mqttTopicMatches("#","$SYS/broker"));
+        QVERIFY(mqttTopicMatches("$SYS/#","$SYS/broker"));
+        QVERIFY(!mqttTopicMatches("events/#/done","events/one/done"));
+        QVERIFY_EXCEPTION_THROWN(parseMqttCommand(false,{{"operation","subscribe"},{"filter","$share/group/#"}}),std::runtime_error);
+        const auto binary=QByteArray::fromHex("00ff");
+        const auto msg=parseMqttPublication(0x3b,mqttField("events/new")+QByteArray::fromHex("aabb")+binary);
+        QVERIFY(msg.duplicate && msg.retained);
+        QCOMPARE(msg.id,quint16(0xaabb));
+        QCOMPARE(msg.payload,binary);
+        const auto publish=parseMqttCommand(false,{{"operation","publish"},{"topic","events/new"},
+            {"confirm","events/new"},{"body_b64","AP8="}});
+        QCOMPARE(publish.payload,binary);
+        QVERIFY_EXCEPTION_THROWN(parseMqttCommand(true,{{"operation","publish"},{"topic","events/new"},
+            {"confirm","events/new"},{"body","fixture"}}),std::runtime_error);
     }
 
     void pubSubCommandsScopeProjectAndPreserveBinary() {
