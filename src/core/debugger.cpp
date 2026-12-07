@@ -245,6 +245,8 @@ DebugCapabilities debugCapabilities(K k, const QString &version) {
         c.summary = "使用 DBMS_OUTPUT 记录例程输出。在跟踪调用中查看同一数据库会话的输出。";
     } else if (k == K::XuguDb) {
         c.summary = "使用 DBMS_OUTPUT.PUT_LINE 记录变量，通过 JDBC 查看同一次调用的输出和诊断消息。";
+    } else if (k == K::Redshift) {
+        c.summary = "跟踪函数调用的查询状态、耗时和错误；存储过程还可通过 RAISE NOTICE 查看变量。";
     } else
         c.summary = databaseKindName(k) +
                     " 没有 Navidog "
@@ -712,6 +714,10 @@ QString splTraceStartSql(const QString &serverPath) {
         fail("请填写有效的服务器追踪文件路径（最多 255 字节）。");
     return "SET DEBUG FILE TO " + lit(serverPath, K::Informix) + ";\nTRACE ON;\n";
 }
+bool canInsertRoutineTrace(K kind, const SourceDefinition& definition) {
+    return kind != K::Redshift || definition.node.kind == "procedure";
+}
+
 QString debugOutputSql(K kind, const QStringList &variables,
                        bool functionBody) {
     if (variables.size() > 256)
@@ -729,7 +735,10 @@ QString debugOutputSql(K kind, const QStringList &variables,
         else if (usesOracleSql(kind) || kind == K::SunDb)
             lines << "DBMS_OUTPUT.PUT_LINE(" + lit(v + "=", kind) + " || " +
                          castText(kind, v) + ");";
-        else if (usesPostgresCompatibleSql(kind))
+        else if (kind == K::Redshift) {
+            if (functionBody) fail("Redshift SQL 函数支持查询诊断，存储过程可以插入变量输出。");
+            lines << "RAISE NOTICE '% = %', " + lit(v, kind) + ", " + v + ";";
+        } else if (usesPostgresCompatibleSql(kind))
             lines << "RAISE NOTICE '% = %', " + lit(v, kind) + ", " + v + ";";
         else if (kind == K::SQLServer)
             lines << "PRINT " + lit(v + "=", kind) + " + COALESCE(" +

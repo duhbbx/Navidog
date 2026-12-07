@@ -537,7 +537,9 @@ void DebugPane::setContext(const navidog::ConnectionProfile &profile,
     code_->setPlainText(routineBody(definition, profile.driver));
     const bool splTrace = navidog::supportsSplFileTrace(profile.driver);
     const bool jdbcTrace = navidog::supportsJdbcRoutineTrace(profile.driver);
-    source_->setDebugAssistanceEnabled(!splTrace || navidog::canTraceSplDefinition(definition), splTrace, jdbcTrace);
+    const bool canInsert = navidog::canInsertRoutineTrace(profile.driver,definition) &&
+        (!splTrace || navidog::canTraceSplDefinition(definition));
+    source_->setDebugAssistanceEnabled(canInsert, splTrace, jdbcTrace);
     if (splTrace)
         status_->setText(navidog::canTraceSplDefinition(definition) ? "SPL 追踪就绪" : "请读取原生 SPL 例程定义");
     capability_->setText(navidog::debugLevelName(capabilities_.level) + " · " +
@@ -641,7 +643,7 @@ void DebugPane::updateControls() {
     };
     for (auto *button : {logButton_, createLogButton_, selectionButton_})
         showControl(button, !spl && !jdbcTrace);
-    showControl(outputButton_, !spl || loadedSpl);
+    showControl(outputButton_, (!spl || loadedSpl) && navidog::canInsertRoutineTrace(profile_.driver,definition_));
     outputButton_->setText(spl ? "插入变量追踪" : "插入调试输出");
     outputButton_->setEnabled((!spl && !jdbcTrace) || writableSpl ||
         (jdbcTrace && !profile_.readOnly && !profile_.http.enabled &&
@@ -1512,6 +1514,14 @@ void DebugPane::showGuide() {
         "① 在测试例程的可执行语句区插入追踪开始，可按需插入变量追踪和结束语句。\n\n"
         "② 核对并保存例程，生成调用 SQL，填入测试参数后执行。\n\n"
         "③ 从数据库服务器取回日志，在此打开、选择和复制。测试结束后移除追踪语句。"
+        : profile_.driver == navidog::DatabaseKind::Redshift && definition_.node.kind == "function" ?
+        "① 点击“跟踪例程调用”，并提供明确的参数值。\n\n"
+        "② 执行后对照返回值或报错。\n\n"
+        "③ 在调用结果的“会话跟踪”页查看 Redshift 返回的查询状态和耗时。"
+        : profile_.driver == navidog::DatabaseKind::Redshift ?
+        "① 在测试存储过程中插入 RAISE NOTICE 语句并保存。\n\n"
+        "② 点击“跟踪例程调用”，填入参数后执行。\n\n"
+        "③ 在调用结果的“会话跟踪”页查看状态、耗时和输出的变量。"
         : navidog::supportsJdbcRoutineTrace(profile_.driver) ?
         "① 在测试例程中插入变量输出并保存。\n\n"
         "② 点击“跟踪例程调用”，填入参数后执行。\n\n"

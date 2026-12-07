@@ -722,9 +722,14 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
     if (sqlServer) note->setText(note->text()+" 有声明默认值的输入参数可选择默认值。");
     if (postgres) note->setText(note->text()+" 可省略末尾带默认值的参数。重载例程需要全部输入参数。");
     if (db2) note->setText(note->text()+" Db2 调用使用已选择的签名，需要填写全部输入参数。");
-    if (trace) note->setText(note->text()+(navidog::supportsJdbcRoutineTrace(connection.driver)
-        ? " 此次调用将收集同一会话中由 DBMS_OUTPUT.PUT_LINE 记录的输出。"
-        : " 此次调用会返回服务器会话跟踪。"));
+    if (trace) {
+        const auto hint = connection.driver == navidog::DatabaseKind::Redshift
+            ? " 此次调用将读取 Redshift 的查询诊断及本次存储过程消息。"
+            : navidog::supportsJdbcRoutineTrace(connection.driver)
+                ? " 此次调用将收集同一会话中由 DBMS_OUTPUT.PUT_LINE 记录的输出。"
+                : " 此次调用会返回服务器会话跟踪。";
+        note->setText(note->text()+hint);
+    }
     note->setWordWrap(true);
     layout->addWidget(note);
     auto* form = new QWidget;
@@ -859,7 +864,8 @@ void showRoutineCall(QWidget* parent, const navidog::ConnectionProfile& connecti
             const auto append = [&](navidog::QueryResult part) {
                 clipped |= part.truncated || part.cellTruncated;
                 if (part.columns.isEmpty()) return;
-                const bool traceResult = trace && part.columns == QStringList{"会话跟踪"};
+                const bool traceResult = trace && (part.columns == QStringList{"会话跟踪"} ||
+                    (connection.driver == navidog::DatabaseKind::Redshift && part.columns.value(0) == "会话跟踪"));
                 auto* grid = new ui::ObjectGrid;
                 auto* model = new ResultModel(grid);
                 model->setResult(std::move(part));

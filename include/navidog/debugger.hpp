@@ -14,8 +14,9 @@ constexpr bool supportsSplFileTrace(DatabaseKind kind) {
     return kind == DatabaseKind::Informix || kind == DatabaseKind::GBase8s;
 }
 constexpr bool supportsJdbcRoutineTrace(DatabaseKind kind) {
-    return kind == DatabaseKind::SunDb || kind == DatabaseKind::XuguDb;
+    return kind == DatabaseKind::SunDb || kind == DatabaseKind::XuguDb || kind == DatabaseKind::Redshift;
 }
+bool canInsertRoutineTrace(DatabaseKind, const SourceDefinition&);
 constexpr bool supportsAssistedRoutineDebug(DatabaseKind kind) {
     return supportsSplFileTrace(kind) || supportsJdbcRoutineTrace(kind) ||
         supportsMySqlTestCopy(kind) || kind == DatabaseKind::OceanBase ||

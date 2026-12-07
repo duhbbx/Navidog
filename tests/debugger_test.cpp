@@ -1,6 +1,7 @@
 #include "navidog/debugger.hpp"
 #include "../src/core/intersystems_debugger.hpp"
 #include "navidog/jdbc_routine_call.hpp"
+#include "navidog/redshift_routines.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
 #include <QJsonDocument>
 #include <QFile>
@@ -97,6 +98,48 @@ class SunDbTraceDatabase final : public Database {
     }
     QStringList tables() override { return {}; }
     QString serverVersion() override { return "SUNDB 5 fixture"; }
+};
+class RedshiftTraceDatabase final : public Database {
+  public:
+    QStringList statements;
+    QString group;
+    bool failed = false;
+    bool ambiguous = false;
+    bool called = false;
+    const QString uuid = "c82e6da7-c4ef-43a3-808d-321434a8c4e6";
+
+    QueryResult execute(const QString& sql, QueryLimits limits, const Cancellation& cancel) override {
+        return executeBound(sql,{},limits,cancel);
+    }
+    QueryResult executeBound(const QString& sql, const QVector<QVariant>& bindings,
+                             QueryLimits limits, const Cancellation&) override {
+        statements << sql;
+        if (sql.startsWith("SET query_group TO")) {
+            group = sql.section('\'',1,1);
+            if (group.size()!=28) throw std::runtime_error("query group exceeds Redshift label limit");
+        } else if (sql == "SELECT pg_catalog.pg_backend_pid()") return rows({{21}});
+        else if (sql.startsWith("SELECT \"ops\".") || sql.startsWith("CALL \"ops\".")) {
+            if (called || bindings != QVector<QVariant>{QString("5")})
+                throw std::runtime_error("routine called more than once or with incorrect binding");
+            called = true;
+            if (failed) throw std::runtime_error("fixture CALL failure");
+            return rows({{42}});
+        } else if (sql.contains("sys_query_history")) {
+            if (bindings != QVector<QVariant>{21,"warehouse",group,failed ? "CALL \"ops\".\"test\"(" :
+                "SELECT \"ops\".\"test\"("})
+                throw std::runtime_error("query diagnostics narrowed to the wrong invocation");
+            auto result = rows({{71,uuid,failed ? "failed" : "success",512,12,500,failed ? "fixture CALL failure" : ""}});
+            if (ambiguous) result.rows << result.rows.front();
+            return result;
+        } else if (sql.contains("sys_procedure_messages")) {
+            if (bindings.size()!=2 || bindings.front().toLongLong()!=71 || bindings.back()!=uuid || limits.maxRows!=501)
+                throw std::runtime_error("messages must belong to the exact procedure query");
+            return rows({{"NOTICE",7,"p_value = 5"}});
+        }
+        return {};
+    }
+    QStringList tables() override { return {}; }
+    QString serverVersion() override { return "Redshift trace fixture"; }
 };
 struct Probe {
     QStringList calls;
@@ -752,6 +795,40 @@ done
         const auto malformed = executeSunDbRoutineTrace(invalid, call, cancel);
         QVERIFY(malformed.moreResults.front().rows.front().front().toString().contains("无效的追踪状态"));
         QVERIFY(debugOutputSql(K::SunDb, {"p_value"}).contains("DBMS_OUTPUT.PUT_LINE"));
+    }
+    void redshiftTraceKeepsOneCallAndCorrelatesItsServerMessages() {
+        using K = DatabaseKind;
+        SourceDefinition definition;
+        definition.exists = true;
+        definition.node.kind = "function";
+        definition.node.database = "warehouse";
+        definition.node.schema = "ops";
+        definition.node.object = "test";
+        CatalogNode argument;
+        argument.name="p_value";
+        argument.detail="IN INTEGER";
+        definition.parameters << argument;
+        const QHash<int,JdbcRoutineArgument> arguments{{0,{JdbcRoutineArgumentMode::Value,"5"}}};
+        const auto token = cancellation();
+        for (bool ambiguous : {false,true}) {
+            RedshiftTraceDatabase driver;
+            driver.ambiguous = ambiguous;
+            const auto value = executeRedshiftRoutineTrace(driver,definition,jdbcRoutineCall(K::Redshift,definition,arguments),token);
+            QCOMPARE(value.rows.value(0).value(0).toInt(),42);
+            QVERIFY(value.error.isEmpty());
+            QVERIFY(driver.called);
+            QCOMPARE(value.moreResults.size(),1);
+            QCOMPARE(value.moreResults.front().rows.value(1).value(0).toString(),ambiguous ? QString("读取诊断") : QString("查询 ID"));
+        }
+        QVERIFY(!canInsertRoutineTrace(K::Redshift,definition));
+        definition.node.kind = "procedure";
+        RedshiftTraceDatabase driver;
+        driver.failed = true;
+        const auto value = executeRedshiftRoutineTrace(driver,definition,jdbcRoutineCall(K::Redshift,definition,arguments),token);
+        QCOMPARE(value.error,QString("fixture CALL failure"));
+        QCOMPARE(value.moreResults.value(0).rows.last().value(1).toString(),QString("p_value = 5"));
+        QVERIFY(driver.statements.contains("RESET query_group"));
+        QVERIFY(debugOutputSql(K::Redshift,{"p_value"},false).startsWith("RAISE NOTICE"));
     }
     void discoverySkipsCommentsAndStrings() {
         auto v = discoverDebugVariables(

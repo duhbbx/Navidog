@@ -5,6 +5,7 @@
 #include "navidog/sql.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/debugger.hpp"
+#include "navidog/redshift_routines.hpp"
 
 #include <QRegularExpression>
 #include <QScopeGuard>
@@ -449,6 +450,8 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
             now.tableProperties.value("defaulted") != before.tableProperties.value("defaulted"))
             fail("例程参数已变化，请重新读取后调用。");
     }
+    if (trace && redshift)
+        return executeRedshiftRoutineTrace(*db, current, call, cancel);
     if (trino || redshift || ((db2 || derby) && definition.node.kind == "function")) {
         QVector<QVariant> bound;
         for (const auto& parameter : call.parameters) bound << parameter.value;
