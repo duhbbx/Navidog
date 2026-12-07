@@ -8,6 +8,7 @@
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include <QString>
 class QWidget;
+class AgentMcpRuntime;
 enum class SshCursorStyle { Remote, Block, Bar, Underline };
 struct DatabaseConsoleSettings {
   static constexpr int minFontSize = 8, maxFontSize = 24;
@@ -64,8 +65,11 @@ ApplicationSettings loadApplicationSettings(const QString &path);
 void saveApplicationSettings(const QString &path, const ApplicationSettings &);
 
 inline constexpr int aiSettingsCategory = 10;
+inline constexpr int mcpSettingsCategory = 11;
 
 bool editApplicationSettings(QWidget *, const QString &path,
                              quesail::sql::compiler::Dialect,
                              const QString &sample, int category = 0,
-                             QHash<QString, quesail::AiProfileSecrets> *aiSessionSecrets = nullptr);
+                             QHash<QString, quesail::AiProfileSecrets> *aiSessionSecrets = nullptr,
+                             AgentMcpRuntime *mcpRuntime = nullptr,
+                             const QVector<quesail::ConnectionProfile> &profiles = {});

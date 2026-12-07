@@ -53,10 +53,10 @@ QString profileIdentity(const ConnectionProfile &profile) {
 
 class Deadline {
 public:
-    explicit Deadline(const Cancellation &external)
-        : token(external ? external : std::make_shared<std::atomic_bool>(false)), worker_([this] {
+    Deadline(const Cancellation &external, int seconds)
+        : token(external ? external : std::make_shared<std::atomic_bool>(false)), worker_([this, seconds] {
         std::unique_lock<std::mutex> lock(mutex_);
-        if (!finished_.wait_for(lock, std::chrono::seconds(10), [this] { return done_; }))
+        if (!finished_.wait_for(lock, std::chrono::seconds(seconds), [this] { return done_; }))
             token->store(true);
     }) {}
     ~Deadline() {
@@ -537,8 +537,10 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
                              const Cancellation &cancellation, AgentReadSession *session, const ConnectionProfile *runtime) {
     if (cancellation && cancellation->load())
         return failure("CANCELLED", "The client cancelled the tool request.");
+    AgentPreferences preferences;
     try {
-        if (loadAgentPreferences(workspace).disabledTools.contains(name))
+        preferences = loadAgentPreferences(workspace);
+        if (preferences.disabledTools.contains(name))
             return failure("TOOL_DISABLED", "This tool is disabled in the workspace MCP permissions.");
     } catch (const std::exception &) {
         return failure("POLICY_UNAVAILABLE", "Quesail could not read the workspace tool policy.");
@@ -546,7 +548,8 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
     if (isAgentDocumentTool(name)) {
         if (session)
             return failure("SESSION_UNSUPPORTED", "This document tool uses its own read-only connection.");
-        return runAgentDocumentTool(workspace, name, args, cancellation, runtime);
+        Deadline deadline(cancellation, preferences.queryTimeoutSeconds);
+        return runAgentDocumentTool(workspace, name, args, deadline.token, runtime, preferences.queryTimeoutSeconds);
     }
     const bool list = name == "quesail_connections";
     const bool describe = name == "quesail_describe";
@@ -683,9 +686,9 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
     if (agentSupportsDatabaseScopes(profile.driver))
         profile.database = resolvedDatabase;
     profile.advanced.initialSql.clear();
-    profile.advanced.connectTimeout = std::clamp(profile.advanced.connectTimeout, 1, 5);
-    profile.advanced.readTimeout = 10;
-    profile.advanced.writeTimeout = 10;
+    profile.advanced.connectTimeout = std::clamp(profile.advanced.connectTimeout, 1, std::min(5, preferences.queryTimeoutSeconds));
+    profile.advanced.readTimeout = preferences.queryTimeoutSeconds;
+    profile.advanced.writeTimeout = preferences.queryTimeoutSeconds;
     if (sample || opening || query || profile.driver == DatabaseKind::DuckDb)
         profile.readOnly = true;
     if (profile.driver == DatabaseKind::SQLite) {
@@ -697,7 +700,7 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
         return failure("DATABASE_REQUIRED", "Set the initial database for this connection in Quesail, then share it again.");
     }
 
-    Deadline deadline(cancellation);
+    Deadline deadline(cancellation, preferences.queryTimeoutSeconds);
     if (opening) {
         try {
             auto db = connectDatabase(profile);

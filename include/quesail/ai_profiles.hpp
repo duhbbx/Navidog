@@ -12,7 +12,20 @@ struct AiProfile {
     AiApi api = AiApi::ChatCompletions;
     int rounds = 8;
     int maxRetries = 2;
+    int contextTokens = 0;
+    int outputTokens = 0;
+    bool sendApiKey = true;
 };
+
+struct AiAssistantPreferences {
+    QString fontFamily;
+    int fontSize = 0;
+    bool startInAgent = false;
+    bool restoreLastTurn = true;
+};
+
+AiAssistantPreferences loadAiAssistantPreferences(const QString &workspace);
+void saveAiAssistantPreferences(const QString &workspace, const AiAssistantPreferences &preferences);
 
 struct AiProfileCatalog {
     QVector<AiProfile> entries;

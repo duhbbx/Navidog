@@ -7,6 +7,8 @@
 #include "redis_workspace_tools.hpp"
 #include "redis_value_formats.hpp"
 #include "quesail/database.hpp"
+#include "agent_mcp_settings.hpp"
+#include "quesail/agent_management.hpp"
 #include "workspace_session_store.hpp"
 #include "quesail/ssh_tunnel.hpp"
 #include <QInputDialog>
@@ -271,15 +273,15 @@ private slots:
         const auto workspace = quesail::localStorePath(directory.path());
         quesail::AiProfile original;
         original.id = "preferences-fixture";
-        original.name = "Fixture model";
+        original.name = "本机模型服务";
         original.endpoint = "http://127.0.0.1:2222/v1/chat/completions";
         original.model = "before";
         auto second = original;
         second.id = "second-fixture";
-        second.name = "Second fixture";
+        second.name = "团队模型网关";
         auto offline = original;
         offline.id = "offline-fixture";
-        offline.name = "Offline CLI fixture";
+        offline.name = "本机 Codex";
         offline.provider = quesail::AiProviderKind::Codex;
         offline.executable = directory.filePath("uninstalled-cli");
         quesail::saveAiProfiles(workspace, {{original, second, offline}, original.id});
@@ -299,11 +301,29 @@ private slots:
                 categories->setCurrentItem(categories->findItems("AI", Qt::MatchExactly).first());
                 auto *page = dialog->findChild<QWidget *>("aiModelPreferences");
                 QVERIFY(page && page->isVisible());
+                auto *list = page->findChild<QTreeWidget *>("aiProfileList");
+                QVERIFY(list && list->isVisible());
+                QCOMPARE(list->topLevelItemCount(), 3);
+                QCOMPARE(list->topLevelItem(0)->text(3), QString("当前"));
+                if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty()) {
+                    QCoreApplication::processEvents();
+                    QVERIFY(dialog->grab().save(QDir(path).filePath("ai-profiles.png")));
+                }
+                page->findChild<QPushButton *>("aiEditProfile")->click();
                 page->findChild<QComboBox *>("aiModel")->setEditText("updated");
                 page->findChild<QComboBox *>("aiReasoningLevel")->setEditText("extra-high");
                 page->findChild<QSpinBox *>("aiMaxRetries")->setValue(3);
-                page->findChild<QComboBox *>("aiModelProfiles")->setCurrentIndex(1);
+                page->findChild<QSpinBox *>("aiContextTokens")->setValue(8192);
+                page->findChild<QSpinBox *>("aiOutputTokens")->setValue(256);
+                page->findChild<QPushButton *>("aiFinishProfile")->click();
+                list->setCurrentItem(list->topLevelItem(1));
+                page->findChild<QPushButton *>("aiMakeCurrentProfile")->click();
+                page->findChild<QPushButton *>("aiEditProfile")->click();
                 page->findChild<QComboBox *>("aiModel")->setEditText("second-updated");
+                page->findChild<QPushButton *>("aiFinishProfile")->click();
+                auto *fontSize = page->findChild<QComboBox *>("aiChatFontSize");
+                fontSize->setCurrentIndex(fontSize->findData(16));
+                page->findChild<QComboBox *>("aiDefaultMode")->setCurrentIndex(1);
                 dialog->findChild<QDialogButtonBox *>()->button(commit ? QDialogButtonBox::Save : QDialogButtonBox::Cancel)->click();
             });
             window.findChild<QAction *>("applicationSettingsAction")->trigger();
@@ -315,9 +335,122 @@ private slots:
         QCOMPARE(saved.model, QString("updated"));
         QCOMPARE(saved.maxRetries, 3);
         QCOMPARE(saved.reasoning, QString("extra-high"));
+        QCOMPARE(saved.contextTokens, 8192);
+        QCOMPARE(saved.outputTokens, 256);
         QCOMPARE(quesail::loadAiProfiles(workspace).entries.at(1).model, QString("second-updated"));
         QCOMPARE(quesail::loadAiProfiles(workspace).entries.at(2).executable, offline.executable);
         QCOMPARE(assistant->findChild<QComboBox *>("aiActiveModel")->currentData().toString(), second.id);
+        QCOMPARE(assistant->findChild<QPlainTextEdit *>("aiQuestion")->font().pointSize(), 16);
+        assistant->findChild<QPushButton *>("aiNewChat")->click();
+        QVERIFY(assistant->findChild<QComboBox *>("aiMode")->currentData().toBool());
+    }
+
+    void mcpPreferencesShowAndSaveCapabilities() {
+        using namespace quesail;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto workspace = localStorePath(dir.path());
+        ConnectionProfile connection;
+        connection.id = "preferences-fixture";
+        connection.name = "本地示例";
+        connection.driver = DatabaseKind::SQLite;
+        connection.database = ensureDemoDatabase(dir.path());
+        ProfileStore(workspace).save({connection});
+        MainWindow window(dir.path(), nullptr, nullptr, false);
+        window.show();
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<QDialog *>("applicationSettings");
+            QVERIFY(dialog);
+            const auto reject = qScopeGuard([&] { if (dialog->isVisible()) dialog->reject(); });
+            auto *categories = dialog->findChild<QListWidget *>("settingsCategories");
+            categories->setCurrentRow(mcpSettingsCategory);
+            auto *tabs = dialog->findChild<QTabWidget *>("mcpSettingsTabs");
+            QVERIFY(tabs && tabs->isVisible());
+            QCOMPARE(tabs->count(), 3);
+            auto *clients = tabs->findChild<QComboBox *>("mcpClientFormat");
+            clients->setCurrentIndex(2);
+            const auto config = QJsonDocument::fromJson(tabs->findChild<QPlainTextEdit *>("mcpConfigPreview")->toPlainText().toUtf8()).object();
+            QCOMPARE(config.value("servers").toObject().value("quesail").toObject().value("type").toString(), QString("stdio"));
+            tabs->findChild<QSpinBox *>("mcpQueryTimeout")->setValue(25);
+            if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty()) {
+                QCoreApplication::processEvents();
+                QVERIFY(dialog->grab().save(QDir(path).filePath("mcp-preferences.png")));
+            }
+            tabs->setCurrentIndex(1);
+            auto *tree = tabs->findChild<QTreeWidget *>("mcpToolList");
+            const auto matches = tree->findItems("quesail_query", Qt::MatchExactly | Qt::MatchRecursive);
+            QCOMPARE(matches.size(), 1);
+            matches.front()->setCheckState(0, Qt::Unchecked);
+            tabs->setCurrentIndex(2);
+            for (auto *select : tabs->currentWidget()->findChildren<QComboBox *>())
+                if (select->accessibleName().startsWith(connection.name)) select->setCurrentIndex(select->findData(int(AgentPermission::ReadOnly)));
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+        window.findChild<QAction *>("applicationSettingsAction")->trigger();
+        QCOMPARE(loadAgentPreferences(workspace).queryTimeoutSeconds, 25);
+        QVERIFY(loadAgentPreferences(workspace).disabledTools.contains("quesail_query"));
+        QCOMPARE(agentPermission(loadAgentPolicy(workspace), connection), AgentPermission::ReadOnly);
+    }
+
+    void aiProfileListCreatesAnOllamaPreset() {
+        using namespace quesail;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto workspace = localStorePath(dir.path());
+        saveAiProfiles(workspace, {});
+        MainWindow window(dir.path(), nullptr, nullptr, false);
+        window.show();
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<QDialog *>("applicationSettings");
+            QVERIFY(dialog);
+            const auto reject = qScopeGuard([&] { if (dialog->isVisible()) dialog->reject(); });
+            dialog->findChild<QListWidget *>("settingsCategories")->setCurrentRow(aiSettingsCategory);
+            auto *list = dialog->findChild<QTreeWidget *>("aiProfileList");
+            QVERIFY(!list->isVisible());
+            dialog->findChild<QPushButton *>("aiAddProfile")->click();
+            auto *preset = dialog->findChild<QComboBox *>("aiProviderPreset");
+            QVERIFY(preset && preset->isVisible());
+            preset->setCurrentIndex(4);
+            QVERIFY(QMetaObject::invokeMethod(preset, "activated", Qt::DirectConnection, Q_ARG(int, 4)));
+            dialog->findChild<QLineEdit *>("aiProfileName")->setText("本机 Ollama");
+            dialog->findChild<QComboBox *>("aiModel")->setEditText("fixture-local");
+            if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty()) {
+                QCoreApplication::processEvents();
+                QVERIFY(dialog->grab().save(QDir(path).filePath("ai-profile-editor.png")));
+            }
+            dialog->findChild<QPushButton *>("aiFinishProfile")->click();
+            QVERIFY(list->isVisible());
+            QCOMPARE(list->topLevelItemCount(), 1);
+            QCOMPARE(list->topLevelItem(0)->text(3), QString("当前"));
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        });
+        window.findChild<QAction *>("applicationSettingsAction")->trigger();
+        const auto config = loadAiProfiles(workspace);
+        QCOMPARE(config.entries.size(), 1);
+        QCOMPARE(config.entries.front().endpoint, QString("http://127.0.0.1:11434/v1/chat/completions"));
+        QVERIFY(!config.entries.front().sendApiKey);
+        QCOMPARE(config.current, config.entries.front().id);
+    }
+
+    void mcpServiceSurvivesClosingPreferences() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        quesail::LocalStore store(quesail::localStorePath(dir.path()));
+        AgentMcpRuntime runtime(dir.path());
+        runtime.toggleHttp(0);
+        QTRY_VERIFY_WITH_TIMEOUT(runtime.port() > 0, 5000);
+        const int port = runtime.port();
+        {
+            std::function<bool()> save;
+            std::unique_ptr<QWidget> page(createAgentMcpSettings(runtime, {}, save));
+            page->findChild<QComboBox *>("mcpTransport")->setCurrentIndex(1);
+            const auto preview = page->findChild<QPlainTextEdit *>("mcpConfigPreview")->toPlainText();
+            QVERIFY(preview.contains(QString::number(port)));
+            QVERIFY(!preview.contains(QString::fromLatin1(quesail::agentHttpToken(quesail::localStorePath(dir.path())))));
+        }
+        QCOMPARE(runtime.port(), port);
+        runtime.toggleHttp(port);
+        QTRY_VERIFY(!runtime.active());
     }
 
     void packageEditorsKeepSeparateIdentityAndRestorableDrafts() {
@@ -6248,7 +6381,7 @@ private slots:
                     if (!passed) qWarning("Settings check failed: %s", detail);
                     saw &= passed;
                 };
-                check(dialog->windowTitle() == "首选项" && categories->count() == 11 && pages->count() == 11 &&
+                check(dialog->windowTitle() == "首选项" && categories->count() == 12 && pages->count() == 12 &&
                       categories->item(9)->text() == "对象导航" &&
                       categories->item(aiSettingsCategory)->text() == "AI" &&
                       tabs->count() == 4 && categories->currentRow() == 3 &&

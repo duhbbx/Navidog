@@ -812,6 +812,39 @@ private slots:
         client.send(options, aiAssistantMessages({{"question", "Reasoning fixture"}}));
         QTRY_COMPARE(outgoing.value("reasoning_effort").toString(), options.reasoning);
     }
+
+    void modelProfileRequestUsesAuthAndBudget() {
+        QTcpServer model;
+        QVERIFY(model.listen(QHostAddress::LocalHost));
+        QByteArray headers;
+        QJsonObject sent;
+        installModelFixture(model, [&](const QByteArray &request, const QJsonObject &body) -> QJsonObject {
+            headers = request;
+            sent = body;
+            return {{"choices", QJsonArray{QJsonObject{{"message", QJsonObject{{"content", "Fixture ready"}}}}}}};
+        });
+        AiProfile profile;
+        profile.endpoint = QString("http://127.0.0.1:%1/v1/chat/completions").arg(model.serverPort());
+        profile.model = "fixture";
+        profile.outputTokens = 256;
+        profile.contextTokens = 1600;
+        profile.sendApiKey = false;
+        AiProfileSecrets secrets{"fixture-not-to-send", {{"X-Test", "works"}}};
+        auto request = aiModelRequest(profile, secrets);
+        AiCompletion client;
+        QSignalSpy completed(&client, &AiCompletion::completed);
+        QSignalSpy failed(&client, &AiCompletion::failed);
+        const auto prompt = aiAssistantMessages({{"question", "Check configured budget."}});
+        client.send(request, prompt);
+        QTRY_COMPARE(completed.size(), 1);
+        QCOMPARE(sent.value("max_tokens").toInt(), 256);
+        QVERIFY(!headers.toLower().contains("authorization:"));
+        QVERIFY(headers.toLower().contains("x-test: works"));
+        request.contextTokens = 100;
+        client.send(request, prompt);
+        QCOMPARE(failed.size(), 1);
+        QVERIFY(!client.active());
+    }
 };
 
 QTEST_GUILESS_MAIN(AgentAccessTest)

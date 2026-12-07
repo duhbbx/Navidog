@@ -59,7 +59,7 @@ QJsonArray agentDocumentTools() {
 }
 
 AgentToolResult runAgentDocumentTool(const QString &workspace, const QString &name, const QJsonObject &arguments,
-                                     const Cancellation &external, const ConnectionProfile *runtime) {
+                                     const Cancellation &external, const ConnectionProfile *runtime, int timeoutSeconds) {
     const bool redis = name.startsWith("quesail_redis_");
     const bool scan = name == "quesail_redis_scan";
     const bool listing = name == "quesail_mongo_collections";
@@ -101,9 +101,9 @@ AgentToolResult runAgentDocumentTool(const QString &workspace, const QString &na
         return fail("CREDENTIALS_REQUIRED", "Save connection credentials or configure explicit passwordless access in Quesail.");
     auto profile = runtimeReady ? *runtime : *selected;
     profile.advanced.initialSql.clear();
-    profile.advanced.connectTimeout = 5;
-    profile.advanced.readTimeout = 8;
-    profile.advanced.writeTimeout = 8;
+    profile.advanced.connectTimeout = qMin(5, timeoutSeconds);
+    profile.advanced.readTimeout = timeoutSeconds;
+    profile.advanced.writeTimeout = timeoutSeconds;
     // MongoDB authorizes individual commands with database roles. This path only issues reads.
     profile.readOnly = redis;
     const auto cancel = external ? external : std::make_shared<std::atomic_bool>(false);
@@ -140,7 +140,7 @@ AgentToolResult runAgentDocumentTool(const QString &workspace, const QString &na
         }
 
         const auto collection = textField(arguments, "object", 256);
-        QJsonObject options{{"nameOnly", true}, {"maxTimeMS", 4000}};
+        QJsonObject options{{"nameOnly", true}, {"maxTimeMS", timeoutSeconds * 1000}};
         if (!listing) {
             if (collection.isEmpty() || collection.startsWith("system.") || collection.contains('$'))
                 return fail("INVALID_COLLECTION", "Choose an ordinary MongoDB collection.");
@@ -172,7 +172,7 @@ AgentToolResult runAgentDocumentTool(const QString &workspace, const QString &na
                 (it.value().isString() && it.value().toString().size() > 1024))
                 return fail("INVALID_FILTER", "Only scalar equality filters are supported.");
         const QJsonObject find{{"projection", projection}, {"filter", equals},
-            {"limit", rowLimit + 1}, {"batchSize", rowLimit + 1}, {"singleBatch", true}, {"maxTimeMS", 4000}};
+            {"limit", rowLimit + 1}, {"batchSize", rowLimit + 1}, {"singleBatch", true}, {"maxTimeMS", timeoutSeconds * 1000}};
         const auto result = db->execute(mongoCommand("find", collection, find),
                                         {rowLimit, 128 * 1024, 4096}, cancel);
         if (result.cancelled || !result.error.isEmpty())

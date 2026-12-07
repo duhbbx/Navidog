@@ -28,6 +28,8 @@ QJsonObject chatBody(const AiModelRequest &model, const QJsonArray &messages, co
         body.insert("tools", definitions);
     if (!model.reasoning.isEmpty())
         body.insert("reasoning_effort", model.reasoning);
+    if (model.outputTokens > 0)
+        body.insert(model.endpoint.host() == "api.openai.com" ? "max_completion_tokens" : "max_tokens", model.outputTokens);
     return body;
 }
 
@@ -60,6 +62,8 @@ QJsonObject responsesBody(const AiModelRequest &model, const QJsonArray &message
     }
     if (!model.reasoning.isEmpty())
         body.insert("reasoning", QJsonObject{{"effort", model.reasoning}});
+    if (model.outputTokens > 0)
+        body.insert("max_output_tokens", model.outputTokens);
     return body;
 }
 
@@ -107,7 +111,7 @@ QJsonObject anthropicBody(const AiModelRequest &model, const QJsonArray &message
             append(author, blocks);
     }
     QJsonObject body{{"model", model.model}, {"system", system.join("\n\n")}, {"messages", conversation},
-                     {"max_tokens", 4096}};
+                     {"max_tokens", model.outputTokens > 0 ? model.outputTokens : 4096}};
     QJsonArray definitions;
     for (const auto &entry : tools) {
         const auto definition = entry.toObject();

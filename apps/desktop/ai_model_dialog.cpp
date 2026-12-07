@@ -1,10 +1,15 @@
 #include "ai_model_dialog.hpp"
 #include "components.hpp"
+#include "preferences_widgets.hpp"
 #include <QElapsedTimer>
 #include <QFileDialog>
+#include <QFontDatabase>
 #include <QFormLayout>
+#include <QHeaderView>
 #include <QRegularExpression>
 #include <QSignalBlocker>
+#include <QStackedWidget>
+#include <QTreeWidget>
 #include <QUuid>
 
 using namespace quesail;
@@ -15,23 +20,55 @@ QString aiSessionSecretKey(const AiProfile &profile) {
 }
 
 namespace {
+using Icon = QuickActionIcon;
+
+struct Preset { const char *title; AiApi api; const char *endpoint; bool key; };
+constexpr Preset presets[] = {
+    {"自定义接口", AiApi::ChatCompletions, "", true},
+    {"OpenAI", AiApi::OpenAiResponses, "https://api.openai.com/v1/responses", true},
+    {"Anthropic", AiApi::AnthropicMessages, "https://api.anthropic.com/v1/messages", true},
+    {"DeepSeek", AiApi::ChatCompletions, "https://api.deepseek.com/chat/completions", true},
+    {"Ollama（本机）", AiApi::ChatCompletions, "http://127.0.0.1:11434/v1/chat/completions", false},
+};
+
+int presetFor(const AiProfile &entry) {
+    for (int i = 1; i < int(std::size(presets)); ++i)
+        if (entry.api == presets[i].api && entry.endpoint == presets[i].endpoint)
+            return i;
+    return 0;
+}
+
 class AiModelsPage final : public QWidget {
 public:
     AiModelsPage(const QString &path, QHash<QString, AiProfileSecrets> &secrets)
-        : workspace(path), sessionSecrets(secrets), form(this) {
+        : workspace(path), sessionSecrets(secrets), form(&editorPage) {
         setObjectName("aiModelPreferences");
         setProperty("preferenceTitle", "AI 模型配置");
         setProperty("preferenceDetail", "API 密钥、Claude、Codex、模型接口、重试");
-        setFocusProxy(&choose);
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(2, 2, 10, 10);
+        layout->addWidget(&pages);
+        overview.setObjectName("settingsPage");
+        editorPage.setObjectName("settingsPage");
+        pages.setObjectName("aiSettingsStack");
+        pages.addWidget(&overview);
+        pages.addWidget(&editorPage);
+        showPage(overview);
+        buildOverview();
+        setFocusProxy(&profiles);
         form.setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-        choose.setObjectName("aiModelProfiles");
-        auto *profiles = new QHBoxLayout;
-        profiles->addWidget(&choose, 1);
-        profiles->addWidget(&add);
-        profiles->addWidget(&remove);
-        form.addRow("模型配置", profiles);
+        form.setContentsMargins(2, 0, 0, 6);
+        form.setHorizontalSpacing(18);
+        form.setVerticalSpacing(9);
+        auto *navigation = new QHBoxLayout;
+        navigation->addWidget(&cancelEdit);
+        navigation->addStretch();
+        navigation->addWidget(&finishEdit);
+        form.addRow(navigation);
+        section("模型与认证", Icon::Settings);
 
         name.setMaxLength(80);
+        name.setObjectName("aiProfileName");
         endpoint.setObjectName("aiEndpoint");
         key.setObjectName("aiApiKey");
         key.setEchoMode(QLineEdit::Password);
@@ -39,9 +76,15 @@ public:
         proxy.setPlaceholderText("例如 http://127.0.0.1:7890");
         executable.setPlaceholderText("留空自动查找");
         endpoint.setPlaceholderText("https://api.openai.com/v1");
-        provider.addItem("模型 API", int(AiProviderKind::Api));
-        provider.addItem("本机 Codex CLI", int(AiProviderKind::Codex));
-        provider.addItem("本机 Claude Code", int(AiProviderKind::ClaudeCode));
+        provider.addItem(quickActionIcon(Icon::Network, false), "模型 API", int(AiProviderKind::Api));
+        provider.addItem(quickActionIcon(Icon::Terminal, false), "本机 Codex CLI", int(AiProviderKind::Codex));
+        provider.addItem(quickActionIcon(Icon::Terminal, false), "本机 Claude Code", int(AiProviderKind::ClaudeCode));
+        for (const auto &preset : presets)
+            presetChoice.addItem(preset.title);
+        presetChoice.setObjectName("aiProviderPreset");
+        authentication.addItem("API 密钥或环境变量", true);
+        authentication.addItem("无 API 密钥", false);
+        authentication.setObjectName("aiAuthentication");
         api.addItem("OpenAI 兼容 Chat Completions", int(AiApi::ChatCompletions));
         api.addItem("OpenAI Responses", int(AiApi::OpenAiResponses));
         api.addItem("Anthropic Messages", int(AiApi::AnthropicMessages));
@@ -56,6 +99,13 @@ public:
         reasoning.setToolTip("选择网关为当前模型公布的强度，或手动输入模型支持的值。留空使用模型默认值。");
         headers.setPlaceholderText("X-Header: value");
         headers.setMaximumHeight(62);
+        contextLimit.setRange(0, 1000000);
+        contextLimit.setSpecialValueText("自动");
+        contextLimit.setToolTip("发送前估算输入规模，并为已设置的输出上限预留空间。");
+        contextLimit.setObjectName("aiContextTokens");
+        outputLimit.setRange(0, 100000);
+        outputLimit.setSpecialValueText("接口默认");
+        outputLimit.setObjectName("aiOutputTokens");
         rounds.setRange(1, 16);
         retries.setRange(0, 3);
         retries.setObjectName("aiMaxRetries");
@@ -73,15 +123,20 @@ public:
         feedback.setWordWrap(true);
         form.addRow("名称", &name);
         form.addRow("来源", &provider);
+        form.addRow("提供商预设", &presetChoice);
         form.addRow("API 类型", &api);
         form.addRow("接口地址", &endpoint);
         form.addRow("可执行文件", executableRow);
         form.addRow("模型名称", modelRow);
+        form.addRow("认证方式", &authentication);
         form.addRow("API 密钥", &key);
         form.addRow(&remember);
         form.addRow("自定义请求头", &headers);
         form.addRow("网络代理", &proxy);
+        section("模型预算", Icon::Tasks);
         form.addRow("推理强度", &reasoning);
+        form.addRow("估算上下文 Token 上限", &contextLimit);
+        form.addRow("最大输出 Token", &outputLimit);
         form.addRow("Agent 工具轮数", &rounds);
         form.addRow("模型 API 重试次数", &retries);
         form.addRow(&hint);
@@ -89,29 +144,30 @@ public:
         probeButton.setObjectName("aiTestModel");
         form.addRow(&probeButton);
 
-        try { catalog = loadAiProfiles(workspace); } catch (const std::exception &) {
-            feedback.setText("无法读取模型配置。");
-            setEnabled(false);
+        try {
+            catalog = loadAiProfiles(workspace);
+            assistantPrefs = loadAiAssistantPreferences(workspace);
+        } catch (const std::exception &) {
+            listFeedback.setText("无法读取 AI 配置。");
+            catalogAvailable = false;
         }
         working = catalog;
-        if (working.entries.isEmpty()) {
-            AiProfile create;
-            create.id = QUuid::createUuid().toString(QUuid::Id128);
-            create.name = "默认";
-            working.entries.append(create);
-            working.current = create.id;
-        }
-        QObject::connect(&choose, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
-            if (!stageFields()) {
-                const QSignalBlocker block(&choose);
-                choose.setCurrentIndex(loadedIndex);
-                return;
-            }
-            working.current = choose.itemData(index).toString();
-            modified = true;
-            fill(index);
-        });
+        fontFamily.setCurrentIndex(qMax(0, fontFamily.findData(assistantPrefs.fontFamily)));
+        fontSize.setCurrentIndex(qMax(0, fontSize.findData(assistantPrefs.fontSize)));
+        defaultMode.setCurrentIndex(assistantPrefs.startInAgent ? 1 : 0);
+        restoreLast.setChecked(assistantPrefs.restoreLastTurn);
         QObject::connect(&provider, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) { adjust(); });
+        QObject::connect(&authentication, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { adjust(); });
+        QObject::connect(&presetChoice, qOverload<int>(&QComboBox::activated), this, [this](int index) {
+            if (!index) return;
+            const auto &preset = presets[index];
+            if (endpoint.text() != preset.endpoint || style() != preset.api)
+                resetCredentialInputs();
+            resetDiscoveredModels();
+            api.setCurrentIndex(api.findData(int(preset.api)));
+            endpoint.setText(preset.endpoint);
+            authentication.setCurrentIndex(authentication.findData(preset.key));
+        });
         QObject::connect(&api, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
             if (!loading)
                 resetDiscoveredModels();
@@ -123,40 +179,39 @@ public:
         });
         QObject::connect(&endpoint, &QLineEdit::textEdited, this, [this](const QString &) {
             resetDiscoveredModels();
-            if (!loading && (!loadedKey.isEmpty() || hasLoadedHeaders)) {
-                loadedKey.clear();
-                hasLoadedHeaders = false;
-                key.clear();
-                headers.clear();
-                remember.setChecked(false);
-                key.setPlaceholderText("输入新接口的密钥");
-            }
+            presetChoice.setCurrentIndex(0);
+            if (!loading && (!loadedKey.isEmpty() || hasLoadedHeaders)) resetCredentialInputs();
         });
         QObject::connect(&add, &QPushButton::clicked, this, [this] {
-            if (working.entries.size() >= 40 || !stageFields())
+            if (working.entries.size() >= 40)
                 return;
             AiProfile profile;
             profile.id = QUuid::createUuid().toString(QUuid::Id128);
-            profile.name = "模型 " + QString::number(working.entries.size() + 1);
+            draftId = profile.id;
             working.entries.append(profile);
-            modified = true;
-            populate(profile.id);
+            openEditor(int(working.entries.size()) - 1);
+            name.setFocus();
         });
         QObject::connect(&remove, &QPushButton::clicked, this, [this] {
-            const auto id = working.entries.at(choose.currentIndex()).id;
-            removed.append(id);
+            const auto index = selectedProfile();
+            if (index < 0) return;
+            const auto id = working.entries.at(index).id;
             changedCredentials.remove(id);
-            working.entries.removeAt(choose.currentIndex());
+            working.entries.removeAt(index);
             modified = true;
-            if (working.entries.isEmpty()) {
-                AiProfile profile;
-                profile.id = QUuid::createUuid().toString(QUuid::Id128);
-                profile.name = "默认";
-                working.entries.append(profile);
-            }
-            populate({});
-            feedback.setText("保存后移除该模型配置。");
+            if (working.current == id)
+                working.current = working.entries.isEmpty() ? QString{} : working.entries.front().id;
+            refreshList();
+            listFeedback.setText("保存首选项后删除该配置。");
         });
+        QObject::connect(&cancelEdit, &QPushButton::clicked, this, [this] {
+            stopProbe();
+            if (!draftId.isEmpty()) working.entries.removeAt(loadedIndex);
+            draftId.clear();
+            fieldsChanged = false;
+            showPage(overview);
+        });
+        QObject::connect(&finishEdit, &QPushButton::clicked, this, [this] { commitEditor(); });
         QObject::connect(&chooseExecutable, &QPushButton::clicked, this, [this] {
             const auto path = QFileDialog::getOpenFileName(this, "选择 AI CLI");
             if (!path.isEmpty())
@@ -208,13 +263,12 @@ public:
         });
         auto markChanged = [this] {
             if (!loading) {
-                modified = true;
                 fieldsChanged = true;
             }
         };
         for (auto *input : {&name, &endpoint, &key, &executable, &proxy})
             QObject::connect(input, &QLineEdit::textChanged, this, markChanged);
-        for (auto *input : {&provider, &api, &model, &reasoning})
+        for (auto *input : {&provider, &api, &model, &reasoning, &authentication})
             QObject::connect(input, &QComboBox::currentTextChanged, this, markChanged);
         QObject::connect(&model, &QComboBox::currentTextChanged, this, [this] {
             if (!loading)
@@ -224,32 +278,27 @@ public:
         QObject::connect(&remember, &QCheckBox::toggled, this, markChanged);
         QObject::connect(&rounds, qOverload<int>(&QSpinBox::valueChanged), this, markChanged);
         QObject::connect(&retries, qOverload<int>(&QSpinBox::valueChanged), this, markChanged);
-        populate(working.current);
+        QObject::connect(&contextLimit, qOverload<int>(&QSpinBox::valueChanged), this, markChanged);
+        QObject::connect(&outputLimit, qOverload<int>(&QSpinBox::valueChanged), this, markChanged);
+        refreshList(working.current);
     }
 
+    ~AiModelsPage() override { profiles.disconnect(this); }
+
     bool save() {
-        if (!modified || !isEnabled())
-            return true;
         stopProbe();
-        if (!removed.isEmpty() && working.entries.size() == 1 && name.text() == "默认" &&
-            endpoint.text().isEmpty() && model.currentText().isEmpty() &&
-            kind() == AiProviderKind::Api) {
-            working.entries.clear();
-            working.current.clear();
-        } else {
-            if (!stageFields())
-                return false;
-            for (const auto &entry : std::as_const(working.entries)) {
-                const bool existed = std::any_of(catalog.entries.cbegin(), catalog.entries.cend(),
-                    [&entry](const auto &stored) { return stored.id == entry.id; });
-                if (!existed && !validEntry(entry)) {
-                    populate(entry.id);
-                    validEntry(entry);
-                    return false;
-                }
-            }
-        }
+        if (pages.currentWidget() == &editorPage && !commitEditor())
+            return false;
+        const AiAssistantPreferences updated{fontFamily.currentData().toString(), fontSize.currentData().toInt(),
+            defaultMode.currentIndex() == 1, restoreLast.isChecked()};
         try {
+            if (catalogAvailable && (updated.fontFamily != assistantPrefs.fontFamily || updated.fontSize != assistantPrefs.fontSize ||
+                updated.startInAgent != assistantPrefs.startInAgent || updated.restoreLastTurn != assistantPrefs.restoreLastTurn)) {
+                saveAiAssistantPreferences(workspace, updated);
+                assistantPrefs = updated;
+            }
+            if (!modified)
+                return true;
             for (const auto &entry : std::as_const(working.entries)) {
                 const auto credentials = changedCredentials.constFind(entry.id);
                 if (credentials != changedCredentials.constEnd())
@@ -270,9 +319,11 @@ public:
                     sessionSecrets.insert(aiSessionSecretKey(entry), credentials->first);
             }
             catalog = working;
+            modified = false;
+            changedCredentials.clear();
             return true;
         } catch (const std::exception &) {
-            feedback.setText("无法保存模型配置，请检查工作区写入权限。");
+            listFeedback.setText("无法保存 AI 配置，请检查工作区写入权限。");
         }
 
         return false;
@@ -285,17 +336,23 @@ private:
 
     QString workspace;
     QHash<QString, AiProfileSecrets> &sessionSecrets;
+    QStackedWidget pages;
+    QWidget overview, editorPage;
+    QTreeWidget profiles;
     QFormLayout form;
     QHBoxLayout *executableRow = nullptr;
-    Select choose, provider, api, model, reasoning;
-    PushButton add{"新建配置"}, remove{"删除配置"}, discover{"发现模型"}, chooseExecutable{"选择文件"}, probeButton{"测试模型"};
+    Select provider, api, model, reasoning, presetChoice, authentication, fontFamily, fontSize, defaultMode;
+    PushButton add{"新增配置"}, edit{"编辑"}, remove{"删除"}, makeCurrent{"设为当前"},
+        finishEdit{"完成编辑"}, cancelEdit{"取消编辑"}, discover{"发现模型"}, chooseExecutable{"选择文件"}, probeButton{"测试模型"};
     TextInput name, endpoint, key, executable, proxy;
     MultiLineInput headers;
     CheckBox remember{"加密保存密钥和自定义请求头"};
-    NumberInput rounds, retries;
-    QLabel hint, feedback;
+    PreferenceSwitch restoreLast;
+    NumberInput rounds, retries, contextLimit, outputLimit;
+    QLabel hint, feedback, listFeedback, empty;
     AiProfileCatalog catalog, working;
-    QStringList removed;
+    AiAssistantPreferences assistantPrefs;
+    QString draftId;
     AiCompletion probe;
     AiLocalCli probeCli;
     QElapsedTimer elapsed;
@@ -308,6 +365,175 @@ private:
     bool loading = false;
     bool modified = false;
     bool fieldsChanged = false;
+    bool catalogAvailable = true;
+
+    void section(const QString &title, Icon icon) {
+        auto *row = new QWidget;
+        auto *layout = new QHBoxLayout(row);
+        layout->setContentsMargins(0, 7, 0, 0);
+        auto *glyph = new QLabel;
+        glyph->setPixmap(quickActionIcon(icon, false).pixmap(17, 17));
+        layout->addWidget(glyph);
+        auto *heading = new QLabel(title);
+        heading->setObjectName("preferenceSection");
+        layout->addWidget(heading, 1);
+        form.addRow(row);
+    }
+
+    void buildOverview() {
+        auto *layout = new QVBoxLayout(&overview);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(12);
+        auto *toolbar = new QHBoxLayout;
+        auto *title = new QLabel("模型配置");
+        title->setObjectName("preferenceSection");
+        toolbar->addWidget(title, 1);
+        for (auto *button : {&makeCurrent, &edit, &remove, &add}) toolbar->addWidget(button);
+        layout->addLayout(toolbar);
+        const QPair<PushButton *, Icon> buttons[] = {{&add, Icon::Add}, {&edit, Icon::Edit}, {&remove, Icon::Erase},
+            {&makeCurrent, Icon::Check}, {&cancelEdit, Icon::Previous}, {&finishEdit, Icon::Check},
+            {&discover, Icon::Search}, {&chooseExecutable, Icon::Folder}, {&probeButton, Icon::Run}};
+        for (const auto &item : buttons) item.first->setIcon(quickActionIcon(item.second, false));
+        add.setProperty("primary", true);
+        finishEdit.setProperty("primary", true);
+        add.setIcon(quickActionIcon(Icon::Add, false, Qt::white));
+        finishEdit.setIcon(quickActionIcon(Icon::Check, false, Qt::white));
+        add.setObjectName("aiAddProfile");
+        edit.setObjectName("aiEditProfile");
+        remove.setObjectName("aiRemoveProfile");
+        makeCurrent.setObjectName("aiMakeCurrentProfile");
+        finishEdit.setObjectName("aiFinishProfile");
+        cancelEdit.setObjectName("aiBackToProfiles");
+        profiles.setObjectName("aiProfileList");
+        profiles.setAccessibleName("AI 模型配置列表");
+        profiles.setHeaderLabels({"配置名称", "提供商 / 接口", "模型", "状态"});
+        profiles.setRootIsDecorated(false);
+        profiles.setUniformRowHeights(true);
+        profiles.setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        profiles.header()->setStretchLastSection(false);
+        profiles.header()->setSectionResizeMode(0, QHeaderView::Stretch);
+        profiles.header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+        profiles.header()->setSectionResizeMode(2, QHeaderView::Stretch);
+        profiles.header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+        layout->addWidget(&profiles);
+        empty.setObjectName("aiEmptyProfiles");
+        empty.setText("暂无模型配置。新增配置后可在 AI 助手中使用。");
+        empty.setAlignment(Qt::AlignCenter);
+        empty.setMinimumHeight(92);
+        layout->addWidget(&empty);
+        listFeedback.setObjectName("aiModelFeedback");
+        listFeedback.setWordWrap(true);
+        layout->addWidget(&listFeedback);
+        auto *options = new QWidget;
+        auto *settings = new PreferenceForm(options);
+        settings->section("对话偏好");
+        fontFamily.addItem("跟随界面字体", QString{});
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+        const auto families = QFontDatabase::families();
+#else
+        const auto families = QFontDatabase().families();
+#endif
+        for (const auto &family : families) fontFamily.addItem(family, family);
+        fontSize.addItem("跟随界面", 0);
+        for (int size = 10; size <= 24; ++size) fontSize.addItem(QString("%1 pt").arg(size), size);
+        defaultMode.addItem(quickActionIcon(Icon::Message, false), "问答");
+        defaultMode.addItem(quickActionIcon(Icon::Database, false), "只读 Agent");
+        fontFamily.setObjectName("aiChatFont");
+        fontSize.setObjectName("aiChatFontSize");
+        defaultMode.setObjectName("aiDefaultMode");
+        restoreLast.setObjectName("aiRestoreLastTurn");
+        settings->addRow("AI 对话字体", &fontFamily);
+        settings->addRow("AI 对话字号", &fontSize);
+        settings->addRow("新对话默认模式", &defaultMode);
+        settings->addRow("打开时恢复最近一轮", &restoreLast, "开启保存问答历史后，重启应用也可恢复。");
+        layout->addWidget(options);
+        layout->addStretch();
+        connect(&profiles, &QTreeWidget::itemSelectionChanged, this, [this] { updateActions(); });
+        connect(&profiles, &QTreeWidget::itemDoubleClicked, this, [this] { openEditor(selectedProfile()); });
+        connect(&edit, &QPushButton::clicked, this, [this] { openEditor(selectedProfile()); });
+        connect(&makeCurrent, &QPushButton::clicked, this, [this] {
+            const auto index = selectedProfile();
+            if (index < 0) return;
+            working.current = working.entries.at(index).id;
+            modified = true;
+            refreshList(working.current);
+        });
+    }
+
+    int selectedProfile() const {
+        if (const auto *item = profiles.currentItem()) return item->data(0, Qt::UserRole).toInt();
+        return -1;
+    }
+
+    void updateActions() {
+        const auto index = selectedProfile();
+        const bool selected = index >= 0 && index < working.entries.size();
+        add.setEnabled(catalogAvailable && working.entries.size() < 40);
+        edit.setEnabled(selected);
+        remove.setEnabled(selected);
+        makeCurrent.setEnabled(selected && working.entries.at(index).id != working.current);
+    }
+
+    void refreshList(const QString &selected = {}) {
+        const QSignalBlocker blocker(&profiles);
+        profiles.clear();
+        for (int index = 0; index < working.entries.size(); ++index) {
+            const auto &entry = working.entries.at(index);
+            const bool apiProfile = entry.provider == AiProviderKind::Api;
+            const auto preset = apiProfile ? presetFor(entry) : 0;
+            const auto source = !apiProfile ? QString(entry.provider == AiProviderKind::Codex ? "Codex CLI" : "Claude Code") :
+                preset ? QString::fromUtf8(presets[preset].title) : api.itemText(api.findData(int(entry.api)));
+            auto *row = new QTreeWidgetItem(&profiles, {entry.name, source, entry.model,
+                entry.id == working.current ? QStringLiteral("当前") : QString{}});
+            row->setIcon(0, quickActionIcon(apiProfile ? Icon::Network : Icon::Terminal, false));
+            if (entry.id == working.current) row->setIcon(3, quickActionIcon(Icon::Check, false));
+            row->setData(0, Qt::UserRole, index);
+            row->setToolTip(0, entry.name);
+            row->setToolTip(2, entry.model);
+            row->setSizeHint(0, QSize(0, 32));
+            if (entry.id == selected) profiles.setCurrentItem(row);
+        }
+        if (!profiles.currentItem() && profiles.topLevelItemCount()) profiles.setCurrentItem(profiles.topLevelItem(0));
+        profiles.setVisible(profiles.topLevelItemCount() > 0);
+        profiles.setVerticalScrollBarPolicy(profiles.topLevelItemCount() > 6 ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+        profiles.setFixedHeight(39 + 32 * qMin(6, profiles.topLevelItemCount()));
+        empty.setVisible(!profiles.topLevelItemCount());
+        updateActions();
+    }
+
+    void openEditor(int index) {
+        if (index < 0 || index >= working.entries.size()) return;
+        fill(index);
+        showPage(editorPage);
+    }
+
+    void showPage(QWidget &shown) {
+        for (auto *page : {&overview, &editorPage})
+            page->setSizePolicy(QSizePolicy::Expanding, page == &shown ? QSizePolicy::Preferred : QSizePolicy::Ignored);
+        pages.setCurrentWidget(&shown);
+        pages.updateGeometry();
+    }
+
+    bool commitEditor() {
+        fieldsChanged |= !draftId.isEmpty();
+        if (!stageFields()) return false;
+        const auto id = working.entries.at(loadedIndex).id;
+        if (working.current.isEmpty()) working.current = id;
+        draftId.clear();
+        stopProbe();
+        showPage(overview);
+        refreshList(id);
+        return true;
+    }
+
+    void resetCredentialInputs() {
+        loadedKey.clear();
+        hasLoadedHeaders = false;
+        key.clear();
+        headers.clear();
+        remember.setChecked(false);
+        key.setPlaceholderText("输入新接口的密钥");
+    }
 
     bool validEntry(const AiProfile &entry) {
         if (entry.name.isEmpty() || (entry.provider == AiProviderKind::Api &&
@@ -341,14 +567,15 @@ private:
             return false;
         changedCredentials.insert(entry.id, {secrets, entry.provider == AiProviderKind::Api && remember.isChecked()});
         working.entries[loadedIndex] = entry;
-        choose.setItemText(loadedIndex, entry.name);
+        modified = true;
         fieldsChanged = false;
         return true;
     }
 
     void adjust() {
         const bool local = kind() != AiProviderKind::Api;
-        QWidget *fields[]{&api, &endpoint, &key, &headers, &proxy, &reasoning, &retries};
+        QWidget *fields[]{&api, &endpoint, &key, &headers, &proxy, &reasoning, &retries, &presetChoice,
+            &authentication, &contextLimit, &outputLimit, &rounds};
         for (auto *field : fields) {
             field->setVisible(!local);
             if (auto *label = form.labelForField(field))
@@ -359,6 +586,7 @@ private:
         if (auto *label = form.labelForField(executableRow))
             label->setVisible(local);
         discover.setVisible(!local);
+        key.setEnabled(authentication.currentData().toBool());
         remember.setVisible(!local);
         reasoning.setEnabled(style() != AiApi::AnthropicMessages);
         hint.setText(local ? "使用本机 CLI 已有的登录。在查询模式下只提供绑定到当前数据库的只读工具。" :
@@ -412,6 +640,10 @@ private:
         updateReasoning();
         rounds.setValue(entry.rounds);
         retries.setValue(entry.maxRetries);
+        contextLimit.setValue(entry.contextTokens);
+        outputLimit.setValue(entry.outputTokens);
+        authentication.setCurrentIndex(authentication.findData(entry.sendApiKey));
+        presetChoice.setCurrentIndex(presetFor(entry));
         loadedIdentity = aiSessionSecretKey(entry);
         key.clear();
         headers.clear();
@@ -428,6 +660,7 @@ private:
             sessionSecrets.value(loadedIdentity, saved);
         loadedKey = entrySecrets.key;
         hasLoadedHeaders = !entrySecrets.headers.isEmpty();
+        key.setPlaceholderText("可用 QUESAIL_AI_API_KEY");
         if (!loadedKey.isEmpty())
             key.setPlaceholderText("留空使用当前配置的密钥");
         QStringList lines;
@@ -436,16 +669,6 @@ private:
         headers.setPlainText(lines.join("\n"));
         loading = false;
         adjust();
-    }
-
-    void populate(const QString &id) {
-        const QSignalBlocker block(&choose);
-        choose.clear();
-        for (const auto &item : std::as_const(working.entries))
-            choose.addItem(item.name, item.id);
-        choose.setCurrentIndex(std::max(0, choose.findData(id)));
-        working.current = choose.currentData().toString();
-        fill(choose.currentIndex());
     }
 
     AiProfile collect() const {
@@ -460,15 +683,18 @@ private:
         result.proxy = proxy.text().trimmed();
         result.rounds = rounds.value();
         result.maxRetries = retries.value();
+        result.contextTokens = contextLimit.value();
+        result.outputTokens = outputLimit.value();
+        result.sendApiKey = authentication.currentData().toBool();
         return result;
     }
 
     bool secretsFor(const AiProfile &entry, bool environment, AiProfileSecrets &result) {
-        if (!key.text().trimmed().isEmpty())
+        if (entry.sendApiKey && !key.text().trimmed().isEmpty())
             result.key = key.text().trimmed().toUtf8();
-        else if (loadedIdentity == aiSessionSecretKey(entry))
+        else if (entry.sendApiKey && loadedIdentity == aiSessionSecretKey(entry))
             result.key = loadedKey;
-        if (result.key.isEmpty() && environment)
+        if (entry.sendApiKey && result.key.isEmpty() && environment)
             result.key = qgetenv("QUESAIL_AI_API_KEY");
         for (const auto &line : headers.toPlainText().split('\n', Qt::SkipEmptyParts)) {
             const auto colon = line.indexOf(':');

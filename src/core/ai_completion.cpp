@@ -172,6 +172,10 @@ void AiCompletion::start(const AiModelRequest &model, const QUrl &url, const QBy
         emit failed(QStringLiteral("发送内容超过限制。请缩小 SQL 选区或关闭表结构附带。"));
         return;
     }
+    if (!discovery && model.contextTokens > 0 && (body.size() + 2) / 3 + model.outputTokens > model.contextTokens) {
+        emit failed(QStringLiteral("请求超过该配置的估算上下文预算。请缩小上下文或调高预算。"));
+        return;
+    }
 
     auto proxy = QNetworkProxy(isLoopback(url.host()) ? QNetworkProxy::NoProxy : QNetworkProxy::DefaultProxy);
     if (!model.proxy.trimmed().isEmpty() && !isLoopback(url.host())) {

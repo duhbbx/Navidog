@@ -7,6 +7,7 @@ struct AgentPreferences {
     bool desktopControls = false;
     int auditLimit = 200;
     QStringList disabledTools;
+    int queryTimeoutSeconds = 10;
 };
 
 AgentPreferences loadAgentPreferences(const QString &workspace);

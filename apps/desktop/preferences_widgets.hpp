@@ -155,9 +155,16 @@ inline void applyPreferencesTheme(QDialog& dialog) {
         QLineEdit#settingsSearch { background:#f3f7fb; border:1px solid #d1dce8; border-radius:7px; padding:5px 8px; min-height:20px; }
         QLineEdit#settingsSearch:focus { border-color:#6094c3; background:#fff; }
         QScrollArea#preferenceScroll, QWidget#settingsPage { background:#fbfcfe; border:0; }
+        QWidget#aiModelPreferences, QStackedWidget#aiSettingsStack { background:#fbfcfe; }
         QLabel#preferenceSection { font-size:13px; font-weight:650; color:#35516b; padding:1px 2px; }
         QLabel#preferenceLabel { font-weight:500; }
         QLabel#preferenceHelp { font-size:11px; color:#586e83; }
+        QLabel#aiEmptyProfiles { background:#f3f7fb; color:#586e83; border:1px dashed #bdcedd; border-radius:7px; padding:10px; }
+        QTreeWidget#aiProfileList, QTreeWidget#mcpToolList { background:#fff; border:1px solid #dbe5ee; border-radius:6px; }
+        QTreeWidget#aiProfileList::item, QTreeWidget#mcpToolList::item { padding:3px 5px; }
+        QTreeWidget#aiProfileList::item:selected, QTreeWidget#mcpToolList::item:selected { background:#d8eafb; color:#194c7c; }
+        QTreeWidget#aiProfileList QHeaderView::section, QTreeWidget#mcpToolList QHeaderView::section { background:#eef3f8; color:#35516b; padding:5px 8px; border:0; border-bottom:1px solid #dbe5ee; }
+        QPlainTextEdit#mcpConfigPreview { background:#f3f7fb; color:#18324b; }
         QLabel#preferenceHelp:disabled, QLabel#preferenceLabel:disabled { color:#8495a5; }
         QFrame#preferenceGroup, QFrame#settingsPreviewCard { background:#fff; border:1px solid #dbe5ed; border-radius:8px; }
         QWidget#preferenceNextRow { border-top:1px solid #edf1f6; }

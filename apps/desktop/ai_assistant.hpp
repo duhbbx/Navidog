@@ -31,7 +31,7 @@ public:
     AiAssistant(const QString &directory, Context context, Profiles profiles, OpenDraft openDraft,
                 ExecuteReview executeReview, Credentials credentials,
                 QHash<QString, quesail::AiProfileSecrets> &sessionSecrets,
-                std::function<void()> modelPreferences, QWidget *parent);
+                std::function<void()> modelPreferences, std::function<void()> mcpPreferences, QWidget *parent);
     void refreshContext();
     void reloadModelSettings();
     void includeEditorSelection(bool fixError = false);
@@ -39,7 +39,6 @@ public:
 private:
     QWidget *createQuestionPage();
     QWidget *createToolsPage();
-    void showPermissions();
     void showReviews();
     void showRequestPreview();
     void send();
@@ -52,6 +51,7 @@ private:
     void removeEditorAttachment();
     void removeFileAndSkill();
     void refreshModelPicker();
+    void applyChatFont();
     void loadHistory();
     void saveHistory();
     void attachFile();
@@ -68,8 +68,9 @@ private:
     QCheckBox *allowSkills_;
     QJsonObject templates_;
     quesail::AiProfileCatalog models_;
+    quesail::AiAssistantPreferences chatPreferences_;
     QHash<QString, quesail::AiProfileSecrets> &sessionSecrets_;
-    std::function<void()> modelPreferences_;
+    std::function<void()> modelPreferences_, mcpPreferences_;
     Context context_;
     Profiles profiles_;
     OpenDraft openDraft_;

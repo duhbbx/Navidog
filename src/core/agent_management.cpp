@@ -41,6 +41,7 @@ AgentPreferences loadAgentPreferences(const QString &workspace) {
     prefs.audit = config.value("audit").toBool();
     prefs.desktopControls = config.value("desktopControls").toBool();
     prefs.auditLimit = std::clamp(config.value("auditLimit").toInt(200), 10, 500);
+    prefs.queryTimeoutSeconds = std::clamp(config.value("queryTimeoutSeconds").toInt(10), 1, 60);
     for (const auto &tool : config.value("disabledTools").toArray()) {
         const auto name = tool.toString();
         if (!name.isEmpty())
@@ -52,7 +53,8 @@ AgentPreferences loadAgentPreferences(const QString &workspace) {
 void saveAgentPreferences(const QString &workspace, const AgentPreferences &preferences) {
     LocalStore(workspace).putDocument(preferencesKey, QJsonDocument(QJsonObject{
         {"audit", preferences.audit}, {"desktopControls", preferences.desktopControls}, {"auditLimit", std::clamp(preferences.auditLimit, 10, 500)},
-        {"disabledTools", QJsonArray::fromStringList(preferences.disabledTools)}}).toJson(QJsonDocument::Compact));
+        {"disabledTools", QJsonArray::fromStringList(preferences.disabledTools)},
+        {"queryTimeoutSeconds", std::clamp(preferences.queryTimeoutSeconds, 1, 60)}}).toJson(QJsonDocument::Compact));
 }
 
 QJsonArray visibleAgentTools(const QString &workspace, const AgentScope &scope) {

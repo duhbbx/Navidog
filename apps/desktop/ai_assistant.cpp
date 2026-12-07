@@ -1,6 +1,5 @@
 #include "ai_assistant.hpp"
 #include "ai_model_dialog.hpp"
-#include "agent_mcp_settings.hpp"
 #include "quesail/ai_agent.hpp"
 #include "quesail/agent_review.hpp"
 #include "components.hpp"
@@ -83,9 +82,9 @@ void setPrimary(QPushButton *button) {
 
 AiAssistant::AiAssistant(const QString &directory, Context context, Profiles profiles, OpenDraft openDraft,
                          ExecuteReview executeReview, Credentials credentials, QHash<QString, AiProfileSecrets> &sessionSecrets,
-                         std::function<void()> modelPreferences, QWidget *parent)
+                         std::function<void()> modelPreferences, std::function<void()> mcpPreferences, QWidget *parent)
     : QDockWidget("AI 助手", parent), directory_(directory), sessionSecrets_(sessionSecrets),
-      modelPreferences_(std::move(modelPreferences)), context_(std::move(context)),
+      modelPreferences_(std::move(modelPreferences)), mcpPreferences_(std::move(mcpPreferences)), context_(std::move(context)),
       profiles_(std::move(profiles)), openDraft_(std::move(openDraft)), executeReview_(std::move(executeReview)),
       credentials_(std::move(credentials)), client_(new AiCompletion(this)),
       agent_(new AiAgent(this)), local_(new AiLocalCli(this)) {
@@ -102,6 +101,9 @@ AiAssistant::AiAssistant(const QString &directory, Context context, Profiles pro
     try {
         const auto workspace = localStorePath(directory_);
         models_ = loadAiProfiles(workspace);
+        chatPreferences_ = loadAiAssistantPreferences(workspace);
+        applyChatFont();
+        mode_->setCurrentIndex(chatPreferences_.startInAgent ? 1 : 0);
         if (QFileInfo(workspace).isFile()) {
             const auto prompts = QJsonDocument::fromJson(LocalStore(workspace).document("ai-prompts-v2").value_or(QByteArray{})).object();
             globalPrompt_ = prompts.value("global").toString();
@@ -278,8 +280,8 @@ void AiAssistant::loadHistory() {
         turns_.append(std::move(turn));
     }
     history_->setEnabled(!turns_.isEmpty());
-    history_->setCurrentIndex(turns_.size() - 1);
-    if (!turns_.isEmpty())
+    history_->setCurrentIndex(chatPreferences_.restoreLastTurn ? int(turns_.size()) - 1 : -1);
+    if (chatPreferences_.restoreLastTurn && !turns_.isEmpty())
         displayTurn(turns_.size() - 1);
 }
 
@@ -551,6 +553,7 @@ QWidget *AiAssistant::createQuestionPage() {
         if (isBusy())
             return;
         sessionId_ = QUuid::createUuid().toString(QUuid::Id128);
+        mode_->setCurrentIndex(chatPreferences_.startInAgent ? 1 : 0);
         includeHistory_->setChecked(false);
         history_->setCurrentIndex(-1);
         question_->clear();
@@ -740,13 +743,12 @@ QWidget *AiAssistant::createToolsPage() {
     layout->setSpacing(10);
     auto *intro = plainLabel("允许支持 MCP 的客户端查看指定连接的结构。独立 CLI 与 Agent Skill 使用同一套授权。");
     layout->addWidget(intro);
-    auto *permissions = new PushButton("连接授权");
+    auto *permissions = new PushButton(quickActionIcon(QuickActionIcon::Plug, false), "MCP 首选项");
     permissions->setObjectName("aiToolPermissions");
-    auto *install = new PushButton("安装 Agent Skill");
+    auto *install = new PushButton(quickActionIcon(QuickActionIcon::Import, false), "安装 Agent Skill");
     install->setObjectName("aiInstallSkill");
     layout->addWidget(permissions);
-    layout->addWidget(createAgentMcpSettings(directory_, page));
-    auto *reviews = new PushButton("审核 SQL");
+    auto *reviews = new PushButton(quickActionIcon(QuickActionIcon::Protection, false), "审核 SQL");
     layout->addWidget(reviews);
     connect(reviews, &QPushButton::clicked, this, &AiAssistant::showReviews);
     layout->addWidget(install);
@@ -754,7 +756,7 @@ QWidget *AiAssistant::createToolsPage() {
     toolsStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(toolsStatus_);
     layout->addStretch();
-    connect(permissions, &QPushButton::clicked, this, &AiAssistant::showPermissions);
+    connect(permissions, &QPushButton::clicked, this, [this] { mcpPreferences_(); });
     connect(install, &QPushButton::clicked, this, [this] {
         try {
             const auto path = installAgentSkill(QDir(QDir::homePath()).filePath(".agents/skills"));
@@ -826,7 +828,10 @@ void AiAssistant::displayTurn(int index) {
 
 void AiAssistant::reloadModelSettings() {
     try {
-        models_ = loadAiProfiles(localStorePath(directory_));
+        const auto workspace = localStorePath(directory_);
+        models_ = loadAiProfiles(workspace);
+        chatPreferences_ = loadAiAssistantPreferences(workspace);
+        applyChatFont();
         refreshModelPicker();
         refreshContext();
         if (!isBusy() && status_->text() == "请在首选项 → AI 配置模型。" && activeAiProfile(models_))
@@ -837,120 +842,18 @@ void AiAssistant::reloadModelSettings() {
     }
 }
 
-void AiAssistant::showPermissions() {
-    const auto workspace = localStorePath(directory_);
-    QJsonObject policy;
-    try {
-        policy = loadAgentPolicy(workspace);
-    } catch (const std::exception &) {
-        toolsStatus_->setText("现有授权无法读取。重新保存会替换授权配置。");
+void AiAssistant::applyChatFont() {
+    auto family = chatPreferences_.fontFamily;
+    family.replace('\\', "\\\\").replace('"', "\\\"");
+    QString rules;
+    if (!family.isEmpty()) rules += QString("font-family: \"%1\";").arg(family);
+    if (chatPreferences_.fontSize) rules += QString("font-size: %1pt;").arg(chatPreferences_.fontSize);
+    for (auto *area : {question_, answer_}) {
+        if (!area->property("baseChatStyle").isValid()) area->setProperty("baseChatStyle", area->styleSheet());
+        const auto base = area->property("baseChatStyle").toString();
+        area->setStyleSheet(rules.isEmpty() ? base : base + QString("QPlainTextEdit#%1 {%2}").arg(area->objectName(), rules));
+        area->document()->setDefaultFont(area->font());
     }
-    Dialog dialog(this);
-    dialog.setWindowTitle("MCP 与 CLI 连接授权");
-    dialog.resize(560, 420);
-    auto *layout = new QVBoxLayout(&dialog);
-    layout->addWidget(plainLabel("连接默认关闭。开启只读查询后，本机 MCP 客户端可以读取该连接返回的数据。"));
-    auto *area = new QScrollArea;
-    area->setWidgetResizable(true);
-    auto *content = new QWidget;
-    auto *form = new QFormLayout(content);
-    auto *search = new TextInput;
-    search->setPlaceholderText("搜索连接名称");
-    layout->addWidget(search);
-    struct Row { ConnectionProfile profile; QLabel *label; Select *permission; QPushButton *scope; QCheckBox *review; QCheckBox *remoteSql; };
-    QVector<Row> rows;
-    QHash<QString, QJsonObject> databaseScopes;
-    const auto profiles = profiles_();
-    if (profiles.isEmpty())
-        form->addRow(plainLabel("先创建一个数据库连接。"));
-    for (const auto &profile : profiles) {
-        auto *permission = new Select;
-        permission->addItem("关闭", int(AgentPermission::Disabled));
-        if (agentSupportsSchema(profile))
-            permission->addItem("仅结构", int(AgentPermission::Schema));
-        if (agentSupportsQuery(profile))
-            permission->addItem("只读查询", int(AgentPermission::ReadOnly));
-        permission->setCurrentIndex(permission->findData(int(agentPermission(policy, profile))));
-        permission->setEnabled(permission->count() > 1);
-        if (!permission->isEnabled())
-            permission->setToolTip("当前驱动或隧道暂不提供本地 AI 工具访问");
-        auto *label = plainLabel(QStringLiteral("%1 · %2").arg(profile.name, databaseKindName(profile.driver)));
-        permission->setAccessibleName(label->text());
-        auto *controls = new QHBoxLayout;
-        controls->addWidget(permission, 1);
-        auto *scope = new PushButton("数据库范围");
-        scope->setVisible(agentSupportsDatabaseScopes(profile.driver));
-        scope->setEnabled(permission->currentData().toInt() != int(AgentPermission::Disabled));
-        controls->addWidget(scope);
-        auto *review = new CheckBox("允许申请写入");
-        review->setChecked(agentWriteReviewAllowed(policy, profile));
-        review->setVisible(agentSupportsWriteReview(profile));
-        review->setEnabled(permission->currentData().toInt() == int(AgentPermission::ReadOnly));
-        const bool remoteSelect = profile.driver == DatabaseKind::MySQL || profile.driver == DatabaseKind::MariaDB ||
-                                  profile.driver == DatabaseKind::PostgreSQL;
-        auto *remoteSql = new CheckBox("受限 SELECT");
-        remoteSql->setToolTip("允许 AI 读取通过校验的服务器 SELECT，包括普通表的 JOIN 和聚合");
-        remoteSql->setChecked(agentRemoteSqlAllowed(policy, profile));
-        remoteSql->setVisible(remoteSelect);
-        remoteSql->setEnabled(permission->currentData().toInt() == int(AgentPermission::ReadOnly));
-        auto *flags = new QHBoxLayout;
-        flags->addWidget(review);
-        flags->addWidget(remoteSql);
-        auto *field = new QVBoxLayout;
-        field->addLayout(controls);
-        field->addLayout(flags);
-        form->addRow(label, field);
-        rows.append({profile, label, permission, scope, review, remoteSql});
-        connect(permission, qOverload<int>(&QComboBox::currentIndexChanged), remoteSql, [permission, remoteSql](int) {
-            remoteSql->setEnabled(permission->currentData().toInt() == int(AgentPermission::ReadOnly));
-        });
-        connect(permission, qOverload<int>(&QComboBox::currentIndexChanged), review, [permission, review](int) {
-            review->setEnabled(permission->currentData().toInt() == int(AgentPermission::ReadOnly));
-        });
-        databaseScopes.insert(profile.id, agentDatabaseScopes(policy, profile));
-        connect(permission, qOverload<int>(&QComboBox::currentIndexChanged), scope, [permission, scope](int) {
-            scope->setEnabled(permission->currentData().toInt() != int(AgentPermission::Disabled));
-        });
-        connect(scope, &QPushButton::clicked, &dialog, [&, profile, permission] {
-            editAgentDatabaseScopes(&dialog, profile.database,
-                permission->currentData().toInt() == int(AgentPermission::ReadOnly), databaseScopes[profile.id]);
-        });
-    }
-    connect(search, &QLineEdit::textChanged, &dialog, [&rows](const QString &text) {
-        for (const auto &row : rows) {
-            const bool displayed = row.label->text().contains(text.trimmed(), Qt::CaseInsensitive);
-            row.label->setVisible(displayed);
-            row.permission->setVisible(displayed);
-            row.scope->setVisible(displayed && agentSupportsDatabaseScopes(row.profile.driver));
-            row.review->setVisible(displayed && agentSupportsWriteReview(row.profile));
-            row.remoteSql->setVisible(displayed && (row.profile.driver == DatabaseKind::MySQL ||
-                row.profile.driver == DatabaseKind::MariaDB || row.profile.driver == DatabaseKind::PostgreSQL));
-        }
-    });
-    area->setWidget(content);
-    layout->addWidget(area, 1);
-    auto *feedback = plainLabel();
-    layout->addWidget(feedback);
-    auto *buttons = new FormButtons(&dialog);
-    layout->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        QJsonObject grants;
-        for (const auto &row : rows) {
-            setAgentPermission(grants, row.profile, AgentPermission(row.permission->currentData().toInt()));
-            setAgentDatabaseScopes(grants, row.profile, databaseScopes.value(row.profile.id));
-            setAgentWriteReview(grants, row.profile, row.review->isChecked());
-            setAgentRemoteSql(grants, row.profile, row.remoteSql->isChecked());
-        }
-        try {
-            saveAgentPolicy(workspace, grants);
-            toolsStatus_->setText(QStringLiteral("已保存 %1 个连接授权。").arg(grants.size()));
-            dialog.accept();
-        } catch (const std::exception &) {
-            feedback->setText("无法保存连接授权，请检查 Quesail 工作区的写入权限。");
-        }
-    });
-    dialog.exec();
 }
 
 void AiAssistant::showReviews() {
@@ -1169,7 +1072,7 @@ void AiAssistant::send() {
                 return p.id == context.profileId;
             });
             if (active == profiles.cend() || agentPermission(loadAgentPolicy(workspace), *active) == AgentPermission::Disabled) {
-                status_->setText("请在本地工具 → 连接授权中允许读取这个连接。");
+                status_->setText("请在首选项 → MCP → 连接授权中允许读取这个连接。");
                 return;
             }
         } catch (const std::exception &) {

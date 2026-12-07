@@ -27,6 +27,7 @@
 #include <QSplitter>
 #include <QStackedWidget>
 #include "ai_model_dialog.hpp"
+#include "agent_mcp_settings.hpp"
 #include <QTextCursor>
 #include <QTextDocument>
 #include "quesail/sql/compiler/worker_stack.hpp"
@@ -425,9 +426,11 @@ void formatEditorAsync(SqlEditor *editor, sc::Dialect dialect,
 }
 bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
                              sc::Dialect dialect, const QString &sample,
-                             int category, QHash<QString, quesail::AiProfileSecrets> *aiSessionSecrets) {
+                             int category, QHash<QString, quesail::AiProfileSecrets> *aiSessionSecrets,
+                             AgentMcpRuntime *mcpRuntime, const QVector<quesail::ConnectionProfile> &profiles) {
   registerResult();
   QHash<QString, quesail::AiProfileSecrets> localAiSecrets;
+  AgentMcpRuntime localMcpRuntime(QFileInfo(globalConfig).absolutePath());
   quesail::ui::Dialog dialog(parent);
   dialog.setWindowTitle("首选项");
   dialog.setObjectName("applicationSettings");
@@ -465,7 +468,7 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
       {"常规", Icon::Settings}, {"SQL 编辑器", Icon::Query}, {"查询与结果", Icon::Tables},
       {"SQL 格式化", Icon::Format}, {"元数据", Icon::Database}, {"SQL 分析与优化", Icon::Bi},
       {"SQL 执行安全", Icon::Protection}, {"SSH", Icon::Terminal}, {"数据库命令行", Icon::Terminal},
-      {"对象导航", Icon::Folder}, {"AI", Icon::Message}};
+      {"对象导航", Icon::Folder}, {"AI", Icon::Message}, {"MCP", Icon::Plug}};
   for (const auto& [title, icon] : sections)
     categories->addItem(new QListWidgetItem(quesail::ui::quickActionIcon(icon, false), title));
   side->addWidget(categories);
@@ -946,6 +949,8 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
   auto *aiPage = createAiModelsPage(globalConfig, aiSessionSecrets ? *aiSessionSecrets : localAiSecrets, saveAiModels);
   auto *aiScroll = quesail::ui::preferenceScroll(aiPage);
   settingsPages->addWidget(aiScroll);
+  std::function<bool()> saveMcp;
+  settingsPages->addWidget(createAgentMcpSettings(mcpRuntime ? *mcpRuntime : localMcpRuntime, profiles, saveMcp));
 
   auto *footer = new QFrame;
   footer->setObjectName("settingsFooter");
@@ -1272,6 +1277,10 @@ bool editApplicationSettings(QWidget *parent, const QString &globalConfig,
         categories->setCurrentRow(aiSettingsCategory);
         if (auto *feedback = aiPage->findChild<QLabel *>("aiModelFeedback"))
           aiScroll->ensureWidgetVisible(feedback);
+        return;
+      }
+      if (!saveMcp()) {
+        categories->setCurrentRow(mcpSettingsCategory);
         return;
       }
       saveApplicationSettings(globalConfig, settings);

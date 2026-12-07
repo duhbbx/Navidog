@@ -5,6 +5,7 @@
 #include "quesail/vector_service.hpp"
 #include "main_window.hpp"
 #include "ai_assistant.hpp"
+#include "agent_mcp_settings.hpp"
 #include "quesail/agent_review.hpp"
 #include "quesail/agent_management.hpp"
 #include "quesail/query_data_source.hpp"
@@ -965,7 +966,8 @@ void MainWindow::openAiAssistant() {
         };
         aiAssistant_ = new AiAssistant(dataDirectory_, context, [this] { return profiles_; }, openDraft, executeReview,
             [this](const QString &id) { return connectionController_->authenticatedProfile(id); },
-            aiSessionSecrets_, [this] { showSettings(aiSettingsCategory); }, this);
+            aiSessionSecrets_, [this] { showSettings(aiSettingsCategory); },
+            [this] { showSettings(mcpSettingsCategory); }, this);
         addDockWidget(Qt::RightDockWidgetArea, aiAssistant_);
         resizeDocks({aiAssistant_}, {405}, Qt::Horizontal);
         connect(tabs_, &QTabWidget::currentChanged, aiAssistant_, [this] { aiAssistant_->refreshContext(); });
@@ -2312,6 +2314,7 @@ void MainWindow::applyEditorSettings() {
     querySessions_->refreshLiveSafety();
 }
 void MainWindow::showSettings(int category) {
+    if (!mcpRuntime_) mcpRuntime_ = new AgentMcpRuntime(dataDirectory_, this);
     auto *pane = currentPane();
     auto *source = activeSourceEditor(tabs_->currentWidget());
     auto *workspace = dynamic_cast<WorkspacePane *>(tabs_->currentWidget());
@@ -2326,7 +2329,7 @@ void MainWindow::showSettings(int category) {
     const auto sample = settingsEditor && !settingsEditor->largeDocument()
         ? settingsEditor->toPlainText() : QString{};
     if (editApplicationSettings(this, quesail::localStorePath(dataDirectory_),
-                                dialect, sample, category, &aiSessionSecrets_)) {
+                                dialect, sample, category, &aiSessionSecrets_, mcpRuntime_, profiles_)) {
         if (aiAssistant_)
             aiAssistant_->reloadModelSettings();
         const auto showedSystemObjects = preferences_.objectNavigation.showSystemObjects;

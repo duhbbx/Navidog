@@ -32,6 +32,8 @@ struct AiModelRequest {
     QMap<QByteArray, QByteArray> headers;
     QString reasoning, proxy;
     int maxRetries = 0;
+    int contextTokens = 0;
+    int outputTokens = 0;
 };
 
 class AiCompletion final : public QObject {
