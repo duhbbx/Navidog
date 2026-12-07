@@ -576,12 +576,16 @@ QJsonObject weaviateAccountCommand(const ServerAccountChange& change) {
     return command;
 }
 
-QJsonObject etcdAccountCommand(const ServerAccountChange& change) {
+QJsonObject etcdAccountCommand(const ConnectionProfile& profile,const ServerAccountChange& change) {
     const bool role=change.principal.kind==P::Role;
     const bool grant=change.action==A::Grant;
+    const bool legacy=profile.driver==DatabaseKind::EtcdV2;
     QJsonObject command{{"principal",change.principal.name}};
     switch (change.action) {
-    case A::Create: command["operation"]=role ? "accountCreateRole" : "accountCreateUser"; break;
+    case A::Create:
+        command["operation"]=role ? "accountCreateRole" : "accountCreateUser";
+        if (!role && legacy) command["role"]=change.extra;
+        break;
     case A::Drop: command["operation"]=role ? "accountDropRole" : "accountDropUser"; break;
     case A::Password: command["operation"]="accountPassword"; break;
     case A::Grant: case A::Revoke:
@@ -592,7 +596,7 @@ QJsonObject etcdAccountCommand(const ServerAccountChange& change) {
             command["operation"]=grant ? "accountGrantPermission" : "accountRevokePermission";
             command["key"]=change.object;
             command["prefix"]=change.scope==S::EtcdPrefix;
-            if (grant) command["privilege"]=change.privilege;
+            if (grant || legacy) command["privilege"]=change.privilege;
         }
         break;
     default: fail("此 etcd 账号操作不可用。");
@@ -618,7 +622,8 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
         return request.body.isEmpty() ? summary : summary+'\n'+vectorServiceCommandText(request.body);
     }
     if (engine==E::Etcd) {
-        auto request=etcdV3AccountRequest(p,etcdAccountCommand(change));
+        const auto command=etcdAccountCommand(p,change);
+        auto request=p.driver==DatabaseKind::EtcdV2 ? etcdV2AccountRequest(p,command) : etcdV3AccountRequest(p,command);
         if (request.needsPassword) {
             checkName(change.password,1024);
             request.body["password"]="••••••••";
@@ -626,7 +631,8 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
         QString scope;
         if (change.scope==S::EtcdPrefix || change.scope==S::EtcdKey)
             scope=accountScopeLabel(engine,change.scope)+" · "+change.object+"\n";
-        return scope + "POST " + QString::fromLatin1(request.path) + '\n' + vectorServiceCommandText(request.body);
+        const auto summary=scope + QString::fromLatin1(request.method) + ' ' + QString::fromLatin1(request.path);
+        return request.body.isEmpty() ? summary : summary+'\n'+vectorServiceCommandText(request.body);
     }
     if (engine==E::Derby) {
         const auto name=identifier(change.principal.name,p.driver);
@@ -1348,14 +1354,17 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         return;
     }
     if (engine==E::Etcd) {
-        const auto command=etcdAccountCommand(change);
-        const auto request=etcdV3AccountRequest(p,command);
+        const auto command=etcdAccountCommand(p,change);
+        const bool legacy=p.driver==DatabaseKind::EtcdV2;
+        const auto request=legacy ? etcdV2AccountRequest(p,command) : etcdV3AccountRequest(p,command);
         if (change.action!=A::Create) {
             const auto operation=change.principal.kind==P::Role ? "accountRole" : "accountUser";
             jsonAccountResult(db,{{"operation",operation},{"principal",change.principal.name}},cancel);
         }
         if (permissionAction(change.action) && change.scope==S::Membership)
             jsonAccountResult(db,{{"operation","accountRole"},{"principal",change.object}},cancel);
+        if (legacy && change.action==A::Create && change.principal.kind==P::User)
+            jsonAccountResult(db,{{"operation","accountRole"},{"principal",change.extra}},cancel);
         QVector<QVariant> parameters;
         if (request.needsPassword) {
             checkName(change.password,1024);

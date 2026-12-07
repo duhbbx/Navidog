@@ -16,6 +16,34 @@ using S = AccountScope;
 class ServerAccountsTest final : public QObject {
     Q_OBJECT
 private slots:
+    void etcdV2UsesRoleOnCreateAndNativePatternPermissions() {
+        ConnectionProfile profile;
+        profile.driver=K::EtcdV2;
+        QCOMPARE(accountEngine(profile.driver),E::Etcd);
+        ServerAccountChange change;
+        change.principal={"reader +",{},P::User,{},false};
+        change.password="fixture-secret";
+        QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(profile,change),std::runtime_error);
+        change.extra="readers";
+        const auto create=previewServerAccountChange(profile,change);
+        QVERIFY(create.startsWith("PUT /v2/auth/users/reader%20%2B"));
+        QVERIFY(create.contains("readers"));
+        QVERIFY(!create.contains(change.password));
+        change.action=A::Revoke;
+        change.principal={"readers",{},P::Role,{},false};
+        change.scope=S::EtcdPrefix;
+        change.object="/config/";
+        change.privilege="READ";
+        const auto revoke=previewServerAccountChange(profile,change);
+        QVERIFY(revoke.contains("PUT /v2/auth/roles/readers"));
+        QVERIFY(revoke.contains("\"revoke\""));
+        QVERIFY(revoke.contains("\"/config/*\""));
+        QVERIFY(!revoke.contains("\"write\""));
+        const auto read=etcdV2AccountRequest(profile,{{"operation","accountListUsers"}});
+        const auto catalog=decodeEtcdV2Account(read,{{"users",QJsonArray{QJsonObject{{"user","reader"}}}}},{});
+        QCOMPARE(catalog.rows.first().value(0).toString(),"reader");
+    }
+
     void etcdUsesExactPermissionRangesAndBoundPasswords() {
         ConnectionProfile profile;
         profile.driver=K::Etcd;

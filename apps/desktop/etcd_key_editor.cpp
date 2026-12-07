@@ -15,10 +15,15 @@ void MainWindow::openEtcdKeyEditor(const QString& id, const navidog::CatalogNode
     using namespace navidog;
     using namespace navidog::ui;
     auto profile=databaseToolProfile(id,node);
-    if (!profile || profile->driver!=DatabaseKind::Etcd || profile->readOnly) return;
+    if (!profile || !isEtcd(profile->driver) || profile->readOnly) return;
     profile->advanced.initialSql.clear();
-    const bool create=change=="create", remove=change=="delete";
-    const auto title=QString(create ? "新增键" : remove ? "删除键" : "编辑键");
+    const bool legacy=profile->driver==DatabaseKind::EtcdV2;
+    const bool directory=change=="createDirectory" || change=="deleteDirectory";
+    const bool create=change=="create" || change=="createDirectory";
+    const bool remove=change=="delete" || change=="deleteDirectory";
+    const bool needsRevision=!create && !directory;
+    const auto title=QString(directory ? (create ? "新增目录" : "删除空目录") :
+                            create ? "新增键" : remove ? "删除键" : "编辑键");
     auto* dialog=new Dialog(this);
     dialog->setObjectName("etcdKeyEditor");
     dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -31,33 +36,39 @@ void MainWindow::openEtcdKeyEditor(const QString& id, const navidog::CatalogNode
     auto* key=new TextInput(dialog);
     key->setObjectName("etcdKeyName");
     key->setReadOnly(!create);
-    key->setText(create ? profile->database : node.name);
-    form->addRow("键",key);
+    auto prefix=node.schema.isEmpty() ? profile->database : node.schema;
+    if (legacy && (prefix.isEmpty() || !prefix.endsWith('/'))) prefix+='/';
+    key->setText(create ? prefix : node.name);
+    form->addRow(directory ? "目录" : "键",key);
     auto* keyBase64=new CheckBox("键使用 Base64",dialog);
     auto* confirmation=new TextInput(dialog);
     confirmation->setPlaceholderText(node.name);
     auto* value=new MultiLineInput(dialog);
     value->setObjectName("etcdKeyValue");
     auto* valueBase64=new CheckBox("值使用 Base64",dialog);
-    auto* lease=new TextInput(dialog);
-    lease->setPlaceholderText(create ? "留空即不绑定租约" : "留空保留租约，输入 0 解除");
+    auto* lifetime=new TextInput(dialog);
+    if (legacy) lifetime->setPlaceholderText("留空为永久；输入秒数可设置过期时间");
+    else lifetime->setPlaceholderText(create ? "留空即不绑定租约" : "留空保留租约，输入 0 解除");
     auto* revision=new QLabel(dialog);
-    if (create) form->addRow(keyBase64);
-    else {
-        keyBase64->hide();
-        form->addRow("修改 Revision",revision);
-    }
+    if (create && !legacy) form->addRow(keyBase64);
+    else keyBase64->hide();
+    if (needsRevision) form->addRow(legacy ? "修改索引" : "修改 Revision",revision);
+    else revision->hide();
     if (remove) {
-        form->addRow("输入完整键名以确认",confirmation);
+        form->addRow("输入完整路径以确认",confirmation);
         value->hide();
         valueBase64->hide();
-        lease->hide();
+        lifetime->hide();
         layout->addStretch();
     } else {
         confirmation->hide();
-        form->addRow("租约 ID",lease);
-        layout->addWidget(valueBase64);
-        layout->addWidget(value,1);
+        form->addRow(legacy ? "TTL（秒）" : "租约 ID",lifetime);
+        if (!legacy) layout->addWidget(valueBase64);
+        else valueBase64->hide();
+        if (directory) {
+            value->hide();
+            layout->addStretch();
+        } else layout->addWidget(value,1);
     }
     auto* status=new QLabel(dialog);
     status->setWordWrap(true);
@@ -74,7 +85,7 @@ void MainWindow::openEtcdKeyEditor(const QString& id, const navidog::CatalogNode
     actions->addStretch();
     actions->addWidget(close);
     actions->addWidget(apply);
-    load->setVisible(!create);
+    load->setVisible(needsRevision);
     struct State {
         Cancellation active;
         QString revision;
@@ -85,25 +96,31 @@ void MainWindow::openEtcdKeyEditor(const QString& id, const navidog::CatalogNode
         const auto text=column.toString();
         const bool binary=column.userType()==QMetaType::QByteArray || raw.contains('\r') ||
             text.contains(QChar(0x2028)) || text.contains(QChar(0x2029));
-        valueBase64->setChecked(binary);
-        value->setPlainText(binary ? QString::fromLatin1(raw.toBase64()) : text);
+        valueBase64->setChecked(binary && !legacy);
+        value->setPlainText(binary && !legacy ? QString::fromLatin1(raw.toBase64()) : text);
     };
-    if (!create && node.tableProperties.contains("etcdRevision")) {
+    if (needsRevision && node.tableProperties.contains("etcdRevision")) {
         state->revision=node.tableProperties.value("etcdRevision").toString();
         if (!remove) loadValue(node.tableProperties.value("etcdValue"));
+        if (legacy) {
+            const auto ttl=node.tableProperties.value("etcdTtl").toString();
+            lifetime->setText(ttl);
+            if (!ttl.isEmpty() && !remove) status->setText("保存时按填写的 TTL 重新计时。");
+        }
     }
     const auto refresh=[=] {
         const bool idle=!state->active;
         key->setEnabled(idle);
         keyBase64->setEnabled(idle);
-        value->setReadOnly(!idle || (!create && state->revision.isEmpty()));
-        valueBase64->setEnabled(idle && (create || !state->revision.isEmpty()));
-        lease->setEnabled(idle && (create || !state->revision.isEmpty()));
-        confirmation->setEnabled(idle && !state->revision.isEmpty());
+        const bool loaded=!needsRevision || !state->revision.isEmpty();
+        value->setReadOnly(!idle || !loaded);
+        valueBase64->setEnabled(idle && loaded);
+        lifetime->setEnabled(idle && loaded);
+        confirmation->setEnabled(idle && loaded);
         revision->setText(state->revision);
         close->setText(idle ? "关闭" : "停止");
         load->setEnabled(idle);
-        apply->setEnabled(idle && !key->text().isEmpty() && (create || !state->revision.isEmpty()) &&
+        apply->setEnabled(idle && !key->text().isEmpty() && loaded &&
                           (!remove || confirmation->text()==node.name));
     };
     const auto submit=[=,this](bool reading) {
@@ -114,13 +131,17 @@ void MainWindow::openEtcdKeyEditor(const QString& id, const navidog::CatalogNode
         else command["key"]=node.object;
         command["operation"]=reading ? (remove ? "getRevision" : "get") : change;
         if (!reading) {
-            if (!create) command["expected_revision"]=state->revision;
+            if (needsRevision) command["expected_revision"]=state->revision;
             if (remove) command["confirm"]=confirmation->text();
             else {
-                command[valueBase64->isChecked() ? "value_b64" : "value"]=value->toPlainText();
-                if (!lease->text().trimmed().isEmpty()) command["lease"]=lease->text().trimmed();
+                if (!directory) command[valueBase64->isChecked() ? "value_b64" : "value"]=value->toPlainText();
+                if (!lifetime->text().trimmed().isEmpty())
+                    command[legacy ? "ttl" : "lease"]=lifetime->text().trimmed();
             }
-            try { etcdV3Mutation(*profile,command); }
+            try {
+                if (legacy) etcdV2Mutation(*profile,command);
+                else etcdV3Mutation(*profile,command);
+            }
             catch (const std::exception& error) { status->setText(QString::fromUtf8(error.what())); return; }
         } else {
             state->revision.clear();
@@ -147,9 +168,16 @@ void MainWindow::openEtcdKeyEditor(const QString& id, const navidog::CatalogNode
                 status->setText(result ? result->error : error);
             } else if (reading && !result->truncated && !result->cellTruncated && result->rows.size()==1) {
                 const auto& row=result->rows.front();
-                state->revision=row.value(2).toString();
-                if (!remove) loadValue(row.value(1));
-                status->setText("已读取当前版本。");
+                if (legacy && row.value(2).toBool()) status->setText("此路径当前是目录。");
+                else {
+                    state->revision=row.value(legacy ? 3 : 2).toString();
+                    if (!remove) loadValue(row.value(1));
+                    if (legacy && !remove) {
+                        const auto ttl=row.value(6).toLongLong();
+                        lifetime->setText(ttl>0 ? QString::number(ttl) : QString{});
+                        status->setText(ttl>0 ? "已读取当前版本。保存时按填写的 TTL 重新计时。" : "已读取当前版本。");
+                    } else status->setText("已读取当前版本。");
+                }
             } else if (!reading && result->affectedRows==1) {
                 navigation_->queueRefresh(id);
                 if (refreshed) refreshed();
@@ -172,5 +200,5 @@ void MainWindow::openEtcdKeyEditor(const QString& id, const navidog::CatalogNode
     connect(dialog,&QDialog::finished,dialog,[=] { if (state->active) state->active->store(true); });
     refresh();
     dialog->show();
-    if (!create && state->revision.isEmpty()) submit(true);
+    if (needsRevision && state->revision.isEmpty()) submit(true);
 }

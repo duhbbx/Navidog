@@ -39,7 +39,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::MongoDb: case K::DocumentDb: return E::Mongo;
     case K::Milvus: return realm==AccountRealm::Database ? E::Milvus : E::None;
     case K::Weaviate: return realm==AccountRealm::Database ? E::Weaviate : E::None;
-    case K::Etcd: return realm==AccountRealm::Database ? E::Etcd : E::None;
+    case K::Etcd: case K::EtcdV2: return realm==AccountRealm::Database ? E::Etcd : E::None;
     case K::Redis: case K::Valkey: return E::Redis;
     case K::Cassandra: case K::ScyllaDb: return E::Cassandra;
     case K::Snowflake: return E::Snowflake;

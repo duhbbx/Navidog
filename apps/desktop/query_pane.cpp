@@ -504,8 +504,10 @@ void QueryPane::prepareResultGrid(navidog::ui::ObjectGrid* grid) {
     navidog::ui::configureResultGrid(grid,[this,source,grid](QMenu& menu,const QModelIndex& index) {
         using namespace navidog;
         using Icon = ui::QuickActionIcon;
+        const auto records=source->result().cachedRecordKind;
+        const bool legacy=records==CachedRecordKind::EtcdV2Key;
         if (recordResultProfile_.isEmpty() || recordResultProfile_!=profileId || executing || previewing_ ||
-            source->result().cachedRecordKind!=CachedRecordKind::EtcdKey) return;
+            (records!=CachedRecordKind::EtcdKey && !legacy)) return;
         if (!menu.isEmpty()) menu.addSeparator();
         const auto add=[&](Icon icon,const QString& label,const QString& operation,const CatalogNode& node) {
             ui::addIconAction(menu,icon,label,grid,[this,operation,node] {
@@ -515,19 +517,32 @@ void QueryPane::prepareResultGrid(navidog::ui::ObjectGrid* grid) {
         CatalogNode folder;
         folder.kind="etcdKeys";
         add(Icon::Add,"新增键","create",folder);
+        if (legacy) add(Icon::NewFolder,"新增目录","createDirectory",folder);
         if (!index.isValid()) return;
         const auto key=source->index(index.row(),0).data(Qt::UserRole).toByteArray();
-        const auto revision=source->index(index.row(),2).data(Qt::UserRole).toLongLong();
-        if (key.isEmpty() || revision<1) return;
+        const auto revision=source->index(index.row(),legacy ? 3 : 2).data(Qt::UserRole).toString();
+        const bool directory=legacy && source->index(index.row(),2).data(Qt::UserRole).toBool();
+        if (key.isEmpty() || (!directory && revision.toULongLong()<1)) return;
         auto node=folder;
-        node.kind="etcdKey";
+        node.kind=directory ? "etcdDirectory" : "etcdKey";
         node.expandable=false;
         node.name=etcdKeyLabel(key);
         const auto selector=etcdKeySelector(key);
         node.object=selector.value("key").toString();
         node.key=selector.value("key_b64").toString();
+        if (directory) {
+            node.schema=node.object;
+            add(Icon::Add,"在此目录新增键","create",node);
+            add(Icon::NewFolder,"在此目录新增子目录","createDirectory",node);
+            if (node.object!="/") add(Icon::Remove,"删除空目录","deleteDirectory",node);
+            return;
+        }
         node.tableProperties["etcdRevision"]=revision;
         node.tableProperties["etcdValue"]=source->index(index.row(),1).data(Qt::UserRole);
+        if (legacy) {
+            const auto ttl=source->index(index.row(),6).data(Qt::UserRole).toLongLong();
+            if (ttl>0) node.tableProperties["etcdTtl"]=ttl;
+        }
         add(Icon::Edit,"编辑此键","update",node);
         add(Icon::Remove,"删除此键","delete",node);
     });

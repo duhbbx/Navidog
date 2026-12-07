@@ -104,7 +104,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::NewDatabase;
         a<<A::NewQuery;
         if (supportsVectorService(driver)) a<<A::VectorCommands<<A::SearchDatabase;
-        if (driver==DatabaseKind::Etcd) a<<A::SearchDatabase;
+        if (isEtcd(driver)) a<<A::SearchDatabase;
         if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access || driver==DatabaseKind::QuestDb || driver==DatabaseKind::KwDb || driver==DatabaseKind::Tdengine || driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) a<<A::DatabaseConsole<<A::SearchDatabase;
@@ -513,12 +513,9 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         return {A::CopyName};
     }
     if(isEtcd(driver)) {
-        if (driver==DatabaseKind::Etcd) {
-            if (kind=="etcdKeys") return {A::Preview,A::EtcdKeyCommands,A::SearchDatabase,A::Refresh,A::CopyName};
-            if (kind=="etcdKey" || kind=="etcdStatus") return {A::Preview,A::EtcdKeyCommands,A::CopyName};
-        }
-        if(kind=="etcdDirectory" || kind=="etcdKeys")return {A::Preview,A::Refresh,A::CopyName};
-        if(kind=="etcdStatus" || kind=="etcdKey")return {A::Preview,A::CopyName};
+        if (kind=="etcdKeys" || kind=="etcdDirectory")
+            return {A::Preview,A::EtcdKeyCommands,A::SearchDatabase,A::Refresh,A::CopyName};
+        if (kind=="etcdKey" || kind=="etcdStatus") return {A::Preview,A::EtcdKeyCommands,A::CopyName};
         return {};
     }
     if(driver==DatabaseKind::RabbitMq) {

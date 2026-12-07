@@ -163,7 +163,7 @@ public:
                         QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
                 const bool vectorCatalog = supportsVectorService(profile.driver) && vectorCatalogWrite(profile.driver,
                     QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
-                const bool etcdCatalog = profile.driver==DatabaseKind::Etcd && isEtcdMutation(
+                const bool etcdCatalog = isEtcd(profile.driver) && isEtcdMutation(
                     QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
                 outcome.catalogChanged = (mongoCatalog || neo4jCatalog || searchCatalog || dynamoCatalog) &&
                     outcome.result.error.isEmpty() && !outcome.result.cancelled;

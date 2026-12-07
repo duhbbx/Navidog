@@ -39,13 +39,88 @@ QString jsonString(const QString& text) {
 }
 }
 
+namespace {
+DatabaseSearchResult etcdV2Objects(Database& service, const ConnectionProfile& profile,
+                                  const DatabaseSearchRequest& request, const Cancellation& cancel,
+                                  const DatabaseSearchHitSink& onHit) {
+    DatabaseSearchResult out;
+    ++out.refreshedScopes;
+    const bool names=request.scope.testFlag(DatabaseSearchScope::ObjectNames);
+    const bool data=request.scope.testFlag(DatabaseSearchScope::Data);
+    const auto includes=[&](const QString& kind) { return request.objectKinds.isEmpty() || request.objectKinds.contains(kind); };
+    const auto requestedRoot=request.schema.isEmpty() ? profile.database : request.schema;
+    auto root=requestedRoot.isEmpty() ? QString("/") : requestedRoot;
+    while (root.size()>1 && root.endsWith('/')) root.chop(1);
+    QStringList pending{root};
+    QSet<QString> seenDirectories{root};
+    const TextMatcher matcher(request);
+    qint64 bytes=0;
+    int scanned=0;
+    const auto warn=[&](const QString& message) {
+        ++out.skipped;
+        if (out.warnings.size()<10) out.warnings << message.left(500);
+    };
+    while (!pending.isEmpty() && !cancel->load() && scanned<20000) {
+        const auto prefix=pending.takeLast();
+        const auto batch=service.execute(json({{"operation",data ? "prefix" : "keys"},{"prefix",prefix}}),
+                                         {2048,8*1024*1024,65536},cancel);
+        if (batch.cancelled || cancel->load()) break;
+        if (!batch.error.isEmpty()) { warn(batch.error); continue; }
+        if (batch.truncated || batch.cellTruncated) warn("子目录或键值达到读取上限，搜索结果可能不完整。");
+        for (const auto& row : batch.rows) {
+            if (cancel->load() || scanned>=20000) break;
+            ++scanned;
+            const auto key=row.value(0).toString();
+            const auto boundary=prefix=="/" ? prefix : prefix+'/';
+            if (key.isEmpty() || (key!=prefix && !key.startsWith(boundary)) || key.toUtf8().size()>4096) continue;
+            const bool directory=row.value(2).toBool();
+            if (directory && !seenDirectories.contains(key)) {
+                if (seenDirectories.size()<20000) {
+                    seenDirectories.insert(key);
+                    pending << key;
+                } else if (out.warnings.isEmpty()) warn("搜索达到子目录上限，请缩小起始路径。");
+            }
+            CatalogNode node;
+            node.kind=directory ? "etcdDirectory" : "etcdKey";
+            if (!includes(node.kind)) continue;
+            ++out.scanned;
+            node.name=node.object=key;
+            node.schema=directory ? key : key.left(key.lastIndexOf('/')+1);
+            node.expandable=directory;
+            const auto value=row.value(1).toString();
+            const bool matchName=names && matcher.matches(key);
+            const bool matchValue=data && !directory && matcher.matches(value);
+            if (!matchName && !matchValue) continue;
+            QStringList matched;
+            if (matchName) matched << "名称";
+            if (matchValue) matched << "键值";
+            const auto excerpt=matchValue ? matcher.snippet(value,"键值") : DatabaseSearchSnippet{};
+            bytes+=2LL*(key.size()+excerpt.text.size());
+            if (out.hits.size()>=5000 || bytes>8*1024*1024) {
+                warn("搜索结果达到显示上限，请缩小范围。");
+                return out;
+            }
+            DatabaseSearchHit hit{node,matched.size(),previewSql(profile,node),{},matched.join("、"),excerpt.text};
+            if (matchName) hit.nameHighlights=matcher.ranges(key);
+            hit.matchPreview=excerpt;
+            out.hits << hit;
+            if (onHit) onHit(hit);
+        }
+    }
+    if (scanned>=20000) warn("搜索达到扫描上限，请缩小起始路径。");
+    return out;
+}
+}
+
 DatabaseSearchResult etcdObjects(Database& service, const ConnectionProfile& profile,
                                  const DatabaseSearchRequest& request, const Cancellation& cancel,
                                  const DatabaseSearchHitSink& onHit) {
     DatabaseSearchResult out;
     const bool names=request.scope.testFlag(DatabaseSearchScope::ObjectNames);
     const bool data=request.scope.testFlag(DatabaseSearchScope::Data);
-    if ((!names && !data) || (!request.objectKinds.isEmpty() && !request.objectKinds.contains("etcdKey")))
+    if (!names && !data) return out;
+    if (profile.driver==DatabaseKind::EtcdV2) return etcdV2Objects(service,profile,request,cancel,onHit);
+    if (!request.objectKinds.isEmpty() && !request.objectKinds.contains("etcdKey"))
         return out;
     ++out.refreshedScopes;
     const TextMatcher matcher(request);

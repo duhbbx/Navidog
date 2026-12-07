@@ -716,7 +716,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         const auto error = databaseSearchRegexError(request.text);
         require(error.isEmpty(), "正则表达式无效：" + error);
     }
-    if (profile.driver==DatabaseKind::Etcd) {
+    if (isEtcd(profile.driver)) {
         DatabaseSearchResult unavailable;
         if (!canRefresh) {
             unavailable.skipped=1;

@@ -613,6 +613,15 @@ void ServerAccountsPane::principalAction(A action, P kind) {
         }
         const bool usesPassword=action==A::Password || (action==A::Create && user && engine_!=E::Informix &&
             engine_!=E::Dremio && engine_!=E::Weaviate);
+        QComboBox* etcdInitialRole=nullptr;
+        if (previewProfile_.driver==DatabaseKind::EtcdV2 && action==A::Create && user) {
+            etcdInitialRole=new Select(&dialog);
+            etcdInitialRole->addItem("请选择角色");
+            for (const auto& principal : catalog_.principals)
+                if (principal.kind==P::Role) etcdInitialRole->addItem(principal.name,principal.name);
+            form->addRow("初始角色",etcdInitialRole);
+            message->setText("etcd v2 使用初始角色区分新建用户和修改密码。");
+        }
         if (action==A::Create && user && engine_==E::Weaviate)
             message->setText("服务器会生成 API 密钥，创建成功后可复制。");
         if (action==A::Create && user && engine_==E::Dremio)
@@ -705,6 +714,9 @@ void ServerAccountsPane::principalAction(A action, P kind) {
             if (action!=A::Password && name->text().trimmed().isEmpty()) {
                 message->setText("请输入名称。"); return;
             }
+            if (etcdInitialRole && etcdInitialRole->currentData().toString().isEmpty()) {
+                message->setText("请选择一个已有角色。"); return;
+            }
             if (usesPassword && (secret->text()!=again->text() ||
                 (secret->text().isEmpty() && !(action==A::Create && engine_==E::SqlServer)))) {
                 message->setText("请输入一致的密码。"); return;
@@ -749,6 +761,7 @@ void ServerAccountsPane::principalAction(A action, P kind) {
             change.extra=name->text().trimmed();
         }
         change.password=secret->text();
+        if (etcdInitialRole) change.extra=etcdInitialRole->currentData().toString();
         if (oldPassword) change.currentPassword=oldPassword->text();
     }
     confirm(std::move(change));

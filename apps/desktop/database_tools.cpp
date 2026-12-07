@@ -58,7 +58,7 @@ QString siteName(const ConnectionProfile& profile, const CatalogNode& node) {
 }
 
 QString relationName(const CatalogNode& node) {
-    if (node.kind=="etcdKey") return node.name;
+    if (node.kind=="etcdKey" || node.kind=="etcdDirectory") return node.name;
     if (node.kind == "column") {
         const auto prefix = node.schema.isEmpty() || node.schema == "main" ? QString{} : node.schema + ".";
         return prefix + node.object + "." + node.name;
@@ -73,7 +73,8 @@ QString searchObjectKind(const QString& kind) {
         {"table", "表"}, {"view", "视图"}, {"column", "字段"}, {"materializedView", "物化视图"}, {"function", "函数"},
         {"procedure", "存储过程"}, {"database", "数据库"}, {"schema", "Schema"}, {"index", "索引"},
         {"constraint", "约束"}, {"sequence", "序列"}, {"trigger", "触发器"}, {"event", "事件"}, {"type", "类型"},
-        {"synonym", "同义词"}, {"package", "包"}, {"redisKey", "键"}, {"etcdKey","键"}, {"mongoCollection", "集合"},
+        {"synonym", "同义词"}, {"package", "包"}, {"redisKey", "键"}, {"etcdKey","键"},
+        {"etcdDirectory","目录"}, {"mongoCollection", "集合"},
         {"vectorDatabase", "数据库"}, {"vectorCollection", "集合"}, {"vectorField", "字段"},
         {"vectorIndex", "索引"}, {"vectorPartition", "分区"}, {"vectorAlias", "别名"}, {"vectorTenant","租户"},
         {"vectorPropertyIndex","属性索引"}};
@@ -761,6 +762,7 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
 
 QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (driver==K::Etcd) return {"etcdKey"};
+    if (driver==K::EtcdV2) return {"etcdDirectory","etcdKey"};
     if (driver==K::Qdrant) return {"vectorCollection","vectorField","vectorIndex","vectorAlias"};
     if (driver==K::Weaviate) return {"vectorCollection","vectorField","vectorIndex","vectorPropertyIndex","vectorAlias","vectorTenant"};
     if (driver==K::ChromaDb) return {"vectorDatabase","vectorCollection","vectorField","vectorIndex"};
@@ -1110,8 +1112,9 @@ public:
         if (namespaceCancel_) namespaceCancel_->store(true);
     }
     QJsonObject sessionState() const override {
+        const auto selectedScope=drivers_.value(profileId)==K::EtcdV2 ? etcdSearchRoot_ : schema_->currentText();
         return {{"kind","databaseSearch"},{"profileId",profileId},{"database",database},
-                {"schema",schema_->currentText()},{"criteriaWidth",criteriaWidth_},
+                {"schema",selectedScope},{"criteriaWidth",criteriaWidth_},
                 {"criteriaCollapsed",criteriaScroll_->isHidden()},
                 {"excludeSystemObjects",excludeSystem_->isChecked()}};
     }
@@ -1258,6 +1261,7 @@ private:
         updateDatabases(namespaces.database ? selected : QString{});
         updateSchemas(namespaces.schema ? schema : QString{});
         const auto driver = drivers_.value(profileId);
+        etcdSearchRoot_ = driver==K::EtcdV2 ? schema : QString{};
         const auto supported = searchKinds(driver, namespaces);
         QList<QPair<QString, QString>> types;
         for (const auto& kind : supported) types.append({kind, searchObjectKind(kind)});
@@ -1272,7 +1276,7 @@ private:
         kinds_->setChoices(types, defaultKinds);
         if (supportsVectorService(driver)) {
             scope_->setChoices({{"names", "名称"}, {"comments", "注释"}}, {"names", "comments"});
-        } else if (isRedisFamily(driver) || driver==K::Etcd) {
+        } else if (isRedisFamily(driver) || isEtcd(driver)) {
             scope_->setChoices({{"names", "名称"}, {"data", "数据"}}, {"names"});
         } else {
             QList<QPair<QString, QString>> scopes{{"names", "名称"}, {"comments", "注释"}};
@@ -1330,6 +1334,9 @@ private:
         if (!regexError.isEmpty()) hint = "正则表达式无效";
         else if (drivers_.value(profileId)==K::Etcd && slowSearch) hint = "键值搜索可能较慢，可在连接设置中缩小键前缀。";
         else if (drivers_.value(profileId)==K::Etcd) hint = "搜索范围为连接设置中的键前缀。";
+        else if (drivers_.value(profileId)==K::EtcdV2) hint = slowSearch ?
+            "键值搜索可能较慢，可从目标目录右键发起。" : etcdSearchRoot_.isEmpty() ?
+            "从连接的起始路径搜索。" : "搜索目录 " + etcdSearchRoot_;
         else if (slowSearch) hint = "搜索可能较慢，可缩小搜索范围。";
         else if (hasDatabase && database_->currentText().trimmed().isEmpty())
             hint = databricks ? "将搜索连接下的 Catalog，可选择单个 Catalog 缩小范围。" :
@@ -1385,7 +1392,8 @@ private:
             if (!profile || !pane) return;
         }
         resetResults();
-        const DatabaseSearchRequest request{namespaces.schema ? schema_->currentText().trimmed() : QString{},
+        const DatabaseSearchRequest request{kind==K::EtcdV2 ? etcdSearchRoot_ :
+            namespaces.schema ? schema_->currentText().trimmed() : QString{},
             term_->text(), scopes, DatabaseSearchMode(modes_->checkedId()),
             kinds_->selected(), false, excludeSystem_->isChecked(), true, std::exchange(refreshVectorCatalog_, false)};
         const auto cancel = cancel_ = cancellation();
@@ -1439,6 +1447,7 @@ private:
     QHash<QString, K> drivers_;
     QHash<QString, SearchNamespaces> namespaceControls_;
     QHash<QString, QString> initialDatabases_;
+    QString etcdSearchRoot_;
     std::optional<QVector<CatalogNode>> liveDatabases_, liveSchemas_;
     QString liveSchemaDatabase_;
     QPair<QString, QString> requestedNamespace_;

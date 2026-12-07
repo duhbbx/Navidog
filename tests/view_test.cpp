@@ -59,6 +59,55 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void etcdV2KeepsFormEncodingAndEmptyDirectoryGuard() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::EtcdV2;
+        const auto put=etcdV2Mutation(profile,{{"operation","update"},{"key","/settings/branch +%"},
+            {"value","c+d&x=1"},{"expected_revision","9007199254740993"},{"ttl","300"}});
+        QCOMPARE(put.method,"PUT");
+        QCOMPARE(put.path,"/v2/keys/settings/branch%20%2B%25");
+        QCOMPARE(put.body,"prevIndex=9007199254740993&value=c%2Bd%26x%3D1&ttl=300");
+        const auto folder=etcdV2Mutation(profile,{{"operation","createDirectory"},{"key","/settings/new"}});
+        QCOMPARE(folder.body,"prevExist=false&dir=true");
+        const auto exact=etcdV2Mutation(profile,{{"operation","delete"},{"key","/settings/old"},
+            {"expected_revision","9007199254740993"},{"confirm","/settings/old"}});
+        QCOMPARE(exact.path,"/v2/keys/settings/old?prevIndex=9007199254740993");
+        const auto remove=etcdV2Mutation(profile,{{"operation","deleteDirectory"},{"key","/settings/old"},{"confirm","/settings/old"}});
+        QCOMPARE(remove.path,"/v2/keys/settings/old?dir=true");
+        QVERIFY(!remove.path.contains("recursive"));
+        QVERIFY(decodeEtcdV2Mutation(remove,{{"errorCode",108}},{}).error.contains("子项"));
+        QVERIFY_EXCEPTION_THROWN(etcdV2Mutation(profile,{{"operation","deleteDirectory"},{"key","/"},{"confirm","/"}}),std::runtime_error);
+    }
+
+    void etcdV2SearchTraversesDirectoriesAndStreamsScopedResults() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::EtcdV2;
+        profile.database="/other";
+        DatabaseSearchRequest request;
+        request.schema="/app";
+        request.text="need";
+        request.scope=DatabaseSearchScope::ObjectNames | DatabaseSearchScope::Data;
+        request.objectKinds={"etcdKey","etcdDirectory"};
+        ViewCatalog db;
+        int progress=0;
+        QStringList paths;
+        db.answer=[&](const auto& sql) {
+            const auto command=QJsonDocument::fromJson(sql.toUtf8()).object();
+            const auto path=command.value("prefix").toString();
+            paths << path;
+            if (path=="/app") return rows({{"/app/need-folder",QString{},true},
+                {"/app/setting","the value is needed",false},{"/other/no","need",false}});
+            if (progress!=2) throw std::runtime_error("matches were not streamed before descending");
+            return rows({{"/app/need-folder/child","need",false}});
+        };
+        const auto result=search_detail::etcdObjects(db,profile,request,cancellation(),[&](const auto&) { ++progress; });
+        QCOMPARE(paths,(QStringList{"/app","/app/need-folder"}));
+        QCOMPARE(result.hits.size(),3);
+        QCOMPARE(progress,3);
+        QCOMPARE(result.hits.first().node.kind,"etcdDirectory");
+        QCOMPARE(result.hits.last().node.object,"/app/need-folder/child");
+    }
+
     void etcdV3WritesCompareExactKeysAndRevisions() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Etcd;

@@ -2,6 +2,7 @@
 #include "navidog/json_integer.hpp"
 #include "../drivers/collector.hpp"
 #include <QJsonArray>
+#include <QUrl>
 
 namespace navidog {
 namespace {
@@ -32,7 +33,8 @@ QString decimal(const QJsonValue& value, const QString& field, qint64 minimum) {
 }
 
 bool isEtcdMutation(const QString& operation) {
-    return operation=="create" || operation=="update" || operation=="delete";
+    return operation=="create" || operation=="update" || operation=="delete" ||
+        operation=="createDirectory" || operation=="deleteDirectory";
 }
 
 QString etcdKeyLabel(const QByteArray& key) {
@@ -69,7 +71,7 @@ EtcdMutation etcdV3Mutation(const ConnectionProfile& profile, const QJsonObject&
     if (profile.driver!=DatabaseKind::Etcd) fail("此连接没有启用 etcd v3 写入。");
     if (profile.readOnly) fail("此 etcd 连接处于只读模式。");
     const QString operation=command.value("operation").toString();
-    if (!isEtcdMutation(operation)) fail("未知的键值写入操作。");
+    if (operation!="create" && operation!="update" && operation!="delete") fail("未知的键值写入操作。");
     const auto change=operation=="create" ? EtcdChange::Create : operation=="update" ? EtcdChange::Update : EtcdChange::Delete;
     QStringList allowed{"operation","key","key_b64"};
     if (change!=EtcdChange::Create) allowed << "expected_revision";
@@ -125,6 +127,92 @@ QueryResult decodeEtcdV3Mutation(const EtcdMutation& request, const QJsonObject&
     out.result.columnTypes={"TEXT","BIGINT"};
     out.result.affectedRows=1;
     out.add({etcdKeyLabel(request.key),revision});
+    return std::move(out.result);
+}
+
+QByteArray etcdV2Path(const QString& key) {
+    if (key.isEmpty() || key=="/") return "/v2/keys/";
+    if (!key.startsWith('/') || key.toUtf8().size()>4096 || key.contains(QChar(0)) ||
+        key.contains('\r') || key.contains('\n')) fail("etcd v2 键须为有效的绝对路径。");
+    QByteArray path="/v2/keys";
+    const auto items=key.mid(1).split('/');
+    for (const auto& part : items) {
+        if (part=="." || part=="..") fail("etcd v2 路径包含无效的层级。");
+        path += '/' + QUrl::toPercentEncoding(part);
+    }
+    return path;
+}
+
+EtcdV2KeyRequest etcdV2Mutation(const ConnectionProfile& profile, const QJsonObject& command) {
+    if (profile.driver!=DatabaseKind::EtcdV2 || profile.readOnly) fail("该连接未启用 etcd v2 写入。");
+    const auto operation=command.value("operation").toString();
+    if (!isEtcdMutation(operation)) fail("未知的 etcd v2 写入操作。");
+    const bool directory=operation=="createDirectory" || operation=="deleteDirectory";
+    const bool remove=operation=="delete" || operation=="deleteDirectory";
+    const bool create=operation=="create" || operation=="createDirectory";
+    const auto key=command.value("key").toString();
+    // The legacy server cleans paths before applying changes. Require a single canonical target.
+    if (key=="/" || key.isEmpty() || key.endsWith('/') || key.contains("//") || key.contains('\\'))
+        fail("请指定根目录以外的完整键或目录路径。");
+    EtcdV2KeyRequest request{remove ? QByteArray("DELETE") : QByteArray("PUT"),etcdV2Path(key),{},key,directory};
+    QStringList allowed{"operation","key"};
+    if (remove) {
+        allowed << "confirm";
+        if (command.value("confirm").toString()!=key) fail("请输入完整的待删除路径。");
+    }
+    if (!create && !directory) allowed << "expected_revision";
+    if (!remove) {
+        allowed << "ttl";
+        if (!directory) allowed << "value";
+    }
+    for (auto it=command.constBegin(); it!=command.constEnd(); ++it)
+        if (!allowed.contains(it.key()) || !it.value().isString()) fail("此 etcd v2 操作不支持参数 " + it.key() + "。");
+    if (directory && remove) {
+        request.path+="?dir=true";
+        return request;
+    }
+    if (create) request.body="prevExist=false";
+    else {
+        const auto revision=command.value("expected_revision").toString();
+        bool valid=false;
+        const auto parsed=revision.toULongLong(&valid);
+        if (!valid || !parsed || revision!=QString::number(parsed)) fail("请输入有效的 modifiedIndex。");
+        if (remove) request.path+="?prevIndex="+revision.toLatin1();
+        else request.body="prevIndex="+revision.toLatin1();
+    }
+    if (remove) return request;
+    if (directory) request.body+="&dir=true";
+    else {
+        if (!command.contains("value")) fail("请填写值，可以为空字符串。");
+        const auto value=command.value("value").toString();
+        if (value.toUtf8().size()>1024*1024) fail("单个值不能超过 1 MiB。");
+        request.body+="&value="+QUrl::toPercentEncoding(value);
+    }
+    if (command.contains("ttl")) {
+        const auto ttl=decimal(command.value("ttl"),"ttl",1);
+        if (ttl.toLongLong()>31536000) fail("TTL 最长为 31536000 秒。");
+        request.body+="&ttl="+ttl.toLatin1();
+    }
+    return request;
+}
+
+QueryResult decodeEtcdV2Mutation(const EtcdV2KeyRequest& request,const QJsonObject& reply,QueryLimits limits) {
+    native::Collector out(limits);
+    switch (reply.value("errorCode").toInt()) {
+    case 100: case 101: out.result.error="键已变化或已删除，请重新读取后再提交。"; return std::move(out.result);
+    case 105: out.result.error="路径已存在，请刷新目录。"; return std::move(out.result);
+    case 108: out.result.error="目录仍有子项，请先处理子项。"; return std::move(out.result);
+    default: break;
+    }
+    const auto node=reply.value("node").toObject();
+    const auto action=reply.value("action").toString();
+    if (node.value("key").toString()!=request.key || node.value("dir").toBool()!=request.directory ||
+        !QStringList{"create","set","update","delete","compareAndSwap","compareAndDelete"}.contains(action))
+        fail("etcd v2 未确认键操作结果。");
+    out.result.columns={"键","修改索引"};
+    out.result.columnTypes={"TEXT","BIGINT"};
+    out.result.affectedRows=1;
+    out.add({request.key,etcdWireInteger(node.value("modifiedIndex"))});
     return std::move(out.result);
 }
 
@@ -229,6 +317,103 @@ QueryResult decodeEtcdV3Account(const EtcdAccountRequest& request, const QJsonOb
             const auto end=readBytes({{"key_b64",range}},"key","key_b64");
             const auto type=permission.value("permType").toString(permission.value("perm_type").toString("READ"));
             if (!out.add({type,etcdKeyLabel(key),end.isEmpty() ? QString{} : etcdKeyLabel(end)})) break;
+        }
+    }
+    return std::move(out.result);
+}
+
+EtcdAccountRequest etcdV2AccountRequest(const ConnectionProfile& profile,const QJsonObject& command) {
+    if (profile.driver!=DatabaseKind::EtcdV2) fail("该连接未启用 etcd v2 账号管理。");
+    const auto operation=command.value("operation").toString();
+    const bool readUsers=operation=="accountListUsers";
+    const bool readRoles=operation=="accountListRoles";
+    if (readUsers || readRoles) {
+        if (command.size()!=1) fail("账号列表不接收额外参数。");
+        return {readUsers ? "/v2/auth/users" : "/v2/auth/roles",{},readUsers ? "users" : "roles",false,false,"GET"};
+    }
+    const auto safeName=[](const QJsonValue& value) {
+        const auto name=value.toString();
+        if (name.trimmed().isEmpty() || name.toUtf8().size()>128 || name=="." || name==".." ||
+            name.contains('/') || name.contains('\\') || name.contains(QChar(0)) ||
+            name.contains('\r') || name.contains('\n')) fail("etcd v2 用户或角色名称无效。");
+        return name;
+    };
+    const auto principal=safeName(command.value("principal"));
+    const bool createUser=operation=="accountCreateUser";
+    const bool createRole=operation=="accountCreateRole";
+    const bool password=operation=="accountPassword";
+    const bool grantRole=operation=="accountGrantRole", revokeRole=operation=="accountRevokeRole";
+    const bool grantKeys=operation=="accountGrantPermission", revokeKeys=operation=="accountRevokePermission";
+    const bool dropUser=operation=="accountDropUser", dropRole=operation=="accountDropRole";
+    const bool readUser=operation=="accountUser", readRole=operation=="accountRole";
+    const bool role=createRole || dropRole || grantKeys || revokeKeys || readRole;
+    const bool writes=!readUser && !readRole;
+    if (!role && !createUser && !password && !grantRole && !revokeRole && !dropUser && !readUser)
+        fail("未知的 etcd v2 账号操作。");
+    if (writes && (profile.readOnly || profile.http.enabled)) fail("该连接未启用账号写入。");
+    if (writes && principal=="root" && !password) fail("此工作区保留 etcd 内置 root 用户和角色。");
+    if (dropUser && principal==profile.user) fail("不能删除当前连接使用的账号。");
+    EtcdAccountRequest request;
+    request.path=(role ? QByteArray("/v2/auth/roles/") : QByteArray("/v2/auth/users/")) + QUrl::toPercentEncoding(principal);
+    request.method=writes ? (dropUser || dropRole ? "DELETE" : "PUT") : "GET";
+    request.writes=writes;
+    request.needsPassword=createUser || password;
+    request.resultField=readRole ? "rolePermissions" : readUser ? "userRoles" : QString{};
+    if (request.method=="PUT") request.body[role ? "role" : "user"]=principal;
+    QStringList allowed{"operation","principal"};
+    if (createUser || grantRole || revokeRole) {
+        allowed << "role";
+        const auto assigned=safeName(command.value("role"));
+        request.body[createUser ? "roles" : grantRole ? "grant" : "revoke"]=QJsonArray{assigned};
+    }
+    if (grantKeys || revokeKeys) {
+        allowed << "key" << "prefix" << "privilege";
+        auto path=command.value("key").toString();
+        static const QStringList privileges{"READ","WRITE","READWRITE"};
+        const auto kind=command.value("privilege").toString();
+        if (!privileges.contains(kind)) fail("etcd v2 键权限类型无效。");
+        if (path.isEmpty() || path.contains('*') || path.contains('\\') || !command.value("prefix").isBool())
+            fail("请填写完整路径。前缀规则会自动添加 *。");
+        etcdV2Path(path);
+        if (command.value("prefix").toBool()) path+='*';
+        QJsonObject access;
+        if (kind!="WRITE") access["read"]=QJsonArray{path};
+        if (kind!="READ") access["write"]=QJsonArray{path};
+        request.body[grantKeys ? "grant" : "revoke"]=QJsonObject{{"kv",access}};
+    }
+    for (auto it=command.constBegin(); it!=command.constEnd(); ++it)
+        if (!allowed.contains(it.key())) fail("etcd v2 账号操作不支持参数 " + it.key() + "。");
+    return request;
+}
+
+QueryResult decodeEtcdV2Account(const EtcdAccountRequest& request,const QJsonObject& reply,QueryLimits limits) {
+    native::Collector out(limits);
+    if (request.writes) {
+        out.result.affectedRows=1;
+        return std::move(out.result);
+    }
+    if (request.resultField=="rolePermissions") {
+        if (!reply.value("role").isString()) fail("etcd v2 返回了无效的角色。");
+        const auto permissions=reply.value("permissions").toObject().value("kv").toObject();
+        out.result.columns={"权限","键","范围终点"};
+        for (const auto* field : {"read","write"}) {
+            for (const auto& path : permissions.value(field).toArray()) {
+                if (!path.isString() || path.toString().isEmpty()) fail("etcd v2 返回了无效的键模式。");
+                if (!out.add({QString::fromLatin1(field).toUpper(),path.toString(),QString{}})) return std::move(out.result);
+            }
+        }
+    } else {
+        if (request.resultField=="userRoles" && !reply.value("user").isString())
+            fail("etcd v2 返回了无效的用户。");
+        const auto userList=request.resultField=="users";
+        const auto key=userList ? "user" : "role";
+        out.result.columns={"名称"};
+        const auto list=reply.value(userList ? "users" : "roles");
+        if (!list.isArray() && !list.isNull() && !list.isUndefined()) fail("etcd v2 返回了无效的账号列表。");
+        for (const auto& entry : list.toArray()) {
+            const auto name=entry.toObject().value(key).toString();
+            if (name.isEmpty()) fail("etcd v2 账号目录缺少名称。");
+            if (!out.add({name})) break;
         }
     }
     return std::move(out.result);

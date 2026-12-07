@@ -19,6 +19,13 @@ struct EtcdAccountRequest {
     QString resultField;
     bool writes = false;
     bool needsPassword = false;
+    QByteArray method = "POST";
+};
+
+struct EtcdV2KeyRequest {
+    QByteArray method, path, body;
+    QString key;
+    bool directory = false;
 };
 
 bool isEtcdMutation(const QString& operation);
@@ -28,7 +35,12 @@ QByteArray etcdPrefixEnd(QByteArray prefix);
 qint64 etcdWireInteger(const QJsonValue&, qint64 fallback = 0);
 EtcdMutation etcdV3Mutation(const ConnectionProfile&, const QJsonObject&);
 QueryResult decodeEtcdV3Mutation(const EtcdMutation&, const QJsonObject&, QueryLimits);
+QByteArray etcdV2Path(const QString& key);
+EtcdV2KeyRequest etcdV2Mutation(const ConnectionProfile&, const QJsonObject&);
+QueryResult decodeEtcdV2Mutation(const EtcdV2KeyRequest&, const QJsonObject&, QueryLimits);
 EtcdAccountRequest etcdV3AccountRequest(const ConnectionProfile&, const QJsonObject&);
 QueryResult decodeEtcdV3Account(const EtcdAccountRequest&, const QJsonObject&, QueryLimits);
+EtcdAccountRequest etcdV2AccountRequest(const ConnectionProfile&, const QJsonObject&);
+QueryResult decodeEtcdV2Account(const EtcdAccountRequest&, const QJsonObject&, QueryLimits);
 
 }

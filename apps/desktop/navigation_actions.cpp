@@ -892,9 +892,15 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           else watch["key"]=node.object;
         } else {
           edit(Icon::Add,"新增键","create");
+          if (driver==navidog::DatabaseKind::EtcdV2) {
+            edit(Icon::NewFolder,"新增目录","createDirectory");
+            if (node.kind=="etcdDirectory" && node.object!="/")
+              edit(Icon::Remove,"删除空目录","deleteDirectory");
+          }
           watch["prefix"]=node.schema;
         }
-        addIconAction(*commands,Icon::Run,node.kind=="etcdKey" ? "监听此键" : "监听此前缀",this,
+        addIconAction(*commands,Icon::Run,node.kind=="etcdKey" ? "监听此键" :
+                      driver==navidog::DatabaseKind::EtcdV2 ? "监听目录" : "监听此前缀",this,
                       [openCommand,watch] { openCommand(watch); });
       }
       added=commands->menuAction();
