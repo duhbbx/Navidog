@@ -172,6 +172,12 @@ bool protectedSchema(DatabaseKind kind, const QString& name) {
     if (isCqlFamily(kind)) return isSystemKeyspace(name);
     if (kind == DatabaseKind::Db2) return upper.startsWith("SYS") || upper == "NULLID" || upper == "SQLJ";
     if (kind==DatabaseKind::Doltgres) return upper.startsWith("PG_") || upper=="INFORMATION_SCHEMA" || upper=="DOLT";
+    if (kind==DatabaseKind::HsqlDb) {
+        CatalogNode node;
+        node.kind="schema";
+        node.schema=name;
+        return upper=="PUBLIC" || isSystemCatalogNode(kind,node);
+    }
     if (isH2Family(kind)) return upper == "INFORMATION_SCHEMA" || upper == "PUBLIC";
     if (kind == DatabaseKind::DuckDb)
         return upper == "MAIN" || upper == "INFORMATION_SCHEMA" || upper == "PG_CATALOG";
@@ -852,7 +858,10 @@ NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind k
             const auto owners = p.driver == DatabaseKind::Db2
                 ? "SELECT OWNER FROM SYSCAT.SCHEMATA WHERE OWNERTYPE='U' UNION SELECT RTRIM(CURRENT USER) FROM SYSIBM.SYSDUMMY1"
                 : p.driver == DatabaseKind::Dameng ? "SELECT USERNAME FROM SYS.ALL_USERS ORDER BY USERNAME"
-                : "SELECT USER_NAME FROM INFORMATION_SCHEMA.USERS ORDER BY USER_NAME";
+                : p.driver == DatabaseKind::HsqlDb
+                  ? "SELECT AUTHORIZATION_NAME FROM INFORMATION_SCHEMA.AUTHORIZATIONS "
+                    "WHERE AUTHORIZATION_NAME NOT IN ('PUBLIC','_SYSTEM') ORDER BY AUTHORIZATION_NAME"
+                  : "SELECT USER_NAME FROM INFORMATION_SCHEMA.USERS ORDER BY USER_NAME";
             for (const auto& row : read(owners).rows) options.owners << row.value(0).toString();
         } else if (p.driver==DatabaseKind::Teradata) {
             for (const auto& row:read("SELECT DatabaseName FROM DBC.DatabasesVX WHERE DBKind IN ('D','U') ORDER BY DatabaseName").rows)

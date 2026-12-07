@@ -1,4 +1,5 @@
 #include "h2_objects.hpp"
+#include "hsql_objects.hpp"
 #include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/kwdb.hpp"
@@ -84,7 +85,7 @@ bool verifiesCopyIdentity(K kind) {
         kind==K::PolarDbXStandard || kind==K::GreatSql || kind==K::Dolt || kind==K::TdSql ||
         kind==K::GoldenDb || kind==K::CustomMySql || kind==K::YugabyteDb || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Spanner || kind==K::SapHana;
 }
-bool usesTableTransaction(K kind) { return usesVerifiedJdbcBaseTables(kind) || usesInformixObjectCatalog(kind) || hasAnalyticalJdbcWorkbench(kind) || kind==K::Access || kind==K::Spanner || kind==K::SapHana || kind == K::Firebird || kind==K::Snowflake || kind==K::DatabricksSql ||
+bool usesTableTransaction(K kind) { return kind==K::HsqlDb || usesVerifiedJdbcBaseTables(kind) || usesInformixObjectCatalog(kind) || hasAnalyticalJdbcWorkbench(kind) || kind==K::Access || kind==K::Spanner || kind==K::SapHana || kind == K::Firebird || kind==K::Snowflake || kind==K::DatabricksSql ||
     usesPostgresJdbcBindings(kind) || copiesCatalogTable(kind); }
 bool typedTableData(K kind) { return usesOracleSql(kind) || kind == K::Db2 || usesSchemaOnlyJdbc(kind); }
 bool nativeCsv(K kind) { return kind == K::DuckDb || kind == K::Firebird; }
@@ -288,6 +289,10 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
     if (isTrinoFamily(p.driver)) {
         if (!destination.isEmpty()) fail("Trino 表导出需要使用原始表名。");
         return {readTableDefinition(db,p,node,cancel,true).rawSql};
+    }
+    if (p.driver==K::HsqlDb) {
+        if (!destination.isEmpty()) fail("HyperSQL 原生脚本导出需要使用原始表名。");
+        return readHsqlStructure(db,node,cancel);
     }
     if (p.driver==K::QuestDb) {
         if (!destination.isEmpty())
@@ -664,6 +669,7 @@ bool tableActionRunsInBackground(A action) {
 }
 bool supportsTableAction(K k,A a) {
     if(k==K::Unknown)return false;
+    if (k==K::HsqlDb) return a!=A::Analyze && a!=A::Check && a!=A::Repair && a!=A::Optimize && a!=A::BuildBI;
     if (isH2Family(k)) return a!=A::Check && a!=A::Repair && a!=A::Optimize && a!=A::BuildBI;
     if (k==K::Dremio) return a==A::Drop || a==A::Truncate || a==A::DeleteRows || a==A::CountRows ||
         a==A::CopyStructure || a==A::CopyData || a==A::Dictionary || a==A::ExportCsv ||
@@ -779,6 +785,32 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
         fail("HTTP 隧道不支持整批写入事务，请使用直连或 SSH");
     if((p.driver==K::SQLite && task.node.object.startsWith("sqlite_",Qt::CaseInsensitive)) || task.node.schema=="information_schema" || task.node.schema=="pg_catalog" || (navidog::usesNativePostgres(p.driver) && task.node.schema.startsWith("pg_")) || (p.driver==K::Oracle && (task.node.schema=="SYS" || task.node.schema=="SYSTEM")) || task.node.schema=="sys" || (mysql(p.driver) && QStringList{"mysql","sys","information_schema","performance_schema","oceanbase"}.contains(task.node.database,Qt::CaseInsensitive))) {if(tableActionWrites(task.action) && !preview)fail("不能通过此菜单修改系统表");}
     const auto table=tableQualifiedName(p,task.node);const auto k=p.driver;
+    if (k==K::HsqlDb) {
+        if (task.node.schema.isEmpty() || (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)))
+            fail("请选择带 Schema 的 HyperSQL 用户表。");
+        if (task.action==A::CopyStructure || task.action==A::CopyData) {
+            validName(task.targetName,k);
+            if (task.targetName==task.node.object) fail("请选择不同的目标表名。");
+            auto destination=task.node;
+            destination.object=task.targetName;
+            return "CREATE TABLE "+tableQualifiedName(p,destination)+" AS (SELECT * FROM "+table+")"+
+                (task.action==A::CopyStructure?" WITH NO DATA":" WITH DATA");
+        }
+        if (task.action==A::Drop) return "DROP TABLE "+table+(task.cascade ? " CASCADE" : " RESTRICT");
+        if (task.action==A::Truncate) return "TRUNCATE TABLE "+table+" CONTINUE IDENTITY";
+        if (task.action==A::TablePrivileges)
+            return "SELECT GRANTOR,GRANTEE,PRIVILEGE_TYPE,IS_GRANTABLE FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES WHERE TABLE_SCHEMA="+
+                literal(task.node.schema,k)+" AND TABLE_NAME="+literal(task.node.object,k)+" ORDER BY GRANTEE,PRIVILEGE_TYPE,GRANTOR";
+        if (task.action==A::GrantPrivileges) {
+            validName(task.grantee,k);
+            const QStringList allowed{"SELECT","INSERT","UPDATE","DELETE","REFERENCES"};
+            if (task.privileges.isEmpty() || std::any_of(task.privileges.cbegin(),task.privileges.cend(),
+                [&](const auto& privilege){return !allowed.contains(privilege);}))
+                fail("请选择 HyperSQL 表权限。");
+            return QString(task.revoke?"REVOKE ":"GRANT ")+task.privileges.join(", ")+" ON TABLE "+table+
+                (task.revoke?" FROM ":" TO ")+quoteIdentifier(task.grantee,k)+(task.revoke?" RESTRICT":"");
+        }
+    }
     if (isH2Family(k)) {
         if (task.node.schema.isEmpty() || (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)))
             fail("请选择带 Schema 的 H2 用户表。");
@@ -1456,7 +1488,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             connection.database.clear();
             connection.advanced.initialSql.clear();
         }
-        if (isTrinoFamily(p.driver) || p.driver==K::Db2 || isH2Family(p.driver)) connection.advanced.initialSql.clear();
+        if (isTrinoFamily(p.driver) || p.driver==K::Db2 || isH2Family(p.driver) || p.driver==K::HsqlDb) connection.advanced.initialSql.clear();
         if (p.driver==K::Snowflake || p.driver==K::DatabricksSql) {
             connection.database=task.node.database;
             connection.advanced.initialSql.clear();
@@ -1524,6 +1556,20 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             return out;
         }
         db = connectDatabase(connection);
+        if (p.driver==K::HsqlDb) {
+            if (tableActionWrites(a) && !hsqlWritableBaseTable(*db,task.node,cancel))
+                fail("请选择 HyperSQL 本地持久的 MEMORY 或 CACHED 普通表。");
+            if (a==A::CopyStructure || a==A::CopyData) {
+                const auto result=db->execute(sql,{},cancel);
+                out.cancelled=result.cancelled;
+                out.error=result.error;
+                out.rows=result.affectedRows;
+                out.commitUnknown=result.executionUnknown || result.cancelled;
+                out.applied=out.error.isEmpty() && !out.cancelled && !out.commitUnknown;
+                if (out.applied) out.report="已复制表的列。请按目标表用途配置约束、索引和触发器。";
+                return out;
+            }
+        }
         if (isH2Family(p.driver)) {
             if (tableActionWrites(a) && !h2WritableBaseTable(*db,task.node,cancel))
                 fail("请选择 H2 本地存储的普通表。");
@@ -2207,6 +2253,11 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 run(mysql(p.driver) && p.driver != K::TdSql ? "START TRANSACTION" :
                     p.driver==K::SQLServer ? "BEGIN TRANSACTION" : "BEGIN");
             transaction=true;
+            if (p.driver==K::HsqlDb) {
+                run("LOCK TABLE "+tableQualifiedName(p,task.node)+(tableActionWrites(a)?" WRITE":" READ"));
+                if (tableActionWrites(a) && !hsqlWritableBaseTable(*db,task.node,cancel))
+                    fail("HyperSQL 表已变化，请刷新后重试。");
+            }
             if (usesVerifiedJdbcBaseTables(p.driver)) {
                 run(verifiedJdbcWriteLockSql(p.driver,tableQualifiedName(p,task.node),true));
                 if (verifiedJdbcTableIdentity(*db,p.driver,task.node,cancel)!=jdbcWriteIdentity)
@@ -3144,6 +3195,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                 begin();
                 run("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
             }
+            else if (p.driver==K::HsqlDb && (a==A::ExportCsv || task.withData)) begin();
             else if(p.driver==K::SQLite || p.driver==K::Access || p.driver==K::Spanner || (p.driver==K::Redshift && a==A::ExportCsv) || nativeCsv(p.driver))begin();
             else if (p.driver==K::Db2 && (a == A::ExportCsv || (a == A::ExportSql && task.withData))) {
                 run("SET CURRENT ISOLATION RR");
@@ -3234,6 +3286,22 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                         ordering<<"tbname";
                     }
                 }
+                if (p.driver==K::HsqlDb && (a==A::ExportCsv || task.withData)) {
+                    for (const auto key:primaryKeyColumns(schema))
+                        ordering<<quoteIdentifier(schema.columns[key].name,p.driver);
+                    for (const auto& field:schema.columns) {
+                        projected<<quoteIdentifier(field.name,p.driver);
+                        expectedColumns<<field.name;
+                        if (task.withData && (!jdbcEditableScalarColumn(field) ||
+                            (field.autoIncrement && field.protectedReason.contains("标识"))))
+                            fail("HyperSQL 带数据脚本需要能重放全部字段值的表，可改用 CSV 导出。");
+                    }
+                    if (ordering.isEmpty()) {
+                        if (!std::all_of(schema.columns.cbegin(),schema.columns.cend(),jdbcEditableScalarColumn))
+                            fail("无主键表的完整导出需要全部字段可排序。");
+                        ordering=projected;
+                    }
+                }
                 if (p.driver==K::Db2 && (a==A::ExportCsv || task.withData)) {
                     for (const auto key : primaryKeyColumns(schema))
                         ordering << quoteIdentifier(schema.columns[key].name,p.driver);
@@ -3306,9 +3374,11 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                     } else page = checked(*db,pageSql(p,task.node,offset,ordering,projected),cancel,limits);
                     if (p.driver==K::Tdengine && (page.truncated || page.cellTruncated))
                         fail("TDengine 整表导出包含截断值，未保存不完整文件");
+                    if (p.driver==K::HsqlDb && (page.columns!=expectedColumns || page.truncated || page.cellTruncated))
+                        fail("HyperSQL 导出过程中字段已变化或返回数据不完整。");
                     if (p.driver==K::Db2 && page.columns != expectedColumns)
                         fail("Db2 导出期间表字段已变化，请重新读取。");
-                    if (p.driver==K::Redshift || p.driver==K::ManticoreSearch || p.driver==K::Access || p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::DuckDb) {
+                    if (p.driver==K::Redshift || p.driver==K::ManticoreSearch || p.driver==K::Access || p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::DuckDb || p.driver==K::HsqlDb) {
                         if (page.columns!=expectedColumns || page.truncated || page.cellTruncated)
                             fail("导出期间字段发生变化或数据超出完整读取范围。");
                         if (a==A::ExportSql) {
@@ -3318,8 +3388,9 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
                                 if (field==schema.columns.cend()) fail("导出字段目录已变化。");
                                 page.columnTypes<<field->type;
                             }
-                            const auto inserts=(p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::DuckDb) ? projectTableInsert(page,schema,p.driver).result : page;
-                            write(exportInsertRows(inserts,p.driver,(p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::DuckDb)?schema.node.schema:QString{},task.node.object,cancel));
+                            const bool scoped=p.driver==K::Spanner || p.driver==K::SapHana || p.driver==K::DuckDb || p.driver==K::HsqlDb;
+                            const auto inserts=scoped ? projectTableInsert(page,schema,p.driver).result : page;
+                            write(exportInsertRows(inserts,p.driver,scoped ? schema.node.schema : QString{},task.node.object,cancel));
                             out.rows+=page.rows.size();
                             offset+=page.rows.size();
                             if (backgroundProgress) backgroundProgress({out.rows,0,TaskUnit::Rows,"正在导出数据"});
@@ -3473,7 +3544,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             const bool typedPgwireImport=(p.driver==K::PolarDbPostgres || p.driver==K::IvorySql || p.driver==K::KwDb);
             const bool snowflakeImport=p.driver==K::Snowflake;
             const bool databricksImport=p.driver==K::DatabricksSql;
-            const bool typed = isH2Family(p.driver) || p.driver==K::QuestDb || hasAnalyticalJdbcWorkbench(p.driver) || typedTableData(p.driver) || p.driver==K::Access || p.driver==K::Spanner || p.driver==K::SapHana || sqlServerImport || typedPgwireImport ||
+            const bool typed = isH2Family(p.driver) || p.driver==K::HsqlDb || p.driver==K::QuestDb || hasAnalyticalJdbcWorkbench(p.driver) || typedTableData(p.driver) || p.driver==K::Access || p.driver==K::Spanner || p.driver==K::SapHana || sqlServerImport || typedPgwireImport ||
                 usesPostgresJdbcBindings(p.driver) || snowflakeImport || databricksImport;
             const bool bound = usesVerifiedJdbcBaseTables(p.driver) || usesInformixObjectCatalog(p.driver) || nativeCsv(p.driver) || typed || exactMySqlFiles;
             if (p.driver == K::Oracle) {

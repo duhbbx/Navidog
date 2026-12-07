@@ -26,12 +26,13 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
     if (kind == DatabaseKind::Tdengine) return sql::Dialect::Tdengine;
     if (kind == DatabaseKind::Access) return sql::Dialect::Access;
     if (kind == DatabaseKind::H2 || kind == DatabaseKind::H2Legacy) return sql::Dialect::H2;
+    if (kind == DatabaseKind::HsqlDb) return sql::Dialect::HsqlDb;
     if (isInterSystems(kind)) return sql::Dialect::InterSystems;
     if (kind == DatabaseKind::IoTDb) return iotdbTable ? sql::Dialect::IoTDbTable : sql::Dialect::IoTDbTree;
     if (kind == DatabaseKind::Inceptor || kind == DatabaseKind::ArgoDb) return sql::Dialect::SparkSql;
     if (kind == DatabaseKind::GreatSql || kind == DatabaseKind::GoldenDb || kind == DatabaseKind::ManticoreSearch || kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard || kind == DatabaseKind::GBase8a)
         return sql::Dialect::MySQL;
-    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb || kind == DatabaseKind::HsqlDb || kind == DatabaseKind::Derby)
+    if (kind == DatabaseKind::Doltgres || kind == DatabaseKind::HighGo || kind == DatabaseKind::Vastbase || kind == DatabaseKind::GBase8c || kind == DatabaseKind::OpenTenBase || kind == DatabaseKind::IvorySql || kind == DatabaseKind::MogDb || kind == DatabaseKind::Derby)
         return sql::Dialect::PostgreSQL;
     if (isHiveThrift(kind) || usesSparkObjectDialect(kind) || kind == DatabaseKind::DatabricksSql)
         return sql::Dialect::SparkSql;

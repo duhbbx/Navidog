@@ -998,6 +998,9 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     if (n.kind=="column") return "DESCRIBE TABLE "+name;
     if (n.kind=="schema") return "SELECT * FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME="+dremioString(dremioPathParts(n.schema).join('.'));
   }
+  if (p.driver==DatabaseKind::HsqlDb && n.kind=="table")
+    return "SELECT COLUMN_NAME,DATA_TYPE,IS_NULLABLE,COLUMN_DEFAULT FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA="+
+      sqlLiteral(n.schema,p)+" AND TABLE_NAME="+sqlLiteral(n.object,p)+" ORDER BY ORDINAL_POSITION";
   if (p.driver == DatabaseKind::QuestDb) return questDbDefinitionSql(n);
   if ((isH2Family(p.driver) && n.kind=="table") || (p.driver==DatabaseKind::H2 && n.kind=="materializedView"))
     return h2ScriptSql(p,n,false);
@@ -1133,8 +1136,9 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
         ".sqlite_schema WHERE type='view' AND name="+sqlLiteral(n.object,p);
   if(n.kind=="view" || (p.driver == DatabaseKind::Db2 && n.kind == "materializedView")) {
     const auto schema=sqlLiteral(n.schema,p), name=sqlLiteral(n.object,p);
-    if(isH2Family(p.driver))
-      return "SELECT VIEW_DEFINITION FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA="+schema+" AND TABLE_NAME="+name;
+    if(isH2Family(p.driver) || p.driver==DatabaseKind::HsqlDb)
+      return "SELECT VIEW_DEFINITION"+QString(p.driver==DatabaseKind::HsqlDb ? ",CHECK_OPTION" : "")+
+        " FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA="+schema+" AND TABLE_NAME="+name;
     if(p.driver==DatabaseKind::Db2)
       return "SELECT TEXT FROM SYSCAT.VIEWS WHERE VIEWSCHEMA="+schema+" AND VIEWNAME="+name;
     if(p.driver==DatabaseKind::Dameng)
@@ -1208,7 +1212,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
              name + ";";
     if (p.driver == DatabaseKind::Db2)
       return "SELECT SCHEMANAME, OWNER, OWNERTYPE, CREATE_TIME, REMARKS FROM SYSCAT.SCHEMATA WHERE SCHEMANAME=" + name;
-    if (isH2Family(p.driver))
+    if (isH2Family(p.driver) || p.driver==DatabaseKind::HsqlDb)
       return "SELECT SCHEMA_NAME, SCHEMA_OWNER, DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME "
              "FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME=" + name;
     if (p.driver == DatabaseKind::Dameng)

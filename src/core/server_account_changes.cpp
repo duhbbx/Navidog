@@ -408,6 +408,15 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
     if (p.driver == DatabaseKind::YashanDb && (protectedSchema(p.driver, change.principal.name) ||
         (change.action != A::Create && change.principal.kind == P::User && change.principal.name == p.user)))
         fail("内置账号和当前连接用户不能通过此工作台修改。");
+    if (engine==E::HsqlDb) {
+        static const QSet<QString> protectedNames{"_SYSTEM","DBA","PUBLIC","CREATE_SCHEMA","CHANGE_AUTHORIZATION","SCRIPT_OPS"};
+        if (protectedNames.contains(change.principal.name) ||
+            (change.action!=A::Create && change.principal.name.compare(p.user,Qt::CaseInsensitive)==0))
+            fail("请选择其他 HyperSQL 用户或自定义角色。");
+        if (permissionAction(change.action) && change.scope==S::Membership &&
+            (protectedNames.contains(change.object) || change.object==change.principal.name))
+            fail("请选择其他自定义 HyperSQL 角色。");
+    }
     if (engine==E::Dremio) {
         checkName(change.principal.name,128);
         if (QStringList{"admin","public","$dremio$"}.contains(change.principal.name.toLower()) ||
@@ -479,6 +488,30 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::HsqlDb) {
+        const bool role=change.principal.kind==P::Role;
+        const auto name=identifier(change.principal.name,p.driver);
+        const auto subject=QString(role ? "ROLE " : "USER ")+name;
+        if (change.action==A::Drop) return "DROP "+subject+" RESTRICT";
+        if (change.action==A::Create && role) return "CREATE "+subject;
+        if (change.action==A::Create || change.action==A::Password) {
+            checkName(change.password,1024);
+            return (change.action==A::Create ? "CREATE "+subject+" PASSWORD " : "ALTER "+subject+" SET PASSWORD ")+
+                passwordSql(p.driver,change.password,preview);
+        }
+        const bool grant=change.action==A::Grant;
+        const auto command=QString(grant ? "GRANT " : "REVOKE ");
+        const auto recipient=QString(grant ? " TO " : " FROM ")+name+(grant ? "" : " RESTRICT");
+        if (change.scope==S::Membership) return command+identifier(change.object,p.driver)+recipient;
+        CatalogNode table;
+        table.kind="table";
+        table.schema=change.schema;
+        table.object=change.object;
+        if (table.schema.isEmpty() || table.object.isEmpty() || isSystemCatalogNode(p.driver,table))
+            fail("请选择 HyperSQL 用户表或视图。");
+        return command+change.privilege+" ON TABLE "+identifier(table.schema,p.driver)+"."+
+            identifier(table.object,p.driver)+recipient;
+    }
     if (engine==E::Dremio) {
         const auto subject=QString(change.principal.kind==P::Role?"ROLE ":"USER ")+identifier(change.principal.name,p.driver);
         if (change.action==A::Create) return "CREATE "+subject;
@@ -1137,6 +1170,22 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         if (actual!=expected)
             fail("连接打开的数据库与预览范围不一致。请刷新工作台。");
         scoped.database=actual;
+    }
+    if (engine==E::HsqlDb && change.action!=A::Create) {
+        const auto current=readServerAccounts(db,p,cancel,change.realm);
+        const auto principal=std::find_if(current.principals.cbegin(),current.principals.cend(),[&](const auto& item) {
+            return item.name==change.principal.name && item.kind==change.principal.kind && !item.fixed;
+        });
+        if (principal==current.principals.cend()) fail("HyperSQL 账号已变化，请刷新列表。");
+        if (permissionAction(change.action) && change.scope==S::Membership) {
+            const auto role=std::find_if(current.principals.cbegin(),current.principals.cend(),[&](const auto& item) {
+                return item.name==change.object && item.kind==P::Role && !item.fixed;
+            });
+            if (role==current.principals.cend()) fail("请选择可见的 HyperSQL 用户角色。");
+        }
+        if (permissionAction(change.action) && change.scope==S::Relation &&
+            !serverAccountObjects(db,p,S::Relation,change.schema,cancel).contains(change.object))
+            fail("HyperSQL 关系目录已变化，请刷新后再授权。");
     }
     if (engine==E::Dremio && change.action!=A::Create) {
         const auto current=readServerAccounts(db,p,cancel,change.realm);

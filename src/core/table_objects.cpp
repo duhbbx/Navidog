@@ -98,6 +98,7 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
     }else if(o.kind==TableObjectKind::Index && o.constraint){if(o.expression.isEmpty())fail("唯一约束需要字段");expression("("+o.expression+")",k);out+="UNIQUE ("+o.expression+")";if(usesHiveFieldDdl(k))out+=" DISABLE NOVALIDATE";}else fail("无效的约束类型");
     if ((k==K::Firebird || k==K::Db2 || k==K::Snowflake || usesPostgresTableDesignJdbc(k)) && !o.enabled)
         fail("请通过 SQL 管理该数据库约束的验证或启用状态");
+    if (k==K::HsqlDb && !o.enabled) fail("HyperSQL 不支持逐条禁用关系约束。");
     if (isH2Family(k) && !o.enabled) fail("H2 通过表级引用完整性开关控制外键状态");
     if (k==K::DuckDb && o.kind==TableObjectKind::ForeignKey &&
         (action(o.onDelete)!="NO ACTION" || action(o.onUpdate)!="NO ACTION"))
@@ -241,6 +242,16 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
         if (fields.isEmpty()) fail("请选择至少一个索引字段。");
         return "CREATE GLOBAL INDEX "+quoteIdentifier(o.name,k)+" ON "+tableQualifiedName(p,d.node)+
             " ("+fields.join(", ")+")";
+    }
+    if (k==K::HsqlDb && o.sql.trimmed().isEmpty()) {
+        if (!o.method.isEmpty() || !o.predicate.isEmpty() || !o.tablespace.isEmpty())
+            fail("HyperSQL 普通索引需要明确的字段列表。");
+        const auto fields=parseIdentifierList(o.expression,k);
+        if (fields.isEmpty() || std::any_of(fields.cbegin(),fields.cend(),[&](const auto& name) {
+            return std::none_of(d.columns.cbegin(),d.columns.cend(),[&](const auto& field) { return field.name==name; });
+        })) fail("请选择 HyperSQL 表中的字段。");
+        return QString(o.unique ? "CREATE UNIQUE INDEX " : "CREATE INDEX ")+qualifiedObject(p,d.node,o.name)+
+            " ON "+tableQualifiedName(p,d.node)+" ("+formatIdentifierList(fields,k)+")";
     }
     if (k==K::Hive) fail("Hive 3 及以上没有独立关系索引。");
     if (k==K::DatabricksSql) fail("Databricks 通过液态聚簇或 ZORDER 组织表数据。");

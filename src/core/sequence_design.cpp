@@ -617,7 +617,7 @@ bool supportsSequenceAlter(K k) {
            k != K::Derby && k != K::PolarDbXStandard;
 }
 bool supportsSequenceRename(K k) {
-    if (usesInformixObjectCatalog(k) || k==K::Oscar) return true;
+    if (usesInformixObjectCatalog(k) || k==K::Oscar || k==K::HsqlDb) return true;
     if (k == K::GaussDb || k == K::GBase8c || k == K::Doltgres)
         return false;
     const auto f = family(k);

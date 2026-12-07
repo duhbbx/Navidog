@@ -126,7 +126,7 @@ bool isCompoundDefinition(std::string_view source,Dialect dialect) {
     if (dialect == Dialect::PostgreSQL && operation == "DO") return true;
     if (dialect==Dialect::SparkSql && operation=="BEGIN" &&
         (words.size()<2 || (words[1]!="TRANSACTION" && words[1]!="WORK"))) return true;
-    if(dialect==Dialect::PostgreSQL && operation=="ALTER" && words.size()>2 && words[1]=="SPECIFIC" && words[2]=="ROUTINE")return true;
+    if((dialect==Dialect::PostgreSQL || dialect==Dialect::HsqlDb) && operation=="ALTER" && words.size()>2 && words[1]=="SPECIFIC" && words[2]=="ROUTINE")return true;
     if (dialect == Dialect::Firebird)
         return firebirdModulePrefix([&](std::size_t i) -> std::string_view { return i < words.size() ? words[i] : std::string_view{}; });
     if (dialect == Dialect::Oracle) {
@@ -184,6 +184,8 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                                                               : std::vector<std::size_t>{};
     const auto controlBatch = [&] { return std::binary_search(controlBatches.begin(), controlBatches.end(), start); };
     std::size_t postgresAtomicDepth = 0;
+    std::size_t hsqlCompoundDepth = 0;
+    bool hsqlEndCase = false;
     std::size_t sparkDepth=0;
     const bool teradata=dialect==Dialect::Teradata;
     const bool exasol=dialect==Dialect::Exasol;
@@ -301,6 +303,25 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                 postgresAtomicDepth = 1;
             }
         }
+        if (dialect==Dialect::HsqlDb && index<parsed.tokens.size() &&
+            parsed.tokens[index].begin==i && parsed.tokens[index].kind==TokenKind::Word) {
+            const auto word=sparkWord(index);
+            if (hsqlEndCase) {
+                hsqlEndCase=false;
+            } else if (hsqlCompoundDepth) {
+                if (word=="BEGIN" || word=="CASE") {
+                    ++hsqlCompoundDepth;
+                } else if (word=="END") {
+                    const auto next=sparkWord(index+1);
+                    if (next!="IF" && next!="LOOP" && next!="WHILE" && next!="FOR" && next!="REPEAT") {
+                        --hsqlCompoundDepth;
+                        hsqlEndCase=next=="CASE";
+                    }
+                }
+            } else if (word=="BEGIN" && isCompoundDefinition(source.substr(start,i-start),dialect)) {
+                hsqlCompoundDepth=1;
+            }
+        }
         if (teradataActionGroup && index<parsed.tokens.size() && parsed.tokens[index].begin==i &&
             parsed.tokens[index].kind==TokenKind::Symbol) {
             if (source[i]=='(') ++actionParentheses;
@@ -369,7 +390,7 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
                 i+=delimiter.size();
                 continue;
             }
-            if (postgresAtomicDepth) { i += delimiter.size(); continue; }
+            if (postgresAtomicDepth || hsqlCompoundDepth) { i += delimiter.size(); continue; }
             if (actionParentheses || (exasolFunction && !exasolBodyStarted)) { i+=delimiter.size(); continue; }
             if (sparkDepth) {
                 sparkCommandStart=true;
@@ -402,6 +423,7 @@ std::vector<StatementSpan> splitStatements(std::string_view source,Dialect diale
         ++i;
     }
     if (sparkDepth) throw std::runtime_error(teradata ? "Teradata 存储过程缺少对应的 END" : "Databricks / Spark SQL 脚本缺少对应的 END");
+    if (hsqlCompoundDepth) throw std::runtime_error("HyperSQL 复合 SQL 缺少对应的 END");
     if (actionParentheses) throw std::runtime_error("Teradata 触发器动作的括号未闭合");
     append(source.size());if(result.empty())throw std::runtime_error("请先输入 SQL");return result;
 }

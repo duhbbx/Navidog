@@ -285,15 +285,30 @@ void damengDetails(Database& db, TableDefinition& d, const Cancellation& cancel)
         d.objects << object;
     }
 }
-void h2Details(Database& db, TableDefinition& d, const Cancellation& cancel) {
+void h2AndHsqlDetails(Database& db, K kind, TableDefinition& d, const Cancellation& cancel) {
     using Kind = TableObjectKind;
     const auto query = [&](const QString& sql) { return read(db, sql, cancel).rows; };
-    const QString scope = "TABLE_SCHEMA=" + lit(d.node.schema, K::H2) +
-                          " AND ";
-    const auto table = "TABLE_NAME=" + lit(d.node.object, K::H2);
+    const bool hsql = kind==K::HsqlDb;
+    const QString scope = "TABLE_SCHEMA=" + lit(d.node.schema, kind) + " AND ";
+    const auto table = "TABLE_NAME=" + lit(d.node.object, kind);
     const auto filter = " WHERE " + scope + table;
-    for (const auto& row : query("SELECT REMARKS FROM INFORMATION_SCHEMA.TABLES" + filter))
-        d.comment = row[0].toString();
+    if (hsql) {
+        const auto catalog = query("SELECT REMARKS,HSQLDB_TYPE,READ_ONLY FROM INFORMATION_SCHEMA.SYSTEM_TABLES "
+            "WHERE TABLE_SCHEM="+lit(d.node.schema,kind)+" AND "+table);
+        if (catalog.size()!=1) fail("未能读取唯一的 HyperSQL 表。");
+        d.comment=catalog.front().value(0).toString();
+        d.engine=catalog.front().value(1).toString();
+        d.node.tableProperties["hsqlReadOnly"]=catalog.front().value(2).toBool();
+        const auto stats=query("SELECT SPACE_ID,USED_SPACE,ALLOCATED_SPACE FROM INFORMATION_SCHEMA.SYSTEM_TABLESTATS"+filter);
+        if (stats.size()==1 && !stats.front().value(0).isNull()) {
+            d.tablespace=stats.front().value(0).toString();
+            d.node.tableProperties["hsqlUsedSpace"]=stats.front().value(1);
+            d.node.tableProperties["hsqlAllocatedSpace"]=stats.front().value(2);
+        }
+    } else {
+        for (const auto& row : query("SELECT REMARKS FROM INFORMATION_SCHEMA.TABLES" + filter))
+            d.comment = row[0].toString();
+    }
     const auto generated = query("SELECT COLUMN_NAME,GENERATION_EXPRESSION,IDENTITY_GENERATION "
         "FROM INFORMATION_SCHEMA.COLUMNS" + filter + " AND (IS_GENERATED='ALWAYS' OR IS_IDENTITY='YES')");
     for (const auto& row : generated) {
@@ -306,7 +321,7 @@ void h2Details(Database& db, TableDefinition& d, const Cancellation& cancel) {
     }
 
     QSet<QString> nullPolicies;
-    for (const auto& row : query("SELECT TABLE_NAME FROM INFORMATION_SCHEMA.COLUMNS "
+    if (!hsql) for (const auto& row : query("SELECT TABLE_NAME FROM INFORMATION_SCHEMA.COLUMNS "
                                  "WHERE TABLE_SCHEMA='INFORMATION_SCHEMA' AND COLUMN_NAME='NULLS_DISTINCT'"))
         nullPolicies.insert(row[0].toString());
     const auto policy = [&](const QString& tableName, const QString& alias) {
@@ -335,7 +350,7 @@ void h2Details(Database& db, TableDefinition& d, const Cancellation& cancel) {
             object.kind = Kind::Index;
             object.unique = object.constraint = true;
             object.columns = fields.value(object.name);
-            object.expression = formatIdentifierList(object.columns, K::H2);
+            object.expression = formatIdentifierList(object.columns, kind);
             const auto nulls = row[3].toString();
             if (object.columns.isEmpty() || (!nulls.isEmpty() && nulls != "YES"))
                 object.protectedReason = "此唯一约束使用额外的 NULL 比较规则或字段不可见，请使用 SQL 修改。";
@@ -344,7 +359,8 @@ void h2Details(Database& db, TableDefinition& d, const Cancellation& cancel) {
     }
 
     const auto foreignKeys = query("SELECT fk.CONSTRAINT_NAME,fk.COLUMN_NAME,pk.TABLE_SCHEMA,"
-        "pk.TABLE_NAME,pk.COLUMN_NAME,r.DELETE_RULE,r.UPDATE_RULE,c.ENFORCED "
+        "pk.TABLE_NAME,pk.COLUMN_NAME,r.DELETE_RULE,r.UPDATE_RULE,"+
+        QString(hsql ? "'YES'" : "c.ENFORCED")+" "
         "FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE fk "
         "JOIN INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_CATALOG=fk.CONSTRAINT_CATALOG "
         "AND r.CONSTRAINT_SCHEMA=fk.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME=fk.CONSTRAINT_NAME "
@@ -374,6 +390,28 @@ void h2Details(Database& db, TableDefinition& d, const Cancellation& cancel) {
             object.protectedReason = "此外键已随表禁用或引用定义不可见，请使用 SQL 修改。";
     }
 
+    if (hsql) {
+        const auto indexes = query("SELECT INDEX_NAME,NON_UNIQUE,COLUMN_NAME FROM INFORMATION_SCHEMA.SYSTEM_INDEXINFO "
+            "WHERE TABLE_SCHEM="+lit(d.node.schema,kind)+" AND "+table+" AND TYPE=3 ORDER BY INDEX_NAME,ORDINAL_POSITION");
+        static const QRegularExpression reserved(R"(\ASYS_(IDX|PK|REF|CT|FK)_)");
+        for (const auto& row : indexes) {
+            const auto index = row.value(0).toString();
+            const auto column = row.value(2).toString();
+            if (index.isEmpty() || column.isEmpty() || reserved.match(index).hasMatch()) continue;
+            if (d.objects.isEmpty() || d.objects.back().kind!=Kind::Index ||
+                d.objects.back().constraint || d.objects.back().name!=index) {
+                TableObject object;
+                object.kind=Kind::Index;
+                object.name=object.originalName=index;
+                object.unique=!row.value(1).toBool();
+                d.objects<<object;
+            }
+            auto& object=d.objects.back();
+            object.columns<<column;
+            object.expression=formatIdentifierList(object.columns,kind);
+        }
+        return;
+    }
     const auto indexes = query("SELECT i.INDEX_NAME,i.INDEX_SCHEMA,i.INDEX_TYPE_NAME,c.COLUMN_NAME,"
         "c.ORDERING_SPECIFICATION,c.NULL_ORDERING,c.IS_UNIQUE,i.REMARKS," + policy("INDEXES", "i") +
         " FROM INFORMATION_SCHEMA.INDEXES i JOIN INFORMATION_SCHEMA.INDEX_COLUMNS c "
@@ -644,8 +682,8 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         readFirebirdTableDetails(db,d,cancel);
     }else if(k==K::Db2){
         readDb2TableDetails(db,d,cancel);
-    }else if(isH2Family(k)){
-        h2Details(db,d,cancel);
+    }else if(isH2Family(k) || k==K::HsqlDb){
+        h2AndHsqlDetails(db,k,d,cancel);
     }else if(mysql(k)){
         auto mode=q("SELECT @@SESSION.sql_mode");if(!mode.rows.isEmpty())d.sqlMode=mode.rows[0][0].toString();
         auto r=q("SELECT engine,table_collation,row_format,table_comment FROM information_schema.tables"+filter);if(!r.rows.isEmpty()){d.engine=r.rows[0][0].toString();d.collation=r.rows[0][1].toString();d.charset=d.collation.section('_',0,0);d.rowFormat=r.rows[0][2].toString();d.comment=r.rows[0][3].toString();}

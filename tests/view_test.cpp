@@ -1,8 +1,10 @@
 #include "navidog/informix.hpp"
+#include "../src/core/hsql_objects.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/source_design.hpp"
+#include "navidog/sql.hpp"
 #include "navidog/view_design.hpp"
 #include "navidog/postgres_materialized_view.hpp"
 #include "navidog/table_design.hpp"
@@ -49,6 +51,66 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void hsqlNativeScriptIsRestrictedToTheRequestedObject() {
+        ViewCatalog db;
+        db.answer=[](const QString& sql) {
+            if (sql=="SCRIPT") return rows({
+                {"CREATE USER ADMIN PASSWORD DIGEST 'unused_fixture'"},
+                {"CREATE SCHEMA APP AUTHORIZATION DBA"},
+                {"CREATE MEMORY TABLE APP.ITEM(ID INTEGER PRIMARY KEY)"},
+                {"CREATE INDEX APP.ITEM_IDX ON APP.ITEM(ID)"},
+                {"CREATE VIEW APP.ITEMS AS SELECT ID FROM APP.ITEM"},
+                {"CREATE MEMORY TABLE APP.ITEM2(ID INTEGER)"},
+                {"CREATE MEMORY TABLE OTHER.ITEM(ID INTEGER)"},
+                {"GRANT SELECT ON TABLE APP.ITEM TO PUBLIC"}
+            });
+            if (sql.contains("FROM INFORMATION_SCHEMA.SYSTEM_TABLES")) return rows({{"MEMORY",false}});
+            return QueryResult{};
+        };
+        CatalogNode table;
+        table.kind="table"; table.schema="APP"; table.object=table.name="ITEM";
+        QVERIFY(hsqlWritableBaseTable(db,table,cancellation()));
+        QCOMPARE(db.bindings,(QVector<QVariant>{"APP","ITEM"}));
+        const auto statements=readHsqlStructure(db,table,cancellation());
+        QCOMPARE(statements,(QStringList{"CREATE MEMORY TABLE APP.ITEM(ID INTEGER PRIMARY KEY)",
+                                        "CREATE INDEX APP.ITEM_IDX ON APP.ITEM(ID)"}));
+        table.schema="SYSTEM_LOBS";
+        QVERIFY(!hsqlWritableBaseTable(db,table,cancellation()));
+    }
+
+    void hsqlSplitsCompoundTriggerAndNextStatement() {
+        const std::string script="CREATE TRIGGER APP.TR AFTER INSERT ON APP.T FOR EACH ROW BEGIN ATOMIC "
+            "DECLARE V INTEGER DEFAULT 0; IF V=0 THEN SET V=1; END IF; "
+            "SET V=CASE WHEN V=1 THEN 2 ELSE 0 END; END; VALUES 1;";
+        const auto spans=sql::splitStatements(script,sql::Dialect::HsqlDb);
+        QCOMPARE(spans.size(),size_t(2));
+        const auto text=[&](const auto& span) {
+            return QString::fromStdString(script.substr(span.begin,span.end-span.begin)).trimmed();
+        };
+        QVERIFY(text(spans.front()).endsWith("END"));
+        QCOMPARE(text(spans.back()),QString("VALUES 1"));
+    }
+
+    void hsqlViewPreservesNativeCheckOptionsAndMenus() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::HsqlDb;
+        const auto node=viewNode("APP","ITEMS");
+        ViewCatalog db;
+        db.answer=[](const QString& sql) {
+            if (sql.contains("FROM INFORMATION_SCHEMA.VIEWS"))
+                return rows({{"SELECT ID FROM APP.ITEM WITH LOCAL CHECK OPTION","LOCAL"}});
+            if (sql.contains("FROM INFORMATION_SCHEMA.COLUMNS")) return rows({{"ID"}});
+            return QueryResult{};
+        };
+        const auto source=readSourceDefinition(db,profile,node,cancellation());
+        QCOMPARE(source.sql.count("CHECK OPTION"),1);
+        QVERIFY(source.sql.contains(R"sql(CREATE VIEW "APP"."ITEMS" ("ID"))sql"));
+        QVERIFY(nodeActions(node.kind,false,profile.driver).contains(NodeAction::EditSource));
+        QVERIFY(nodeActions(node.kind,false,profile.driver).contains(NodeAction::DropCascade));
+        QVERIFY(!nodeActions(node.kind,false,profile.driver).contains(NodeAction::CompileObject));
+        QVERIFY(nodeActions("triggers",false,profile.driver).contains(NodeAction::NewSource));
+    }
+
     void redshiftUsesNativeMaterializedDirectoryAndRefreshSettings() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Redshift;

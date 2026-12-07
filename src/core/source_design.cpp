@@ -315,7 +315,7 @@ Target target(const QByteArray& bytes,K kind){auto parsed=sql::lex(bytes.toStdSt
         }
         return identifier;
     }
-    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return (navidog::usesPostgresCompatibleSql(kind) || kind==K::Redshift)?value.toLower():(kind==K::SunDb || kind==K::Oscar || kind==K::XuguDb || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || isH2Family(kind) || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake || kind==K::Phoenix)?value.toUpper():value;};
+    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return (navidog::usesPostgresCompatibleSql(kind) || kind==K::Redshift)?value.toLower():(kind==K::SunDb || kind==K::Oscar || kind==K::XuguDb || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || isH2Family(kind) || kind==K::HsqlDb || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake || kind==K::Phoenix)?value.toUpper():value;};
     if (kind==K::Dremio) {
         out.begin=tokens[index].begin;
         QStringList parts{name(index)};
@@ -827,7 +827,7 @@ QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     if (original.driver==K::ArgoDb && n.kind=="materializedView" && n.tableProperties.value("argoMaterializedV2").toBool())
         return "DROP VIEW "+transwarpQualifiedName(original,n);
     auto p=original;if(isRoutineObject(n.kind) || (n.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(n.kind=="view")p.driver=viewSqlKind(p.driver);
-if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?qualified(original,n):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && isH2Family(p.driver)?" RESTRICT":"");}
+if(n.kind=="sequence")return sequenceDropSql(p,n);if(n.kind=="trigger" && supportsCrossDatabaseTriggers(p.driver))return triggerDropSql(p,n);auto name=original.driver==K::IvorySql && isRoutineObject(n.kind)?qualified(original,n):qualified(p,n);if(navidog::usesNativePostgres(p.driver) && isRoutineObject(n.kind)){if(n.key.isEmpty() || !QRegularExpression("^[0-9]+$").match(n.key).hasMatch())fail("删除 PostgreSQL 例程需要精确 OID / 参数签名，请重新读取");name+="("+n.detail+")";}return "DROP "+QString(n.kind=="materializedView"?(p.driver==K::ClickHouse || usesStandardMySqlDialect(p.driver)?"VIEW":"MATERIALIZED VIEW"):n.kind.toUpper())+" "+name+(n.kind=="view" && (isH2Family(p.driver) || p.driver==K::HsqlDb)?" RESTRICT":"");}
 SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& original,const CatalogNode& node,const Cancellation& cancel){
     if (original.driver==K::H2 && node.kind=="materializedView") return readH2MaterializedSource(db,original,node,cancel);
     if (original.driver==K::Dremio && node.kind=="function") return readDremioFunction(db,node,cancel);
@@ -1216,12 +1216,21 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         for (const auto& row : columns.rows) names << quoteIdentifier(row.front().toString(), p.driver);
         out.sql = "CREATE VIEW " + qualified(p, node) + " (" + names.join(", ") + ") AS\n" + out.sql.trimmed();
     }
-    if(isH2Family(p.driver) && node.kind=="view") {
+    if((isH2Family(p.driver) || p.driver==K::HsqlDb) && node.kind=="view") {
         const auto columns=checked(db,"SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA="+
             literal(node.schema,p.driver)+" AND TABLE_NAME="+literal(node.object,p.driver)+" ORDER BY ORDINAL_POSITION",cancel,{4096,1048576,8192});
         if(columns.truncated || columns.cellTruncated || columns.rows.isEmpty())fail("未能完整读取视图字段");
         QStringList names;for(const auto& row:columns.rows)names<<quoteIdentifier(row[0].toString(),p.driver);
         out.sql="CREATE VIEW "+qualified(p,node)+" ("+names.join(", ")+") AS\n"+out.sql;
+        if (p.driver==K::HsqlDb) {
+            const auto option=result.rows.front().value(1).toString();
+            if (!QStringList{"NONE","LOCAL","CASCADED"}.contains(option))
+                fail("HyperSQL 未完整返回视图的 CHECK OPTION。");
+            static const QRegularExpression checkSuffix(R"(\bWITH\s+(?:(?:LOCAL|CASCADED)\s+)?CHECK\s+OPTION\s*;?\s*\z)",
+                QRegularExpression::CaseInsensitiveOption);
+            if (option!="NONE" && !checkSuffix.match(out.sql).hasMatch())
+                out.sql+="\nWITH "+option+" CHECK OPTION";
+        }
     }
     if ((usesNativePostgres(p.driver) || p.driver == K::OpenGauss) && node.kind == "materializedView") {
         if (p.driver == K::OpenGauss) {
@@ -1404,7 +1413,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             } else if (clickHouseMaterializedView && before.exists)
                 statement = clickHouseMaterializedViewAlterSql(p, node, QString::fromUtf8(definition), before.sql);
             else
-                statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !postgresMaterializedView && !cockroachView && !replaceTdSqlView && !replaceExternalFunction && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")),heatWaveView || ((p.driver==K::Impala || hasOlapWorkbench(p.driver)) && node.kind=="view"));
+                statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !postgresMaterializedView && !cockroachView && !replaceTdSqlView && !replaceExternalFunction && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")),heatWaveView || ((p.driver==K::HsqlDb || p.driver==K::Impala || hasOlapWorkbench(p.driver)) && node.kind=="view"));
         }
         if (p.driver==K::Phoenix) connection.advanced.initialSql.clear();
         if (p.driver==K::Impala) {
@@ -1517,8 +1526,15 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 fail("请选择虚谷用户视图。");
             connection.advanced.initialSql.clear();
         }
-        if (p.driver==K::Exasol) connection.advanced.initialSql.clear();
+        if (p.driver==K::Exasol || p.driver==K::HsqlDb) connection.advanced.initialSql.clear();
+        if (p.driver==K::HsqlDb && node.kind=="view" && (node.schema.isEmpty() || isSystemCatalogNode(p.driver,node)))
+            fail("请选择 HyperSQL 用户 Schema 中的视图。");
         db=connectDatabase(connection);
+        if (p.driver==K::HsqlDb && node.kind=="view") {
+            applyQuerySchema(*db,connection,node.schema,cancel);
+            if (before.exists && readSourceDefinition(*db,connection,before.node,cancel).sql!=before.sql)
+                fail("HyperSQL 视图定义已变化，请刷新后再保存。");
+        }
         if (p.driver==K::H2 && node.kind=="materializedView") {
             if (!h2MaterializedViews(db->serverVersion())) fail("当前 H2 版本不支持物化视图。");
             if (before.exists && readH2MaterializedSource(*db,p,before.node,cancel).sql!=before.sql)

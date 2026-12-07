@@ -1006,7 +1006,7 @@ class SequenceTest final : public QObject {
             QVERIFY(manualJdbcProfile(kind));
             QVERIFY(usesJdbcDriver(kind));
             QVERIFY(supportsSequences(kind));
-            QVERIFY(!supportsSequenceRename(kind));
+            QCOMPARE(supportsSequenceRename(kind),kind==DatabaseKind::HsqlDb);
             QVERIFY(
                 sequenceDropSql(profile(kind), node()).endsWith(" RESTRICT"));
             QVERIFY(!sequenceTemplate(profile(kind), node()).contains("CACHE"));
@@ -1014,6 +1014,8 @@ class SequenceTest final : public QObject {
         QVERIFY(supportsSequenceAlter(DatabaseKind::HsqlDb));
         QVERIFY(!supportsSequenceAlter(DatabaseKind::Derby));
         QVERIFY(supportsSequenceCascade(DatabaseKind::HsqlDb));
+        QCOMPARE(sequenceRenameSql(profile(DatabaseKind::HsqlDb),node(),"next_id"),
+                 QString(R"(ALTER SEQUENCE "sales"."order.id" RENAME TO "next_id")"));
         auto internal = node();
         internal.schema = "SYSTEM_LOBS";
         QVERIFY_EXCEPTION_THROWN(

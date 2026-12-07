@@ -1,4 +1,5 @@
 #include "h2_objects.hpp"
+#include "hsql_objects.hpp"
 #include "navidog/redshift_catalog.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/oscar.hpp"
@@ -408,7 +409,7 @@ ObjectRename objectRename(K driver, const QString& kind) {
             (kind == "materializedView" && driver == K::OceanBaseOracle))
             return {driver, M::OracleView};
         if (usesNativePostgres(driver) || usesGaussJdbc(driver) ||
-            (kind == "view" && (driver == K::Vertica || isH2Family(driver) || driver == K::DuckDb || usesPostgresCompatibleSql(driver))))
+            (kind == "view" && (driver == K::Vertica || isH2Family(driver) || driver==K::HsqlDb || driver == K::DuckDb || usesPostgresCompatibleSql(driver))))
             return {driver, M::AlterObject};
     }
     if (kind == "column") {
@@ -635,6 +636,18 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
     }
     const auto definition = readTableDefinition(db, profile, table, cancel, node.kind != "column");
     auto& fields = details.properties;
+    if (node.kind == "table" && profile.driver==K::HsqlDb) {
+        add(fields,"存储类型",definition.engine);
+        add(fields,"只读",definition.node.tableProperties.value("hsqlReadOnly").toBool()?"是":"否");
+        add(fields,"表空间使用量",definition.node.tableProperties.value("hsqlUsedSpace").toString());
+        add(fields,"表空间分配量",definition.node.tableProperties.value("hsqlAllocatedSpace").toString());
+        try {
+            details.sql=readHsqlStructure(db,table,cancel).join(";\n\n")+";";
+        } catch (const std::exception& error) {
+            if (cancel->load()) throw;
+            details.warning="无法读取原生结构脚本："+QString::fromUtf8(error.what());
+        }
+    }
     if (node.kind == "table") {
         add(fields, "字段数", QString::number(definition.columns.size()));
         if (profile.driver==K::Tdengine) {
@@ -851,7 +864,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if (usesPostgresJdbcBindings(driver)) return QStringList{"schema","table","view","materializedView","function","procedure"}.contains(kind);
     if (usesTypedPgwireValues(driver) && kind == "database") return driver!=K::HighGo && !usesGaussWireCatalog(driver) && !usesPostgresCoordinator(driver);
     if (driver == K::DuckDb) return kind=="schema" || kind=="view" || kind=="table";
-    if (isH2Family(driver)) return kind=="schema" || kind=="table" || kind=="view";
+    if (isH2Family(driver) || driver==K::HsqlDb) return kind=="schema" || kind=="table" || kind=="view";
     if (driver==K::Db2) return kind=="schema";
     return usesNativePostgres(driver) && (routine(kind) || kind == "table" || kind == "view" ||
         (kind == "materializedView" && supportsSourceDesign(driver, kind)) || kind == "schema");
@@ -1280,7 +1293,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     const bool cascade = change == Change::DropCascade;
     if (cascade && !supportsObjectCascade(kind, node.kind)) fail("此对象不支持级联删除");
     QString sql;
-    if (isH2Family(kind) && cascade && node.kind=="view") return "DROP VIEW "+tableQualifiedName(profile,node)+" CASCADE";
+    if ((isH2Family(kind) || kind==K::HsqlDb) && cascade && node.kind=="view") return "DROP VIEW "+tableQualifiedName(profile,node)+" CASCADE";
     if (node.kind == "table") sql = "DROP TABLE " + tableQualifiedName(profile, node);
     else if (supportsSourceDesign(kind, node.kind)) sql = sourceDropSql(original, node);
     else fail("此对象不支持删除");

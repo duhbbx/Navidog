@@ -1,4 +1,5 @@
 #include "dremio.hpp"
+#include "hsql_objects.hpp"
 #include "navidog/kwdb.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
@@ -154,7 +155,7 @@ QString dataPredicate(const TableColumn& column, K driver, const DatabaseSearchR
                       isMySqlFamily(driver) ? "CHAR CHARACTER SET utf8mb4" :
                       (isAnalyticalMySql(driver) || driver==K::DatabricksSql || driver==K::Hive || usesSparkObjectDialect(driver) || driver==K::Impala) ? "STRING" : driver == K::ClickHouse ? "String" :
                       usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) ? "VARCHAR2(4000)" :
-                      driver == K::Db2 ? "VARCHAR(32672)" : isH2Family(driver) ? "VARCHAR" : "TEXT";
+                      driver == K::Db2 ? "VARCHAR(32672)" : driver==K::HsqlDb ? "VARCHAR(32768)" : isH2Family(driver) ? "VARCHAR" : "TEXT";
     const bool lob = usesOracleSql(driver) &&
         (column.type.compare("CLOB", Qt::CaseInsensitive) == 0 ||
          column.type.compare("NCLOB", Qt::CaseInsensitive) == 0);
@@ -254,6 +255,8 @@ bool isSystemSchema(K driver, const QString& schema) {
         return root=="sys" || root=="information_schema";
     }
     if (isTrinoFamily(driver)) return name=="system" || name=="information_schema";
+    if (driver==K::HsqlDb)
+        return QStringList{"information_schema","system_schema","system_lobs","definition_schema","session","sqlj"}.contains(name);
     return isH2Family(driver) && name=="information_schema";
 }
 }
@@ -412,6 +415,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
+    if (kind==K::HsqlDb) return schema && !withData;
     if (kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || kind==K::Firebird) return !schema;
     if (kind==K::Neo4j || kind==K::Teradata || kind==K::GBase8a || hasOlapWorkbench(kind)) return !schema && !withData;
     if (isTrinoFamily(kind) || kind==K::Vertica || kind==K::Exasol || kind==K::Phoenix || kind==K::BigQuery || kind==K::Spanner || kind==K::SapHana) return schema && !withData;
@@ -426,6 +430,38 @@ bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
     return kind == K::SQLServer || usesTypedPgwireValues(kind) ||
            (schema ? kind == K::Oracle || kind == K::Dameng || kind == K::DuckDb || kind == K::Db2 || isCqlFamily(kind)
                    : kind == K::SQLite || kind == K::Firebird || kind == K::ClickHouse || isMySqlFamily(kind));
+}
+
+QString exportHsqlSchema(const ConnectionProfile& profile,const CatalogNode& node,
+                         const QString& path,const TaskContext& task) {
+    try {
+        require(profile.driver==K::HsqlDb && !profile.http.enabled && node.kind=="schema" &&
+            !node.schema.isEmpty() && !path.isEmpty() && !isSystemCatalogNode(profile.driver,node),
+            "请选择 HyperSQL 用户 Schema。");
+        auto scoped=profile;
+        scoped.advanced.initialSql.clear();
+        auto db=connectDatabase(scoped);
+        const auto script=readHsqlStructure(*db,node,task.cancel);
+        QSaveFile file(path);
+        require(file.open(QIODevice::WriteOnly),file.errorString());
+        const auto write=[&](const QByteArray& bytes) {
+            require(!task.cancel->load(),"已停止导出。");
+            require(file.write(bytes)==bytes.size(),file.errorString());
+        };
+        write("-- HyperSQL schema structure. Create referenced schemas and owners before replay.\n"
+              "-- This export does not contain account statements, grants, or data.\n");
+        qint64 index=0;
+        for (auto statement:script) {
+            if (!statement.endsWith(';')) statement+=';';
+            write((statement+"\n\n").toUtf8());
+            if (task.report) task.report({++index,script.size(),TaskUnit::Items,"正在写入 HyperSQL Schema 结构"});
+        }
+        require(!task.cancel->load(),"已停止导出。");
+        require(file.commit(),file.errorString());
+        return {};
+    } catch (const std::exception& error) {
+        return QString::fromUtf8(error.what());
+    }
 }
 
 QString exportTrinoSchema(const ConnectionProfile& profile,const CatalogNode& node,

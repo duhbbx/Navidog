@@ -617,18 +617,20 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
                 actions << A::Separator;
             }
             actions << A::NewQuery << A::NewTable;
-            if (driver == DatabaseKind::Db2 || isH2Family(driver)) actions << A::DatabaseConsole;
+            if (driver == DatabaseKind::Db2 || isH2Family(driver) || driver==DatabaseKind::HsqlDb) actions << A::DatabaseConsole;
             if (supportsDatabaseSqlDump(driver, true)) actions << A::DumpDatabaseSql;
             return actions << A::SearchDatabase << A::Separator << A::Refresh << A::CopyName;
         }
-        if (isH2Family(driver) && kind=="views") return {A::NewSource,A::Refresh,A::CopyName};
-        if (isH2Family(driver) && kind=="view") {
+        if (driver==DatabaseKind::HsqlDb && kind=="triggers") return {A::NewSource,A::Refresh,A::CopyName};
+        if (driver==DatabaseKind::HsqlDb && kind=="trigger") return {A::EditSource,A::Definition,A::ObjectProperties,A::DropSource,A::Refresh,A::CopyName};
+        if ((isH2Family(driver) || driver==DatabaseKind::HsqlDb) && kind=="views") return {A::NewSource,A::Refresh,A::CopyName};
+        if ((isH2Family(driver) || driver==DatabaseKind::HsqlDb) && kind=="view") {
             QVector<A> actions{A::Preview,A::NewQuery,A::EditSource,A::Definition,A::ObjectProperties,A::DropSource,
                 A::DropCascade,A::RenameObject,A::Refresh,A::CopyName};
             if (supportsObjectCompile(driver,kind)) actions<<A::CompileObject;
             return actions;
         }
-        if (isH2Family(driver) && kind=="table")
+        if ((isH2Family(driver) || driver==DatabaseKind::HsqlDb) && kind=="table")
             return details({A::Preview,A::NewQuery,A::Definition,A::GenerateSql,A::AlterTable,A::RenameTable,
                 A::DropTable,A::DropCascade,A::DeleteRows,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,
                 A::DumpTable,A::Dictionary,A::MaintainTable,A::GenerateTableData,A::TablePermissions,A::TableModel,A::Refresh,A::CopyName});
@@ -642,7 +644,9 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="tables")return {A::NewTable,A::Separator,A::Refresh,A::CopyName};
         const bool jdbcTableChild = hasJdbcTableObjects(driver) &&
             QStringList{"columns","column","indexes","index","primaryKey","foreignKeys","foreignKey","checks","check"}.contains(kind);
-        if (!jdbcTableChild) {
+        const bool hsqlSource=driver==DatabaseKind::HsqlDb &&
+            (isRoutineObject(kind) || QStringList{"triggers","trigger","functions","procedures"}.contains(kind));
+        if (!jdbcTableChild && !hsqlSource) {
             if(QStringList{"views","columns","functions","procedures"}.contains(kind))return {A::Refresh,A::CopyName};
             return {A::CopyName};
         }

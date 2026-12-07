@@ -1,4 +1,6 @@
 #include "postgres_catalog_names.hpp"
+#include "hsql_objects.hpp"
+#include "navidog/database_tools.hpp"
 #include "navidog/routine_design.hpp"
 #include "navidog/query_context.hpp"
 #include "navidog/trigger_design.hpp"
@@ -111,7 +113,7 @@ struct Tokens {
             }
             if (values[j].kind != sql::TokenKind::Word)
                 fail("对象名称无效");
-            return usesOracleTriggers(k) || k == K::SapHana || k == K::Db2 || (k == K::H2 || k == K::H2Legacy) || k==K::Firebird ? s.toUpper()
+            return usesOracleTriggers(k) || k == K::SapHana || k == K::Db2 || isH2Family(k) || k==K::HsqlDb || k==K::Firebird ? s.toUpper()
                    : usesPostgresTriggers(k)                          ? s.toLower()
                                                                       : s;
         };
@@ -187,6 +189,12 @@ QString cleanOracle(QString text) {
     return text.trimmed();
 }
 QStringList statements(const QString &text, K k) {
+    if (k==K::HsqlDb) {
+        const auto bytes=text.toUtf8();
+        if (sql::splitStatements({bytes.constData(),size_t(bytes.size())},scriptDialect(k)).size()!=1)
+            fail("一次仅保存一个 HyperSQL 触发器定义。");
+        return {text.trimmed()};
+    }
     if(k==K::SapHana) {
         const auto source=cleanOracle(text);const auto bytes=source.toUtf8();
         const auto lexed=sql::lex(bytes.toStdString(),sql::Dialect::Oracle);
@@ -215,6 +223,38 @@ QStringList statements(const QString &text, K k) {
     }
     return {text.trimmed()};
 }
+QString hsqlRestoreOrder(const QString& sql, const SourceDefinition& baseline) {
+    const auto previous=baseline.creationContext.value("hsqlPrevious").toString();
+    if (previous.isEmpty() && baseline.creationContext.value("hsqlHasFollower").toBool())
+        fail("此触发器排在同类触发器首位，HyperSQL 2.7 无法用原生语法恢复该位置。");
+    const auto parsed=header(sql,K::HsqlDb);
+    const Tokens tokens(sql,K::HsqlDb);
+    auto i=parsed.kind+2;
+    while (i<tokens.values.size() && tokens.values[i].begin<static_cast<size_t>(parsed.name.end)) ++i;
+    auto timing=tokens.text(i++).toUpper();
+    if (timing=="INSTEAD" && tokens.word(i,"OF")) ++i;
+    const auto event=tokens.text(i).toUpper();
+    int tableEnd=i;
+    while (tableEnd<tokens.values.size() && tokens.values[tableEnd].end<=static_cast<size_t>(parsed.table.end)) ++tableEnd;
+    if (tokens.word(tableEnd,"BEFORE")) fail("编辑时请保留现有触发顺序。");
+    QString orientation="STATEMENT";
+    for (int j=tableEnd; j<tokens.values.size(); ++j) {
+        if (tokens.word(j,"FOR") && tokens.word(j+1,"EACH")) {
+            orientation=tokens.text(j+2).toUpper();
+            break;
+        }
+        if (tokens.word(j,"BEGIN") || tokens.word(j,"CALL") || tokens.word(j,"WHEN")) break;
+    }
+    if (timing!=baseline.creationContext.value("hsqlTiming").toString() ||
+        event!=baseline.creationContext.value("hsqlEvent").toString() ||
+        orientation!=baseline.creationContext.value("hsqlOrientation").toString())
+        fail("已有 HyperSQL 触发器的事件、时机和执行粒度固定。");
+    auto bytes=sql.toUtf8();
+    // Despite the keyword, HyperSQL 2.7 inserts after the named trigger.
+    if (!previous.isEmpty()) bytes.insert(parsed.table.end,(" BEFORE "+q(previous,K::HsqlDb)).toUtf8());
+    return QString::fromUtf8(bytes);
+}
+
 QJsonArray sqlServerOrder(Database &db, const ConnectionProfile &p, const CatalogNode &n,
                           const Cancellation &c) {
     QJsonArray out;
@@ -317,7 +357,7 @@ bool usesOracleTriggers(K k) {
     return k==K::XuguDb || usesOracleSql(k) || k == K::Dameng || k==K::YashanDb || k==K::Oscar;
 }
 bool supportsCrossDatabaseTriggers(K k) {
-    return k == K::SapHana || k == K::Iris || k == K::SQLite || k == K::SQLServer || k == K::Db2 || (k == K::H2 || k == K::H2Legacy) || k==K::Firebird ||
+    return k==K::HsqlDb || k == K::SapHana || k == K::Iris || k == K::SQLite || k == K::SQLServer || k == K::Db2 || (k == K::H2 || k == K::H2Legacy) || k==K::Firebird ||
            usesPostgresTriggers(k) || usesOracleTriggers(k);
 }
 bool supportsTriggerState(K k) {
@@ -325,6 +365,8 @@ bool supportsTriggerState(K k) {
            k == K::SQLServer || k==K::Firebird || k==K::GreatSql || k==K::GoldenDb || k==K::Teradata;
 }
 QString triggerDesignHint(K k) {
+    if (k==K::HsqlDb)
+        return "HyperSQL 支持 SQL/PSM 与 Java 触发器。保存通过删除重建，失败时尝试恢复。已有触发器保留事件、时机和执行粒度。";
     if(k==K::XuguDb)return "虚谷 DML 触发器默认按语句执行。可用 FOR EACH ROW 逐行触发，并在代码中引用 NEW 和 OLD。";
     if(k==K::GreatSql)return "GreatSQL 新版可原位替换启用中的触发器，保留创建会话设置和执行顺序。已禁用的定义可查看，状态使用原生 ALTER TRIGGER 管理。";
     if(k==K::SapHana)return "SAP HANA SQLScript 触发器从 SYS.TRIGGERS 读取完整定义。保存使用 CREATE OR REPLACE，保留启用状态；失败时尝试恢复。启用和禁用只作用于当前表上的指定触发器。";
@@ -391,6 +433,9 @@ QString triggerTemplate(const ConnectionProfile &p, const CatalogNode &n) {
     if (usesOracleTriggers(k))
         return "CREATE OR REPLACE TRIGGER " + name + "\nBEFORE INSERT ON " + table +
                "\nFOR EACH ROW\nBEGIN\n    NULL;\nEND;";
+    if (k==K::HsqlDb)
+        return "CREATE TRIGGER "+name+"\nAFTER INSERT ON "+table+
+            "\nFOR EACH ROW\nBEGIN ATOMIC\n    DECLARE v_value INTEGER DEFAULT 0;\n    SET v_value = v_value;\nEND";
     if (k == K::Db2)
         return "CREATE TRIGGER " + name + "\nAFTER INSERT ON " + table +
                "\nREFERENCING NEW AS new_row\nFOR EACH ROW\nBEGIN ATOMIC\n    DECLARE v_value "
@@ -428,6 +473,9 @@ QString triggerDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
                lit(scope, k) + " AND c.relname=" + lit(n.key, k) +
                " AND t.tgname=" + lit(n.object, k);
     }
+    if(k==K::HsqlDb)
+        return "SELECT ACTION_STATEMENT,EVENT_MANIPULATION,ACTION_TIMING,ACTION_ORIENTATION FROM "
+            "INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA="+lit(scope,k)+" AND TRIGGER_NAME="+lit(n.object,k);
     if(k==K::Dameng)return "SELECT DBMS_METADATA.GET_DDL('TRIGGER',"+lit(n.object,k)+","+lit(scope,k)+") FROM dual";
     if(k==K::Firebird)return "SELECT RDB$TRIGGER_SOURCE FROM RDB$TRIGGERS WHERE RDB$TRIGGER_NAME="+lit(n.object,k)+" AND RDB$RELATION_NAME IS NOT NULL AND COALESCE(RDB$SYSTEM_FLAG,0)=0";
     if (k == K::SQLite)
@@ -523,7 +571,7 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
         sql = "SELECT TRIGNAME,TABNAME,TRIGSCHEMA,VALID FROM SYSCAT.TRIGGERS WHERE TRIGSCHEMA=" +
               lit(scope, k) + (table.isEmpty() ? QString{} : " AND TABNAME=" + lit(table, k)) +
               " ORDER BY TABNAME,TRIGNAME";
-    else if ((k == K::H2 || k == K::H2Legacy))
+    else if (isH2Family(k) || k==K::HsqlDb)
         sql = "SELECT DISTINCT TRIGGER_NAME,EVENT_OBJECT_TABLE,TRIGGER_SCHEMA,'O' FROM "
               "INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA=" +
               lit(scope, k) +
@@ -562,6 +610,49 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
     d.node.schema = schema(p, input);
     const auto k = p.driver;
     const auto scope = d.node.schema;
+    if (k==K::HsqlDb) {
+        const auto identity=run(db,"SELECT EVENT_OBJECT_SCHEMA,EVENT_OBJECT_TABLE,EVENT_MANIPULATION,ACTION_TIMING,"
+            "ACTION_ORIENTATION,ACTION_ORDER FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA="+lit(scope,k)+
+            " AND TRIGGER_NAME="+lit(input.object,k),c,2);
+        if (identity.rows.size()!=1) fail("HyperSQL 触发器不存在或目录不可见。");
+        const auto row=identity.rows.front();
+        const auto tableName=row.value(1).toString();
+        const auto event=row.value(2).toString();
+        auto timing=row.value(3).toString();
+        if (timing=="INSTEAD OF") timing="INSTEAD";
+        const auto orientation=row.value(4).toString();
+        const auto order=row.value(5).toLongLong();
+        if (scope!=row.value(0).toString() || (!input.key.isEmpty() && tableName!=input.key) ||
+            !QStringList{"INSERT","UPDATE","DELETE"}.contains(event) ||
+            !QStringList{"BEFORE","AFTER","INSTEAD"}.contains(timing) ||
+            !QStringList{"ROW","STATEMENT"}.contains(orientation))
+            fail("HyperSQL 触发器与目录身份不一致。");
+        d.node.key=tableName;
+        d.sql=readHsqlStructure(db,d.node,c).value(0);
+        const auto source=header(d.sql,k);
+        if (source.table.name!=tableName || source.table.scope!=scope)
+            fail("HyperSQL 触发器 SQL 指向其他表。");
+        const auto peers=run(db,"SELECT TRIGGER_NAME,ACTION_ORDER FROM INFORMATION_SCHEMA.TRIGGERS "
+            "WHERE TRIGGER_SCHEMA="+lit(scope,k)+" AND EVENT_OBJECT_SCHEMA="+lit(scope,k)+
+            " AND EVENT_OBJECT_TABLE="+lit(tableName,k)+" AND EVENT_MANIPULATION="+lit(event,k)+
+            " AND ACTION_TIMING="+lit(row.value(3).toString(),k)+" AND ACTION_ORIENTATION="+lit(orientation,k)+
+            " ORDER BY ACTION_ORDER",c,10000);
+        QString previous;
+        bool hasFollower=false;
+        for (const auto& peer : peers.rows) {
+            const auto position=peer.value(1).toLongLong();
+            if (position<order) previous=peer.value(0).toString();
+            if (position>order) hasFollower=true;
+        }
+        d.creationContext={{"table",tableName},{"tableSchema",scope},{"timing",timing},{"event",event},{"hsqlTiming",timing},{"hsqlEvent",event},
+            {"hsqlOrientation",orientation},{"hsqlPrevious",previous},{"hsqlHasFollower",hasFollower}};
+        if (previous.isEmpty() && hasFollower) {
+            d.creationContext["readOnlyDefinition"]=true;
+            d.creationContext["readOnlyReason"]="此触发器排在同类首位，HyperSQL 2.7 无法在重建时恢复该位置。";
+        }
+        d.exists=true;
+        return d;
+    }
     if(k==K::SapHana) {
         const auto r=run(db,"SELECT DEFINITION,SUBJECT_TABLE_SCHEMA,SUBJECT_TABLE_NAME,TRIGGER_OID,IS_VALID,IS_ENABLED FROM SYS.TRIGGERS WHERE SCHEMA_NAME="+lit(scope,k)+" AND TRIGGER_NAME="+lit(input.object,k),c,2);
         if(r.rows.size()!=1 || r.rows[0][0].toString().trimmed().isEmpty())fail("无法唯一读取 HANA 触发器完整定义");
@@ -881,7 +972,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                 (usesPostgresTriggers(k) && !h.name.scope.isEmpty()))
                 fail("定义中的触发器名称或 Schema 与当前对象不一致");
             if (!h.table.scope.isEmpty() && h.table.scope != n.schema &&
-                (usesPostgresTriggers(k) || k == K::SQLite || (k == K::H2 || k == K::H2Legacy)))
+                (usesPostgresTriggers(k) || k==K::SQLite || k==K::HsqlDb || isH2Family(k)))
                 fail("触发器目标表必须位于当前 Schema");
             if (k==K::XuguDb) {
                 if (n.schema.isEmpty() || isSystemCatalogNode(k,n) ||
@@ -900,7 +991,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                               qualified(owner, h.table.name, k).toUtf8());
                 sql.back() = QString::fromUtf8(bytes);
             }
-            if (before.exists && (usesPostgresTriggers(k) || k == K::SQLServer || k==K::Firebird || k==K::SapHana) &&
+            if (before.exists && (usesPostgresTriggers(k) || k == K::SQLServer || k==K::Firebird || k==K::SapHana || k==K::HsqlDb) &&
                 (h.table.name != before.node.key || (k==K::SapHana && !h.table.scope.isEmpty() && h.table.scope!=before.creationContext["tableSchema"].toString())))
                 fail("已有触发器不能更换所属表，请新建触发器");
             n.key = h.table.name;
@@ -942,11 +1033,17 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             if(k==K::SapHana && sql.back().trimmed().endsWith(';')){sql.back()=sql.back().trimmed();sql.back().chop(1);}
         }
         auto connection = p;
+        if (k==K::HsqlDb) {
+            if (n.schema.isEmpty() || isSystemCatalogNode(k,n)) fail("请选择 HyperSQL 用户触发器。");
+            connection.advanced.initialSql.clear();
+            if (before.exists && !remove) sql.back()=hsqlRestoreOrder(sql.back(),before);
+        }
         if (k==K::IvorySql || k==K::XuguDb || hasGaussDatabaseNode(k)) {
             if (!n.database.isEmpty()) connection.database=n.database;
             connection.advanced.initialSql.clear();
         }
         db = connectDatabase(connection);
+        if (k==K::HsqlDb) applyQuerySchema(*db,connection,n.schema,c);
         if (k==K::XuguDb) {
             if (n.schema.isEmpty() || isSystemCatalogNode(k,n)) fail("请选择虚谷用户触发器。");
             applyQuerySchema(*db,p,n.schema,c);
@@ -997,7 +1094,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
         }
         attempted = true;
         if (remove ||
-            (before.exists && (k == K::SQLite || usesPostgresTriggers(k) || (k == K::H2 || k == K::H2Legacy)))) {
+            (before.exists && (k==K::SQLite || usesPostgresTriggers(k) || isH2Family(k) || k==K::HsqlDb))) {
             run(*db, triggerDropSql(p, before.node), c);
             changed = true;
         }
@@ -1058,6 +1155,19 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             } catch (...) {
                 db.reset();
                 out.partial = true;
+            }
+        } else if (attempted && !remove && k==K::HsqlDb && db) {
+            if (!db->healthy()) out.partial=true;
+            if (before.exists && changed) {
+                try {
+                    if (!db->healthy()) db=connectDatabase(p);
+                    if (triggerCreated) run(*db,triggerDropSql(p,n),cancellation());
+                    run(*db,hsqlRestoreOrder(before.sql,before),cancellation());
+                    out.restored=true;
+                } catch (const std::exception& recovery) {
+                    out.partial=true;
+                    out.error+="\n恢复原触发器失败："+QString::fromUtf8(recovery.what());
+                }
             }
         } else if (attempted && !remove && db && (usesOracleTriggers(k) || (k == K::H2 || k == K::H2Legacy) || k==K::CockroachDb || k==K::YugabyteDb || k==K::SapHana)) {
             try {

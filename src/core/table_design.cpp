@@ -109,7 +109,7 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true) {
         else if(usesOracleSql(k) || k==K::YashanDb || k==K::DuckDb)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") VIRTUAL";
         else if (k==K::Snowflake) out+=" AS ("+c.generatedExpression+")";
         else if (k==K::DatabricksSql) out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
-        else if(isH2Family(k) || k==K::Firebird || k==K::Db2)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
+        else if(isH2Family(k) || k==K::HsqlDb || k==K::Firebird || k==K::Db2)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
         else out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") "+(c.generation=="VIRTUAL" && k!=K::PostgreSQL?"VIRTUAL":"STORED");
     }else {
         if(c.autoIncrement && k!=K::SQLite) {
@@ -441,16 +441,17 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     }
     if(usesJdbcCatalog(p.driver)){
         auto target = node;
-        if ((usesPostgresTableDesignJdbc(p.driver) || p.driver == K::Db2 || isH2Family(p.driver) ||
+        if ((usesPostgresTableDesignJdbc(p.driver) || p.driver == K::Db2 || isH2Family(p.driver) || p.driver==K::HsqlDb ||
              hasGaussDatabaseNode(p.driver)) && target.schema.isEmpty()) {
             const auto sql = p.driver == K::Db2 ? "VALUES CURRENT SCHEMA"
+                : p.driver==K::HsqlDb ? "VALUES CURRENT_SCHEMA"
                 : isH2Family(p.driver) ? "SELECT CURRENT_SCHEMA" : "SELECT current_schema()";
             target.schema = checked(db, sql, cancel).rows.value(0).value(0).toString();
             if (target.schema.isEmpty()) fail("无法读取当前 Schema");
         }
         if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))
             target.database=requirePostgresJdbcDatabase(db,target.database,cancel,p.driver);
-        auto table = readJdbcTable(db,target,cancel);
+        auto table = readJdbcTable(db,target,cancel,node.kind!="view",p.driver==K::HsqlDb);
         if (hasJdbcTableObjects(p.driver) && node.kind!="view") table.detailsLoaded=false;
         if (details && hasJdbcTableObjects(p.driver) && node.kind!="view")
             readTableDetails(db,p,table,cancel);
@@ -1205,7 +1206,8 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         }
         if(renamed) {
             if(k==K::SQLServer)statements<<"EXEC sys.sp_rename @objname="+literal(table+"."+quoteIdentifier(old.name,k),k)+", @newname="+literal(now->name,k)+", @objtype=N'COLUMN'";
-            else if(k==K::Firebird)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+quoteIdentifier(old.name,k)+" TO "+column;
+            else if(k==K::Firebird || k==K::HsqlDb)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+quoteIdentifier(old.name,k)+
+                (k==K::HsqlDb ? " RENAME TO " : " TO ")+column;
             else statements<<"ALTER TABLE "+table+" RENAME COLUMN "+quoteIdentifier(old.name,k)+" TO "+column;
         }
         if(!changed)continue;
@@ -1452,7 +1454,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             }
         }
         if ((p.driver == K::Dolt || p.driver==K::Doltgres || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
-             hasGaussDatabaseNode(p.driver) || p.driver==K::Snowflake || p.driver==K::DatabricksSql || usesHiveFieldDdl(p.driver) || usesSparkObjectDialect(p.driver) || p.driver==K::Impala) && isSystemCatalogNode(p.driver,after.node))
+             hasGaussDatabaseNode(p.driver) || p.driver==K::Snowflake || p.driver==K::DatabricksSql || p.driver==K::HsqlDb || usesHiveFieldDdl(p.driver) || usesSparkObjectDialect(p.driver) || p.driver==K::Impala) && isSystemCatalogNode(p.driver,after.node))
             fail("系统表仅供查看。");
         if (p.driver == K::TimescaleDb) {
             if (isSystemCatalogNode(p.driver,after.node)) fail("系统分块和目录仅供查看。");
