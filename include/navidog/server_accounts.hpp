@@ -6,7 +6,7 @@ namespace navidog {
 
 enum class AccountEngine {
     None, File, Postgres, Cockroach, SqlServer, SqlServerInstance, Oracle, MySql, Doris, StarRocks,
-    ClickHouse, H2, Db2, Mongo, Redis, Firebird, Cassandra, Snowflake, Databricks, Hive, Impala, Manticore, Spanner, Hana, Databend, Vertica, Teradata, Exasol, GBase8a, QuestDb, Tdengine, IoTDb, CnosDb, Informix, SunDb, Oscar, XuguDb, Redshift, Trino, Dremio, HsqlDb, Derby, Milvus, Weaviate, Etcd, Nacos, RisingWave, Materialize, InterSystems
+    ClickHouse, H2, Db2, Mongo, Redis, Firebird, Cassandra, Snowflake, Databricks, Hive, Impala, Manticore, Spanner, Hana, Databend, Vertica, Teradata, Exasol, GBase8a, QuestDb, Tdengine, IoTDb, CnosDb, Informix, SunDb, Oscar, XuguDb, Redshift, Trino, Dremio, HsqlDb, Derby, Milvus, Weaviate, Etcd, Nacos, RisingWave, Materialize, InterSystems, Ignite3
 };
 enum class AccountRealm { Database, Instance };
 enum class PrincipalKind { User, Role };
@@ -29,6 +29,7 @@ struct ServerAccountCatalog {
     QVector<ServerPrincipal> principals;
     QString database;
     QString notice;
+    QStringList providers;
 };
 struct ServerAccountDetails {
     QStringList permissions;
@@ -48,6 +49,7 @@ struct ServerAccountChange {
     QString currentPassword;
 };
 
+std::unique_ptr<Database> connectIgnite3AccountManagement(const ConnectionProfile&);
 AccountEngine accountEngine(DatabaseKind, AccountRealm = AccountRealm::Database);
 QString accountEngineDescription(AccountEngine);
 QString accountScopeLabel(AccountEngine, AccountScope);

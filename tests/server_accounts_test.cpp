@@ -1,4 +1,7 @@
 #include "navidog/server_accounts.hpp"
+#include "../src/core/ignite3_accounts.hpp"
+#include "navidog/node_actions.hpp"
+#include <QJsonDocument>
 #include "navidog/etcd_commands.hpp"
 #include "navidog/native_wire_profiles.hpp"
 #include <QJsonArray>
@@ -16,6 +19,73 @@ using S = AccountScope;
 class ServerAccountsTest final : public QObject {
     Q_OBJECT
 private slots:
+    void ignite3AccountsUseProviderScopedPatchesAndRedactPasswords() {
+        ConnectionProfile profile;
+        profile.driver=K::Ignite3;
+        profile.user="operator";
+        QCOMPARE(accountEngine(profile.driver),E::Ignite3);
+        QVERIFY(accountScopes(E::Ignite3,P::User).isEmpty());
+        QVERIFY(nodeActions("connection",false,profile.driver).contains(NodeAction::ServerAccounts));
+        const QJsonArray providers{
+            QJsonObject{{"name","local.prod"},{"type","basic"},{"users",QJsonArray{
+                QJsonObject{{"username","operator"},{"password","*****"}},
+                QJsonObject{{"username","old.user"},{"password","*****"}}}}},
+            QJsonObject{{"name","directory"},{"type","ldap"}},
+            QJsonObject{{"name","empty"},{"type","basic"},{"users",QJsonArray{}}}
+        };
+        const auto catalog=ignite3AccountCatalog(providers,profile.user);
+        QCOMPARE(catalog.providers,(QStringList{"empty","local.prod"}));
+        QCOMPARE(catalog.principals.size(),2);
+        QVERIFY(catalog.principals.back().fixed);
+        QVERIFY(!accountActionAvailable(E::Ignite3,A::Drop,catalog.principals.back(),profile.driver));
+        QVERIFY(!accountActionAvailable(E::Ignite3,A::Create,ServerPrincipal{{},{},P::Role,{},false},profile.driver));
+
+        ServerAccountChange change;
+        change.principal={"new.user","local.prod",P::User,{},false};
+        change.password="fixture-secret";
+        const auto preview=previewServerAccountChange(profile,change);
+        QVERIFY(preview.startsWith("PATCH /management/v1/configuration/cluster/"));
+        QVERIFY(preview.contains("local.prod"));
+        QVERIFY(!preview.contains(change.password));
+        auto users=[&](const QJsonObject& patch) {
+            return patch.value("ignite").toObject().value("security").toObject()
+                .value("authentication").toObject().value("providers").toObject()
+                .value("local.prod").toObject().value("users").toObject();
+        };
+        QCOMPARE(users(ignite3AccountPatch(change,false)).value("new.user").toObject().value("password").toString(),
+            change.password);
+        change.action=A::Drop;
+        change.principal.name="old.user";
+        QVERIFY(users(ignite3AccountPatch(change,false)).value("old.user").isNull());
+
+        class Fixture final:public Database {
+        public:
+            QString operation;
+            QVector<QVariant> bindings;
+            QueryResult execute(const QString&,QueryLimits,const Cancellation&) override { return {}; }
+            QueryResult executeBound(const QString& text,const QVector<QVariant>& args,QueryLimits,const Cancellation&) override {
+                const auto command=QJsonDocument::fromJson(text.toUtf8()).object();
+                operation=command.value("operation").toString();
+                bindings=args;
+                QueryResult result;
+                if (operation=="ignite3Accounts") result.rows={{"local.prod",QVariant{}},{"local.prod","operator"}};
+                return result;
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return {}; }
+        } db;
+        const auto decoded=readServerAccounts(db,profile,cancellation());
+        QCOMPARE(decoded.providers,QStringList{"local.prod"});
+        QVERIFY(decoded.principals.front().fixed);
+        change.action=A::Password;
+        change.principal.name="old.user";
+        applyServerAccountChange(db,profile,change,cancellation());
+        QCOMPARE(db.operation,"ignite3AccountChange");
+        QCOMPARE(db.bindings,QVector<QVariant>{change.password});
+        change.principal.name=profile.user;
+        QVERIFY_EXCEPTION_THROWN(applyServerAccountChange(db,profile,change,cancellation()),std::runtime_error);
+    }
+
     void etcdV2UsesRoleOnCreateAndNativePatternPermissions() {
         ConnectionProfile profile;
         profile.driver=K::EtcdV2;

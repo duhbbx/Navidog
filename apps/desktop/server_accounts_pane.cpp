@@ -112,6 +112,24 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
         return;
     }
 
+    if (engine_==E::Ignite3) {
+        auto *management=new QHBoxLayout;
+        management->addWidget(label("管理端口"));
+        managementPort_=new NumberInput;
+        managementPort_->setObjectName("ignite3ManagementPort");
+        managementPort_->setRange(1,65535);
+        managementPort_->setValue(10400);
+        management->addWidget(managementPort_);
+        managementTls_=new CheckBox("HTTPS");
+        managementTls_->setObjectName("ignite3ManagementTls");
+        managementTls_->setChecked(true);
+        management->addWidget(managementTls_);
+        management->addStretch();
+        layout->addLayout(management);
+        connect(managementTls_,&QCheckBox::toggled,this,[this](bool tls) {
+            if (managementPort_->value()==(tls?10300:10400)) managementPort_->setValue(tls?10400:10300);
+        });
+    }
     if (engine_==E::SqlServer) {
         realmChoice_=field("serverAccountsRealm");
         realmChoice_->setMinimumContentsLength(8);
@@ -144,6 +162,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     filter_->setClearButtonEnabled(true);
     type_=field("serverAccountsKind");
     type_->addItems({"全部","用户","角色"});
+    type_->setVisible(engine_!=E::Ignite3);
     filters->addWidget(filter_,1);
     filters->addWidget(type_);
     leftLayout->addLayout(filters);
@@ -191,7 +210,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     auto *existing=new QWidget;
     auto *existingLayout=new QVBoxLayout(existing);
     existingLayout->setContentsMargins(0,0,0,0);
-    existingLayout->addWidget(label("角色与权限"));
+    existingLayout->addWidget(label(engine_==E::Ignite3 ? "认证信息" : "角色与权限"));
     permissions_=display("serverAccountPermissions");
     existingLayout->addWidget(permissions_,1);
     detailStatus_=label({},"muted");
@@ -228,6 +247,7 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     tools->addWidget(grant_);
     editorLayout->addLayout(tools);
     sections->addWidget(editor_);
+    editor_->setVisible(engine_!=E::Ignite3);
     sections->setStretchFactor(0,1);
     rightLayout->addWidget(sections,1);
     workspace->addWidget(right);
@@ -237,6 +257,16 @@ ServerAccountsPane::ServerAccountsPane(const Profile &profile, const QString &da
     status_->setWordWrap(true);
     layout->addWidget(status_);
 
+    if (managementPort_) {
+        const auto invalidate=[this] {
+            catalog_={};
+            loaded_=false;
+            rebuild();
+            status_->setText("点击刷新，读取此端口的 Ignite 3 账号。");
+        };
+        connect(managementPort_,qOverload<int>(&QSpinBox::valueChanged),this,invalidate);
+        connect(managementTls_,&QCheckBox::toggled,this,invalidate);
+    }
     connect(refresh_,&QToolButton::clicked,this,&ServerAccountsPane::refresh);
     auto *search=new QTimer(this);
     search->setSingleShot(true);
@@ -298,8 +328,13 @@ ServerAccountsPane::~ServerAccountsPane() {
 }
 
 QJsonObject ServerAccountsPane::sessionState() const {
-    return {{"kind","serverAccounts"},{"profileId",profileId},{"database",database},
-            {"filter",filter_ ? filter_->text() : QString()},{"type",type_ ? type_->currentIndex() : 0},{"realm",int(realm_)}};
+    QJsonObject state{{"kind","serverAccounts"},{"profileId",profileId},{"database",database},
+        {"filter",filter_ ? filter_->text() : QString()},{"type",type_ ? type_->currentIndex() : 0},{"realm",int(realm_)}};
+    if (managementPort_) {
+        state["managementPort"]=managementPort_->value();
+        state["managementTls"]=managementTls_->isChecked();
+    }
+    return state;
 }
 void ServerAccountsPane::restoreState(const QJsonObject &state) {
     if (!filter_) return;
@@ -308,8 +343,12 @@ void ServerAccountsPane::restoreState(const QJsonObject &state) {
         realmChoice_->setCurrentIndex(1);
         setRealm(AccountRealm::Instance,false);
     }
+    if (managementPort_) {
+        managementTls_->setChecked(state["managementTls"].toBool(true));
+        managementPort_->setValue(qBound(1,state["managementPort"].toInt(10400),65535));
+    }
     filter_->setText(state["filter"].toString());
-    type_->setCurrentIndex(qBound(0,state["type"].toInt(),2));
+    type_->setCurrentIndex(engine_==E::Ignite3 ? 0 : qBound(0,state["type"].toInt(),2));
 }
 
 void ServerAccountsPane::setRealm(AccountRealm realm, bool load) {
@@ -348,6 +387,10 @@ void ServerAccountsPane::dispatch(Read read, Done done) {
         status_->setText("连接类型已变更，请重新打开用户与权限工作台。");
         return;
     }
+    if (managementPort_) {
+        target.port=managementPort_->value();
+        target.tls=managementTls_->isChecked();
+    }
     if (realm_==AccountRealm::Instance) target.database="master";
     if (usesInformixObjectCatalog(target.driver)) target=informixObjectProfile(target,{});
     target.advanced.initialSql.clear();
@@ -363,7 +406,8 @@ void ServerAccountsPane::dispatch(Read read, Done done) {
          token=cancel_, read=std::move(read), done=std::move(done), target=std::move(target)] {
             Result result;
             try {
-                auto db=connectDatabase(target);
+                auto db=target.driver==DatabaseKind::Ignite3 ?
+                    connectIgnite3AccountManagement(target) : connectDatabase(target);
                 result=read(*db,target,token);
             } catch (const std::exception &error) {
                 result.error=QString::fromUtf8(error.what()).left(4096);
@@ -461,6 +505,11 @@ void ServerAccountsPane::selectPrincipal(bool read) {
     updateScope();
     updateActions();
     if (!p || !read) return;
+    if (engine_==E::Ignite3) {
+        displayedKey_=key;
+        permissions_->setPlainText("认证提供方 · "+p->host+"\n认证方式 · Basic");
+        return;
+    }
     dispatch([principal=*p,realm=realm_](auto &db,const auto &profile,const auto &cancel) {
         Result out;
         out.details=readServerAccountDetails(db,profile,principal,cancel,realm);
@@ -479,6 +528,10 @@ void ServerAccountsPane::updateActions() {
     const auto *p=selected();
     const bool canWrite=writable_ && loaded_ && !busy_;
     refresh_->setEnabled(!busy_);
+    if (managementPort_) {
+        managementPort_->setEnabled(!busy_);
+        managementTls_->setEnabled(!busy_);
+    }
     if (realmChoice_) realmChoice_->setEnabled(!busy_);
     view_->setEnabled(!busy_);
     filter_->setEnabled(!busy_);
@@ -487,7 +540,7 @@ void ServerAccountsPane::updateActions() {
     for (auto pair:{std::pair{newUser_,P::User},{newRole_,P::Role}}) {
         const bool available=accountActionAvailable(engine_,A::Create,Principal{{},{},pair.second,{},false},previewProfile_.driver);
         pair.first->setVisible(available);
-        pair.first->setEnabled(canWrite && available);
+        pair.first->setEnabled(canWrite && available && (engine_!=E::Ignite3 || !catalog_.providers.isEmpty()));
     }
     for (auto pair:{std::pair{rename_,A::Rename}, {password_,A::Password}, {enable_,A::Enable},
                    {disable_,A::Disable}, {drop_,A::Drop}}) {
@@ -582,7 +635,10 @@ void ServerAccountsPane::principalAction(A action, P kind) {
     Change change;
     change.action=action;
     change.realm=realm_;
-    if (action==A::Create) change.principal.kind=kind;
+    if (action==A::Create) {
+        if (engine_==E::Ignite3 && catalog_.providers.isEmpty()) return;
+        change.principal.kind=kind;
+    }
     else if (selected()) change.principal=*selected();
     else return;
     if (action==A::Create || action==A::Rename || (action==A::Password && engine_!=E::Weaviate)) {
@@ -614,6 +670,12 @@ void ServerAccountsPane::principalAction(A action, P kind) {
         }
         const bool usesPassword=action==A::Password || (action==A::Create && user && engine_!=E::Informix &&
             engine_!=E::Dremio && engine_!=E::Weaviate);
+        QComboBox* provider=nullptr;
+        if (engine_==E::Ignite3 && action==A::Create) {
+            provider=new Select(&dialog);
+            provider->addItems(catalog_.providers);
+            form->addRow("认证提供方",provider);
+        }
         QComboBox* etcdInitialRole=nullptr;
         if (previewProfile_.driver==DatabaseKind::EtcdV2 && action==A::Create && user) {
             etcdInitialRole=new Select(&dialog);
@@ -774,6 +836,7 @@ void ServerAccountsPane::principalAction(A action, P kind) {
             change.extra=name->text().trimmed();
         }
         change.password=secret->text();
+        if (provider) change.principal.host=provider->currentText();
         if (etcdInitialRole) change.extra=etcdInitialRole->currentData().toString();
         if (nacosMember) change.extra=nacosMember->currentData().toString();
         if (oldPassword) change.currentPassword=oldPassword->text();

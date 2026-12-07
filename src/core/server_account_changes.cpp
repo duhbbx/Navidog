@@ -1,3 +1,4 @@
+#include "ignite3_accounts.hpp"
 #include "navidog/intersystems.hpp"
 #include "navidog/materialize.hpp"
 #include "dremio.hpp"
@@ -18,6 +19,7 @@
 #include "navidog/databricks_catalog.hpp"
 #include "navidog/tablespaces.hpp"
 #include <QVersionNumber>
+#include <QJsonDocument>
 
 namespace navidog {
 using E = AccountEngine;
@@ -610,6 +612,9 @@ QJsonObject etcdAccountCommand(const ConnectionProfile& profile,const ServerAcco
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::Ignite3)
+        return "PATCH /management/v1/configuration/cluster/\n"+
+            QString::fromUtf8(QJsonDocument(ignite3AccountPatch(change,true)).toJson());
     if (engine==E::Milvus) {
         auto command = milvusAccountCommand(change);
         if (change.action == A::Password) command["newPassword"] = "••••••••";
@@ -1431,6 +1436,16 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         fail("账号变更需要可写的直连或 SSH 连接。");
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::Ignite3) {
+        if (change.principal.name.compare(p.user,Qt::CaseInsensitive)==0)
+            fail("请使用其他 Ignite 3 账号执行此变更。");
+        ignite3AccountPatch(change,true);
+        const auto action=change.action==A::Create ? "create" : change.action==A::Password ? "password" : "drop";
+        jsonAccountResult(db,{{"operation","ignite3AccountChange"},{"action",action},
+            {"provider",change.principal.host},{"username",change.principal.name}},cancel,
+            change.action==A::Drop ? QVector<QVariant>{} : QVector<QVariant>{change.password});
+        return;
+    }
     if (engine==E::Milvus) {
         const auto command = milvusAccountCommand(change);
         if (change.action != A::Create) {

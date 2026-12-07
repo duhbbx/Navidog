@@ -10,6 +10,7 @@ class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QStandardItemModel;
+class QSpinBox;
 class QToolButton;
 class QTreeView;
 
@@ -69,7 +70,8 @@ private:
     QStandardItemModel *model_{};
     QPlainTextEdit *permissions_{};
     QLabel *status_{}, *summary_{}, *detailStatus_{}, *connectionLabel_{}, *description_{};
-    QCheckBox *option_{};
+    QCheckBox *option_{}, *managementTls_{};
+    QSpinBox *managementPort_{};
     QWidget *editor_{};
     QToolButton *refresh_{}, *newUser_{}, *newRole_{}, *external_{};
     QToolButton *rename_{}, *password_{}, *drop_{}, *enable_{}, *disable_{};

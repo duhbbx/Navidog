@@ -445,6 +445,19 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     if (engine == E::Mongo || engine == E::Redis)
         return readCommandAccounts(db, p, cancel);
     ServerAccountCatalog out;
+    if (engine==E::Ignite3) {
+        const auto result=jsonAccountResult(db,{{"operation","ignite3Accounts"}},cancel);
+        for (const auto& row:result.rows) {
+            const auto provider=row.value(0).toString();
+            const auto user=row.value(1).toString();
+            if (provider.isEmpty()) fail("Ignite 3 账号提供方缺失。");
+            if (user.isEmpty()) out.providers<<provider;
+            else out.principals<<ServerPrincipal{user,provider,P::User,"Basic",
+                user.compare(p.user,Qt::CaseInsensitive)==0};
+        }
+        if (out.providers.isEmpty()) out.notice="当前集群没有 Basic 认证提供方。";
+        return out;
+    }
     if (engine==E::Nacos) {
         for (const auto kind : {P::User,P::Role}) {
             const bool role=kind==P::Role;
@@ -1019,6 +1032,9 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     const auto engine=accountEngine(p.driver,realm);
     if (engine==E::Mongo || engine==E::Redis)
         return readCommandDetails(db,p,principal,cancel);
+    if (engine==E::Ignite3) {
+        return {QStringList{"认证提供方 · "+principal.host,"认证方式 · Basic"},{}};
+    }
     checkName(principal.name,128,engine==E::MySql);
     if (engine==E::Nacos) {
         ServerAccountDetails details;
