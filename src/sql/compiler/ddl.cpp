@@ -2140,8 +2140,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         d.object == ObjectKind::Sequence)) ||
       (g.oracle && d.object == ObjectKind::Schema) ||
       (g.mysql && d.object == ObjectKind::Sequence &&
-       context_.dialect != Dialect::MariaDB))
-    fail("object kind is unavailable for DROP in this dialect");
+       context_.dialect != Dialect::MariaDB && context_.dialect != Dialect::OceanBase))
+    fail("object kind is unavailable for ALTER in this dialect");
   if (d.ifExists && !g.postgres && !g.oracle &&
       !(g.h2 && (d.object == ObjectKind::Table || d.object == ObjectKind::Sequence)) &&
       !(context_.dialect == Dialect::Trino && d.object == ObjectKind::MaterializedView) &&
@@ -2691,7 +2691,7 @@ void Parser::dropDdl(DdlSyntax &d) {
         d.object == ObjectKind::Sequence)) ||
       (g.oracle && d.object == ObjectKind::Schema) ||
       (g.mysql && d.object == ObjectKind::Sequence &&
-       context_.dialect != Dialect::MariaDB))
+       context_.dialect != Dialect::MariaDB && context_.dialect != Dialect::OceanBase))
     fail("object kind is unavailable for DROP in this dialect");
   if (d.object == ObjectKind::TableGroup) {
     if (d.temporary) fail("DROP TEMPORARY requires TABLE");

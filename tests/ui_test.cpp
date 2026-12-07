@@ -11126,7 +11126,7 @@ a
         auto* charset = pane.findChild<QLineEdit*>("tableOption_charset");
         QVERIFY(engine && charset && engine->isVisible() && charset->isVisible());
         QVERIFY(engine->isReadOnly() && charset->isReadOnly());
-        auto* enginePicker=pane.findChild<navidog::ui::ContextSelect*>("tablePicker_engine");
+        auto* enginePicker=dynamic_cast<navidog::ui::ContextSelect*>(pane.findChild<QComboBox*>("tablePicker_engine"));
         QVERIFY(enginePicker && enginePicker->opening);
         pane.setReferenceLoader([](QObject*, const navidog::CatalogNode& node, TablePane::ReferenceChoices complete) {
             if (node.kind=="tableChoice_engine") complete({"InnoDB", "MEMORY"}, {});
