@@ -173,8 +173,12 @@ QString vectorServiceCommandText(const QJsonObject& command) {
 QJsonObject parseVectorServiceCommand(DatabaseKind kind, const QByteArray& json) {
     const auto document = QJsonDocument::fromJson(json);
     if (!document.isObject()) native::fail("请输入一个 JSON 对象作为向量查询命令。");
-    if (kind == DatabaseKind::Qdrant)
-        return QJsonDocument::fromJson(vector_service::preserveWideJsonIntegers(json)).object();
+    if (kind == DatabaseKind::Qdrant) {
+        const auto preserved=vector_service::preserveWideJsonIntegers(json);
+        if (document.object().value("operation").toString().startsWith("record") && preserved!=json)
+            native::fail("直接编辑无法保证此整数的精度。");
+        return QJsonDocument::fromJson(preserved).object();
+    }
 #if QT_VERSION < QT_VERSION_CHECK(6,0,0)
     if (vector_service::preserveWideJsonIntegers(json) != json)
         native::fail("此兼容版本不能精确提交大整数。请在 Milvus filter 中使用数值表达式，或使用当前版本的应用。");

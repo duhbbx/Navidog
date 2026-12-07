@@ -334,30 +334,58 @@ std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::Connection
 }
 } // namespace
 
-void MainWindow::openVectorRecordEditor(const QString& id,const navidog::CatalogNode& node,bool remove,
-                                         const std::function<void()>& refreshed) {
+void MainWindow::openVectorRecordEditor(const QString& id,const navidog::CatalogNode& node,
+                                         const QString& operation,const std::function<void()>& refreshed) {
   using navidog::DatabaseKind;
   const bool chroma=node.kind=="chromaRecord";
-  const auto driver=chroma?DatabaseKind::ChromaDb:DatabaseKind::Weaviate;
-  const auto service=chroma?QString("ChromaDB"):QString("Weaviate");
+  const bool qdrant=node.kind=="qdrantRecord";
+  const bool remove=operation=="delete";
+  const auto driver=chroma?DatabaseKind::ChromaDb:qdrant?DatabaseKind::Qdrant:DatabaseKind::Weaviate;
+  const auto service=chroma?QString("ChromaDB"):qdrant?QString("Qdrant"):QString("Weaviate");
   const auto target=databaseToolProfile(id,node);
   if (!target || target->driver!=driver || target->readOnly) return;
   status_->setText(QString("正在读取所选 %1 记录").arg(service));
-  const auto select=chroma?navidog::chromaRecordRead(node):navidog::weaviateRecordRead(node);
-  const auto read=[select,node,chroma](navidog::Database& database) {
-    auto result=database.execute(navidog::vectorServiceCommandText(select),{2,4*1024*1024,2*1024*1024},
-                                navidog::cancellation());
+  const auto select=chroma?navidog::chromaRecordRead(node):
+      qdrant?navidog::qdrantRecordRead(node):navidog::weaviateRecordRead(node);
+  const auto read=[select,node,chroma,qdrant](navidog::Database& database) {
+    const auto send=[&](const QJsonObject& command,navidog::QueryLimits limits) {
+      return database.execute(navidog::vectorServiceCommandText(command),limits,navidog::cancellation());
+    };
+    if (qdrant) {
+      const auto collections=send({{"operation","collections"}},{10000,4*1024*1024,8192});
+      const auto column=collections.columns.indexOf("name");
+      if (column<0 || std::none_of(collections.rows.cbegin(),collections.rows.cend(),[&](const auto& row) {
+            return row.value(column).toString()==node.object;
+          })) throw std::runtime_error("请使用实际集合名称查询后再编辑 Qdrant 点。");
+      const auto details=send({{"operation","describe"},{"collectionName",node.object}},{128,1048576,524288});
+      QJsonObject config;
+      for (const auto& row:details.rows)
+        if (row.value(0).toString()=="config")
+          config=QJsonDocument::fromJson(row.value(1).toString().toUtf8()).object();
+      const auto params=config.value("params").toObject();
+      const auto method=params.value("sharding_method").toString("auto");
+      const bool hasShard=node.tableProperties.contains("shardKey");
+      if (params.isEmpty() || (method!="auto" && method!="custom") || (method=="custom")!=hasShard)
+        throw std::runtime_error("无法确定 Qdrant 点所在的分片。请使用明确的分片键查询。");
+    }
+    auto result=send(select,{2,4*1024*1024,2*1024*1024});
     if (!result.error.isEmpty()) throw std::runtime_error(result.error.toStdString());
     if (result.cancelled || result.truncated || result.cellTruncated || result.rows.size()!=1 ||
         result.rows.front().value(result.columns.indexOf("id")).toString()!=node.key ||
         (chroma ? result.vectorReadToken.isEmpty() : result.vectorRecordScope.isEmpty()))
-      throw std::runtime_error("所选记录已不存在或无法在原集合和租户中完整读取。");
+      throw std::runtime_error("无法在原位置完整读取所选记录。请重新查询。");
     return result;
   };
   runDatabaseJob(this,[profile=*target,read] {
     return read(*navidog::connectDatabase(profile));
-  },[this,id,node,driver,service,chroma,read,remove,refreshed](std::optional<navidog::QueryResult> selected,const QString& error) {
+  },[this,id,node,driver,service,chroma,qdrant,read,select,operation,remove,refreshed](
+        std::optional<navidog::QueryResult> selected,const QString& error) {
     if (!selected) { status_->setText(error.toHtmlEscaped()); return; }
+    if (qdrant && operation=="payload" &&
+        selected->rows.front().value(selected->columns.indexOf("payloadHasWideIntegers")).toBool()) {
+      status_->setText("此 Qdrant Payload 含超出编辑器整数精度的数值。");
+      return;
+    }
     const auto profile=databaseToolProfile(id,node);
     if (!profile || profile->driver!=driver || profile->readOnly) return;
     navidog::ui::Dialog dialog(this);
@@ -370,6 +398,13 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
     destination->setTextFormat(Qt::PlainText);
     destination->setTextInteractionFlags(Qt::TextSelectableByMouse);
     form->addRow("集合",destination);
+    if (qdrant && node.tableProperties.contains("shardKey")) {
+      const auto key=node.tableProperties.value("shardKey");
+      auto *shard=new QLabel(key.toString(),&dialog);
+      shard->setTextFormat(Qt::PlainText);
+      shard->setTextInteractionFlags(Qt::TextSelectableByMouse);
+      form->addRow("分片键",shard);
+    }
     auto *recordId=new QLabel(node.key,&dialog);
     recordId->setTextFormat(Qt::PlainText);
     recordId->setWordWrap(true);
@@ -381,10 +416,12 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
     auto *confirmation=new navidog::ui::TextInput(&dialog);
     const auto fields=chroma ? QVector<QPair<QString,QString>>{{"document","documents"},{"metadata","metadatas"},
         {"embedding","embeddings"},{"uri","uris"}} :
+        qdrant ? QVector<QPair<QString,QString>>{{"payload","payload"},{"vector","vector"}} :
         QVector<QPair<QString,QString>>{{"properties","properties"},{"vector","vector"},{"vectors","vectors"}};
     QStringList editKeys;
     QJsonObject base;
     for (const auto& field:fields) {
+      if (qdrant && !remove && field.first!=operation) continue;
       editKeys << field.second;
       const auto column=selected->columns.indexOf(field.first);
       const auto cell=selected->rows.front().value(column);
@@ -395,7 +432,8 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
         if (parsed.isArray()) base[field.second]=parsed.array();
       } else base[field.second]=cell.toString();
     }
-    if (!chroma && !base.contains("properties")) base["properties"]=QJsonObject{};
+    if (qdrant && operation=="payload" && !base.contains("payload")) base["payload"]=QJsonObject{};
+    if (!chroma && !qdrant && !base.contains("properties")) base["properties"]=QJsonObject{};
     const auto suggested=navidog::vectorServiceCommandText(base);
     if (remove) {
       form->addRow("输入完整记录 ID 以确认",confirmation);
@@ -406,13 +444,16 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
       confirmation->hide();
       editor->setPlainText(suggested);
       form->addRow("记录数据",editor);
-      auto *help=new QLabel(chroma ? "修改需要保存的字段。省略的字段保持原值。" :
-          "可修改已有属性和向量。省略的值保留。直接编辑关联请使用 Weaviate 的引用接口。",&dialog);
+      const auto guidance=chroma ? "修改需要保存的字段。省略的字段保持原值。" :
+          qdrant ? (operation=="payload" ? "修改 Payload 中的字段。省略的字段保留，设为 null 会移除该字段。" :
+            "修改向量的数值或具名向量。省略的具名向量保留。") :
+          "可修改已有属性和向量。省略的值保留。直接编辑关联请使用 Weaviate 的引用接口。";
+      auto *help=new QLabel(guidance,&dialog);
       help->setWordWrap(true);
       form->addRow(help);
     }
     if (!chroma) {
-      auto *note=new QLabel("提交前会重新核对当前记录。Weaviate 的对象接口依然可能遇到同时写入。",&dialog);
+      auto *note=new QLabel("提交前会重新核对当前记录。两个客户端仍可能在同一时间提交修改。",&dialog);
       note->setWordWrap(true);
       form->addRow(note);
     }
@@ -436,26 +477,31 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
       }
       if (!remove) {
         try {
-          const auto value=navidog::parseVectorServiceCommand(profile->driver,editor->toPlainText().toUtf8());
+          const auto input=editor->toPlainText().toUtf8();
+          const auto value=qdrant?navidog::parseVectorServiceCommand(profile->driver,
+              QByteArray(R"({"operation":"recordEdit","value":)")+input+'}').value("value").toObject():
+              navidog::parseVectorServiceCommand(profile->driver,input);
           for (auto field=value.constBegin();field!=value.constEnd();++field) {
             if (!editKeys.contains(field.key()))
               throw std::runtime_error(QString("可以编辑的字段为 %1。").arg(editKeys.join("、")).toStdString());
             if (base.value(field.key())!=field.value()) changes[field.key()]=field.value();
           }
-          if (!chroma) changes=navidog::weaviateRecordPatch(base,changes);
+          if (qdrant) changes=navidog::qdrantRecordPatch(base,changes);
+          else if (!chroma) changes=navidog::weaviateRecordPatch(base,changes);
         } catch (const std::exception& failure) { status->setText(QString::fromUtf8(failure.what())); return; }
         if (changes.isEmpty()) { status->setText("请修改至少一个字段。"); return; }
       }
       QJsonObject command;
       try {
         command=chroma?navidog::chromaRecordChange(node,selected->vectorReadToken,changes,remove):
-            navidog::weaviateRecordChange(node,changes,remove);
+            qdrant?navidog::qdrantRecordChange(node,operation,changes):navidog::weaviateRecordChange(node,changes,remove);
         navidog::vectorServiceRequest(*profile,command,{});
       } catch (const std::exception& failure) { status->setText(QString::fromUtf8(failure.what())); return; }
       submit->setEnabled(false);
       status->clear();
       dialog.setEnabled(false);
-      runDatabaseJob(this,[target=*profile,command,chroma,read,before=chroma?navidog::QueryResult{}:*selected] {
+      runDatabaseJob(this,[target=*profile,command,chroma,qdrant,read,select,changes,remove,
+          before=chroma?navidog::QueryResult{}:*selected] {
         auto db=navidog::connectDatabase(target);
         if (!chroma) {
           const auto current=read(*db);
@@ -463,7 +509,26 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
           if (current.columns!=before.columns || current.rows!=before.rows)
             throw std::runtime_error("记录在编辑期间发生了变化，请重新查询。");
         }
-        return db->execute(navidog::vectorServiceCommandText(command),{1,65536,8192},navidog::cancellation());
+        auto result=db->execute(navidog::vectorServiceCommandText(command),{1,65536,8192},navidog::cancellation());
+        if (qdrant && result.affectedRows==1 && result.error.isEmpty()) {
+          // Qdrant acknowledges the operation rather than reporting the number of points touched.
+          const auto after=db->execute(navidog::vectorServiceCommandText(select),{2,4*1024*1024,2*1024*1024},
+                                      navidog::cancellation());
+          bool verified=!after.cancelled && after.error.isEmpty() && !after.truncated && !after.cellTruncated &&
+              !after.vectorRecordScope.isEmpty() && after.rows.size()==(remove?0:1);
+          if (verified && changes.contains("payload")) {
+            const auto raw=after.rows.front().value(after.columns.indexOf("payload")).toString();
+            const auto payload=QJsonDocument::fromJson(raw.toUtf8()).object();
+            const auto expected=changes.value("payload").toObject();
+            for (auto field=expected.constBegin();field!=expected.constEnd();++field)
+              verified &= field.value().isNull()? !payload.contains(field.key()) : payload.value(field.key())==field.value();
+          }
+          if (!verified) {
+            result.executionUnknown=true;
+            result.error="服务端已处理请求，但重新读取时无法确认结果。请重新查询。";
+          }
+        }
+        return result;
       },[this,dialogGuard,status,submit,refreshed,service](std::optional<navidog::QueryResult> result,const QString& failure) {
         if (!dialogGuard) {
           if (refreshed) refreshed();
@@ -474,7 +539,8 @@ void MainWindow::openVectorRecordEditor(const QString& id,const navidog::Catalog
           dialogGuard->setEnabled(true);
           if (!result || result->executionUnknown || result->cancelled) {
             if (refreshed) refreshed();
-            status->setText(failure.isEmpty()?QString("提交状态待确认，请重新查询。"):failure);
+            const auto detail=result?result->error:failure;
+            status->setText(detail.isEmpty()?QString("提交状态待确认，请重新查询。"):detail);
           } else {
             status->setText(result->error.isEmpty()?QString("服务端未确认更新，请重新查询。"):result->error);
             if (refreshed) refreshed();

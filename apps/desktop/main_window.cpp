@@ -866,8 +866,8 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         const auto refresh=[guard=QPointer<QueryPane>(pane)] {
             if (guard) guard->invalidateResultEditing();
         };
-        if (node.kind=="chromaRecord" || node.kind=="weaviateRecord")
-            openVectorRecordEditor(pane->profileId,node,operation=="delete",refresh);
+        if (node.kind=="chromaRecord" || node.kind=="weaviateRecord" || node.kind=="qdrantRecord")
+            openVectorRecordEditor(pane->profileId,node,operation,refresh);
         else if (node.kind=="zooNode") openZooKeeperEditor(pane->profileId,node,operation,refresh);
         else if (node.kind=="nacosConfig" || node.kind=="nacosNamespace") openNacosEditor(pane->profileId,node,operation,refresh);
         else openEtcdKeyEditor(pane->profileId,node,operation,refresh);

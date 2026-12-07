@@ -33,6 +33,9 @@ QueryResult decodeVectorServiceResult(DatabaseKind, const VectorServiceRequest&,
 QJsonObject vectorServiceCommand(DatabaseKind, const CatalogNode&, bool definition = false);
 QVector<VectorServiceTemplate> vectorServiceTemplates(DatabaseKind, const CatalogNode&);
 QString vectorServiceCommandText(const QJsonObject&);
+QJsonObject qdrantRecordRead(const CatalogNode&);
+QJsonObject qdrantRecordChange(const CatalogNode&,const QString& operation,const QJsonObject& changes);
+QJsonObject qdrantRecordPatch(const QJsonObject& snapshot,const QJsonObject& edited);
 QJsonObject weaviateRecordRead(const CatalogNode&);
 QJsonObject weaviateRecordPatch(const QJsonObject& snapshot,const QJsonObject& edited);
 QJsonObject weaviateRecordChange(const CatalogNode&,const QJsonObject& changes,bool remove);

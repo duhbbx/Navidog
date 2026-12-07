@@ -47,6 +47,10 @@ const QdrantOperation& qdrantOperation(const QString& name) {
         {"get","POST","/points",{"ids","with_payload","with_vector","shard_key"},S::Points},
         {"query","POST","/points/query",{"query","using","filter","limit","offset","params","score_threshold",
             "with_payload","with_vector","shard_key"},S::PointPage},
+        {"recordGet","POST","/points",{"ids","shard_key"},S::Points},
+        {"recordSetPayload","POST","/points/payload",{"points","payload","shard_key"},S::Mutation,true,true},
+        {"recordUpdateVector","PUT","/points/vectors",{"points","shard_key"},S::Mutation,true,true},
+        {"recordDelete","POST","/points/delete",{"points","shard_key"},S::Mutation,true,true},
         {"count","POST","/points/count",{"filter","exact","shard_key"},S::Properties},
         {"upsert","PUT","/points",{"points","shard_key"},S::Mutation,true,true},
         {"setPayload","POST","/points/payload",{"points","filter","payload","key","shard_key"},S::Mutation,true,true},
@@ -64,6 +68,34 @@ QString nativeName(const QJsonValue& value, const QString& field) {
         name.contains('/') || name.contains('\\') || name.contains(QChar(0)) ||
         name.contains('\r') || name.contains('\n')) fail(field + " 必须是有效的名称。");
     return name;
+}
+
+bool recordVectorValue(const QJsonValue& value, bool nested = false) {
+    const auto numericArray=[](const QJsonValue& array) {
+        const auto values=array.toArray();
+        return !values.isEmpty() && std::all_of(values.cbegin(),values.cend(),[](const auto& entry) {
+            return entry.isDouble() && std::isfinite(entry.toDouble());
+        });
+    };
+    if (value.isArray()) {
+        if (numericArray(value)) return true;
+        const auto vectors=value.toArray();
+        return !vectors.isEmpty() && std::all_of(vectors.cbegin(),vectors.cend(),numericArray);
+    }
+    const auto object=value.toObject();
+    if (object.isEmpty()) return false;
+    if (nested) {
+        const auto indices=object.value("indices").toArray();
+        return object.size()==2 && !indices.isEmpty() && numericArray(object.value("values")) &&
+            indices.size()==object.value("values").toArray().size() &&
+            std::all_of(indices.cbegin(),indices.cend(),[](const auto& entry) {
+                const auto number=entry.toDouble(-1);
+                return number>=0 && number<=4294967295.0 && std::floor(number)==number;
+            });
+    }
+    return std::all_of(object.constBegin(),object.constEnd(),[](const auto& vector) {
+        return recordVectorValue(vector,true);
+    });
 }
 
 QByteArray jsonValue(const QJsonValue& value) {
@@ -226,9 +258,34 @@ VectorServiceRequest qdrantRequest(const ConnectionProfile& profile, const QJson
         if (offset < 0 || offset > 100000 || offset != std::floor(offset)) fail("offset 必须是 0–100000 之间的整数。");
     }
 
+    if (name.startsWith("record")) {
+        const auto ids=body.value(name=="recordGet"?"ids":"points").toArray();
+        if (ids.size()!=1) fail("结果编辑只接受一个点 ID。");
+        const auto shard=body.value("shard_key");
+        if (body.contains("shard_key") && !shard.isString() &&
+            (!shard.isDouble() || shard.toVariant().toLongLong()<0 || shard.toDouble()!=std::floor(shard.toDouble())))
+            fail("结果编辑需要一个明确的分片键。");
+        if (name=="recordGet") {
+            body["with_payload"]=true;
+            body["with_vector"]=true;
+            path+="?consistency=all";
+        } else {
+            if (name=="recordSetPayload" && body.value("payload").toObject().isEmpty())
+                fail("请填写修改后的 Payload 字段。");
+            if (name=="recordUpdateVector") {
+                const auto point=ids.at(0).toObject();
+                if (point.size()!=2 || !recordVectorValue(point.value("vector")))
+                    fail("请填写稠密、具名或稀疏向量的数值。");
+            }
+            path+="?wait=true&ordering=strong";
+        }
+    }
     QHash<QString,QByteArray> encoded;
-    if (name == "get") encoded.insert("ids",pointList(body.value("ids"),false));
-    if (name == "upsert") encoded.insert("points",pointList(body.value("points"),true));
+    if (name == "get" || name == "recordGet") encoded.insert("ids",pointList(body.value("ids"),false));
+    if (name == "upsert" || name == "recordUpdateVector")
+        encoded.insert("points",pointList(body.value("points"),true));
+    if (name=="recordSetPayload" || name=="recordDelete")
+        encoded.insert("points",pointList(body.value("points"),false));
     if ((name == "delete" || name == "setPayload") && body.contains("points"))
         encoded.insert("points",pointList(body.value("points"),false));
     if (name == "scroll" && body.contains("offset")) encoded.insert("offset",pointId(body.value("offset")));
@@ -238,7 +295,10 @@ VectorServiceRequest qdrantRequest(const ConnectionProfile& profile, const QJson
         path += "?wait=true";
     const auto method = QByteArray(operation.method);
     const auto wire = method == "GET" || method == "DELETE" ? QByteArray{} : objectBody(body, encoded);
-    return {method,path,body,{{"Content-Type","application/json"}},name,writes,selectedField,wire};
+    VectorServiceRequest request{method,path,body,{{"Content-Type","application/json"}},name,writes,selectedField,wire};
+    if (operation.shape==Shape::Points || operation.shape==Shape::PointPage)
+        request.recordScope={{"collection",collection}};
+    return request;
 }
 
 QueryResult decodeQdrantResult(const VectorServiceRequest& request, int status, const QByteArray& bytes,
@@ -282,15 +342,30 @@ QueryResult decodeQdrantResult(const VectorServiceRequest& request, int status, 
         const auto items = data.isArray() ? data : object.value("points");
         if (!items.isArray()) fail("Qdrant 返回了无效的点结果。");
         QJsonArray points;
-        for (const auto& point : items.toArray()) {
-            auto row = point.toObject();
+        bool preciseShardKeys=true;
+        const auto raw=original.object().value("result");
+        const auto rawItems=(raw.isArray()?raw:raw.toObject().value("points")).toArray();
+        const auto values=items.toArray();
+        for (qsizetype i=0;i<values.size();++i) {
+            auto row=values.at(i).toObject();
             if (!row.contains("id")) fail("Qdrant 返回了缺少 ID 的点。");
+            const auto shard=row.value("shard_key");
+            if (shard.isString() && rawItems.at(i).toObject().value("shard_key").isDouble()) preciseShardKeys=false;
             const auto payload = row.value("payload").toObject();
+            if (request.operation=="recordGet") {
+                // Numeric payload values beyond Qt's integer range are preserved as strings for display.
+                // Editing those payloads could otherwise change the original value type.
+                row["payloadHasWideIntegers"]=rawItems.at(i).toObject().value("payload")!=row.value("payload");
+                if (row.value("id").toVariant().toString()!=request.body.value("ids").toArray().at(0).toVariant().toString() ||
+                    (shard.isNull()?QJsonValue(QJsonValue::Undefined):shard)!=request.body.value("shard_key"))
+                    preciseShardKeys=false;
+            }
             for (auto field = payload.constBegin(); field != payload.constEnd(); ++field)
                 row.insert("payload." + field.key(),field.value());
             points.append(row);
         }
         auto result = objectRows(points,{"id","score","payload","vector"},limits,cancel);
+        if (preciseShardKeys && !result.cancelled && !result.cellTruncated) result.vectorRecordScope=request.recordScope;
         const auto cursor = object.value("next_page_offset");
         if (request.operation=="scroll" && !cursor.isUndefined() && !cursor.isNull() && !result.cancelled) {
             native::Collector metadata({1,4096,1024});
@@ -302,6 +377,14 @@ QueryResult decodeQdrantResult(const VectorServiceRequest& request, int status, 
         return result;
     }
     case Shape::Mutation:
+        if (request.operation.startsWith("record")) {
+            if (object.value("status").toString()=="completed") out.result.affectedRows=1;
+            else {
+                out.result.error="Qdrant 未确认此次写入已完成，请重新读取记录。";
+                out.result.executionUnknown=true;
+            }
+            return std::move(out.result);
+        }
         if (data.isObject() && !object.isEmpty())
             return objectRows({object},{"status","operation_id"},limits,cancel);
         if (data != QJsonValue(true)) fail("Qdrant 未确认操作结果。");
@@ -371,4 +454,58 @@ QVector<VectorServiceTemplate> qdrantTemplates(const CatalogNode& node) {
         add("删除属性索引","dropIndex",{{"fieldName",node.key}});
     return templates;
 }
+}
+
+namespace navidog {
+
+QJsonObject qdrantRecordRead(const CatalogNode& node) {
+    QJsonObject command{{"operation","recordGet"},{"collectionName",node.object},{"ids",QJsonArray{node.key}}};
+    if (node.tableProperties.contains("shardKey"))
+        command["shard_key"]=QJsonValue::fromVariant(node.tableProperties.value("shardKey"));
+    return command;
+}
+
+QJsonObject qdrantRecordChange(const CatalogNode& node,const QString& operation,const QJsonObject& changes) {
+    QJsonObject command{{"collectionName",node.object},{"confirm",node.object}};
+    if (node.tableProperties.contains("shardKey"))
+        command["shard_key"]=QJsonValue::fromVariant(node.tableProperties.value("shardKey"));
+    if (operation=="delete") {
+        command["operation"]="recordDelete";
+        command["points"]=QJsonArray{node.key};
+    } else if (operation=="payload") {
+        command["operation"]="recordSetPayload";
+        command["points"]=QJsonArray{node.key};
+        command["payload"]=changes.value("payload");
+    } else if (operation=="vector") {
+        command["operation"]="recordUpdateVector";
+        command["points"]=QJsonArray{QJsonObject{{"id",node.key},{"vector",changes.value("vector")}}};
+    } else native::fail("未知的 Qdrant 结果操作。");
+    return command;
+}
+
+QJsonObject qdrantRecordPatch(const QJsonObject& snapshot,const QJsonObject& edited) {
+    QJsonObject changes;
+    for (const auto* name : {"payload","vector"}) {
+        if (!edited.contains(name)) continue;
+        const auto edit=edited.value(name), before=snapshot.value(name);
+        if (edit==before) continue;
+        if (QString::fromLatin1(name)=="vector" && edit.isArray()) {
+            if (!vector_service::recordVectorValue(edit)) native::fail("请填写向量的数值。");
+            changes[name]=edit;
+            continue;
+        }
+        if (!edit.isObject()) native::fail("请输入 Payload 或具名向量的 JSON 对象。");
+        const auto original=before.toObject(), proposed=edit.toObject();
+        QJsonObject patch;
+        for (auto field=proposed.constBegin();field!=proposed.constEnd();++field)
+            if (original.value(field.key())!=field.value()) patch[field.key()]=field.value();
+        if (!patch.isEmpty()) {
+            if (QString::fromLatin1(name)=="vector" && !vector_service::recordVectorValue(patch))
+                native::fail("请填写具名向量的数值。");
+            changes[name]=patch;
+        }
+    }
+    return changes;
+}
+
 }

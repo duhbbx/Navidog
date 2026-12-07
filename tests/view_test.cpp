@@ -1127,6 +1127,62 @@ private slots:
         QCOMPARE(indexes.rows.first().value(1).toString(),"keyword");
     }
 
+    void qdrantPointEditingKeepsShardAndUnsignedIdentity() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Qdrant;
+        CatalogNode node;
+        node.kind="qdrantRecord";
+        node.object="source data";
+        node.key="18446744073709551615";
+        node.tableProperties["shardKey"]="123";
+        const auto read=vectorServiceRequest(profile,qdrantRecordRead(node),{2});
+        QCOMPARE(read.path,"/collections/source%20data/points?consistency=all");
+        QVERIFY(read.wireBody.contains(R"("ids":[18446744073709551615])"));
+        QVERIFY(read.wireBody.contains(R"("shard_key":"123")"));
+        const QByteArray points=R"({"status":"ok","result":[{"id":18446744073709551615,"shard_key":"123","payload":{"big":9007199254740993},"vector":{"sparse":{"indices":[1,4],"values":[0.5,0.6]},"dense":[0.25]}}]})";
+        const auto decoded=decodeVectorServiceResult(profile.driver,read,200,points,{},cancellation());
+        QCOMPARE(decoded.vectorRecordScope,read.recordScope);
+        const auto payload=decoded.rows.front().value(decoded.columns.indexOf("payload")).toString();
+        QVERIFY(payload.contains("9007199254740993"));
+        auto incompatible=points;
+        incompatible.replace(R"("shard_key":"123")",R"("shard_key":123)");
+        QVERIFY(decodeVectorServiceResult(profile.driver,read,200,incompatible,{},cancellation()).vectorRecordScope.isEmpty());
+        incompatible=points;
+        incompatible.replace(R"("shard_key":"123")",R"("shard_key":18446744073709551615)");
+        QVERIFY(decodeVectorServiceResult(profile.driver,read,200,incompatible,{},cancellation()).vectorRecordScope.isEmpty());
+
+        const QJsonObject old{{"keep",1},{"edit",2},{"remove","old"}};
+        const QJsonObject proposed{{"keep",1},{"edit",qint64(9007199254740993LL)},{"remove",QJsonValue::Null}};
+        const auto patch=qdrantRecordPatch({{"payload",old}},{{"payload",proposed}});
+        const auto payloadCommand=qdrantRecordChange(node,"payload",patch);
+        const auto save=vectorServiceRequest(profile,payloadCommand,{});
+        QCOMPARE(save.path,"/collections/source%20data/points/payload?wait=true&ordering=strong");
+        QVERIFY(save.wireBody.contains(R"("edit":9007199254740993)"));
+        QVERIFY(save.wireBody.contains(R"("remove":null)"));
+        QVERIFY(!save.wireBody.contains(R"("keep")"));
+        const auto completed=decodeVectorServiceResult(profile.driver,save,200,
+            R"({"status":"ok","result":{"status":"completed","operation_id":17}})",{},cancellation());
+        QCOMPARE(completed.affectedRows,1);
+        const auto pending=decodeVectorServiceResult(profile.driver,save,200,
+            R"({"status":"ok","result":{"status":"acknowledged","operation_id":17}})",{},cancellation());
+        QVERIFY(pending.executionUnknown);
+        QCOMPARE(pending.affectedRows,0);
+
+        const QJsonObject dense{{"dense",QJsonArray{0.8}}};
+        const auto update=vectorServiceRequest(profile,qdrantRecordChange(node,"vector",{{"vector",dense}}),{});
+        QCOMPARE(update.path,"/collections/source%20data/points/vectors?wait=true&ordering=strong");
+        QVERIFY(update.wireBody.contains(R"("id":18446744073709551615)"));
+        const auto erase=vectorServiceRequest(profile,qdrantRecordChange(node,"delete",{}),{});
+        QCOMPARE(erase.path,"/collections/source%20data/points/delete?wait=true&ordering=strong");
+        QVERIFY(erase.wireBody.contains(R"("points":[18446744073709551615])"));
+        const auto replacePoint=qdrantRecordChange(node,"vector",{{"vector",QJsonObject{{"text","invalid"}}}});
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile,replacePoint,{}),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(parseVectorServiceCommand(profile.driver,
+            R"({"operation":"recordSetPayload","payload":{"number":18446744073709551615}})"),std::runtime_error);
+        profile.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile,payloadCommand,{}),std::runtime_error);
+    }
+
     void milvusUsesScopedNativeRestRequests() {
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Milvus;
