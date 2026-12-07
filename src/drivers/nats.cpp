@@ -1,12 +1,17 @@
 #include "navidog/database.hpp"
 #include "navidog/catalog.hpp"
+#include "navidog/nats_commands.hpp"
 #include "collector.hpp"
 
+#include <QDeadlineTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QUrl>
+#include <QUuid>
+#include <QThread>
+#include <limits>
 #include <nats/nats.h>
 
 namespace navidog {
@@ -18,7 +23,7 @@ void check(natsStatus status) {
 }
 
 QByteArray nameToken(const QJsonObject &command, const char *key) {
-    static const QRegularExpression pattern("^[A-Za-z0-9_-]{1,128}$");
+    static const QRegularExpression pattern(R"(\A[A-Za-z0-9_-]{1,128}\z)");
     const auto text = command.value(key).toString();
     if (!pattern.match(text).hasMatch()) fail("请输入有效的 JetStream 资源名");
     return text.toUtf8();
@@ -31,28 +36,121 @@ QString number(const QJsonValue &value) {
 class JetStreamDatabase final : public Database {
     std::unique_ptr<natsConnection, decltype(&natsConnection_Destroy)> connection_{nullptr, natsConnection_Destroy};
     std::unique_ptr<jsCtx, decltype(&jsCtx_Destroy)> stream_{nullptr, jsCtx_Destroy};
-    int timeout_ = 0;
+    int timeout_=0;
+    bool readOnly_=false;
 
-    QJsonObject request(const QByteArray &subject, const QJsonObject &body = {}) {
-        const auto data = QJsonDocument(body).toJson(QJsonDocument::Compact);
-        natsMsg *reply = nullptr;
-        const auto status = natsConnection_Request(&reply, connection_.get(), subject.constData(),
-                                                    data.constData(), data.size(), timeout_);
-        const std::unique_ptr<natsMsg, decltype(&natsMsg_Destroy)> owned(reply, natsMsg_Destroy);
+    QByteArray requestBytes(const QByteArray& subject,const QByteArray& data,int timeout) {
+        natsMsg* reply=nullptr;
+        const auto status=natsConnection_Request(&reply,connection_.get(),subject.constData(),
+            data.constData(),int(data.size()),timeout);
+        const std::unique_ptr<natsMsg,decltype(&natsMsg_Destroy)> owned(reply,natsMsg_Destroy);
         check(status);
-        const int size = natsMsg_GetDataLength(reply);
-        if (size > 2 * 1024 * 1024) fail("JetStream 响应超过读取上限");
-        const auto doc = QJsonDocument::fromJson(QByteArray(natsMsg_GetData(reply), size));
-        if (!doc.isObject()) fail("JetStream 返回了无效的 JSON");
-        const auto result = doc.object();
+        const auto size=natsMsg_GetDataLength(reply);
+        if (size>4*1024*1024) fail("JetStream 响应超过读取上限。");
+        return QByteArray(natsMsg_GetData(reply),size);
+    }
+
+    QJsonObject request(const QByteArray& subject,const QJsonObject& body={}) {
+        const auto raw=requestBytes(subject,QJsonDocument(body).toJson(QJsonDocument::Compact),timeout_);
+        const auto doc=QJsonDocument::fromJson(raw);
+        if (!doc.isObject()) fail("JetStream 返回了无效的 JSON。");
+        const auto result=doc.object();
         if (result.contains("error"))
-            fail(QString("JetStream 拒绝请求（%1）").arg(result.value("error").toObject().value("code").toInt()));
+            fail(QString("JetStream 拒绝请求（%1）").arg(result.value("error").toObject().value("err_code").toInt()));
         return result;
+    }
+
+    std::unique_ptr<jsStreamInfo,decltype(&jsStreamInfo_Destroy)> streamInfo(const QByteArray& name) {
+        jsStreamInfo* info=nullptr;
+        const auto status=js_GetStreamInfo(&info,stream_.get(),name.constData(),nullptr,nullptr);
+        std::unique_ptr<jsStreamInfo,decltype(&jsStreamInfo_Destroy)> owned(info,jsStreamInfo_Destroy);
+        check(status);
+        if (!info || !info->Config || !info->Config->Name || name!=info->Config->Name)
+            fail("服务端未确认指定的 JetStream Stream。");
+        return owned;
+    }
+
+    void publish(const NatsMessageCommand& command,native::Collector& collector,const Cancellation& cancel) {
+        const auto info=streamInfo(command.stream);
+        const auto& config=*info->Config;
+        bool captures=false;
+        for (int i=0;i<config.SubjectsLen;++i)
+            captures|=natsSubjectMatches(config.Subjects[i],command.subject);
+        if (!captures || config.Mirror || config.Sealed || config.NoAck)
+            fail("此 Subject 不在允许发布并返回确认的 Stream 范围内。");
+        if (config.MaxMsgSize>0 && command.payload.size()>config.MaxMsgSize)
+            fail("消息超过 Stream 设置的尺寸限制。");
+        if (cancel->load()) return;
+        const auto messageId=command.messageId.isEmpty()?QUuid::createUuid().toByteArray(QUuid::Id128):command.messageId;
+        jsPubOptions options;
+        check(jsPubOptions_Init(&options));
+        options.ExpectStream=command.stream.constData();
+        options.MsgId=messageId.constData();
+        options.MaxWait=timeout_;
+        jsPubAck* ack=nullptr;
+        jsErrCode error{};
+        const auto status=js_Publish(&ack,stream_.get(),command.subject.constData(),command.payload.constData(),
+            int(command.payload.size()),&options,&error);
+        const std::unique_ptr<jsPubAck,decltype(&jsPubAck_Destroy)> owned(ack,jsPubAck_Destroy);
+        auto& result=collector.result;
+        if (status!=NATS_OK || !ack || !ack->Stream || command.stream!=ack->Stream || !ack->Sequence) {
+            result.executionUnknown=true;
+            result.error=QString("JetStream 未确认写入，去重 ID %1。请核对后再尝试（%2，服务端错误 %3）。")
+                .arg(QString::fromLatin1(messageId),QString::fromLatin1(natsStatus_GetText(status))).arg(int(error));
+            return;
+        }
+        result.columns=QStringList{"Stream","Subject","消息序号","去重 ID","重复投递"};
+        result.affectedRows=ack->Duplicate?0:1;
+        collector.add({QString::fromUtf8(command.stream),QString::fromUtf8(command.subject),
+            QString::number(ack->Sequence),QString::fromLatin1(messageId),ack->Duplicate});
+    }
+
+    void readMessages(const NatsMessageCommand& command,native::Collector& collector,const Cancellation& cancel) {
+        auto& result=collector.result;
+        result.columns=QStringList{"Stream 序号","Subject","发布时间","头部","消息体"};
+        if (cancel->load()) return;
+        const auto info=streamInfo(command.stream);
+        const bool follow=command.operation==NatsMessageCommand::Operation::Follow;
+        const bool exact=!follow && command.sequence && command.count==1 && command.subject.isEmpty();
+        const auto last=info->State.LastSeq;
+        const auto maxSeq=std::numeric_limits<quint64>::max();
+        if (follow && !command.sequence && last==maxSeq) return;
+        auto sequence=command.sequence?command.sequence:(follow?last+1:qMax<quint64>(1,info->State.FirstSeq));
+        const auto filter=command.subject.isEmpty()?QByteArray(">"):command.subject;
+        const auto endpoint="$JS.API.STREAM.MSG.GET."+command.stream;
+        const auto count=qMin(command.count,collector.limits.maxRows);
+        QDeadlineTimer deadline(command.seconds*1000);
+        const auto clip=[&](const QByteArray& value) {
+            result.cellTruncated|=value.size()>collector.limits.maxCellBytes;
+            return value.left(collector.limits.maxCellBytes);
+        };
+        while (!cancel->load() && (!follow || !deadline.hasExpired())) {
+            if (!follow && sequence>last) break;
+            const auto query=natsMessageGetBody(sequence,exact?QByteArray{}:filter);
+            const auto wait=follow?qMax(1,qMin(timeout_,int(deadline.remainingTime()))):timeout_;
+            auto message=parseNatsStoredMessage(requestBytes(endpoint,query,wait));
+            if (cancel->load()) return;
+            if (!message) {
+                if (!follow) break;
+                for (int i=0;i<5 && !cancel->load() && !deadline.hasExpired();++i) QThread::msleep(40);
+                continue;
+            }
+            if (message->sequence<sequence || (exact && message->sequence!=sequence) ||
+                (!command.subject.isEmpty() && message->subject!=command.subject))
+                fail("JetStream 响应与请求的消息范围不一致。");
+            if (!follow && message->sequence>last) break;
+            if (result.rows.size()>=count) { result.truncated=true; break; }
+            if (!collector.add({QString::number(message->sequence),QString::fromUtf8(clip(message->subject)),
+                QString::fromUtf8(clip(message->time)),clip(message->headers),clip(message->body)})) break;
+            if (exact || message->sequence==maxSeq) break;
+            if (follow && result.rows.size()>=count) { result.truncated=true; break; }
+            sequence=message->sequence+1;
+        }
     }
 
 public:
     explicit JetStreamDatabase(const ConnectionProfile &profile)
-        : timeout_(1000 * qBound(1, profile.advanced.readTimeout ? profile.advanced.readTimeout : 3, 5)) {
+        : timeout_(1000 * qBound(1, profile.advanced.readTimeout ? profile.advanced.readTimeout : 3, 5)),readOnly_(profile.readOnly) {
         natsOptions *opts = nullptr;
         check(natsOptions_Create(&opts));
         const std::unique_ptr<natsOptions, decltype(&natsOptions_Destroy)> options(opts, natsOptions_Destroy);
@@ -97,12 +195,20 @@ public:
         native::Collector out(limits);
         try {
             if (cancel->load()) { out.result.cancelled = true; return std::move(out.result); }
-            const auto command = QJsonDocument::fromJson(script.toUtf8()).object();
+            if (script.size()>2*1024*1024) fail("JetStream 命令超过长度上限。");
+            const auto document=QJsonDocument::fromJson(script.toUtf8());
+            if (!document.isObject()) fail("请输入 JetStream JSON 命令。");
+            const auto command=document.object();
             const auto op = command.value("operation").toString();
             if (op == "info") {
                 const auto info = request("$JS.API.INFO");
-                out.result.columns = QStringList{"服务", "Streams", "Consumers"};
-                out.add({"NATS JetStream", number(info.value("streams")), number(info.value("consumers"))});
+                char id[128]{}, name[256]{};
+                check(natsConnection_GetConnectedServerId(connection_.get(),id,sizeof(id)));
+                natsConnection_GetConnectedServerName(connection_.get(),name,sizeof(name));
+                out.result.columns=QStringList{"服务","服务节点","服务 ID","Streams","Consumers","内存","磁盘"};
+                out.add({"NATS JetStream",QString::fromUtf8(name),QString::fromUtf8(id),
+                    number(info.value("streams")),number(info.value("consumers")),
+                    number(info.value("memory")),number(info.value("storage"))});
             } else if (op == "streams" || op == "consumers") {
                 const bool consumers = op == "consumers";
                 const auto subject = consumers ? "$JS.API.CONSUMER.LIST." + nameToken(command, "stream")
@@ -122,22 +228,24 @@ public:
                                   number(state.value(consumers ? "num_ack_pending" : "bytes"))})) break;
                 }
                 out.result.truncated |= qint64(offset) + entries.size() < list.value("total").toVariant().toLongLong();
-            } else if (op == "preview") {
-                const auto streamName = nameToken(command, "stream");
-                bool ok = false;
-                const auto seq = command.value("sequence").toVariant().toString().toULongLong(&ok);
-                if (!ok || !seq) fail("请输入 Stream 中的正整数消息序号");
-                natsMsg *message = nullptr;
-                const auto status = js_GetMsg(&message, stream_.get(), streamName.constData(), seq, nullptr, nullptr);
-                const std::unique_ptr<natsMsg, decltype(&natsMsg_Destroy)> owned(message, natsMsg_Destroy);
-                check(status);
-                const auto size = natsMsg_GetDataLength(message);
-                out.result.cellTruncated = size > limits.maxCellBytes;
-                out.result.columns = QStringList{"Stream 序号", "主题", "消息体"};
-                out.add({QString::number(seq), QString::fromUtf8(natsMsg_GetSubject(message)),
-                         QByteArray(natsMsg_GetData(message), qMin(size, limits.maxCellBytes))});
-            } else fail("支持 info、streams、consumers 和 preview");
-            out.result.cancelled = cancel->load();
+            } else if (op=="consumer") {
+                const auto streamName=nameToken(command,"stream"), consumer=nameToken(command,"consumer");
+                const auto info=request("$JS.API.CONSUMER.INFO."+streamName+"."+consumer);
+                if (info.value("name").toString()!=QString::fromUtf8(consumer)) fail("JetStream Consumer 详情无效。");
+                out.result.columns=QStringList{"Consumer","待处理","待确认","已投递至","已确认至","重投递"};
+                out.add({QString::fromUtf8(consumer),number(info.value("num_pending")),number(info.value("num_ack_pending")),
+                    number(info.value("delivered").toObject().value("stream_seq")),
+                    number(info.value("ack_floor").toObject().value("stream_seq")),number(info.value("num_redelivered"))});
+            } else if (op=="preview" || op=="publish" || op=="follow") {
+                const auto operation=parseNatsMessageCommand(readOnly_,command);
+                if (op=="publish") {
+                    publish(operation,out,cancel);
+                    out.result.cancelled=cancel->load() && !out.result.executionUnknown && out.result.columns.isEmpty();
+                    return std::move(out.result);
+                }
+                readMessages(operation,out,cancel);
+            } else fail("支持 info、streams、consumers、consumer、preview、follow 和 publish。");
+            out.result.cancelled=cancel->load();
         } catch (const std::exception &error) {
             out.result.cancelled = cancel->load();
             if (!out.result.cancelled) out.result.error = QString::fromUtf8(error.what());
@@ -153,6 +261,10 @@ public:
             node.kind = "natsStreams";
             node.name = "Streams";
             node.expandable = true;
+            out.nodes << node;
+            node.kind="natsInfo";
+            node.name="服务信息";
+            node.expandable=false;
             out.nodes << node;
             return out;
         }

@@ -770,7 +770,7 @@ private slots:
         CatalogNode root;
         root.kind = "connection";
         const auto folders = loadCatalog(*db, profile, root, cancel);
-        QCOMPARE(folders.nodes.size(), 1);
+        QCOMPARE(folders.nodes.size(), 2);
         const auto streams = loadCatalog(*db, profile, folders.nodes.first(), cancel);
         QVERIFY2(streams.error.isEmpty() && streams.nodes.size() == 1, qPrintable(streams.error));
         QCOMPARE(streams.nodes.first().name, QString("OWNED"));

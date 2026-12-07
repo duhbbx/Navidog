@@ -14,6 +14,7 @@
 #include "navidog/pulsar_commands.hpp"
 #include "navidog/rocketmq_commands.hpp"
 #include "navidog/rabbitmq_commands.hpp"
+#include "navidog/nats_commands.hpp"
 #include "../src/drivers/rabbitmq_stomp.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
@@ -268,6 +269,36 @@ private slots:
         const auto entry=QJsonDocument::fromJson(previewSql(profile,folders.nodes.last()).toUtf8()).object();
         QCOMPARE(entry.value("resource").toString(),"consumers");
         QCOMPARE(entry.value("vhost").toString(),"team/a");
+    }
+
+    void jetStreamCommandsPreserveSubjectsAndIntegerSequences() {
+        QVERIFY(natsSubjectMatches("orders.*","orders.created"));
+        QVERIFY(natsSubjectMatches("orders.>","orders.line.created"));
+        QVERIFY(!natsSubjectMatches("orders.>","orders"));
+        QVERIFY(!natsSubjectMatches("orders.*","orders.line.created"));
+        QVERIFY(!natsSubjectMatches("orders.*","prefix.orders.created"));
+        const auto follow=parseNatsMessageCommand(true,{{"operation","follow"},{"stream","ORDERS"},
+            {"subject","orders.created"},{"sequence","9007199254740993"},{"seconds",3}});
+        QCOMPARE(follow.sequence,9007199254740993ULL);
+        QCOMPARE(natsMessageGetBody(follow.sequence,follow.subject),
+            QByteArray(R"({"seq":9007199254740993,"next_by_subj":"orders.created"})"));
+        const auto message=parseNatsStoredMessage(
+            R"({"message":{"subject":"orders.created","seq":9007199254740993,"hdrs":"Tg==","data":"AP8="}})");
+        QVERIFY(message);
+        QCOMPARE(message->sequence,follow.sequence);
+        QCOMPARE(message->body,QByteArray::fromHex("00ff"));
+        QCOMPARE(message->headers,QByteArray("N"));
+        const auto empty=parseNatsStoredMessage(R"({"message":{"subject":"orders.created","seq":2}})");
+        QVERIFY(empty && empty->body.isEmpty());
+        const auto maximum=parseNatsStoredMessage(R"({"message":{"subject":"orders.created","seq":18446744073709551615}})");
+        QVERIFY(maximum);
+        QCOMPARE(maximum->sequence,18446744073709551615ULL);
+        QVERIFY(!parseNatsStoredMessage(R"({"error":{"err_code":10037}})"));
+        QVERIFY_EXCEPTION_THROWN(parseNatsStoredMessage(R"({"message":{"subject":"a","seq":0}})"),std::runtime_error);
+        const QJsonObject publish{{"operation","publish"},{"stream","ORDERS"},{"subject","orders.created"},
+            {"data_b64","AP8="},{"confirm","orders.created"},{"messageId","fixture-1"}};
+        QCOMPARE(parseNatsMessageCommand(false,publish).payload,QByteArray::fromHex("00ff"));
+        QVERIFY_EXCEPTION_THROWN(parseNatsMessageCommand(true,publish),std::runtime_error);
     }
 
     void rabbitMqStreamFramesPreserveOffsetsAndBinaryBodies() {

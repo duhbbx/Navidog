@@ -931,7 +931,10 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   }
   if (p.driver == DatabaseKind::Nats) {
     if (node.kind == "natsStreams") return R"({"operation":"streams"})";
-    if (node.kind == "natsStream" || node.kind == "natsConsumer")
+    if (node.kind=="natsConsumer")
+      return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","consumer"},{"stream",node.object},
+          {"consumer",node.name}}).toJson(QJsonDocument::Compact));
+    if (node.kind=="natsStream")
       return QString::fromUtf8(QJsonDocument(QJsonObject{{"operation","consumers"},{"stream",node.object}}).toJson(QJsonDocument::Compact));
     return R"({"operation":"info"})";
   }

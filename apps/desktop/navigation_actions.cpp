@@ -150,7 +150,8 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::KafkaCommands:
   case A::PulsarCommands:
   case A::RocketMqCommands:
-  case A::RabbitMqCommands: return Icon::Message;
+  case A::RabbitMqCommands:
+  case A::NatsCommands: return Icon::Message;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
   case A::VectorCommands:
@@ -902,6 +903,24 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       draft(Icon::Export,"发布消息",publish,true);
       added=commands->menuAction();
       added->setObjectName("contextKafkaCommands");
+      break;
+    }
+    case A::NatsCommands: {
+      auto* commands=addIconMenu(menu,Icon::Message,"JetStream 消息");
+      const auto draft=[&](Icon icon,const QString& label,QJsonObject request,bool writes=false) {
+        request["stream"]=node.object;
+        auto* action=addIconAction(*commands,icon,label,this,[this,id,request] {
+          newQuery(QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Indented)),id);
+        });
+        action->setEnabled(!writes || !readOnly);
+      };
+      draft(Icon::Views,"预览保留消息",{{"operation","preview"},{"count",20}});
+      draft(Icon::Search,"按消息序号预览",{{"operation","preview"},{"sequence","1"}});
+      draft(Icon::Search,"按 Subject 预览",{{"operation","preview"},{"subject",""},{"count",20}});
+      draft(Icon::Query,"订阅新消息",{{"operation","follow"},{"seconds",5}});
+      draft(Icon::Export,"发布消息",{{"operation","publish"},{"subject",""},{"confirm",""},{"data",""}},true);
+      added=commands->menuAction();
+      added->setObjectName("contextNatsCommands");
       break;
     }
     case A::RabbitMqCommands: {
