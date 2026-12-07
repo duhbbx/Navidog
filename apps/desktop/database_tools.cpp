@@ -761,6 +761,7 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
 QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (driver==K::Qdrant) return {"vectorCollection","vectorField","vectorIndex","vectorAlias"};
     if (driver==K::Weaviate) return {"vectorCollection","vectorField","vectorIndex","vectorPropertyIndex","vectorAlias","vectorTenant"};
+    if (driver==K::ChromaDb) return {"vectorDatabase","vectorCollection","vectorField","vectorIndex"};
     if (supportsVectorService(driver))
         return {"vectorDatabase","vectorCollection","vectorField","vectorIndex","vectorPartition"};
     if (isRedisFamily(driver)) return {"redisKey"};

@@ -57,6 +57,109 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void chromaUsesTenantDatabaseAndCollectionIdentity() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::ChromaDb;
+        profile.database="research/workbench";
+        QCOMPARE(vectorProfileNamespace(profile),"research/workbench");
+        const QString id="ae2252de-51f8-427c-b6bb-c7ce03d38a20";
+        CatalogNode collection;
+        collection.kind="vectorCollection";
+        collection.database="research/archives";
+        collection.object="articles";
+        collection.key=id;
+        auto describe=vectorServiceCommand(profile.driver,collection,true);
+        QCOMPARE(describe.value("tenant").toString(),"research");
+        const auto lookup=vectorServiceRequest(profile,describe,{});
+        QCOMPARE(lookup.path,"/api/v2/tenants/research/databases/archives/collections/articles");
+        QVERIFY_EXCEPTION_THROWN(decodeVectorServiceResult(profile.driver,lookup,200,
+            "{\"id\":\"different-identity\",\"name\":\"articles\"}",{},cancellation()),std::runtime_error);
+        const auto read=vectorServiceRequest(profile,vectorServiceCommand(profile.driver,collection),{25});
+        QCOMPARE(read.path,QByteArray("/api/v2/tenants/research/databases/archives/collections/")+id.toLatin1()+"/get");
+        QCOMPARE(read.body.value("limit").toInt(),25);
+        auto deletion=describe;
+        deletion["operation"]="dropCollection";
+        deletion["confirm"]="research/archives/articles";
+        const auto drop=vectorServiceRequest(profile,deletion,{});
+        QCOMPARE(drop.method,"DELETE");
+        QCOMPARE(drop.path,lookup.path);
+        deletion.remove("collectionId");
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile,deletion,{}),std::runtime_error);
+        profile.readOnly=true;
+        describe["operation"]="dropCollection";
+        describe["confirm"]="research/archives/articles";
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile,describe,{}),std::runtime_error);
+    }
+
+    void chromaReturnsGroupedResultsAndValidatesBatchLengths() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::ChromaDb;
+        const QString id="ae2252de-51f8-427c-b6bb-c7ce03d38a20";
+        const auto request=vectorServiceRequest(profile,{{"operation","query"},{"collectionId",id},
+            {"query_embeddings",QJsonArray{QJsonArray{0.1,0.2},QJsonArray{0.3,0.4}}},
+            {"n_results",3}}, {3});
+        QCOMPARE(request.body.value("n_results").toInt(),1);
+        const QByteArray reply="{\"ids\":[[\"a\"],[\"b\"]],\"documents\":[[\"first\"],[\"second\"]],"
+            "\"metadatas\":[[{\"tag\":\"article\"}],[null]],\"distances\":[[0.2],[0.4]]}";
+        const auto result=decodeVectorServiceResult(profile.driver,request,200,reply,{},cancellation());
+        QCOMPARE(result.rows.size(),2);
+        QCOMPARE(result.rows.last().value(result.columns.indexOf("query_index")).toInt(),2);
+        QCOMPARE(result.rows.first().value(result.columns.indexOf("id")).toString(),"a");
+        QCOMPARE(filterCachedResult(result,profile.driver,"WHERE \"metadata.tag\" = 'article'",cancellation()),QVector<int>{0});
+        const auto single=vectorServiceRequest(profile,{{"operation","get"},{"collectionId",id}},{});
+        const auto page=decodeVectorServiceResult(profile.driver,single,200,
+            "{\"ids\":[\"record\"],\"documents\":[\"content\"],\"metadatas\":[null]}",{},cancellation());
+        QCOMPARE(page.rows.first().value(page.columns.indexOf("document")).toString(),"content");
+        const auto countRequest=vectorServiceRequest(profile,{{"operation","count"},{"collectionId",id}},{});
+        const auto count=decodeVectorServiceResult(profile.driver,countRequest,200,"184",{},cancellation());
+        QCOMPARE(count.rows.first().value(0).toLongLong(),184);
+        auto insert=QJsonObject{{"operation","insert"},{"collectionId",id},{"ids",QJsonArray{"a","b"}},
+            {"embeddings",QJsonArray{QJsonArray{0.1,0.2},QJsonArray{0.3,0.4}}}};
+        QVERIFY(vectorServiceRequest(profile,insert,{}).wireBody.contains("\"ids\":[\"a\",\"b\"]"));
+        insert["documents"]=QJsonArray{"one"};
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile,insert,{}),std::runtime_error);
+    }
+
+    void chromaRestoresCollectionUuidFromOfflineSearch() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path=directory.filePath("catalog.sqlite");
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::ChromaDb;
+        profile.id="chroma-offline-catalog";
+        profile.database="research/workbench";
+        profile.host="offline-fixture";
+        const QString id="ae2252de-51f8-427c-b6bb-c7ce03d38a20";
+        MetadataSnapshot snapshot;
+        snapshot.profileId=profile.id;
+        snapshot.identity=metadataIdentity(profile);
+        snapshot.database=profile.database;
+        snapshot.schema="navidog-chroma-search-v1-comments";
+        snapshot.key=metadataKey(profile,snapshot.database,snapshot.schema);
+        snapshot.driver=profile.driver;
+        snapshot.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+        snapshot.tablesComplete=snapshot.definitionsRead=snapshot.commentsRead=snapshot.commentsComplete=true;
+        MetadataObject collection;
+        collection.kind="vectorCollection";
+        collection.key=collection.name=collection.type="articles";
+        collection.database=snapshot.database;
+        collection.definition=id;
+        collection.comments="Research articles";
+        snapshot.objects << collection;
+        MetadataStore store(path);
+        store.replace(snapshot);
+        DatabaseSearchRequest criteria;
+        criteria.text="articles";
+        criteria.scope=DatabaseSearchScope::ObjectNames | DatabaseSearchScope::Comments;
+        criteria.objectKinds={"vectorCollection"};
+        const auto result=searchDatabaseObjects(profile,profile.database,criteria,path,false,cancellation());
+        QCOMPARE(result.cachedScopes,1);
+        QCOMPARE(result.hits.size(),1);
+        QCOMPARE(result.hits.front().node.key,id);
+        const auto command=QJsonDocument::fromJson(result.hits.front().previewSql.toUtf8()).object();
+        QCOMPARE(command.value("collectionId").toString(),id);
+    }
+
     void weaviateUsesExactCollectionTenantAndObjectIdentity() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Weaviate;

@@ -23,6 +23,7 @@ struct VectorServiceTemplate {
 
 bool supportsVectorService(DatabaseKind kind);
 bool vectorUsesDatabaseNamespace(DatabaseKind kind);
+QString vectorProfileNamespace(const ConnectionProfile&);
 bool vectorCatalogWrite(DatabaseKind kind, const QString& operation);
 QJsonObject parseVectorServiceCommand(DatabaseKind kind, const QByteArray& json);
 VectorServiceRequest vectorServiceRequest(const ConnectionProfile&, const QJsonObject&, QueryLimits);

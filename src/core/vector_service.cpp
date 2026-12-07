@@ -7,14 +7,26 @@
 namespace navidog {
 
 bool supportsVectorService(DatabaseKind kind) {
-    return kind == DatabaseKind::Milvus || kind == DatabaseKind::Qdrant || kind == DatabaseKind::Weaviate;
+    return kind == DatabaseKind::Milvus || kind == DatabaseKind::Qdrant || kind == DatabaseKind::Weaviate ||
+        kind == DatabaseKind::ChromaDb;
 }
 
 bool vectorUsesDatabaseNamespace(DatabaseKind kind) {
-    return kind == DatabaseKind::Milvus;
+    return kind == DatabaseKind::Milvus || kind == DatabaseKind::ChromaDb;
+}
+
+QString vectorProfileNamespace(const ConnectionProfile& profile) {
+    if (profile.driver == DatabaseKind::ChromaDb) return vector_service::chromaProfileNamespace(profile);
+    if (profile.driver == DatabaseKind::Milvus) return profile.database.isEmpty() ? QString("default") : profile.database;
+    return {};
 }
 
 bool vectorCatalogWrite(DatabaseKind kind, const QString& operation) {
+    if (kind == DatabaseKind::ChromaDb) {
+        static const QSet<QString> changes{"createDatabase","dropDatabase","createCollection","updateCollection",
+            "dropCollection","forkCollection","createTenant","updateTenant"};
+        return changes.contains(operation);
+    }
     if (kind == DatabaseKind::Weaviate) {
         static const QSet<QString> changes{"createCollection","updateCollection","dropCollection","addField",
             "createAlias","retargetAlias","dropAlias","createTenant","updateTenant","dropTenant","upsertPropertyIndex",
@@ -37,6 +49,7 @@ VectorServiceRequest vectorServiceRequest(const ConnectionProfile& profile, cons
     if (profile.driver == DatabaseKind::Milvus) return vector_service::milvusRequest(profile, command, limits);
     if (profile.driver == DatabaseKind::Qdrant) return vector_service::qdrantRequest(profile, command, limits);
     if (profile.driver == DatabaseKind::Weaviate) return vector_service::weaviateRequest(profile, command, limits);
+    if (profile.driver == DatabaseKind::ChromaDb) return vector_service::chromaRequest(profile, command, limits);
     native::fail("此连接类型没有向量查询工作区。");
 }
 
@@ -45,6 +58,7 @@ QueryResult decodeVectorServiceResult(DatabaseKind kind, const VectorServiceRequ
     if (kind == DatabaseKind::Milvus) return vector_service::decodeMilvusResult(request, status, body, limits, cancel);
     if (kind == DatabaseKind::Qdrant) return vector_service::decodeQdrantResult(request, status, body, limits, cancel);
     if (kind == DatabaseKind::Weaviate) return vector_service::decodeWeaviateResult(request, status, body, limits, cancel);
+    if (kind == DatabaseKind::ChromaDb) return vector_service::decodeChromaResult(request, status, body, limits, cancel);
     native::fail("此连接类型没有向量查询工作区。");
 }
 
@@ -52,6 +66,7 @@ QJsonObject vectorServiceCommand(DatabaseKind kind, const CatalogNode& node, boo
     if (kind == DatabaseKind::Milvus) return vector_service::milvusCommand(node, definition);
     if (kind == DatabaseKind::Qdrant) return vector_service::qdrantCommand(node, definition);
     if (kind == DatabaseKind::Weaviate) return vector_service::weaviateCommand(node, definition);
+    if (kind == DatabaseKind::ChromaDb) return vector_service::chromaCommand(node, definition);
     return {{"operation", "info"}};
 }
 
@@ -59,6 +74,7 @@ QVector<VectorServiceTemplate> vectorServiceTemplates(DatabaseKind kind, const C
     if (kind == DatabaseKind::Milvus) return vector_service::milvusTemplates(node);
     if (kind == DatabaseKind::Qdrant) return vector_service::qdrantTemplates(node);
     if (kind == DatabaseKind::Weaviate) return vector_service::weaviateTemplates(node);
+    if (kind == DatabaseKind::ChromaDb) return vector_service::chromaTemplates(node);
     return {};
 }
 

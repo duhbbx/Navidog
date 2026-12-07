@@ -57,9 +57,10 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
     const bool aliases = (profile.driver == DatabaseKind::Qdrant || profile.driver == DatabaseKind::Weaviate) &&
         includes("vectorAlias");
     const bool namespaced = vectorUsesDatabaseNamespace(profile.driver);
+    const bool chroma = profile.driver == DatabaseKind::ChromaDb;
     const bool collectionChildren = collections || fields || indexes || propertyIndexes || partitions || tenants;
     const bool needsChildren = collectionChildren || aliases;
-    const QString cacheScope = QString("navidog-vector-search") + (fields ? "-fields" : "") +
+    const QString cacheScope = QString(chroma ? "navidog-chroma-search-v1" : "navidog-vector-search") + (fields ? "-fields" : "") +
         (indexes ? "-indexes" : "") + (propertyIndexes ? "-property-indexes" : "") +
         (partitions ? "-partitions" : "") + (tenants ? "-tenants" : "") +
         (aliases ? "-aliases" : "") +
@@ -105,6 +106,7 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
         return *service;
     };
     QStringList databases;
+    QHash<QString,CatalogNode> databaseNodes;
     bool databaseListRead = false;
     if (!namespaced) databases << QString{};
     else if (!selected.isEmpty()) databases << selected;
@@ -115,22 +117,26 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
         if (!catalog.error.isEmpty()) throw std::runtime_error(catalog.error.toStdString());
         databaseListRead = !catalog.cancelled;
         if (catalog.truncated) warn("数据库目录达到读取上限。");
-        for (const auto& node : catalog.nodes) databases << node.database;
+        for (const auto& node : catalog.nodes) {
+            databases << node.database;
+            if (chroma) databaseNodes.insert(node.database,node);
+        }
     } catch (const std::exception& error) { warn(QString::fromUtf8(error.what())); }
     if (databases.isEmpty() && !databaseListRead && !cancel->load()) {
         if (cache) try {
             for (const auto& scope : cache->searchScopes(profile))
                 if (scope.second == cacheScope) databases << scope.first;
         } catch (const std::exception&) { warn("向量对象缓存暂不可用。"); }
-        const auto fallback = profile.database.isEmpty() ? QString("default") : profile.database;
+        const auto fallback = vectorProfileNamespace(profile);
         if (canRefresh || databases.isEmpty()) databases << fallback;
     }
     databases.removeDuplicates();
     for (const auto& name : databases) {
         if (cancel->load() || limitReached()) break;
-        CatalogNode database;
+        auto database = databaseNodes.value(name);
         database.kind = namespaced ? "vectorDatabase" : "vectorCollections";
-        database.name = database.database = name;
+        database.database = name;
+        database.name = chroma ? name.section('/',-1) : name;
         if (namespaced) match(database);
         if (!needsChildren || limitReached()) continue;
         const auto key = metadataKey(profile, name, cacheScope);
@@ -157,6 +163,10 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
                     if (profile.driver==DatabaseKind::Weaviate && (node.kind=="vectorCollection" || node.kind=="vectorField"))
                         node.tableProperties["vectorPropertyIndexes"] = QVersionNumber::fromString(snapshot->serverVersion) >= QVersionNumber(1,41);
                     if (!node.expandable) node.key = node.name;
+                    if (chroma) {
+                        if (node.kind == "vectorCollection") node.key = object.definition;
+                        node.tableProperties["vectorCollectionId"] = object.definition;
+                    }
                     match(node);
                 }
                 continue;
@@ -192,6 +202,7 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
                 if (profile.driver==DatabaseKind::Weaviate && node.kind=="vectorCollection")
                     object.type = node.tableProperties.value("vectorTenants").toBool() ? "multiTenant" : "collection";
                 else object.type = node.object;
+                if (chroma) object.definition = node.tableProperties.value("vectorCollectionId").toString();
                 object.comments = node.comment;
                 snapshot.objects << std::move(object);
                 match(node);
@@ -207,7 +218,7 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
             const auto collectionNodes = collectionChildren ? list(database) : QVector<CatalogNode>{};
             for (auto collection : collectionNodes) {
                 if (cancel->load() || limitReached() || snapshot.objects.size() >= 20000) { complete = false; break; }
-                if (comments && collections && profile.driver!=DatabaseKind::Weaviate) {
+                if (comments && collections && profile.driver!=DatabaseKind::Weaviate && !chroma) {
                     const auto properties = db.execute(definitionSql(profile,collection),{512,2*1024*1024,65536},cancel);
                     if (!properties.error.isEmpty() || properties.truncated || properties.cellTruncated) {
                         complete = false;

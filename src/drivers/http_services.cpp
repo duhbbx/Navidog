@@ -35,7 +35,7 @@ const QVector<HttpServiceInfo> services{
     {K::Rqlite,"rqlite","rqlite",4001,Auth::Basic,"https://rqlite.io/docs/guides/monitoring-rqlite/"},
     {K::Qdrant,"qdrant","Qdrant",6333,Auth::ApiKey,"https://api.qdrant.tech/api-reference/"},
     {K::Weaviate,"weaviate","Weaviate",8080,Auth::Bearer,"https://docs.weaviate.io/weaviate/api/rest"},
-    {K::ChromaDb,"chromadb","ChromaDB",8000,Auth::ChromaToken,"https://docs.trychroma.com/reference/chroma-server"},
+    {K::ChromaDb,"chromadb","ChromaDB",8000,Auth::ChromaToken,"https://api.trychroma.com/docs/","数据库或租户/数据库："},
     {K::CosmosDb,"cosmosdb","Azure Cosmos DB for NoSQL",443,Auth::Bearer,
      "https://learn.microsoft.com/en-us/rest/api/cosmos-db/"},
     {K::RavenDb,"ravendb","RavenDB",8080,Auth::Basic,
@@ -148,6 +148,14 @@ class HttpServiceDatabase final : public Database {
 
     QueryResult vectorQuery(const QJsonObject& command, QueryLimits limits, const Cancellation& cancel) {
         const auto request = vectorServiceRequest(profile_, command, limits);
+        if (info_.kind == K::ChromaDb && (request.operation == "dropCollection" || request.operation == "dropDatabase")) {
+            // Chroma deletes by name. Check that the name still resolves to the selected UUID.
+            auto probe = command;
+            probe["operation"] = request.operation == "dropCollection" ? "describe" : "databaseProperties";
+            probe.remove("confirm");
+            auto result = vectorQuery(probe, {64, 1024 * 1024, 65536}, cancel);
+            if (result.cancelled || !result.error.isEmpty()) return result;
+        }
         auto headers = headers_;
         for (const auto& header : request.headers) headers << header;
         const auto body = !request.wireBody.isEmpty() ? request.wireBody :
@@ -220,6 +228,17 @@ class HttpServiceDatabase final : public Database {
             else if (childKind == "vectorCollection") node.object = node.name;
             else if (childKind == "vectorAlias") node.object = row.value(1).toString();
             else node.key = node.name;
+            if (info_.kind == K::ChromaDb && (childKind == "vectorDatabase" || childKind == "vectorCollection")) {
+                node.key = row.value(result.columns.indexOf("id")).toString();
+                if (childKind == "vectorDatabase") {
+                    const auto tenant = row.value(result.columns.indexOf("tenant")).toString();
+                    node.database = (tenant.isEmpty() ? vectorProfileNamespace(profile_).section('/',0,0) : tenant) +
+                                    '/' + node.name;
+                } else {
+                    node.tableProperties["vectorCollectionId"] = node.key;
+                    node.comment = row.value(result.columns.indexOf("description")).toString();
+                }
+            }
             if (childKind == "vectorCollection" && info_.kind == K::Weaviate) {
                 node.comment = row.value(result.columns.indexOf("description")).toString();
                 node.tableProperties["vectorTenants"] = row.value(result.columns.indexOf("multiTenant")).toBool();
@@ -1417,8 +1436,7 @@ public:
             if (supportsVectorService(info_.kind)) {
                 node.kind = "vectorCollections";
                 node.name = "集合";
-                node.database = vectorUsesDatabaseNamespace(info_.kind) ?
-                    (profile_.database.isEmpty() ? QString("default") : profile_.database) : QString{};
+                node.database = vectorProfileNamespace(profile_);
                 node.detail.clear();
                 node.expandable = true;
                 out.nodes << node;
@@ -1427,6 +1445,13 @@ public:
                     node.kind = vectorUsesDatabaseNamespace(info_.kind) ? "vectorDatabases" : "vectorAliases";
                     node.name = vectorUsesDatabaseNamespace(info_.kind) ? "数据库" : "别名";
                     node.database.clear();
+                    out.nodes << node;
+                }
+                if (info_.kind == K::ChromaDb) {
+                    node.kind = "vectorTenant";
+                    node.database = vectorProfileNamespace(profile_);
+                    node.name = node.database.section('/',0,0);
+                    node.expandable = false;
                     out.nodes << node;
                 }
             }

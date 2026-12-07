@@ -182,9 +182,14 @@ std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::Connection
   auto *form = new QFormLayout(&dialog);
   const bool qdrant = profile.driver == navidog::DatabaseKind::Qdrant;
   const bool weaviate = profile.driver == navidog::DatabaseKind::Weaviate;
+  const bool chroma = profile.driver == navidog::DatabaseKind::ChromaDb;
   const auto database = command.value("dbName").toString(profile.database.isEmpty() ? QString("default") : profile.database);
   const auto partition = command.value("partitionName").toString();
   QString target = qdrant || weaviate ? node.object : database + '/' + node.object;
+  if (chroma) {
+    const auto scope = node.database.isEmpty() ? navidog::vectorProfileNamespace(profile) : node.database;
+    target = scope + '/' + command.value("collectionId").toString().toLower();
+  }
   if (!partition.isEmpty()) target += '/' + partition;
   auto *targetLabel = new QLabel(target, &dialog);
   targetLabel->setTextFormat(Qt::PlainText);
@@ -208,9 +213,13 @@ std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::Connection
     value->setPlaceholderText(remove ? QString("[1, 2]") : payloadOnly ? QString(R"({"points":[1],"payload":{"tag":"example"}})") :
         QString(R"([{"id":1,"vector":[0.1,0.2],"payload":{}}])"));
   else if (weaviate) value->setPlaceholderText(R"({"properties":{"tag":"example"}})");
+  else if (chroma) value->setPlaceholderText(remove ? QString(R"({"ids":["record-1"]})") :
+      command.value("operation") == "update" ? QString(R"({"ids":["record-1"],"documents":["Updated text"]})") :
+      QString(R"({"ids":["record-1"],"documents":["Example text"],"embeddings":[[0.1,0.2]]})"));
   else value->setPlaceholderText(remove ? QString("id in [1, 2]") : QString("[{ ... }]"));
   if (weaviate && remove) value->hide();
-  else form->addRow(qdrant ? (remove ? "点 ID 或过滤条件 JSON" : payloadOnly ? "属性更新 JSON" : "点 JSON") :
+  else form->addRow(chroma ? (remove ? "记录 ID 或过滤条件 JSON" : "记录批次 JSON") :
+      qdrant ? (remove ? "点 ID 或过滤条件 JSON" : payloadOnly ? "属性更新 JSON" : "点 JSON") :
       remove ? "筛选条件" : "实体 JSON", value);
   QLineEdit *confirmation = nullptr;
   if (command.contains("confirm")) {
@@ -277,6 +286,15 @@ std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::Connection
               throw std::runtime_error("对象内容只接受 properties、vector 或 vectors。");
             input[field.key()] = field.value();
           }
+        }
+      } else if (chroma) {
+        const auto data = navidog::parseVectorServiceCommand(profile.driver,value->toPlainText().toUtf8());
+        const QStringList allowed = remove ? QStringList{"ids","where","where_document"} :
+            QStringList{"ids","documents","embeddings","metadatas","uris"};
+        for (const auto& key : allowed) input.remove(key);
+        for (auto field = data.constBegin(); field != data.constEnd(); ++field) {
+          if (!allowed.contains(field.key())) throw std::runtime_error("记录命令中包含不支持的字段。");
+          input[field.key()] = field.value();
         }
       } else if (remove) input["filter"] = value->toPlainText();
       else {

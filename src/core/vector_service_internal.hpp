@@ -22,6 +22,12 @@ QueryResult decodeWeaviateResult(const VectorServiceRequest&, int status, const 
                                  const Cancellation&);
 QJsonObject weaviateCommand(const CatalogNode&, bool definition);
 QVector<VectorServiceTemplate> weaviateTemplates(const CatalogNode&);
+VectorServiceRequest chromaRequest(const ConnectionProfile&, const QJsonObject&, QueryLimits);
+QueryResult decodeChromaResult(const VectorServiceRequest&, int status, const QByteArray&, QueryLimits,
+                               const Cancellation&);
+QJsonObject chromaCommand(const CatalogNode&, bool definition);
+QVector<VectorServiceTemplate> chromaTemplates(const CatalogNode&);
+QString chromaProfileNamespace(const ConnectionProfile&);
 QByteArray preserveWideJsonIntegers(const QByteArray&);
 
 QueryResult objectRows(const QJsonArray&, const QStringList& preferredFields, QueryLimits, const Cancellation&);
