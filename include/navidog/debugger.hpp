@@ -10,11 +10,16 @@ namespace navidog {
 constexpr bool supportsMySqlTestCopy(DatabaseKind kind) {
     return usesStandardMySqlDialect(kind) || kind == DatabaseKind::MariaDB;
 }
+constexpr bool supportsSplFileTrace(DatabaseKind kind) {
+    return kind == DatabaseKind::Informix || kind == DatabaseKind::GBase8s;
+}
 constexpr bool supportsAssistedRoutineDebug(DatabaseKind kind) {
-    return supportsMySqlTestCopy(kind) || kind == DatabaseKind::OceanBase ||
+    return supportsSplFileTrace(kind) || supportsMySqlTestCopy(kind) || kind == DatabaseKind::OceanBase ||
         kind == DatabaseKind::PolarDbMySql || kind == DatabaseKind::PolarDbX || kind == DatabaseKind::PolarDbXStandard ||
         kind == DatabaseKind::GreatSql || kind == DatabaseKind::Dolt || kind == DatabaseKind::GoldenDb;
 }
+bool canTraceSplDefinition(const SourceDefinition &);
+QString splTraceStartSql(const QString &serverPath);
 enum class DebugLevel { Interactive, Limited, Assisted };
 enum class DebugBackend {
     None,

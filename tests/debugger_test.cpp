@@ -659,6 +659,32 @@ done
                     .contains("variable_value"));
         }
     }
+    void splFileTraceUsesNativeStatements() {
+        for (auto kind : {DatabaseKind::Informix, DatabaseKind::GBase8s}) {
+            QVERIFY(supportsAssistedRoutineDebug(kind));
+            QCOMPARE(debugCapabilities(kind).backend, DebugBackend::None);
+            QCOMPARE(debugOutputSql(kind, {"v_total"}, true),
+                     QString("TRACE 'v_total=';\nTRACE v_total;\n"));
+            QVERIFY_EXCEPTION_THROWN(debugOutputSql(kind, {"@bad"}), std::runtime_error);
+            const auto variables = discoverDebugVariables(
+                "CREATE FUNCTION bill() RETURNING INT;\nDEFINE v_total DECIMAL(10,2);\n"
+                "-- DEFINE hidden INT;\nLET v_total = 2;\nEND FUNCTION;",
+                kind, 4);
+            QCOMPARE(variables.size(), 1);
+            QCOMPARE(variables.front().name, QString("v_total"));
+        }
+        QCOMPARE(splTraceStartSql("/private/team's trace.log"),
+                 QString("SET DEBUG FILE TO '/private/team''s trace.log';\nTRACE ON;\n"));
+        QVERIFY_EXCEPTION_THROWN(splTraceStartSql("bad\npath"), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(splTraceStartSql(QString(256, 'x')), std::runtime_error);
+        SourceDefinition definition;
+        definition.exists = true;
+        definition.node.kind = "procedure";
+        definition.creationContext["language"] = "SPL";
+        QVERIFY(canTraceSplDefinition(definition));
+        definition.creationContext["language"] = "PL/SQL";
+        QVERIFY(!canTraceSplDefinition(definition));
+    }
     void discoverySkipsCommentsAndStrings() {
         auto v = discoverDebugVariables(
             "CREATE FUNCTION demo() RETURNS integer AS $$\nDECLARE\n x "

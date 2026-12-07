@@ -63,11 +63,14 @@ class DebugPane final : public QWidget {
     QTabWidget *panels_;
     QToolButton *startButton_, *into_, *over_, *out_, *stop_, *check_,
         *collapse_, *mysqlCopyButton_;
+    QToolButton *outputButton_, *logButton_, *createLogButton_, *selectionButton_;
+    QToolButton *splStartButton_, *splStopButton_, *splCallButton_, *splOpenButton_;
     QLabel *status_, *inlineError_, *capability_;
     QStandardItemModel *variables_, *parameters_, *watchModel_, *stack_,
         *bpModel_, *checks_, *trace_;
     QTreeView *watchView_, *stackView_, *bpView_;
     QPlainTextEdit *output_;
+    QPlainTextEdit *splTraceOutput_;
     QLineEdit *traceFilter_;
     QComboBox *keymap_;
     void inspect();
@@ -83,6 +86,10 @@ class DebugPane final : public QWidget {
     void insertOutput(bool log);
     void createLogTable();
     void loadTrace();
+    void insertSplTraceStart();
+    void insertSplTraceSql(const QString &);
+    void openSplTrace();
+    void openCallQuery();
     void executePreview(const QString &, const QString &);
     void addWatch();
     QString sourceKey() const;

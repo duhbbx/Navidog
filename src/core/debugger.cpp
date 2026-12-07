@@ -239,6 +239,8 @@ DebugCapabilities debugCapabilities(K k, const QString &version) {
                         "调试组件。Navidog 当前驱动不提供该协议，可生成调用 "
                         "SQL 在 Visual Studio 中调试，或使用输出 / 日志辅助。";
         }
+    } else if (supportsSplFileTrace(k)) {
+        c.summary = "使用 SPL 原生 TRACE 输出变量、调用和错误。文件由数据库服务器写入，可下载后在此查看。";
     } else
         c.summary = databaseKindName(k) +
                     " 没有 Navidog "
@@ -591,8 +593,11 @@ discoverDebugVariables(const QString &text, K kind, int cursorLine,
             clean[i] = ' ';
         }
     }
-    QRegularExpression decl(
-        "(?:^|[;\\n])\\s*(?:DECLARE\\s+)?(@?[\\p{L}_][\\p{L}\\p{N}_$#]*)\\s+(?:"
+    const auto declarationPrefix = supportsSplFileTrace(kind)
+        ? QStringLiteral("(?:^|[;\\n])\\s*DEFINE\\s+")
+        : QStringLiteral("(?:^|[;\\n])\\s*(?:DECLARE\\s+)?");
+    QRegularExpression decl(declarationPrefix +
+        "(@?[\\p{L}_][\\p{L}\\p{N}_$#]*)\\s+(?:"
         "(?:IN\\s+OUT|INOUT|IN|OUT|CONSTANT)\\s+)?([\\p{L}_][\\p{L}\\p{N}_.$#]*"
         "(?:\\s*\\([^;\\n]*?\\))?(?:\\[\\])?)",
         QRegularExpression::CaseInsensitiveOption);
@@ -691,6 +696,18 @@ discoverDebugVariables(const QString &text, K kind, int cursorLine,
         add(parameter.name, parameter.type, true);
     return result;
 }
+bool canTraceSplDefinition(const SourceDefinition &definition) {
+    return definition.exists && isRoutineObject(definition.node.kind) &&
+        definition.creationContext.value("language").toString() == "SPL";
+}
+QString splTraceStartSql(const QString &serverPath) {
+    if (serverPath.trimmed().isEmpty() || serverPath.toUtf8().size() > 255 ||
+        std::any_of(serverPath.cbegin(), serverPath.cend(), [](QChar c) {
+            return c.category() == QChar::Other_Control;
+        }))
+        fail("请填写有效的服务器追踪文件路径（最多 255 字节）。");
+    return "SET DEBUG FILE TO " + lit(serverPath, K::Informix) + ";\nTRACE ON;\n";
+}
 QString debugOutputSql(K kind, const QStringList &variables,
                        bool functionBody) {
     if (variables.size() > 256)
@@ -698,7 +715,11 @@ QString debugOutputSql(K kind, const QStringList &variables,
     QStringList lines;
     for (auto v : variables) {
         variableName(v, kind);
-        if (usesOracleSql(kind))
+        if (supportsSplFileTrace(kind)) {
+            if (v.startsWith('@'))
+                fail("SPL 变量不能以 @ 开头");
+            lines << "TRACE " + lit(v + "=", kind) + ";\nTRACE " + v + ";";
+        } else if (usesOracleSql(kind))
             lines << "DBMS_OUTPUT.PUT_LINE(" + lit(v + "=", kind) + " || " +
                          castText(kind, v) + ");";
         else if (usesPostgresCompatibleSql(kind))

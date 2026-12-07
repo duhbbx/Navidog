@@ -151,9 +151,12 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     const auto backend=navidog::debugCapabilities(profile.driver,profile.serverVersion).backend;
     const auto format=baseline.creationContext.value("sourceFormat").toString();
     const bool supportedAtelierSource=backend!=navidog::DebugBackend::InterSystems || format.isEmpty() || format=="iris-body";
+    const bool spl = navidog::supportsSplFileTrace(profile.driver);
     const bool debugSupported=!navidog::isPackageMember(node) && navidog::isRoutineObject(node.kind) &&
         supportedAtelierSource && (backend!=navidog::DebugBackend::None || navidog::supportsAssistedRoutineDebug(profile.driver));
-    debug->setVisible(debugSupported);debug->setEnabled(debugSupported && ready && parameterMetadataLoaded_ && baseline.exists && !dirty());
+    const bool debugLoaded = !spl || navidog::canTraceSplDefinition(baseline);
+    debug->setVisible(debugSupported);debug->setEnabled(debugSupported && debugLoaded && ready && parameterMetadataLoaded_ && baseline.exists && !dirty());
+    if (debugger && spl) sections_->setTabVisible(sections_->indexOf(debugger), debugLoaded);
     save->setEnabled(writable && ready && dirty());reload->setEnabled(!activeDebug && !busy && (baseline.exists || baseline.creationContext.value("packageRecovery").toBool() || baseline.creationContext.value("packageCreateOutcomeUncertain").toBool()));
     stop->setEnabled(busy && (loading || saving));
     const bool overloadChoice=(profile.driver==navidog::DatabaseKind::H2 || profile.driver==navidog::DatabaseKind::H2Legacy || profile.driver==navidog::DatabaseKind::DuckDb) && baseline.creationContext.value("overloads").toInt()>1;
