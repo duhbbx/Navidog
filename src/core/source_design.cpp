@@ -524,6 +524,46 @@ bool supportsSourceDesign(K kind,const CatalogNode& node) {
     return supportsSourceDesign(kind,node.kind);
 }
 
+SourceDefinition materializedViewRevisionDraft(const ConnectionProfile& profile,
+                                               const SourceDefinition& original, const QString& newName) {
+    const auto& prior=original.node;
+    if (!supportsMaterializedViewRevision(profile.driver) || !original.exists ||
+        prior.kind!="materializedView" || prior.object.isEmpty() || prior.schema.isEmpty() ||
+        (profile.driver==K::PrestoSql && prior.database.isEmpty()) ||
+        isSystemCatalogNode(profile.driver,prior) || profile.readOnly || profile.http.enabled)
+        fail("请选择可写连接中的已保存物化视图。");
+    if (newName.trimmed()!=newName || newName.isEmpty() || newName.toUtf8().size()>128 ||
+        newName.compare(prior.object,Qt::CaseInsensitive)==0 ||
+        std::any_of(newName.cbegin(),newName.cend(),[](QChar character) { return character.unicode()<32; }) ||
+        (profile.driver==K::PrestoSql && isPrestoSqlMaterializedStorage(newName)))
+        fail("请输入和原对象不同的有效视图名称。");
+
+    const auto bytes=original.sql.toUtf8();
+    if (bytes.size()>4*1024*1024 || original.sql.contains(QChar::Null))
+        fail("原定义超出另存限制。");
+    std::string error;
+    if (!sql::isSingleStatement(bytes.toStdString(),dialect(profile.driver),error))
+        fail(QString::fromStdString(error));
+    const auto parsed=target(bytes,profile.driver);
+    const auto matches=[&](const QString& found,const QString& expected) {
+        return found.compare(expected,profile.driver==K::PrestoSql ? Qt::CaseInsensitive : Qt::CaseSensitive)==0;
+    };
+    if (parsed.kind!=prior.kind || !matches(parsed.name,prior.object) ||
+        (!parsed.schema.isEmpty() && !matches(parsed.schema,prior.schema)) ||
+        (!parsed.database.isEmpty() && !matches(parsed.database,prior.database)))
+        fail("原定义的对象与选中的物化视图不同，请重新读取。");
+
+    SourceDefinition draft;
+    draft.node.kind=prior.kind;
+    draft.node.object=draft.node.name=profile.driver==K::PrestoSql ? newName.toLower() : newName;
+    draft.node.database=prior.database;
+    draft.node.schema=prior.schema;
+    draft.sql=createMode(rewriteSourceTarget(original.sql,profile,draft.node),profile.driver,false);
+    draft.creationContext["editorHint"]=profile.driver==K::PrestoSql
+        ? "保存时会按新名称创建物化视图。存储属性请核对 WITH 子句，新视图的权限由服务端创建规则决定。"
+        : "保存时会按新名称创建物化视图，使用新查询重新生成数据。";
+    return draft;
+}
 QString sourceTemplate(const ConnectionProfile& original,const CatalogNode& n){
     if (isGenericJdbc(original.driver)) {
         auto syntax=original;
@@ -1339,7 +1379,7 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     if(out.sql.trimmed().isEmpty())fail("无权读取完整对象定义，或对象定义已加密");out.exists=true;
     if (p.driver==K::PrestoSql && node.kind=="materializedView") {
         out.creationContext["readOnlyDefinition"]=true;
-        out.creationContext["readOnlyReason"]="PrestoSQL 350 未返回物化视图存储配置。替换可能重置存储属性和授权。";
+        out.creationContext["readOnlyReason"]="使用另存新版编辑查询。PrestoSQL 350 原位替换会重建存储并重置授权。";
     }
     if (p.driver==K::Derby && node.kind=="view") {
         const auto id=result.rows.front().value(1).toString().trimmed();

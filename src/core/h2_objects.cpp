@@ -122,7 +122,7 @@ SourceDefinition readH2MaterializedSource(Database& db,const ConnectionProfile& 
     }
     if (!out.exists) fail("未能读取 H2 物化视图的完整定义。");
     out.creationContext["readOnlyDefinition"]=true;
-    out.creationContext["readOnlyReason"]="H2 2.3.232 替换物化视图时会与已有存储表冲突。";
+    out.creationContext["readOnlyReason"]="使用另存新版编辑查询。H2 原位替换会与已有存储表冲突。";
     return out;
 }
 

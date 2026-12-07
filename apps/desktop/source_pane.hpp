@@ -61,6 +61,7 @@ signals:
     void draftChanged();
     void formatRequested();
     void packageSplitRequested();
+    void materializedViewRevisionRequested();
 private:
     SqlEditorArea *editorArea_;
     QTabWidget* sections_;
@@ -68,6 +69,7 @@ private:
     QWidget *splitToolRow_;
     QLabel *connectionContext_;
     QToolButton *format_, *convert_, *outlineToggle_, *splitButton_ = nullptr;
+    QToolButton* materializedViewRevision_ = nullptr;
     bool outlineBeforeSplit_ = false;
     bool serviceBusy_=false, parameterMetadataLoaded_=false;
     const EditorSqlTools *sqlTools_ = nullptr;

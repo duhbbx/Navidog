@@ -1772,7 +1772,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setObjectName("contextEditPackageSplit");
       break;
     case A::EditSource:
-      added = menu.addAction(navidog::isPackageMember(node)?"编辑所属包体":kind=="sequence"?"编辑定义":"设计 / 编辑定义", this,
+      added = menu.addAction(navidog::isPackageMember(node)?"编辑所属包体":kind=="sequence"?"编辑定义":
+          kind=="materializedView" && navidog::supportsMaterializedViewRevision(driver)?"打开定义 / 另存新版":"设计 / 编辑定义", this,
                              [this, item] { openSource(item, true); });
       break;
     case A::DropSource:

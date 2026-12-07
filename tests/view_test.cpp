@@ -2643,7 +2643,7 @@ private slots:
         TableColumn status; status.name="status"; status.type="VARCHAR"; input.columns<<status;
         QVERIFY_EXCEPTION_THROWN(tableChangeSql(profile,prior,input),std::runtime_error);
     }
-    void prestoSql350UsesRestrictedNamespaceDropAndReadOnlyMaterializationDefinition() {
+    void prestoSql350UsesRestrictedNamespaceDropAndStartsNewMaterializationRevision() {
         ConnectionProfile p;p.driver=DatabaseKind::PrestoSql;p.database="lake.data";
         NamespaceDraft draft;draft.kind=NamespaceKind::Schema;draft.name="owned.schema";
         QCOMPARE(namespaceSql(p,draft),QString(R"(CREATE SCHEMA "lake.data"."owned.schema";)"));
@@ -2653,7 +2653,7 @@ private slots:
         const auto actions=nodeActions(n,true,p.driver);
         QVERIFY(actions.contains(NodeAction::DropSource));
         QVERIFY(actions.contains(NodeAction::RefreshMaterializedView));
-        QVERIFY(!actions.contains(NodeAction::EditSource));
+        QVERIFY(actions.contains(NodeAction::EditSource));
         ViewCatalog catalog;
         catalog.answer=[](const QString& statement) {
             if (statement.startsWith("SHOW CREATE MATERIALIZED VIEW"))
@@ -2662,6 +2662,21 @@ private slots:
         };
         const auto definition=readSourceDefinition(catalog,p,n,cancellation());
         QVERIFY(definition.creationContext.value("readOnlyDefinition").toBool());
+        const auto revision=materializedViewRevisionDraft(p,definition,"BY_DAY_NEXT");
+        QVERIFY(!revision.exists);
+        QCOMPARE(revision.node.object,QString("by_day_next"));
+        QCOMPARE(revision.sql,QString(R"(CREATE MATERIALIZED VIEW "lake.data"."owned.schema"."by_day_next" AS SELECT 1)"));
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(p,definition,"BY_DAY"),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(p,definition,"st_00000000000000000000000000000000"),
+            std::runtime_error);
+        auto different=definition;
+        different.sql.replace("by_day","another");
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(p,different,"by_day_next"),std::runtime_error);
+        auto invalid=definition;
+        invalid.sql+="; DROP TABLE x;";
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(p,invalid,"by_day_next"),std::runtime_error);
+        p.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(p,definition,"by_day_next"),std::runtime_error);
     }
     void materializedRefreshIsIndependentFromDirectoryRefresh() {
         auto n=viewNode("quoted.schema","view's.name");n.kind="materializedView";n.database="owned.catalog";
@@ -2713,6 +2728,11 @@ private slots:
         QCOMPARE(d.sql,QString(R"(CREATE MATERIALIZED VIEW "owned"."rollup" AS SELECT 1 AS ID;)"));
         QVERIFY(d.creationContext.value("readOnlyDefinition").toBool());
         QCOMPARE(readTableDefinition(db,p,view,cancellation(),false).columns.front().name,QString("ID"));
+        QVERIFY(nodeActions(view,true,p.driver).contains(NodeAction::EditSource));
+        const auto revision=materializedViewRevisionDraft(p,d,"ROLLOUT");
+        QVERIFY(!revision.exists);
+        QCOMPARE(revision.sql,QString(R"(CREATE MATERIALIZED VIEW "owned"."ROLLOUT" AS SELECT 1 AS ID;)"));
+        QVERIFY_EXCEPTION_THROWN(materializedViewRevisionDraft(p,d,"rollup"),std::runtime_error);
         QCOMPARE(materializedViewRefreshSql(p,view),QString(R"(REFRESH MATERIALIZED VIEW "owned"."rollup")"));
         const auto ordinary=viewNode("owned","normal");
         QCOMPARE(catalogObjectChangeSql(p,ordinary,CatalogObjectChange::Compile),QString(R"(ALTER VIEW "owned"."normal" RECOMPILE)"));

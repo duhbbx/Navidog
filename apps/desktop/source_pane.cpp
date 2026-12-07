@@ -54,6 +54,11 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
         connect(splitButton_, &QToolButton::clicked, this, &SourcePane::packageSplitRequested);
         toolbar->addWidget(splitButton_);
     }
+    if (n.kind=="materializedView" && navidog::supportsMaterializedViewRevision(p.driver)) {
+        materializedViewRevision_=new navidog::ui::Button("另存新版","reviseMaterializedView",navidog::ui::QuickActionIcon::Add);
+        toolbar->addWidget(materializedViewRevision_);
+        connect(materializedViewRevision_,&QToolButton::clicked,this,&SourcePane::materializedViewRevisionRequested);
+    }
     toolbar->addStretch();toolbar->addWidget(copy);layout->addWidget(tools);
     splitToolRow_ = new QWidget;
     splitToolbar_ = new QHBoxLayout(splitToolRow_);
@@ -165,6 +170,8 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     query->setEnabled(ready && baseline.exists);
     run->setToolTip(navidog::isSourceRelation(node.kind)?"查看服务器上已保存的视图数据":overloadChoice?"此对象包含多个重载，请按完整定义选择参数后编写调用 SQL":"生成当前对象的调用 SQL");
     if (splitButton_) splitButton_->setEnabled(!busy && baseline.exists);
+    if (materializedViewRevision_)
+        materializedViewRevision_->setEnabled(ready && baseline.exists && !profile.readOnly && !profile.http.enabled);
     copy->setEnabled(!editor->toPlainText().isEmpty());
     editor->setReadOnly(readOnly || !editableSequence || !navidog::supportsSourceDesign(profile.driver,node) ||
         activeDebug || busy || (baseline.exists && !loaded));name->setEnabled(!busy);

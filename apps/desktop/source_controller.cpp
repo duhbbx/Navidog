@@ -53,6 +53,44 @@ SourcePane *MainWindow::createSourcePane(const navidog::ConnectionProfile &profi
         if (pane->loaded && pane->baseline.exists)
             showObjectProperties(pane->profileId, pane->baseline.node);
     });
+    connect(pane, &SourcePane::materializedViewRevisionRequested, this, [this, pane] {
+        if (service_.busy() || workspaceCloseFlow_ || !pane->loaded || pane->needsReload)
+            return;
+        namespace ui=navidog::ui;
+        ui::Dialog dialog(this);
+        dialog.setWindowTitle("另存物化视图新版");
+        dialog.setObjectName("materializedViewRevisionDialog");
+        auto* form=new QFormLayout(&dialog);
+        auto* name=new ui::TextInput;
+        name->setText(pane->baseline.node.object.left(25)+"_v2");
+        name->selectAll();
+        form->addRow("新版名称",name);
+        auto* status=new QLabel;
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        form->addRow(status);
+        auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+        buttons->button(QDialogButtonBox::Ok)->setText("打开新版草稿");
+        buttons->button(QDialogButtonBox::Cancel)->setText("取消");
+        form->addRow(buttons);
+        connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        navidog::SourceDefinition draft;
+        connect(buttons,&QDialogButtonBox::accepted,&dialog,[&] {
+            try {
+                draft=navidog::materializedViewRevisionDraft(pane->profile,pane->baseline,name->text().trimmed());
+                if (auto* current=findSourceEditor(pane->profileId,draft.node,true)) {
+                    focusSourceEditor(current);
+                    dialog.reject();
+                    return;
+                }
+                dialog.accept();
+            } catch (const std::exception& error) {
+                status->setText(QString::fromUtf8(error.what()));
+            }
+        });
+        if (dialog.exec()==QDialog::Accepted)
+            createSourcePane(pane->profile,draft.node,false)->acceptDefinition(draft);
+    });
     connect(pane, &SourcePane::packageSplitRequested, this, [this, pane] {
         openPackageSplit(pane->profileId, pane->baseline.node);
     });
@@ -274,6 +312,7 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
     if (navidog::isGenericJdbc(profile->driver) && profile->http.enabled) return;
     if (existing && node.kind == "materializedView" &&
         navidog::genericJdbcViewDialect(node)!=navidog::DatabaseKind::PostgreSQL &&
+        !navidog::supportsMaterializedViewRevision(profile->driver) &&
         profile->driver != navidog::DatabaseKind::QuestDb && profile->driver!=navidog::DatabaseKind::GBase8s && !navidog::isStreamingSql(profile->driver) &&
         profile->driver != navidog::DatabaseKind::ClickHouse && profile->driver!=navidog::DatabaseKind::Snowflake && profile->driver!=navidog::DatabaseKind::DatabricksSql &&
         !navidog::isDistributedPostgres(profile->driver) &&
