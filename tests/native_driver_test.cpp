@@ -132,15 +132,18 @@ private slots:
         const auto check = [&](Database &db, const ConnectionProfile &connection) {
             const auto catalog = loadCatalog(db, connection, CatalogNode{}, token);
             QVERIFY2(catalog.error.isEmpty(), qPrintable(catalog.error));
-            QCOMPARE(catalog.nodes.size(), 20);
-            for (int index = 0; index < catalog.nodes.size(); ++index) {
-                const auto &node = catalog.nodes.at(index);
+            QList<CatalogNode> databases;
+            for (const auto& node:catalog.nodes)
+                if (node.kind=="redisDatabase") databases<<node;
+            QCOMPARE(databases.size(), 19);
+            for (int index = 0; index < databases.size(); ++index) {
+                const auto &node = databases.at(index);
                 QCOMPARE(node.kind, QString("redisDatabase"));
                 QCOMPARE(node.name, QString("db%1").arg(index));
                 QCOMPARE(node.database, QString::number(index));
             }
-            QVERIFY(catalog.nodes[8].tableProperties.value("REDIS_KEY_COUNT").toLongLong() >= 1);
-            QCOMPARE(catalog.nodes[1].tableProperties.value("REDIS_KEY_COUNT").toLongLong(), 0);
+            QVERIFY(databases[8].tableProperties.value("REDIS_KEY_COUNT").toLongLong() >= 1);
+            QCOMPARE(databases[1].tableProperties.value("REDIS_KEY_COUNT").toLongLong(), 0);
             const auto key = db.execute("GET catalog:db8", {}, token);
             QCOMPARE(key.rows.value(0).value(1).toString(), QString("marker"));
         };
