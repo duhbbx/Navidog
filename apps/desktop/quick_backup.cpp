@@ -399,6 +399,18 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             },title,path,false,target->id+"/"+node.database);
         return;
     }
+    if (target->driver==DatabaseKind::Ignite2) {
+        if (navidog::isSystemCatalogNode(target->driver,node)) return;
+        const QString title="导出 Ignite 2 Schema 结构";
+        const auto path=navidog::ui::chooseExportFile(this,title,
+            navidog::ui::exportContext(*target,node.database,node.schema),"Ignite 2 Schema",
+            "SQL 文件 (*.sql)",nullptr,QFileDialog::DontConfirmOverwrite);
+        if (!path.isEmpty())
+            startBackupOperation([profile=*target,node,path](const navidog::TaskContext& task) {
+                return navidog::exportIgnite2Schema(profile,node,path,task);
+            },title,path,false,target->id+"/"+node.schema);
+        return;
+    }
     const bool cql = navidog::isCqlFamily(target->driver);
     if (navidog::isTrinoFamily(target->driver) || navidog::isInterSystems(target->driver) || navidog::isStreamingSql(target->driver) || target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::TimescaleDb ||
         target->driver == DatabaseKind::CockroachDb || target->driver==DatabaseKind::YugabyteDb ||

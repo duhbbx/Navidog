@@ -1181,7 +1181,8 @@ private slots:
             if (sql=="SELECT QUERY_ENGINE()") return rows({{engine}});
             if (sql.contains("FROM SYS.TABLES")) {
                 return rows({{58,"OWNED_CACHE","I2_TEST_KEY","I2_TEST_VALUE","ID",mode,
-                    "default","PARTITIONED",0,false}});
+                    "default","PARTITIONED",0,false,"OWNED_CACHE","PRIMARY_SYNC",false,1,
+                    QVariant{},QVariant{},false,false,QVariant{},QVariant{}}});
             }
             return QueryResult{};
         };
@@ -1199,6 +1200,80 @@ private slots:
         transactions=true;
         mode="ATOMIC";
         QVERIFY(!ignite2TransactionalTable(db,table,cancellation()));
+    }
+
+    void ignite2TransferPreservesSafeStorageSettingsAndViewOrder() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Ignite2;
+        CatalogNode scope;
+        scope.kind="schema";
+        scope.schema="PUBLIC";
+        TableDefinition source;
+        source.node=scope;
+        source.node.kind="table";
+        source.node.name=source.node.object="ORDERS";
+        source.exists=source.detailsLoaded=true;
+        auto& props=source.node.tableProperties;
+        props["ignite2CacheName"]="SQL_PUBLIC_ORDERS";
+        props["ignite2ValueType"]="SQL_PUBLIC_ORDERS_01234567_89ab_cdef_0123_456789abcdef";
+        props["ignite2KeyType"]="java.lang.Integer";
+        props["ignite2StorageSettings"]=QVariantList{"SQL_PUBLIC_ORDERS","PRIMARY_SYNC",false,1,
+            QVariant{},QVariant{},false,false,"ID",QVariant{}};
+        props["ignite2CacheMode"]="PARTITIONED";
+        props["ignite2Atomicity"]="TRANSACTIONAL";
+        props["ignite2Backups"]=2;
+        props["ignite2Affinity"]="ID";
+        props["ignite2DataRegion"]="orders_region";
+        TableColumn id, code;
+        id.name=id.originalName="ID";
+        id.type="INTEGER";
+        id.primaryKey=1;
+        id.nullable=false;
+        code.name=code.originalName="CODE";
+        code.type="VARCHAR(40)";
+        source.columns={id,code};
+        TableObject index, proxy;
+        index.name=index.originalName="ORDERS_CODE";
+        index.method="SORTED";
+        index.expression="\"CODE\" DESC, \"_KEY\" ASC";
+        index.sqlMode="14";
+        proxy=index;
+        proxy.name=proxy.originalName="ORDERS_CODE_proxy";
+        proxy.protectedReason="代理索引";
+        source.objects={index,proxy};
+
+        const auto script=ignite2TableScript(source,source.node);
+        QCOMPARE(script.size(),2);
+        QVERIFY(script[0].contains("TEMPLATE=PARTITIONED,ATOMICITY=TRANSACTIONAL"));
+        QVERIFY(script[0].contains("BACKUPS=2,DATA_REGION=orders_region"));
+        QCOMPARE(script[1],QString("CREATE INDEX \"ORDERS_CODE\" ON \"PUBLIC\".\"ORDERS\" (\"CODE\" DESC) INLINE_SIZE 14"));
+        auto copy=source.node;
+        copy.object=copy.name="ORDERS_COPY";
+        const auto copyScript=ignite2TableScript(source,copy);
+        QVERIFY(copyScript[0].startsWith("CREATE TABLE \"PUBLIC\".\"ORDERS_COPY\""));
+        QVERIFY(copyScript[1].startsWith("CREATE INDEX \"NDG_"));
+        QVERIFY(copyScript[1].contains("ON \"PUBLIC\".\"ORDERS_COPY\""));
+        props["ignite2DataRegion"]="invalid,ATOMICITY=ATOMIC";
+        QVERIFY_EXCEPTION_THROWN(ignite2TableScript(source,source.node),std::runtime_error);
+
+        bool cycle=false;
+        ViewCatalog db;
+        db.answer=[&](const QString& sql) {
+            if (sql.contains("FROM SYS.SCHEMAS")) return rows({{true}});
+            if (sql.contains("FROM SYS.VIEWS"))
+                return rows({{"A_VIEW","SELECT * FROM B_VIEW"},
+                    {"B_VIEW",cycle?"SELECT * FROM A_VIEW":"SELECT 1 AS ID"}});
+            return QueryResult{};
+        };
+        const auto views=readIgnite2SchemaScript(db,scope,{cancellation(),{}});
+        QCOMPARE(views.size(),2);
+        QVERIFY(views[0].startsWith("CREATE VIEW \"PUBLIC\".\"B_VIEW\""));
+        QVERIFY(views[1].startsWith("CREATE VIEW \"PUBLIC\".\"A_VIEW\""));
+        cycle=true;
+        QVERIFY_EXCEPTION_THROWN(readIgnite2SchemaScript(db,scope,{cancellation(),{}}),std::runtime_error);
+        QVERIFY(nodeActions(scope,false,profile.driver).contains(NodeAction::DumpDatabaseSql));
+        QVERIFY(nodeActions(source.node,false,profile.driver).contains(NodeAction::CopyTable));
+        QVERIFY(nodeActions(source.node,false,profile.driver).contains(NodeAction::DumpTable));
     }
 
     void ignite2ReadsNativeViewAndRestrictsInPlaceColumnChanges() {

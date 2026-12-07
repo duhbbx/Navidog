@@ -378,10 +378,10 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     }
     if(driver==DatabaseKind::Ignite2) {
         if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,
-            A::DatabaseConsole,A::NewTable,A::SearchDatabase,A::Refresh,A::CopyName};
+            A::DatabaseConsole,A::NewTable,A::SearchDatabase,A::DumpDatabaseSql,A::Refresh,A::CopyName};
         if (kind=="tables") return {A::NewTable,A::Refresh,A::CopyName};
         if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
-            A::AlterTable,A::DropTable,A::DeleteRows,A::ImportTable,A::ExportTable,A::GenerateTableData,
+            A::AlterTable,A::DropTable,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::GenerateTableData,
             A::MaintainTable,A::Dictionary,A::TableModel,A::Refresh,A::CopyName};
         if (kind=="views") return {A::NewSource,A::Refresh,A::CopyName};
         if (kind=="view") return {A::Preview,A::Definition,A::EditSource,A::ObjectProperties,A::DropSource,A::NewQuery,A::Refresh,A::CopyName};
@@ -1090,6 +1090,9 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
         return {NodeAction::ObjectProperties,NodeAction::Separator,NodeAction::Refresh,NodeAction::CopyName};
     if (driver==DatabaseKind::Derby && n.kind=="schema" && n.schema=="APP") actions.removeAll(NodeAction::DropNamespace);
     if ((driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) && isSystemCatalogNode(driver,n)) {
+        actions.removeAll(NodeAction::DumpDatabaseSql);
+        actions.removeAll(NodeAction::DumpTable);
+        actions.removeAll(NodeAction::CopyTable);
         actions.removeAll(NodeAction::NewTable);
         actions.removeAll(NodeAction::ClearAllTables);
         actions.removeAll(NodeAction::DropAllTables);

@@ -873,7 +873,7 @@ bool supportsTableAction(K k,A a) {
     if (k==K::Ignite3) return a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::Dictionary ||
         a==A::ExportCsv || a==A::ImportCsv || a==A::GenerateData || a==A::ReverseModel;
     if (k==K::Ignite2) return a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::Dictionary ||
-        a==A::ExportCsv || a==A::ImportCsv || a==A::GenerateData || a==A::ReverseModel || a==A::Analyze;
+        a==A::CopyStructure || a==A::CopyData || a==A::ExportSql || a==A::ExportCsv || a==A::ImportCsv || a==A::GenerateData || a==A::ReverseModel || a==A::Analyze;
     if (k==K::Derby) return a!=A::Repair && a!=A::BuildBI;
     if (k==K::HsqlDb) return a!=A::Analyze && a!=A::Check && a!=A::Repair && a!=A::Optimize && a!=A::BuildBI;
     if (isH2Family(k)) return a!=A::Check && a!=A::Repair && a!=A::Optimize && a!=A::BuildBI;
@@ -1073,6 +1073,11 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     if (k==K::Ignite2) {
         if (task.cascade || task.node.schema.isEmpty() || (tableActionWrites(task.action) && isSystemCatalogNode(k,task.node)))
             fail("请选择 Ignite 2 用户表。");
+        if (task.action==A::CopyStructure || task.action==A::CopyData) {
+            validName(task.targetName,k);
+            if (task.targetName==task.node.object) fail("请输入不同的 Ignite 2 目标表名。");
+            return "-- 在核对缓存、字段、主键与索引后创建 "+quoteIdentifier(task.targetName,k);
+        }
         if (task.action==A::Analyze) return "ANALYZE "+table;
     }
     if (k==K::Derby) {
@@ -1896,6 +1901,11 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         }
         if (p.driver==K::Ignite3 || p.driver==K::Ignite2) connection.advanced.initialSql.clear();
         db = connectDatabase(connection);
+        if (p.driver==K::Ignite2) {
+            if (a==A::ExportSql) return exportIgnite2Table(*db,task,{cancel,backgroundProgress});
+            if (a==A::CopyStructure || a==A::CopyData)
+                return copyIgnite2Table(*db,task,{cancel,backgroundProgress});
+        }
         QString igniteIdentity;
         if (p.driver==K::Ignite3 && tableActionWrites(a) && !(a==A::GenerateData && task.generation.preview)) {
             igniteIdentity=ignite3TableId(*db,task.node,cancel);
