@@ -3,6 +3,7 @@
 #include "mysql_routine_debugger.hpp"
 #include "dameng_debugger.hpp"
 #include "yashan_debugger.hpp"
+#include "intersystems_debugger.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/sql.hpp"
 #include <QDateTime>
@@ -223,6 +224,10 @@ DebugCapabilities debugCapabilities(K k, const QString &version) {
         c.level = DebugLevel::Limited;
         c.backend = DebugBackend::Dameng;
         c.summary = "使用官方 dmdbg 登录独立调试会话。服务端需已初始化调试系统包。";
+    } else if (isInterSystems(k) && interSystemsDebuggerAvailable()) {
+        c.level=DebugLevel::Limited;
+        c.backend=DebugBackend::InterSystems;
+        c.summary="通过 Atelier Web Gateway 调试 ObjectScript 类方法。需配置源码 API 端口和 WebSocket。";
     } else if (k == K::SQLServer) {
         if (version.contains("Azure", Qt::CaseInsensitive)) {
             c.summary = "Azure SQL 不提供交互式 T-SQL "
@@ -811,6 +816,7 @@ struct DebugSession::Impl {
     std::unique_ptr<MySqlRoutineDebugger> mysql;
     std::unique_ptr<DamengDebugger> dameng;
     std::unique_ptr<YashanDebugger> yashan;
+    std::unique_ptr<InterSystemsDebugger> interSystems;
     std::unique_ptr<Database> control;
     DebugCapabilities capabilities;
     DebugStart start;
@@ -1580,6 +1586,10 @@ DebugCapabilities DebugSession::inspect(const CatalogNode &n,
     }
     d.mysql.reset();
     auto local = debugCapabilities(d.profile.driver, d.profile.serverVersion);
+    if (local.backend == DebugBackend::InterSystems) {
+        if (!d.interSystems) d.interSystems=std::make_unique<InterSystemsDebugger>(d.profile,d.factory);
+        return d.interSystems->inspect(n,cancel);
+    }
     if (local.backend == DebugBackend::YashanDb) {
         if (!d.yashan) d.yashan = std::make_unique<YashanDebugger>(d.profile, d.factory);
         return d.yashan->inspect(n, cancel);
@@ -1615,6 +1625,7 @@ DebugSnapshot DebugSession::start(const DebugStart &start,
         return d.mysql->start(start, std::move(breakpoints), cancel,
                               targetCancel);
     if (d.dameng) return d.dameng->start(start,breakpoints,expressions,cancel,targetCancel);
+    if (d.interSystems) return d.interSystems->start(start,breakpoints,expressions,cancel,targetCancel);
     if (d.yashan) return d.yashan->start(start,breakpoints,expressions,cancel);
     if (d.attached || d.target.joinable())
         fail("请先结束当前调试会话");
@@ -1950,6 +1961,7 @@ DebugSnapshot DebugSession::advance(DebugCommand command,
     if (d.mysql)
         return d.mysql->advance(command, cancel);
     if (d.dameng) return d.dameng->advance(command,cancel);
+    if (d.interSystems) return d.interSystems->advance(command,cancel);
     if (d.yashan) return d.yashan->advance(command,cancel);
     if (!d.attached || d.snapshot.state != DebugState::Paused)
         fail("只有暂停的活动会话可以继续");
@@ -2051,6 +2063,7 @@ DebugSnapshot DebugSession::refresh(int frame,
     if (d.mysql)
         return d.mysql->refresh(std::move(breakpoints));
     if (d.dameng) return d.dameng->refresh(frame,breakpoints,expressions,cancel);
+    if (d.interSystems) return d.interSystems->refresh(frame,breakpoints,expressions,cancel);
     if (d.yashan) return d.yashan->refresh(frame,breakpoints,expressions,cancel);
     if (d.snapshot.state != DebugState::Paused || !d.attached)
         fail("调试未暂停");
@@ -2066,6 +2079,7 @@ DebugSnapshot DebugSession::stop() {
     if (d.mysql)
         return d.mysql->stop();
     if (d.dameng) return d.dameng->stop();
+    if (d.interSystems) return d.interSystems->stop();
     if (d.yashan) return d.yashan->stop();
     d.snapshot.state = DebugState::Stopped;
     d.cleanup(true);
@@ -2083,6 +2097,7 @@ std::optional<DebugSnapshot> DebugSession::heartbeat() {
             return snapshot;
     }
     if (d.dameng) return d.dameng->heartbeat();
+    if (d.interSystems) return d.interSystems->heartbeat();
     if (d.yashan) return {};
     if (d.attached && d.snapshot.state == DebugState::Paused &&
         d.capabilities.backend == DebugBackend::Oracle)

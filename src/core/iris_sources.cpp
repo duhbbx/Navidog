@@ -237,11 +237,11 @@ SourceDesignResult applyIrisSource(const ConnectionProfile& p,const SourceDefini
             if (!remove && p.driver==DatabaseKind::Cache) {
                 const auto member=cacheAtelierMember(fresh);
                 const auto atelier=connectAtelier(scoped);
-                const auto original=readAtelierClass(atelier,scoped.database,member,c);
+                const auto original=readAtelierClass(atelier.request,scoped.database,member,c);
                 const auto updated=atelierClassMemberXml(original.xml,member,input);
                 if (c->load()) fail("操作已停止。");
                 atelierWrite=true;
-                writeAtelierClass(atelier,scoped.database,member,original,updated,c);
+                writeAtelierClass(atelier.request,scoped.database,member,original,updated,c);
                 out.applied=true;
                 out.definition.sql=input;
                 try {
@@ -251,8 +251,8 @@ SourceDesignResult applyIrisSource(const ConnectionProfile& p,const SourceDefini
                         savedMember.created!=member.created ||
                         savedMember.body.trimmed()!=input.trimmed())
                         fail("服务器上的成员源码已变化，请重新读取后编译。");
-                    readAtelierClass(atelier,scoped.database,savedMember,c);
-                    compileAtelierClass(atelier,scoped.database,savedMember,c);
+                    readAtelierClass(atelier.request,scoped.database,savedMember,c);
+                    compileAtelierClass(atelier.request,scoped.database,savedMember,c);
                 } catch (const std::exception& e) {
                     out.warning="源码已提交，未能确认所属类已编译。"+QString::fromUtf8(e.what());
                 }
@@ -291,8 +291,8 @@ QueryResult compileIrisSource(Database& db,const ConnectionProfile& p,const Cata
     if (p.driver==DatabaseKind::Cache) {
         const auto member=cacheAtelierMember(d);
         const auto atelier=connectAtelier(p);
-        readAtelierClass(atelier,p.database,member,c);
-        compileAtelierClass(atelier,p.database,member,c);
+        readAtelierClass(atelier.request,p.database,member,c);
+        compileAtelierClass(atelier.request,p.database,member,c);
         return {};
     }
     if(d.creationContext["readOnlyDefinition"].toBool())fail("此源码只读，请在所属类中编译");

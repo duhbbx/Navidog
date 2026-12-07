@@ -20,7 +20,13 @@ using AtelierRequest = std::function<native::HttpResponse(
 QString atelierClassMemberXml(const QString& xml, const AtelierClassMember& expected,
                               const std::optional<QString>& replacement = {});
 AtelierClassMember cacheAtelierMember(const SourceDefinition&);
-AtelierRequest connectAtelier(const ConnectionProfile&);
+struct AtelierConnection {
+    AtelierRequest request;
+    std::function<QNetworkRequest(const QByteArray&, const native::HttpHeaders&)> websocket;
+};
+
+AtelierConnection connectAtelier(const ConnectionProfile&);
+QJsonObject atelierReply(const native::HttpResponse&, const Cancellation&);
 AtelierClassSource readAtelierClass(const AtelierRequest&, const QString& nameSpace,
                                    const AtelierClassMember&, const Cancellation&);
 void writeAtelierClass(const AtelierRequest&, const QString& nameSpace, const AtelierClassMember&,

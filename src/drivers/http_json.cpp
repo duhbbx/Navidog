@@ -5,6 +5,7 @@
 #include <QSslKey>
 #include <QNetworkProxy>
 #include <QNetworkReply>
+#include <QRegularExpression>
 #include <QTimer>
 
 namespace navidog::native {
@@ -55,12 +56,16 @@ HttpJsonTransport::HttpJsonTransport(const ConnectionProfile &profile) {
 }
 
 QNetworkRequest HttpJsonTransport::webSocketRequest(const QByteArray &target,const HttpHeaders &headers) const {
-    if ((target!="/ws" && !target.startsWith("/ws/v2/")) || target.contains('#') || target.contains('?') || target.size()>16384)
+    static const QRegularExpression atelierDebug(R"(\A/api/atelier/v[1-9][0-9]{0,2}/%25SYS/debug\z)");
+    const bool debugger=atelierDebug.match(QString::fromLatin1(target)).hasMatch();
+    if ((!debugger && target!="/ws" && !target.startsWith("/ws/v2/")) ||
+        target.contains('#') || target.contains('?') || target.size()>16384)
         fail("WebSocket 路径无效。");
     auto origin=origin_;
     const bool tls=origin.scheme()=="https";
     if (tls && origin.host().compare(peerName_,Qt::CaseInsensitive)!=0)
-        fail("WebSocket 需要连接主机与 TLS 验证名称一致。");
+        fail(debugger ? "Atelier WebSocket 需要连接主机与 TLS 验证名称一致。经 SSH 可使用 Web Gateway 的内网 HTTP 端口。"
+                      : "WebSocket 需要连接主机与 TLS 验证名称一致。");
     origin.setScheme(tls?"wss":"ws");
     const auto url=QUrl::fromEncoded(origin.toEncoded()+target,QUrl::StrictMode);
     if (!url.isValid()) fail("WebSocket 地址无效。");

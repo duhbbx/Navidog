@@ -171,7 +171,7 @@ QString atelierClassMemberXml(const QString& xml, const AtelierClassMember& expe
     return edited;
 }
 
-AtelierRequest connectAtelier(const ConnectionProfile& profile) {
+AtelierConnection connectAtelier(const ConnectionProfile& profile) {
     if (!isInterSystems(profile.driver) || profile.http.enabled || profile.interSystemsAtelierPort<1 ||
         profile.interSystemsAtelierPort>65535 || profile.port==profile.interSystemsAtelierPort)
         fail("请在连接的高级设置中填写 Atelier 源码 API 端口。");
@@ -196,13 +196,25 @@ AtelierRequest connectAtelier(const ConnectionProfile& profile) {
     auto http=std::make_shared<native::HttpJsonTransport>(target);
     const auto authentication=native::HttpJsonTransport::basicAuth(target.user,target.password);
     const auto timeout=qBound(2,target.advanced.writeTimeout>0?target.advanced.writeTimeout:30,300)*1000;
-    return [http,tunnel,authentication,timeout](const QByteArray& method, const QByteArray& path,
+    AtelierConnection result;
+    result.request=[http,tunnel,authentication,timeout](const QByteArray& method, const QByteArray& path,
             const QByteArray& body, native::HttpHeaders const& headers, const Cancellation& cancel) {
         Q_UNUSED(tunnel); // Keep the forwarded port available throughout the request.
         auto requestHeaders=headers;
         requestHeaders.append({"Authorization",authentication});
         return http->request(method,path,body,requestHeaders,cancel,timeout);
     };
+    result.websocket=[http,tunnel,authentication](const QByteArray& path,const native::HttpHeaders& headers) {
+        Q_UNUSED(tunnel);
+        auto requestHeaders=headers;
+        requestHeaders.append({"Authorization",authentication});
+        return http->webSocketRequest(path,requestHeaders);
+    };
+    return result;
+}
+
+QJsonObject atelierReply(const native::HttpResponse& response,const Cancellation& cancel) {
+    return replyObject(response,cancel);
 }
 
 AtelierClassSource readAtelierClass(const AtelierRequest& request, const QString& nameSpace,

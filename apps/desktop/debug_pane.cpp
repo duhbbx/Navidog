@@ -10,6 +10,8 @@
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QInputDialog>
+#include <QLineEdit>
+#include <QPushButton>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMessageBox>
@@ -660,6 +662,61 @@ void DebugPane::start() {
         startMySqlTestCopy();
         return;
     }
+    if (capabilities_.backend == navidog::DebugBackend::InterSystems) {
+        navidog::ui::Dialog launch(this);
+        launch.setObjectName("atelierDebugStart");
+        launch.setWindowTitle("启动 ObjectScript 调试");
+        launch.resize(590,420);
+        auto* layout=new QVBoxLayout(&launch);
+        auto* help=new QLabel("填写输入参数。数值类型按原值传入，文本类型保留原样。"
+                              "例程在独立调试进程运行，已提交的操作无法撤回。");
+        help->setWordWrap(true);
+        layout->addWidget(help);
+        auto* parameters=new QFormLayout;
+        layout->addLayout(parameters);
+        QVector<QLineEdit*> inputs;
+        for (const auto& parameter:definition_.parameters) {
+            if (parameter.name=="RETURN" || parameter.detail.section(' ',0,0).toUpper()!="IN") continue;
+            auto* value=new navidog::ui::TextInput;
+            value->setMaxLength(4096);
+            parameters->addRow(parameter.name+"  "+parameter.detail,value);
+            inputs<<value;
+        }
+        auto* preview=new QPlainTextEdit;
+        preview->setReadOnly(true);
+        preview->setMaximumHeight(90);
+        preview->setObjectName("atelierDebugInvocation");
+        layout->addWidget(preview);
+        auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+        auto* run=buttons->button(QDialogButtonBox::Ok);
+        run->setText("启动调试");
+        layout->addWidget(buttons);
+        connect(buttons,&QDialogButtonBox::accepted,&launch,&QDialog::accept);
+        connect(buttons,&QDialogButtonBox::rejected,&launch,&QDialog::reject);
+        QVector<QVariant> values;
+        const auto update=[&] {
+            values.clear();
+            for (const auto* input:inputs) values<<input->text();
+            try {
+                preview->setPlainText(navidog::interSystemsDebugInvocation(definition_,values));
+                run->setEnabled(true);
+            } catch (const std::exception& e) {
+                preview->setPlainText(QString::fromUtf8(e.what()));
+                run->setEnabled(false);
+            }
+        };
+        for (auto* input:inputs) connect(input,&QLineEdit::textChanged,&launch,update);
+        update();
+        if (launch.exec()!=QDialog::Accepted) return;
+        start_={};
+        start_.definition=definition_;
+        start_.objectScriptArguments=values;
+        frame_=0;
+        snapshot_.state=navidog::DebugState::Starting;
+        appendOutput("启动 ObjectScript 调试进程…");
+        controller_->start(start_,breakpoints_,watches_);
+        return;
+    }
     navidog::ui::Dialog dialog(this);
     dialog.setObjectName("debugStartDialog");
     dialog.setWindowTitle("启动例程调试");
@@ -1093,7 +1150,8 @@ void DebugPane::editBreakpoint(int row) {
     count->setRange(0, 1000000000);
     count->setSpecialValueText("每次");
     count->setValue(breakpoints_[row].hitCount);
-    layout->addRow("布尔表达式（暂停快照求值）", condition);
+    layout->addRow(capabilities_.backend==navidog::DebugBackend::InterSystems ?
+        "ObjectScript 条件" : "布尔表达式（暂停快照求值）", condition);
     layout->addRow("仅第 N 次到达时暂停", count);
     auto *buttons =
         new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);

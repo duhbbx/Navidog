@@ -604,7 +604,8 @@ private slots:
         QVERIFY(!irisSourceCreateSql(p,n,trigger).isEmpty());
         QVERIFY_EXCEPTION_THROWN(irisSourceCreateSql(p,n,QString(trigger).replace("\"owned_table\"","\"other_table\"")),std::runtime_error);
         QVERIFY(nodeActions("trigger",true,p.driver).contains(NodeAction::CompileObject));
-        QVERIFY(!nodeActions("function",true,p.driver).contains(NodeAction::DebugSource));
+        QCOMPARE(nodeActions("function",true,p.driver).contains(NodeAction::DebugSource),
+                 debugCapabilities(p.driver).backend==DebugBackend::InterSystems);
     }
     void cacheAtelierEditsOneVersionedClassMemberAndReportsCompileErrors() {
         auto p=profile(DatabaseKind::Cache);

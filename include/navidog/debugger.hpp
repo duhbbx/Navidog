@@ -24,7 +24,8 @@ enum class DebugBackend {
     MySqlTestCopy,
     SqlServerExternal,
     Dameng,
-    YashanDb
+    YashanDb,
+    InterSystems
 };
 enum class DebugState {
     Idle,
@@ -79,10 +80,12 @@ struct DebugStart {
     // The user explicitly reviews this invocation before executing it.
     QString invocation;
     QVector<QVariant> mysqlArguments;
+    QVector<QVariant> objectScriptArguments;
     bool inContext = false;
     QString attachId, attachNode;
     int attachPort = 0, targetPid = 0;
 };
+QString interSystemsDebugInvocation(const SourceDefinition&, const QVector<QVariant>&);
 DebugCapabilities debugCapabilities(DatabaseKind,
                                     const QString &serverVersion = {});
 DebugCapabilities inspectDebugEnvironment(Database &, const ConnectionProfile &,

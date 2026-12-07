@@ -139,8 +139,11 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
     compile->setVisible(canCompile);
     compile->setEnabled(canCompile && writable && ready && baseline.exists && !dirty());
     properties->setEnabled(!busy && loaded && baseline.exists && navidog::supportsObjectProperties(profile.driver,node.kind));
-    const bool debugSupported=!navidog::isPackageMember(node) && navidog::isRoutineObject(node.kind) && (navidog::debugCapabilities(profile.driver,profile.serverVersion).backend!=navidog::DebugBackend::None ||
-        navidog::supportsAssistedRoutineDebug(profile.driver));
+    const auto backend=navidog::debugCapabilities(profile.driver,profile.serverVersion).backend;
+    const auto format=baseline.creationContext.value("sourceFormat").toString();
+    const bool supportedAtelierSource=backend!=navidog::DebugBackend::InterSystems || format.isEmpty() || format=="iris-body";
+    const bool debugSupported=!navidog::isPackageMember(node) && navidog::isRoutineObject(node.kind) &&
+        supportedAtelierSource && (backend!=navidog::DebugBackend::None || navidog::supportsAssistedRoutineDebug(profile.driver));
     debug->setVisible(debugSupported);debug->setEnabled(debugSupported && ready && parameterMetadataLoaded_ && baseline.exists && !dirty());
     save->setEnabled(writable && ready && dirty());reload->setEnabled(!activeDebug && !busy && (baseline.exists || baseline.creationContext.value("packageRecovery").toBool() || baseline.creationContext.value("packageCreateOutcomeUncertain").toBool()));
     stop->setEnabled(busy && (loading || saving));

@@ -568,7 +568,8 @@ private slots:
         d.creationContext={{"sourceFormat","iris-body"},{"language","objectscript"},{"className","User.funcOwnedFunction"},{"memberName","OwnedFunction"}};
         auto arg=n;arg.kind="parameter";arg.name="pvalue";arg.detail="IN INTEGER";d.parameters<<arg;
         SourcePane pane(p,n,true);pane.acceptDefinition(d);QVERIFY(!pane.dirty());
-        QVERIFY(pane.compile->isEnabled());QVERIFY(pane.debug->isHidden());
+        QVERIFY(pane.compile->isEnabled());
+        QCOMPARE(!pane.debug->isHidden(),debugCapabilities(p.driver).backend==DebugBackend::InterSystems);
         QVERIFY(pane.findChild<QToolButton*>("formatSource")->isHidden());QVERIFY(pane.findChild<QToolButton*>("convertSource")->isHidden());
         pane.editor->setPlainText("\tQUIT pvalue+7\n");QVERIFY(pane.dirty());QVERIFY(!pane.compile->isEnabled());
         SourcePane restored(p,n,true);restored.restoreState(pane.sessionState());
@@ -578,6 +579,7 @@ private slots:
         QVERIFY(pane.editor->isReadOnly());QVERIFY(!pane.compile->isEnabled());QVERIFY(pane.properties->isEnabled());
         d.creationContext.remove("readOnlyDefinition");d.creationContext["sourceFormat"]="iris-query";d.creationContext["language"]="SQL";d.sql="SELECT :pvalue";
         pane.acceptDefinition(d);QVERIFY(!pane.findChild<QToolButton*>("formatSource")->isHidden());QVERIFY(pane.compile->isEnabled());
+        QVERIFY(pane.debug->isHidden());
     }
 
     void sequenceParameterFormPreviewsExactSqlAndWaitsForExecution() {

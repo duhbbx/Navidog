@@ -1,4 +1,5 @@
 #include "navidog/debugger.hpp"
+#include "../src/core/intersystems_debugger.hpp"
 #include "navidog/jdbc_routine_call.hpp"
 #include "navidog/sql/compiler/conversion.hpp"
 #include <QJsonDocument>
@@ -301,6 +302,62 @@ DebugStart attached() {
 class DebuggerTest : public QObject {
     Q_OBJECT
   private slots:
+    void atelierDebugFramesHandleFragmentedAndCombinedPackets() {
+        const auto frame=[](QByteArray xml) {
+            const auto data=xml.toBase64();
+            return QByteArray::number(data.size())+"|"+data;
+        };
+        const QByteArray init("<init><engine>Atelier</engine></init>");
+        const QByteArray value("<response command=\"status\" transaction_id=\"1\" status=\"break\"/>");
+        const auto first=frame(init);
+        const auto second=frame(value);
+        AtelierDebugFrames frames;
+        QVERIFY(frames.push(first.left(1)).isEmpty());
+        QVERIFY(frames.push(first.mid(1,6)).isEmpty());
+        QCOMPARE(frames.push(first.mid(7)+second.left(4)),QVector<QByteArray>{init});
+        QCOMPARE(frames.push(second.mid(4)),QVector<QByteArray>{value});
+        QCOMPARE(frames.push(first+second),(QVector<QByteArray>{init,value}));
+        QVERIFY_EXCEPTION_THROWN(AtelierDebugFrames{}.push("99999999|"),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(AtelierDebugFrames{}.push("-7|"),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(AtelierDebugFrames{}.push("4|####"),std::runtime_error);
+    }
+    void atelierDebugInvocationKeepsArgumentsInsideSelectedMethod() {
+        SourceDefinition source;
+        source.creationContext={{"className","App.Example"},{"memberName","Proc"},{"sourceFormat","iris-body"}};
+        CatalogNode n;
+        n.name="ID";n.detail="IN INTEGER";source.parameters<<n;
+        n.name="Value";n.detail="IN VARCHAR";source.parameters<<n;
+        n.name="RETURN";n.detail="RETURN INTEGER";source.parameters<<n;
+        const auto exact=interSystemsDebugInvocation(source,{"-15.7","x\") do ##class(Other.Target).Method()"});
+        QCOMPARE(exact,QString("##class(App.Example).Proc(-15.7,\"x\"\") do ##class(Other.Target).Method()\")"));
+        QVERIFY_EXCEPTION_THROWN(interSystemsDebugInvocation(source,{"1"}),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(interSystemsDebugInvocation(source,{"1","bad\ninput"}),std::runtime_error);
+        auto invalid=source;
+        invalid.creationContext["memberName"]="Proc()";
+        QVERIFY_EXCEPTION_THROWN(interSystemsDebugInvocation(invalid,{"1","text"}),std::runtime_error);
+        invalid=source;
+        invalid.creationContext["sourceFormat"]="iris-query";
+        QVERIFY_EXCEPTION_THROWN(interSystemsDebugInvocation(invalid,{"1","text"}),std::runtime_error);
+        invalid=source;
+        invalid.parameters[0].detail="INOUT INTEGER";
+        QVERIFY_EXCEPTION_THROWN(interSystemsDebugInvocation(invalid,{"1","text"}),std::runtime_error);
+        if (!interSystemsDebuggerAvailable()) QSKIP("Qt WebSockets unavailable");
+        ConnectionProfile p;
+        p.driver=DatabaseKind::Cache;
+        p.database="OWNED";
+        auto factory=[&](const ConnectionProfile&) -> std::unique_ptr<Database> {
+            QTest::qFail("Preflight without Atelier must not open JDBC",__FILE__,__LINE__);
+            throw std::runtime_error("JDBC must not be opened");
+        };
+        DebugSession session(p,factory);
+        CatalogNode target;
+        target.kind="function";target.database="OWNED";target.schema="SQLUser";target.object="App_Example_Proc";
+        const auto capabilities=session.inspect(target,cancellation());
+        QCOMPARE(capabilities.backend,DebugBackend::InterSystems);
+        QVERIFY(!capabilities.ready);
+        QVERIFY(capabilities.checks.size()==1 && capabilities.checks[0].guidance.contains("Atelier"));
+        QCOMPARE(debugCapabilities(DatabaseKind::Iris).backend,DebugBackend::InterSystems);
+    }
     void oscarDebugUsesTheNativeCatalogAndIsolatesTheTarget() {
         class OscarCatalog final : public Database {
         public:
