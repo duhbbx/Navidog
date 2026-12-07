@@ -227,7 +227,7 @@ static QString qualifiedTrinoSchema(const ConnectionProfile& profile, const QStr
 }
 
 bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
-    if (driver==DatabaseKind::RisingWave) return true;
+    if (isStreamingSql(driver)) return true;
     if (driver==DatabaseKind::Ignite3) return kind==NamespaceKind::Schema;
     if (isTrinoFamily(driver)) return kind==NamespaceKind::Schema;
     if (driver==DatabaseKind::Teradata || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Neo4j || driver==DatabaseKind::Databend || driver==DatabaseKind::Tdengine || driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) return kind==NamespaceKind::Database;
@@ -252,18 +252,18 @@ bool supportsNamespaceDrop(DatabaseKind driver,NamespaceKind kind) {
 QString dropNamespaceSql(const ConnectionProfile& profile,NamespaceKind kind,const QString& name,bool cascade) {
     require(!profile.readOnly,"只读连接不能删除数据库或 Schema。");
     require(supportsNamespaceDrop(profile.driver,kind),"此驱动不支持删除该类型对象。");
-    if (profile.driver==DatabaseKind::RisingWave) {
+    if (isStreamingSql(profile.driver)) {
         require(name==name.trimmed() && !name.isEmpty() && !name.contains(QChar::Null) && name.toUtf8().size()<=63,
-                "请输入有效的 RisingWave 命名空间名称。");
+                "请输入有效的命名空间名称。");
         const auto isSchema=kind==NamespaceKind::Schema;
         CatalogNode target;
         target.kind=isSchema ? "schema" : "database";
         if (isSchema) target.schema=name;
         else target.database=name;
-        require(!isSystemCatalogNode(profile.driver,target),"RisingWave 系统目录仅供查看。");
-        require(isSchema || !cascade,"RisingWave 数据库删除不接受 CASCADE。");
+        require(!isSystemCatalogNode(profile.driver,target),"系统目录仅供查看。");
+        require(profile.driver==DatabaseKind::Materialize || isSchema || !cascade,"RisingWave 数据库删除不接受 CASCADE。");
         return QString(isSchema ? "DROP SCHEMA " : "DROP DATABASE ")+quoteIdentifier(name,profile.driver)+
-            (cascade ? " CASCADE;" : ";");
+            (cascade ? " CASCADE;" : profile.driver==DatabaseKind::Materialize ? " RESTRICT;" : ";");
     }
     if (profile.driver==DatabaseKind::Ignite3) {
         require(!protectedSchema(profile.driver,name),"请选择 Ignite 3 用户 Schema。");
@@ -608,9 +608,9 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
             profile.driver == DatabaseKind::CustomMySql || profile.driver==DatabaseKind::Doltgres)
             administration.advanced.initialSql.clear();
         if(kind==NamespaceKind::Database) {
-            if(profile.driver==DatabaseKind::RisingWave) {
+            if(isStreamingSql(profile.driver)) {
                 require(profile.database!=name && !profile.database.isEmpty(),
-                        "请从另一 RisingWave 数据库连接执行删除。");
+                        "请从另一数据库连接执行删除。");
                 administration.advanced.initialSql.clear();
             }
             if(profile.driver==DatabaseKind::SQLServer) {
@@ -633,16 +633,20 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
                 administration.database = name=="default" ? "system" : "default";
         }
         auto db=connectDatabase(administration);
-        if (administration.driver==DatabaseKind::RisingWave) {
-            const auto identity=db->executeBound(kind==NamespaceKind::Database ?
-                "SELECT id::text FROM rw_catalog.rw_databases WHERE name=$1" :
-                "SELECT id::text FROM rw_catalog.rw_schemas WHERE name=$1",
+        if (isStreamingSql(administration.driver)) {
+            const auto sql=administration.driver==DatabaseKind::Materialize ?
+                (kind==NamespaceKind::Database ? "SELECT id FROM mz_catalog.mz_databases WHERE name=$1" :
+                    "SELECT s.id FROM mz_catalog.mz_schemas s JOIN mz_catalog.mz_databases d ON d.id=s.database_id"
+                    " WHERE d.name=current_database() AND s.name=$1") :
+                (kind==NamespaceKind::Database ? "SELECT id::text FROM rw_catalog.rw_databases WHERE name=$1" :
+                    "SELECT id::text FROM rw_catalog.rw_schemas WHERE name=$1");
+            const auto identity=db->executeBound(sql,
                 {name},{2,8192,1024},cancel);
             if (identity.cancelled || cancel->load()) {result.cancelled=true;return result;}
             require(identity.error.isEmpty(),identity.error);
             require(!identity.truncated && !identity.cellTruncated && identity.rows.size()==1 &&
                 (expectedIdentity.isEmpty() || identity.rows.front().value(0).toString()==expectedIdentity),
-                "RisingWave 命名空间身份已变化，请刷新目录。");
+                "命名空间身份已变化，请刷新目录。");
         }
         if (administration.driver==DatabaseKind::Kyuubi)
             require(kyuubiSparkSession(*db,administration,cancel),"当前 Kyuubi 后端不支持 Spark Schema。");
@@ -731,11 +735,11 @@ NamespaceResult dropNamespace(const ConnectionProfile& profile,NamespaceKind kin
 QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
     require(!p.readOnly,"只读连接不能创建数据库或 Schema。");
     require(supportsNamespace(p.driver,d.kind),"此驱动不支持直接创建该类型对象。");
-    if (p.driver==DatabaseKind::RisingWave) {
+    if (isStreamingSql(p.driver)) {
         const auto isSchema=d.kind==NamespaceKind::Schema;
         const auto name=d.name.trimmed();
         require(!name.isEmpty() && !name.contains(QChar::Null) && name.toUtf8().size()<=63,
-                "请输入有效的 RisingWave 命名空间名称。");
+                "请输入有效的命名空间名称。");
         return QString(isSchema ? "CREATE SCHEMA " : "CREATE DATABASE ")+quoteIdentifier(name,p.driver)+";";
     }
     if (p.driver==DatabaseKind::Ignite3) {

@@ -1,3 +1,4 @@
+#include "navidog/materialize.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/risingwave.hpp"
 #include "navidog/tdengine.hpp"
@@ -393,13 +394,13 @@ class CachedQueryRowsDialog final : public navidog::ui::Dialog {
         grid_->setEnabled(idle);
         const bool quest = target_.driver==navidog::DatabaseKind::QuestDb;
         const bool trino = target_.driver==navidog::DatabaseKind::Dremio || navidog::isTrinoFamily(target_.driver);
-        const bool rising=target_.driver==navidog::DatabaseKind::RisingWave;
-        insert_->setEnabled(idle && (!(quest || trino || rising) || (model_->canInsertSingleRow && !model_->pendingCount())));
+        const bool streaming=navidog::isStreamingSql(target_.driver);
+        insert_->setEnabled(idle && (!(quest || trino || streaming) || (model_->canInsertSingleRow && !model_->pendingCount())));
         auto removable = !grid_->selectionModel()->selectedIndexes().isEmpty();
-        if ((quest || trino || rising) && removable) {
+        if ((quest || trino || streaming) && removable) {
             QSet<int> rows;
             for (const auto& index:grid_->selectionModel()->selectedIndexes()) rows.insert(index.row());
-            removable = (trino || rising) ? model_->canDeleteStagedRows(rows.values()) :
+            removable = (trino || streaming) ? model_->canDeleteStagedRows(rows.values()) :
                 rows.size()==1 && model_->rows[*rows.cbegin()].state==navidog::DataRowState::Inserted;
         }
         if (target_.driver==navidog::DatabaseKind::Tdengine && !navidog::tdengineCanDelete(model_->schema)) {
@@ -467,11 +468,13 @@ public:
         page.result = original;
         page.versions=versions;
         const bool trino = target.driver==navidog::DatabaseKind::Dremio || navidog::isTrinoFamily(target.driver);
-        const bool rising=target.driver==navidog::DatabaseKind::RisingWave;
-        page.editable = !(quest || trino || rising);
-        if (rising) {
+        const bool streaming=navidog::isStreamingSql(target.driver);
+        page.editable = !(quest || trino || streaming);
+        if (target.driver==navidog::DatabaseKind::RisingWave) {
             page.canInsertSingleRow=navidog::canInsertRisingWaveRows(target,table);
             page.canUpdateSingleRow=navidog::canChangeRisingWaveRows(target,table);
+        } else if (target.driver==navidog::DatabaseKind::Materialize) {
+            page.canInsertSingleRow=page.canUpdateSingleRow=navidog::canEditMaterializeRows(target,table);
         }
         if (trino) {
             page.canInsertSingleRow=table.node.tableProperties.contains("trinoIcebergVersion") ||

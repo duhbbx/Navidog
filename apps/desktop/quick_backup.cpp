@@ -1,3 +1,4 @@
+#include "navidog/materialize.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/olap_workbench.hpp"
 #include "navidog/spanner.hpp"
@@ -398,7 +399,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
         return;
     }
     const bool cql = navidog::isCqlFamily(target->driver);
-    if (navidog::isTrinoFamily(target->driver) || target->driver == DatabaseKind::RisingWave || target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::TimescaleDb ||
+    if (navidog::isTrinoFamily(target->driver) || navidog::isStreamingSql(target->driver) || target->driver == DatabaseKind::SQLServer || target->driver == DatabaseKind::TimescaleDb ||
         target->driver == DatabaseKind::CockroachDb || target->driver==DatabaseKind::YugabyteDb ||
         target->driver==DatabaseKind::PolarDbPostgres || target->driver==DatabaseKind::IvorySql || target->driver==DatabaseKind::HighGo || usesGaussWireCatalog(target->driver) ||
         usesPostgresCoordinator(target->driver) || target->driver==DatabaseKind::Doltgres || usesPostgresJdbcBindings(target->driver) ||
@@ -438,6 +439,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             : target->driver==DatabaseKind::BigQuery ? "BigQuery 数据集结构"
             : target->driver==DatabaseKind::SapHana ? "SAP HANA Schema 结构"
             : navidog::isSpanner(target->driver) ? "Spanner Schema 结构"
+            : target->driver==DatabaseKind::Materialize ? "Materialize 数据库 / Schema 结构"
             : target->driver==DatabaseKind::RisingWave ? "RisingWave Schema 结构"
             : target->driver == DatabaseKind::Dolt ? (withData ? "Dolt 数据库结构和数据" : "Dolt 数据库结构")
             : target->driver == DatabaseKind::TimescaleDb ? (withData ? "TimescaleDB 结构和数据" : "TimescaleDB 结构")
@@ -492,6 +494,8 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
                     return navidog::exportHanaSchema(profile,node,destination,task);
                 if (navidog::isSpanner(profile.driver))
                     return navidog::exportSpannerSchema(profile,node,destination,task);
+                if (profile.driver==DatabaseKind::Materialize)
+                    return navidog::exportMaterializeStructure(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::RisingWave)
                     return navidog::exportRisingWaveSchema(profile,node,destination,task);
                 if (profile.driver==DatabaseKind::BigQuery)

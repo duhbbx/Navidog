@@ -705,6 +705,18 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
         }
         break;
     }
+    case E::Materialize:
+        for (const auto& row : read(db,"SELECT name,id,rolcanlogin,rolsuper FROM mz_catalog.mz_roles ORDER BY name",cancel).rows) {
+            const auto name=row.value(0).toString();
+            const auto yes=[](const QVariant& value) {
+                return value.toBool() && value.toString()!="f" && value.toString()!="false";
+            };
+            const bool fixed=name==p.user || !row.value(1).toString().startsWith('u');
+            const bool login=yes(row.value(2));
+            out.principals<<ServerPrincipal{name,{},login ? P::User : P::Role,yes(row.value(3)) ? "超级角色" :
+                login ? "可登录" : "角色",fixed};
+        }
+        break;
     case E::RisingWave:
         for (const auto& row : read(db,"SELECT name,is_super,can_login FROM rw_catalog.rw_users ORDER BY name",cancel).rows) {
             const auto name=row.value(0).toString();
@@ -1196,6 +1208,18 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
         appendRows(details,read(db,"SELECT ROLE_NAME,IS_GRANTABLE FROM SYS.GRANTED_ROLES WHERE GRANTEE="+key,cancel),"所属角色");
         appendRows(details,read(db,"SELECT PRIVILEGE,SCHEMA_NAME,OBJECT_NAME,IS_GRANTABLE FROM SYS.GRANTED_PRIVILEGES WHERE GRANTEE="+key,cancel),"直接授权");
         break;
+    case E::Materialize:
+        readSection(details.notice,cancel,"角色成员关系",[&] {
+            const auto memberships="SELECT r.name,m.name,g.name FROM mz_catalog.mz_role_members x"
+                " JOIN mz_catalog.mz_roles r ON r.id=x.role_id JOIN mz_catalog.mz_roles m ON m.id=x.member"
+                " JOIN mz_catalog.mz_roles g ON g.id=x.grantor";
+            appendRows(details,read(db,QString(memberships)+" WHERE m.name="+key+" ORDER BY r.name",cancel),"所属角色");
+            appendRows(details,read(db,QString(memberships)+" WHERE r.name="+key+" ORDER BY m.name",cancel),"成员");
+        });
+        readSection(details.notice,cancel,"直接授权",[&] {
+            appendRows(details,read(db,"SHOW PRIVILEGES FOR "+quoteIdentifier(principal.name,p.driver),cancel),"直接授权");
+        });
+        break;
     case E::RisingWave: {
         const auto prefix=literal(principal.name+'=');
         const auto catalog=[&](const QString& sql,const QString& label) {
@@ -1534,6 +1558,9 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
         }
         return schemas;
     }
+    case E::Materialize:
+        return firstColumn(read(db,"SELECT s.name FROM mz_catalog.mz_schemas s JOIN mz_catalog.mz_databases d ON s.database_id=d.id"
+            " WHERE d.name=current_database() ORDER BY s.name",cancel));
     case E::RisingWave:
         return firstColumn(read(db,"SELECT name FROM rw_catalog.rw_schemas WHERE name NOT IN "
             "('rw_catalog','pg_catalog','information_schema') ORDER BY name",cancel));
@@ -1643,6 +1670,10 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::Materialize && scope==S::Relation)
+        return firstColumn(read(db,"SELECT o.name FROM mz_catalog.mz_objects o JOIN mz_catalog.mz_schemas s ON s.id=o.schema_id"
+            " JOIN mz_catalog.mz_databases d ON d.id=s.database_id WHERE d.name=current_database() AND s.name="+literal(schema)+
+            " AND o.type IN ('table','view','materialized-view','source') ORDER BY o.name",cancel));
     if (engine==E::RisingWave && scope==S::Relation)
         return firstColumn(read(db,"SELECT r.name FROM rw_catalog.rw_tables r JOIN rw_catalog.rw_schemas s ON s.id=r.schema_id "
             "WHERE s.name="+literal(schema)+" ORDER BY r.name",cancel));

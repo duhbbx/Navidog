@@ -1,3 +1,4 @@
+#include "navidog/materialize.hpp"
 #include "dremio.hpp"
 #include "navidog/nacos_accounts.hpp"
 #include "navidog/informix.hpp"
@@ -1196,6 +1197,40 @@ QString build(const ConnectionProfile &p, const ServerAccountChange &change, boo
         checkName(change.object,128,false);
         return verb+change.privilege+" ON "+schema+"."+quoteIdentifier(change.object,p.driver)+recipient+
             (change.option?" WITH GRANT OPTION":"");
+    }
+    if (engine==E::Materialize) {
+        const auto quote=[&](const QString& value) {
+            checkName(value,63,false);
+            if (value.toUtf8().size()>63 || value.startsWith("mz_") || value.compare("public",Qt::CaseInsensitive)==0)
+                fail("请输入有效的 Materialize 用户标识符。");
+            return quoteIdentifier(value,p.driver);
+        };
+        const auto role=quote(change.principal.name);
+        if (change.principal.name==p.user && change.action!=A::Password)
+            fail("请选择其他 Materialize 角色。");
+        if (change.action==A::Drop) return "DROP ROLE "+role;
+        if (change.action==A::Enable || change.action==A::Disable)
+            return "ALTER ROLE "+role+(change.action==A::Enable ? " LOGIN" : " NOLOGIN");
+        if (change.action==A::Create || change.action==A::Password) {
+            if (change.action==A::Create && change.principal.kind==P::Role) return "CREATE ROLE "+role;
+            checkName(change.password,1024,false);
+            return (change.action==A::Create ? "CREATE ROLE "+role+" LOGIN PASSWORD " : "ALTER ROLE "+role+" PASSWORD ")+
+                (preview ? QString("'[密码已隐藏]'") : pgLiteral(change.password));
+        }
+        const auto revoke=change.action==A::Revoke;
+        const auto verb=QString(revoke ? "REVOKE " : "GRANT ");
+        const auto to=(revoke ? " FROM " : " TO ")+role;
+        if (change.scope==S::Membership) return verb+quote(change.object)+to;
+        if (change.scope==S::Database)
+            return verb+change.privilege+" ON DATABASE "+quote(p.database)+to;
+        CatalogNode node;
+        node.schema=change.schema;
+        if (isSystemCatalogNode(p.driver,node)) fail("请选择 Materialize 用户 Schema。");
+        if (change.scope==S::Schema)
+            return verb+change.privilege+" ON SCHEMA "+quote(change.schema)+to;
+        node.database=p.database;
+        node.object=change.object;
+        return verb+change.privilege+" ON TABLE "+materializeQualifiedName(node)+to;
     }
     if (engine==E::RisingWave) {
         const auto quote=[&](const QString& value) {

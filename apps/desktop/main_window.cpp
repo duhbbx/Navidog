@@ -1045,6 +1045,11 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 showObjectProperties(id, node);
                 return;
             }
+            if (p.driver==navidog::DatabaseKind::Materialize && (node.kind=="streamSource" || node.kind=="streamSink")) {
+                if (node.kind=="streamSink" || definition) openSource(item,true);
+                else if (!service_.operationBusy()) createDataPane(p,node)->requestRefresh();
+                return;
+            }
             if (p.driver==navidog::DatabaseKind::RisingWave && node.kind=="streamSource") {
                 if (definition) openSource(item,true);
                 else showObjectProperties(id,node);
@@ -1267,7 +1272,7 @@ void MainWindow::openTableDesigner(const QString &id, navidog::CatalogNode n, bo
         n.name.clear();
         if (it->driver==navidog::DatabaseKind::Ignite3) n.key.clear();
         if ((navidog::usesUpstreamPostgres(it->driver) || it->driver==navidog::DatabaseKind::KwDb ||
-             it->driver==navidog::DatabaseKind::RisingWave) && n.schema.isEmpty())
+             navidog::isStreamingSql(it->driver)) && n.schema.isEmpty())
             n.schema = "public";
         if (it->driver == navidog::DatabaseKind::SQLServer &&
             n.schema.isEmpty())

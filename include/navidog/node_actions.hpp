@@ -108,7 +108,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access || driver==DatabaseKind::QuestDb || driver==DatabaseKind::KwDb || driver==DatabaseKind::Tdengine || driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) a<<A::DatabaseConsole<<A::SearchDatabase;
-        if (driver==DatabaseKind::RisingWave) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile<<A::SearchDatabase;
+        if (isStreamingSql(driver)) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile<<A::SearchDatabase;
         if (driver==DatabaseKind::NebulaGraph) a<<A::DesignGraphObject;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
@@ -199,7 +199,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         (supportsSourceDesign(driver, kind) || supportsMaterializedViewRefresh(driver))) {
         QVector<A> actions{A::Preview, A::NewQuery};
         if (driver == DatabaseKind::Trino || driver == DatabaseKind::QuestDb || driver==DatabaseKind::GBase8s || driver == DatabaseKind::ClickHouse || driver==DatabaseKind::Databend || driver == DatabaseKind::MySQL || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || usesNativePostgres(driver) ||
-            hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver) || driver==DatabaseKind::RisingWave) actions << A::EditSource;
+            hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver) || isStreamingSql(driver)) actions << A::EditSource;
         if (supportsMaterializedViewRefresh(driver)) actions << A::RefreshMaterializedView;
         if (supportsObjectRename(driver, kind)) actions << A::RenameObject;
         if (!materializedViewSettings(driver).isEmpty()) actions << A::EditMaterializedViewSettings;
@@ -369,6 +369,23 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (QStringList{"columns","primaryKeys","indexes"}.contains(kind)) return {A::Refresh,A::CopyName};
         if (QStringList{"column","primaryKey","index"}.contains(kind)) return {A::ObjectProperties,A::CopyName};
         return {A::CopyName};
+    }
+    if (driver==DatabaseKind::Materialize) {
+        if (kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewDatabase,A::NewSchema,
+            A::DropNamespace,A::DropCascade,A::DumpDatabaseSql,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::SearchDatabase,A::Refresh,A::CopyName};
+        if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
+            A::DropNamespace,A::DropCascade,A::NewQuery,A::DatabaseConsole,A::RunDatabaseSqlFile,A::SearchDatabase,A::NewTable,
+            A::NewSourceList,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh,A::CopyName};
+        if (kind=="tables") return {A::NewTable,A::ClearAllTables,A::DropAllTables,A::Refresh,A::CopyName};
+        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,A::AlterTable,
+            A::RenameTable,A::DropTable,A::DropCascade,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,
+            A::DumpTable,A::GenerateTableData,A::Dictionary,A::TablePermissions,A::MaintainTable,A::TableModel,A::Refresh,A::CopyName};
+        if (kind=="column" || kind=="builtin") return {A::ObjectProperties,A::CopyName};
+        if (kind=="index") return {A::Definition,A::ObjectProperties,A::RenameObject,A::DropSource,A::CopyName};
+        if (kind=="columns" || kind=="indexes" || kind=="builtins") return {A::Refresh,A::CopyName};
+        if (kind=="streamSources" || kind=="streamSinks") return {A::NewSource,A::Refresh,A::CopyName};
+        if (kind=="streamSource") return {A::Preview,A::Definition,A::ObjectProperties,A::DropSource,A::DropCascade,A::Refresh,A::CopyName};
+        if (kind=="streamSink") return {A::Definition,A::ObjectProperties,A::DropSource,A::Refresh,A::CopyName};
     }
     if (driver==DatabaseKind::RisingWave) {
         if (kind=="database") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,

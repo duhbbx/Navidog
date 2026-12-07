@@ -135,7 +135,7 @@ public:
         else if(kind==K::Dameng)options=QStringList{"INT","BIGINT","SMALLINT","TINYINT","BIT","DECIMAL(18,2)","NUMBER","FLOAT","DOUBLE","VARCHAR(255)","CHAR(1)","DATE","TIME","TIMESTAMP","DATETIME","VARBINARY(255)","CLOB","BLOB"};
         else if(kind==K::SQLServer)options=QStringList{"INT","BIGINT","NVARCHAR(255)","VARCHAR(255)","DECIMAL(18,2)","BIT","DATETIME2","VARBINARY(MAX)"};
         else if(usesTranswarpWarehouse(kind))options=QStringList{"INT","BIGINT","STRING","VARCHAR(255)","DECIMAL(18,2)","BOOLEAN","DATE","TIMESTAMP","BINARY"};
-        else if(kind==K::RisingWave)options=QStringList{"smallint","integer","bigint","varchar","text","numeric","boolean","date","timestamp","timestamptz","jsonb","bytea","integer[]"};
+        else if(isStreamingSql(kind))options=QStringList{"smallint","integer","bigint","varchar","text","numeric","boolean","date","timestamp","timestamptz","jsonb","bytea","integer[]"};
         else if(navidog::usesNativePostgres(kind))options=QStringList{"integer","bigint","varchar(255)","text","numeric(18,2)","boolean","timestamp","date","jsonb","uuid","bytea"};
         else options=QStringList{"INT","BIGINT","VARCHAR(255)","TEXT","DECIMAL(18,2)","TINYINT","DATETIME","TIMESTAMP","DATE","JSON","BLOB"};
         types->addItems(options);return types;
@@ -642,6 +642,11 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         generation->hide();
     }
     for(int c=0;c<model->columnCount();++c)fields->setColumnHidden(c,!QVector<int>{0,1,2,3,6,11,12}.contains(c));fields->setColumnHidden(6,p.driver==K::SQLite);auto order=QVector<int>{0,1,11,12,2,3,6};for(int pos=0;pos<order.size();++pos)fields->horizontalHeader()->moveSection(fields->horizontalHeader()->visualIndex(order[pos]),pos);fields->setColumnWidth(0,180);fields->setColumnWidth(1,170);fields->setColumnWidth(11,90);fields->setColumnWidth(12,70);fields->setColumnWidth(2,85);fields->setColumnWidth(3,55);fields->setColumnWidth(6,250);fields->horizontalHeader()->setStretchLastSection(false);
+    if (p.driver==K::Materialize) {
+        fields->setColumnHidden(12,true);
+        if (!existing) fields->setColumnHidden(4,false);
+        properties->hide();
+    }
     if (navidog::usesSparkObjectDialect(p.driver) || p.driver==K::Databend) fields->setColumnHidden(3,true);
     if (p.driver==K::Access) {
         fields->setColumnHidden(6,true);
@@ -921,7 +926,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             ((isSpanner(p.driver) || p.driver==K::SapHana) && type==O::Trigger))
             sections->setTabVisible(tab,false);
         if (p.driver==K::KwDb && (type==O::Trigger || navidog::kwdbTimeSeries(n))) sections->setTabVisible(tab,false);
-        if (p.driver==K::RisingWave) {
+        if (isStreamingSql(p.driver)) {
             if (type!=O::Index) sections->setTabVisible(tab,false);
             else for (const auto column : {2,4,5,6}) view->hideColumn(column);
         }
@@ -1324,7 +1329,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     }
     menu.execAt(fields->viewport()->mapToGlobal(at),fields);});
     if (p.driver == K::TdSql) baseline.tdSqlLayout = "single";
-    if(!existing){navidog::TableColumn c;c.name="id";c.type=p.driver==K::SpannerPostgres?"bigint":(p.driver==K::BigQuery || p.driver==K::Spanner)?"INT64":p.driver==K::Access?"LONG":navidog::usesOracleSql(p.driver)?"NUMBER":p.driver==K::ManticoreSearch?"BIGINT":p.driver==K::ClickHouse?"UInt64":"INTEGER";c.primaryKey=(p.driver==K::Databend || p.driver==K::GBase8a || p.driver==K::QuestDb)?0:1;c.nullable=false;
+    if(!existing){navidog::TableColumn c;c.name="id";c.type=p.driver==K::SpannerPostgres?"bigint":(p.driver==K::BigQuery || p.driver==K::Spanner)?"INT64":p.driver==K::Access?"LONG":navidog::usesOracleSql(p.driver)?"NUMBER":p.driver==K::ManticoreSearch?"BIGINT":p.driver==K::ClickHouse?"UInt64":"INTEGER";c.primaryKey=(p.driver==K::Databend || p.driver==K::GBase8a || p.driver==K::QuestDb || p.driver==K::Materialize)?0:1;c.nullable=false;
         if (p.driver==K::QuestDb) {
             c.name="ts";
             c.type="TIMESTAMP";

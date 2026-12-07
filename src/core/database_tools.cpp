@@ -1,3 +1,4 @@
+#include "navidog/materialize.hpp"
 #include "dremio.hpp"
 #include "hsql_objects.hpp"
 #include "navidog/kwdb.hpp"
@@ -173,7 +174,7 @@ QString dataPredicate(const TableColumn& column, K driver, const DatabaseSearchR
         const auto position = (isMySqlFamily(driver) || isAnalyticalMySql(driver) ? "LOCATE(" + needle + "," + value
             : driver == K::SQLServer ? "CHARINDEX(" + needle + "," + value
             : driver==K::RisingWave ? "POSITION("+needle+" IN "+value
-            : usesPostgresCompatibleSql(driver) ? "STRPOS(" + value + "," + needle
+            : (driver==K::Materialize || usesPostgresCompatibleSql(driver)) ? "STRPOS(" + value + "," + needle
             : driver == K::ClickHouse ? "position(" + value + "," + needle
             : driver==K::Snowflake ? "POSITION("+needle+","+value
             : "INSTR(" + value + "," + needle) + ")";
@@ -241,6 +242,7 @@ bool isSystemSchema(K driver, const QString& schema) {
         "information_schema", "performance_view_schema", "sys", "system"}.contains(name);
     if (driver==K::BigQuery) return name=="information_schema" || name.startsWith("_script") || name.startsWith("_session");
     if (isSpanner(driver)) return name=="information_schema" || name=="spanner_sys" || (driver==K::SpannerPostgres && name=="pg_catalog");
+    if (driver==K::Materialize) return name=="pg_catalog" || name=="information_schema" || name.startsWith("mz_");
     if (driver==K::RisingWave) return name=="information_schema" || name=="rw_catalog" || name=="pg_catalog";
     if (driver==K::Phoenix) return name=="system" || name=="hbase" || name=="information_schema";
     if (driver==K::Exasol) return name=="sys" || name=="exa_statistics" || name=="information_schema";
@@ -424,6 +426,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
+    if (kind==K::Materialize) return !withData;
     if (kind==K::RisingWave) return schema && !withData;
     if (kind==K::HsqlDb || kind==K::Derby) return schema && !withData;
     if (kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || kind==K::Firebird) return !schema;
@@ -642,7 +645,7 @@ DatabaseProperties loadDatabaseProperties(const ConnectionProfile& profile, cons
     if (isMySqlFamily(target.driver) || target.driver==K::GBase8a) {
         properties.charset = row.value(1).toString();
         properties.collation = row.value(2).toString();
-    } else if (usesPostgresCatalogDdl(target.driver) || target.driver==K::Doltgres || target.driver==K::RisingWave) {
+    } else if (usesPostgresCatalogDdl(target.driver) || target.driver==K::Doltgres || isStreamingSql(target.driver)) {
         properties.owner = row.value(1).toString();
         properties.charset = row.value(2).toString();
         properties.collation = row.value(3).toString();
@@ -774,7 +777,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool cnos=profile.driver==K::CnosDb;
     const bool ignite=profile.driver==K::Ignite3 || profile.driver==K::Ignite2;
     const bool kwdb=profile.driver==K::KwDb;
-    const bool risingWave=profile.driver==K::RisingWave;
+    const bool streaming=isStreamingSql(profile.driver);
     QSet<QString> globalObjects;
     const bool flatServer=manticore || quest;
     const bool access=profile.driver==K::Access;
@@ -857,7 +860,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         return out;
     }
     const bool dremio=profile.driver==K::Dremio;
-    const bool scopedCatalog=ownerCatalog || hiveSchema || spark || cql || bigquery || spanner || dremio || ignite || risingWave;
+    const bool scopedCatalog=ownerCatalog || hiveSchema || spark || cql || bigquery || spanner || dremio || ignite || streaming;
     const bool sqlite = isFileDatabase(profile.driver);
     const bool service = usesSchemaAtConnection(profile.driver) && !spark;
     const auto schemaFilter = flatServer || isMySqlFamily(profile.driver) || isAnalyticalMySql(profile.driver) || profile.driver == K::SQLite ? QString{} : request.schema;
@@ -885,7 +888,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             if (ownerCatalog && scope.second.isEmpty()) candidates[{scope.first, profile.user.toUpper()}] << QString{};
         }
     } catch (const std::exception&) { warn("无法读取本地对象索引"); }
-    const bool wholeConnection = risingWave ? database.isEmpty() :
+    const bool wholeConnection = streaming ? database.isEmpty() :
         scopedCatalog ? schemaFilter.isEmpty() : !service && !sqlite && database.isEmpty();
     std::unique_ptr<Database> discovery;
     if (!flatServer && !wholeConnection) {
@@ -926,8 +929,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                         for (const auto& item:scopes.nodes) addScope(node.database,item.schema);
                         continue;
                     }
-                    if (!candidates.contains({node.database, risingWave ? schemaFilter : QString{}}))
-                        addScope(node.database, risingWave ? schemaFilter : QString{});
+                    if (!candidates.contains({node.database, streaming ? schemaFilter : QString{}}))
+                        addScope(node.database, streaming ? schemaFilter : QString{});
                 }
             }
         } catch (const std::exception& e) { warn("无法读取连接目录：" + QString::fromUtf8(e.what())); }
@@ -1006,7 +1009,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     const auto now = QDateTime::currentMSecsSinceEpoch();
                     if (!read || ((!access || codeSearch) && !read->definitionsRead) || read->invalidated || read->refreshedMs > now ||
                         now - read->refreshedMs >= MetadataSnapshot::ttlMs) continue;
-                    if (!flatServer && !tdengine && !iotdb && !cnos && !kwdb && !access && !bigquery && !spanner && !ignite && !risingWave && needsSeparateComments && !candidate.endsWith("-fields")) {
+                    if (!flatServer && !tdengine && !iotdb && !cnos && !kwdb && !access && !bigquery && !spanner && !ignite && !streaming && needsSeparateComments && !candidate.endsWith("-fields")) {
                         if (namesSearch && (!namesOnlySnapshot || read->refreshedMs > namesOnlySnapshot->refreshedMs))
                             namesOnlySnapshot = std::move(read);
                         continue;
@@ -1031,7 +1034,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                     access ? collectAccessMetadata(*db,target,cancel,true,codeSearch,accessIndexes) :
                     bigquery ? collectBigQueryMetadata(*db,target,scope.second,cancel,bigQueryFields,codeSearch,bigQueryIndexes) :
                     spanner ? collectSpannerMetadata(*db,target,scope.second,cancel,codeSearch) :
-                    risingWave ? collectRisingWaveMetadata(*db,target,scope.second,cancel,true) :
+                    profile.driver==K::Materialize ? collectMaterializeMetadata(*db,target,scope.second,cancel,true) :
+                    profile.driver==K::RisingWave ? collectRisingWaveMetadata(*db,target,scope.second,cancel,true) :
                     dremio ? collectDremioMetadata(*db,target,scope.second,cancel,request.separateFields,codeSearch) :
                     search_detail::collect(*db, target, scope.second, cancel, includeSystemCatalog);
                 if (manticore) fresh.key += manticoreSearchSuffix;
@@ -1098,10 +1102,13 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
             node.name = node.object = object.name;
             node.database = (sqlite || service) && !bigquery ? QString{} : object.database;
             if (cnos) node.detail=object.type;
-            if (risingWave) {
-                if (object.kind=="schema") node.object.clear();
-                else if (relation || routine) node.key=object.key;
-                else if (object.kind=="index") node.object=object.packageName;
+            if (streaming) {
+                node.key=object.key;
+                if (object.kind=="schema" || object.kind=="database") node.object.clear();
+                else if (object.kind=="index" && profile.driver==K::RisingWave) {
+                    node.key.clear();
+                    node.object=object.packageName;
+                }
             }
             if (ignite) {
                 node.key=object.key;

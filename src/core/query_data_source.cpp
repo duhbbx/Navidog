@@ -1,3 +1,4 @@
+#include "navidog/materialize.hpp"
 #include "h2_objects.hpp"
 #include "hsql_objects.hpp"
 #include "derby_objects.hpp"
@@ -119,7 +120,7 @@ std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind, boo
             name.replace(QString(2, close), QString(close));
         }
         if (name.isEmpty() || (!ivoryDelimited && part.contains('\\')) || name.startsWith('#') ||
-            relation.names.size() == (kind==DatabaseKind::Dremio || (kind==DatabaseKind::IoTDb && !iotdbTable) ? 128 : (isTrinoFamily(kind) || kind==DatabaseKind::KwDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::BigQuery || kind==DatabaseKind::DuckDb) ? 3 : 2))
+            relation.names.size() == (kind==DatabaseKind::Dremio || (kind==DatabaseKind::IoTDb && !iotdbTable) ? 128 : (isTrinoFamily(kind) || kind==DatabaseKind::KwDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::BigQuery || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Materialize) ? 3 : 2))
             return {};
         relation.names << name;
         relation.identifiers << identifier;
@@ -400,7 +401,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    if (driver==DatabaseKind::RisingWave) return true;
+    if (isStreamingSql(driver)) return true;
     if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) return true;
     return isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby || driver==DatabaseKind::Dremio || isTrinoFamily(driver) || usesInformixObjectCatalog(driver) || usesVerifiedJdbcBaseTables(driver) || driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Phoenix ||
@@ -986,7 +987,7 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         const auto relation = simpleSelect(text, kind,profile.iotdbTable);
         if (!relation)
             return {};
-        if (kind==K::RisingWave) {
+        if (isStreamingSql(kind)) {
             CatalogNode node;
             node.kind="table";
             node.database=profile.database;
@@ -994,17 +995,20 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
                 return relation->identifiers[index].startsWith('"') ? relation->names[index] : relation->names[index].toLower();
             };
             node.object=node.name=identifier(relation->names.size()-1);
-            if (relation->names.size()==2) node.schema=identifier(0);
+            if (relation->names.size()>=2) node.schema=identifier(relation->names.size()-2);
             else {
                 const auto current=database.execute("SELECT current_schema()",{2,8192,1024},cancel);
                 if (!current.error.isEmpty() || current.cancelled || current.rows.size()!=1) return {};
                 node.schema=current.rows.front().value(0).toString();
                 if (node.schema.isEmpty()) return {};
             }
+            if (relation->names.size()==3) node.database=identifier(0);
             if (isSystemCatalogNode(kind,node)) return {};
-            auto table=readRisingWaveTable(database,profile,node,cancel,false);
+            auto table=readTableDefinition(database,profile,node,cancel,false);
             QueryDataSource source{table.node.database,table.node.schema,node.object,relation->filter};
-            if (!snapshot || !canInsertRisingWaveRows(profile,table) || snapshot->truncated ||
+            const bool writable=kind==K::RisingWave ? canInsertRisingWaveRows(profile,table) :
+                canEditMaterializeRows(profile,table);
+            if (!snapshot || !writable || snapshot->truncated ||
                 snapshot->cellTruncated || snapshot->cancelled || !snapshot->error.isEmpty()) return source;
             QStringList fields;
             for (const auto& field : table.columns) fields<<field.name;

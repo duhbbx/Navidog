@@ -340,6 +340,26 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(profile,change),std::runtime_error);
     }
 
+    void materializeUsesSqlRolesAndMembership() {
+        ConnectionProfile profile;
+        profile.driver=K::Materialize;
+        profile.database="dev";
+        profile.user="localadmin";
+        QCOMPARE(accountEngine(profile.driver),E::Materialize);
+        ServerAccountChange change;
+        change.principal={"reporter",{},P::Role,{},false};
+        QCOMPARE(previewServerAccountChange(profile,change),QString(R"(CREATE ROLE "reporter")"));
+        change.action=A::Grant;
+        change.scope=S::Membership;
+        change.object="reader";
+        QCOMPARE(previewServerAccountChange(profile,change),QString(R"(GRANT "reader" TO "reporter")"));
+        change.scope=S::Database;
+        change.privilege="USAGE";
+        QCOMPARE(previewServerAccountChange(profile,change),QString(R"(GRANT USAGE ON DATABASE "dev" TO "reporter")"));
+        change.option=true;
+        QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(profile,change),std::runtime_error);
+    }
+
     void risingWaveUsesNativeUserAndGrantSyntax() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::RisingWave;

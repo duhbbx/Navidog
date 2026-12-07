@@ -1,3 +1,4 @@
+#include "navidog/materialize.hpp"
 #include "h2_objects.hpp"
 #include "hsql_objects.hpp"
 #include "derby_objects.hpp"
@@ -87,6 +88,13 @@ QString bindColumn(QVector<QVariant>& args,const QVariant& value,K k,const Table
         if (!valid.match(type).hasMatch()) fail("无法验证 SAP HANA 字段类型。");
         if (type.startsWith("BINARY") || type.startsWith("VARBINARY")) return marker;
         return "CAST("+marker+" AS "+type+")";
+    }
+    if (k==K::Materialize && column.type.compare("bytea",Qt::CaseInsensitive)==0 &&
+        !isNull(value) && value.userType()!=QMetaType::QByteArray) {
+        const auto hex=value.toString().trimmed();
+        static const QRegularExpression bytes(R"(\A(?:[0-9A-Fa-f]{2})*\z)");
+        if (!bytes.match(hex).hasMatch()) fail("二进制字段请输入十六进制值。");
+        args.last()=QByteArray::fromHex(hex.toLatin1());
     }
     if (k==K::SpannerPostgres) {
         if (!spannerPostgresScalarColumn(column)) fail("请选择可绑定的 Spanner PostgreSQL 标量字段。");
@@ -1073,7 +1081,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
             return condition==DataFilter::Contains ? "STRPOS("+expression+", "+text+") > 0" :
                 "STARTS_WITH("+expression+", "+text+")";
         }
-        if (kind==K::SpannerPostgres || kind==K::RisingWave) {
+        if (kind==K::SpannerPostgres || isStreamingSql(kind)) {
             if (kind==K::SpannerPostgres && (!spannerPostgresScalarColumn(info) || info.type.compare("bytea",Qt::CaseInsensitive)==0))
                 fail("请选择可转换为文本的 Spanner PostgreSQL 字段。");
             const auto text=bind(args,value.toString(),kind);
@@ -1918,7 +1926,7 @@ std::optional<EditableQuerySnapshot> trinoEditableQuerySnapshot(Database& db,
 }
 
 bool supportsDataBrowsing(DatabaseKind kind) {
-    if (kind==K::RisingWave) return true;
+    if (isStreamingSql(kind)) return true;
     return supportsDataEditing(kind) || kind==K::Dremio || kind==K::CnosDb || kind==K::IoTDb || kind==K::Tdengine || kind==K::QuestDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind==K::Databend || kind==K::Kylin || kind==K::Hive || kind == K::ClickHouse || isTrinoFamily(kind) || isCqlFamily(kind);
 }
 QString bindDataColumn(QVector<QVariant>& bindings, const QVariant& value, DatabaseKind driver, const TableColumn& column) {
@@ -2129,6 +2137,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
     try {
         if(!supportsDataBrowsing(p.driver))fail("此引擎暂使用查询预览");
         if(request.node.kind!="table" && request.node.kind!="view" && request.node.kind!="materializedView" &&
+            !(p.driver==K::Materialize && request.node.kind=="streamSource") &&
             !(p.driver==K::IoTDb && request.node.kind=="iotdbDevice") &&
             !(p.driver==K::CnosDb && request.node.kind=="cnosStream"))
             fail("请选择表或视图");
@@ -2142,7 +2151,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             cached.database.reset();
             cached.schemaAge.invalidate();
             auto target=usesInformixObjectCatalog(p.driver) ? informixObjectProfile(p,request.node) : p;
-            if (p.driver==K::RisingWave) target=scopeDatabase(p,request.node);
+            if (isStreamingSql(p.driver)) target=scopeDatabase(p,request.node);
             if (p.driver==K::Access) {
                 target.readOnly=true;
                 target.advanced.initialSql.clear();
@@ -2457,7 +2466,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     const auto &value = request.afterKey[j];
                     const bool nullableSort = !keys.contains(key) && out.schema.columns[key].nullable;
                     const bool nullsLast = nullableSort && (explicitNullsLast(k) ||
-                        (usesNativePostgres(k) || k==K::RisingWave || usesOracleSql(k) ? !descending : descending));
+                        (usesNativePostgres(k) || isStreamingSql(k) || usesOracleSql(k) ? !descending : descending));
                     if (isNull(value)) {
                         if (!nullableSort)
                             fail("分页主键不能为 NULL");
@@ -2500,7 +2509,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             }
         }
         if (k==K::KwDb && kwdbTimeSeries(out.schema.node) && order.isEmpty()) order << columns.front() + " ASC";
-        if (k==K::RisingWave && order.isEmpty())
+        if (isStreamingSql(k) && order.isEmpty())
             for (const auto& column : columns) order<<"CAST("+column+" AS TEXT) ASC";
         auto from = " FROM " + (analytical ? analyticalDataName(out.schema.node, k)
                                            : tableQualifiedName(p, out.schema.node));
@@ -2560,7 +2569,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             else sql="SELECT * FROM ("+sql+") WHERE ROWNUM <= "+upper;
         } else if (k==K::Hive) {
             sql+=QString(" LIMIT %1,%2").arg(request.offset).arg(request.pageSize+1);
-        } else if (hasAnalyticalJdbcWorkbench(k) || k==K::Kylin || k==K::RisingWave || isSpanner(k) || k==K::SapHana || k==K::Snowflake || k==K::DatabricksSql || k==K::Impala || usesTranswarpWarehouse(k)) {
+        } else if (hasAnalyticalJdbcWorkbench(k) || k==K::Kylin || isStreamingSql(k) || isSpanner(k) || k==K::SapHana || k==K::Snowflake || k==K::DatabricksSql || k==K::Impala || usesTranswarpWarehouse(k)) {
             if (k==K::Impala && request.offset && order.isEmpty()) fail("请选择可排序字段以继续翻页。");
             sql+=QString(" LIMIT %1").arg(request.pageSize+1);
             if (!out.keyset && request.offset) sql+=QString(" OFFSET %1").arg(request.offset);
@@ -2580,6 +2589,13 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         if(out.result.rows.size()>request.pageSize)out.result.rows.removeLast();
         if(versioned || warehouseVersioned || !trinoVersion.isEmpty() || prestoDelete){out.result.columns.removeLast();if(!out.result.columnTypes.isEmpty())out.result.columnTypes.removeLast();for(auto& row:out.result.rows){out.versions<<row.takeLast().toString();}}
         else out.versions.resize(out.result.rows.size());
+        if (k==K::Materialize) {
+            out.canInsertSingleRow=canEditMaterializeRows(p,out.schema);
+            out.canUpdateSingleRow=out.canInsertSingleRow && !out.result.cellTruncated && !out.result.truncated;
+            out.readOnlyReason=out.canInsertSingleRow ? "每次提交可新增一行、修改一行或删除最多 25 行。修改或删除前会核对原值唯一性。" :
+                "此 Materialize 对象仅供查看。";
+            return out;
+        }
         if (k==K::RisingWave) {
             out.canInsertSingleRow=canInsertRisingWaveRows(p,out.schema);
             out.canUpdateSingleRow=canChangeRisingWaveRows(p,out.schema) && !out.result.cellTruncated && !out.result.truncated;
@@ -2672,15 +2688,18 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
     return out;
 }
 DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinition& schema,const QVector<DataRowChange>& changes,const Cancellation& cancel) {
-    if (p.driver==K::RisingWave) {
+    if (isStreamingSql(p.driver)) {
         DataCommitResult result;
         try {
-            if (!canInsertRisingWaveRows(p,schema)) fail("请选择可写的 RisingWave 用户表。");
+            const bool rising=p.driver==K::RisingWave;
+            if (rising ? !canInsertRisingWaveRows(p,schema) : !canEditMaterializeRows(p,schema))
+                fail("请选择可写用户表。");
             if (cancel->load()) { result.cancelled=true; return result; }
             auto profile=scopeDatabase(p,schema.node);
             profile.advanced.initialSql.clear();
             auto db=connectDatabase(profile);
-            return writeRisingWaveRows(*db,profile,schema,changes,cancel);
+            return rising ? writeRisingWaveRows(*db,profile,schema,changes,cancel) :
+                writeMaterializeRows(*db,profile,schema,changes,cancel);
         } catch (const std::exception& error) {
             result.error=QString::fromUtf8(error.what());
             result.cancelled=cancel->load();

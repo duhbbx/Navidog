@@ -372,7 +372,7 @@ QVector<int> filterCachedDocuments(const QueryResult& result, const QString& fil
 }
 
 bool supportsCachedSqlWhere(DatabaseKind driver) {
-    if (driver==DatabaseKind::RisingWave) return true;
+    if (isStreamingSql(driver)) return true;
     if (supportsVectorService(driver) || isEtcd(driver) || driver==DatabaseKind::ZooKeeper || driver==DatabaseKind::Consul || driver==DatabaseKind::Nacos) return true;
     if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) return true;
     return isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby || driver==DatabaseKind::Dremio || isTrinoFamily(driver) || usesInformixObjectCatalog(driver) || driver==DatabaseKind::SunDb || driver==DatabaseKind::Oscar || driver==DatabaseKind::XuguDb || driver==DatabaseKind::Redshift || driver==DatabaseKind::Firebird || driver==DatabaseKind::KwDb || usesTimeSeriesHttpQuery(driver) || driver==DatabaseKind::CnosDb || driver==DatabaseKind::IoTDb || driver==DatabaseKind::QuestDb || driver==DatabaseKind::Tdengine || isGraphDatabase(driver) || driver==DatabaseKind::Phoenix || driver==DatabaseKind::SapHana || driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
@@ -390,7 +390,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     const bool mysql = isMySqlFamily(driver) || driver==DatabaseKind::ManticoreSearch;
     const bool sqlServer = driver == DatabaseKind::SQLServer;
     const bool spark=driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
-    const bool postgres = driver==DatabaseKind::SpannerPostgres || driver==DatabaseKind::RisingWave || usesPostgresResultValues(driver) || driver==DatabaseKind::KwDb;
+    const bool postgres = driver==DatabaseKind::SpannerPostgres || isStreamingSql(driver) || usesPostgresResultValues(driver) || driver==DatabaseKind::KwDb;
     const bool cql = isCqlFamily(driver);
     const bool bigquery=driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner;
     const bool foldedNames = isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby || driver==DatabaseKind::Dremio || isTrinoFamily(driver) || isGraphDatabase(driver) || usesTimeSeriesHttpQuery(driver) || driver==DatabaseKind::QuestDb || driver==DatabaseKind::Tdengine;

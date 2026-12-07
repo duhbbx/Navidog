@@ -226,7 +226,7 @@ QString postgresResultType(Oid oid,int modifier) {
 }
 class PostgresDatabase final : public Database {
     const DatabaseKind driver_;
-    const bool risingReadOnly_;
+    const bool streamingReadOnly_;
     PGconn* db_ = nullptr;
     ClientCodec codec_;
     QString version_;
@@ -235,7 +235,7 @@ class PostgresDatabase final : public Database {
         if (auto* request = PQgetCancel(db_)) { char error[256]; PQcancel(request, error, sizeof error); PQfreeCancel(request); }
     }
 public:
-    explicit PostgresDatabase(const ConnectionProfile& p):driver_(p.driver),risingReadOnly_(p.driver==DatabaseKind::RisingWave && p.readOnly),codec_(connectionCharset(p).compare("LATIN1",Qt::CaseInsensitive)==0?"ISO-8859-1":connectionCharset(p)),readTimeout_(p.advanced.readTimeout),writeTimeout_(p.advanced.writeTimeout) {
+    explicit PostgresDatabase(const ConnectionProfile& p):driver_(p.driver),streamingReadOnly_(isStreamingSql(p.driver) && p.readOnly),codec_(connectionCharset(p).compare("LATIN1",Qt::CaseInsensitive)==0?"ISO-8859-1":connectionCharset(p)),readTimeout_(p.advanced.readTimeout),writeTimeout_(p.advanced.writeTimeout) {
         QVector<QByteArray> keys,values;
         auto add=[&](QByteArray key,QByteArray value){keys<<key;values<<value;};
         add("host",p.ssl.serverName.isEmpty()?p.host.toUtf8():p.ssl.serverName.toUtf8());
@@ -250,7 +250,7 @@ public:
         db_=PQconnectdbParams(keyPointers.constData(),valuePointers.constData(),0);
         if(!db_ || PQstatus(db_)!=CONNECTION_OK){auto error=db_?codec_.decode(PQerrorMessage(db_)):QString("无法创建 PostgreSQL 连接");if(db_)PQfinish(db_);db_=nullptr;fail(error);}
         auto encoding=connectionCharset(p).toUtf8();if(PQsetClientEncoding(db_,encoding.constData())!=0){PQfinish(db_);db_=nullptr;fail("无法设置 PostgreSQL 客户端字符集");}
-        if (p.readOnly && !risingReadOnly_) {
+        if (p.readOnly && !streamingReadOnly_) {
             auto* r = PQexec(db_, "SET default_transaction_read_only = on");
             const bool ok = r && PQresultStatus(r) == PGRES_COMMAND_OK;
             if (r) PQclear(r);
@@ -271,7 +271,7 @@ public:
         if (p.driver == DatabaseKind::TimescaleDb || isStreamingSql(p.driver)) {
             const char *probe = "SELECT extversion FROM pg_extension WHERE extname='timescaledb'";
             if (p.driver == DatabaseKind::RisingWave) probe = "SELECT version() FROM rw_catalog.rw_sources LIMIT 0";
-            if (p.driver == DatabaseKind::Materialize) probe = "SELECT name FROM mz_catalog.mz_clusters LIMIT 0";
+            if (p.driver == DatabaseKind::Materialize) probe = "SELECT mz_version() WHERE EXISTS (SELECT 1 FROM mz_catalog.mz_clusters)";
             std::unique_ptr<PGresult, decltype(&PQclear)> check(PQexec(db_, probe), PQclear);
             if (!check || PQresultStatus(check.get()) != PGRES_TUPLES_OK ||
                 (p.driver == DatabaseKind::TimescaleDb && PQntuples(check.get()) != 1)) {
@@ -279,7 +279,7 @@ public:
                 db_ = nullptr;
                 fail("无法确认 " + databaseKindName(p.driver) + " 产品及系统目录，请核对数据库和权限");
             }
-            if (p.driver == DatabaseKind::TimescaleDb)
+            if (p.driver == DatabaseKind::TimescaleDb || (p.driver==DatabaseKind::Materialize && PQntuples(check.get())==1))
                 version_ = QString::fromUtf8(PQgetvalue(check.get(), 0, 0));
         }
         if (isDistributedPostgres(p.driver)) {
@@ -299,7 +299,7 @@ public:
     QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel) override {
         validate(query, driver_ == DatabaseKind::QuestDb ? sql::Dialect::QuestDb : sql::Dialect::PostgreSQL,
                  definitionMode_);
-        if (risingReadOnly_) {
+        if (streamingReadOnly_) {
             const auto bytes=query.toUtf8();
             const auto parsed=sql::lex(bytes.toStdString(),sql::Dialect::PostgreSQL);
             QStringList words;
@@ -315,7 +315,7 @@ public:
                  std::none_of(words.cbegin(),words.cend(),[](const auto& word) { return writes.contains(word); }));
             const bool scope=words==QStringList{"BEGIN","READ","ONLY"} || words==QStringList{"COMMIT"} ||
                 words==QStringList{"ROLLBACK"} || (first=="SET" && words.value(1)=="SEARCH_PATH");
-            if (!(showCreate || catalog || scope)) fail("RisingWave 只读连接仅允许读取和切换 Schema。");
+            if (!(showCreate || catalog || scope)) fail("只读流式 SQL 连接仅允许读取和切换 Schema。");
         }
         Collector c(limits,&codec_); c.preview = &preview_; auto bytes = codec_.encode(query);
         if(parameters.size()>32767)fail("绑定参数过多");

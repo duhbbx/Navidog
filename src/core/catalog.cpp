@@ -1,3 +1,4 @@
+#include "navidog/materialize.hpp"
 #include "h2_objects.hpp"
 #include "ignite3_objects.hpp"
 #include "dremio.hpp"
@@ -857,7 +858,13 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if(node.kind=="view" && viewSqlKind(p.driver)!=p.driver){auto sqlProfile=p;sqlProfile.driver=viewSqlKind(p.driver);return previewSql(sqlProfile,node);}
   if(node.kind=="sequence")return sequenceDetailsSql(p,node);
   if(node.kind=="sequences")return sequenceListSql(p,node);
-  if (isStreamingSql(p.driver)) {
+  if (p.driver==DatabaseKind::Materialize) {
+    if (node.kind=="streamSink") return materializeDefinitionSql(node);
+    if (node.kind=="connection" || node.kind=="database" || node.kind=="schema") return "SHOW SCHEMAS";
+    if (node.kind=="table" || isSourceRelation(node.kind) || node.kind=="streamSource")
+      return "SELECT * FROM "+materializeQualifiedName(node)+" LIMIT 100";
+  }
+  if (p.driver==DatabaseKind::RisingWave) {
     const auto schema = quoteIdentifier(node.schema, p.driver);
     if (node.kind == "streamSchemas" || node.kind == "connection") return "SHOW SCHEMAS";
     if (node.kind == "streamTables") return "SHOW TABLES FROM " + schema;
@@ -1038,6 +1045,15 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (p.driver==DatabaseKind::Materialize && n.kind=="database")
+    return "SELECT d.name,r.name AS owner FROM mz_catalog.mz_databases d LEFT JOIN mz_catalog.mz_roles r"
+           " ON r.id=d.owner_id WHERE d.name="+sqlLiteral(n.database,p);
+  if (p.driver==DatabaseKind::Materialize && n.kind=="schema")
+    return "SELECT s.name,r.name AS owner FROM mz_catalog.mz_schemas s LEFT JOIN mz_catalog.mz_roles r"
+           " ON r.id=s.owner_id LEFT JOIN mz_catalog.mz_databases d ON d.id=s.database_id"
+           " WHERE (d.name=current_database() OR s.database_id IS NULL) AND s.name="+sqlLiteral(n.schema,p);
+  if (p.driver==DatabaseKind::Materialize && (n.kind=="table" || n.kind=="index" || materializeSourceKind(n.kind)))
+    return materializeDefinitionSql(n);
   if (p.driver==DatabaseKind::RisingWave && n.kind=="schema")
     return "SELECT s.name,u.name AS owner FROM rw_catalog.rw_schemas s LEFT JOIN rw_catalog.rw_users u ON u.id=s.owner "
            "WHERE s.name="+sqlLiteral(n.schema,p);
@@ -1453,33 +1469,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (isEtcd(p.driver)) return loadEtcdCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::RocketMq) return loadRocketMqCatalog(db,n,cancel);
   if (p.driver == DatabaseKind::RisingWave) return loadRisingWaveCatalog(db,p,n,cancel);
-  if (isStreamingSql(p.driver)) {
-    CatalogResult out;
-    if (cancel->load()) { out.cancelled = true; return out; }
-    if (n.kind == "streamSchema") {
-      out.nodes << child(n,"streamTables","表") << child(n,"streamViews","物化视图")
-                << child(n,"streamSources","Sources") << child(n,"streamSinks","Sinks");
-      return out;
-    }
-    QString next;
-    if (n.kind == "connection") next = "streamSchema";
-    else if (n.kind == "streamTables") next = "streamTable";
-    else if (n.kind == "streamViews") next = "streamView";
-    else if (n.kind == "streamSources") next = "streamSource";
-    else if (n.kind == "streamSinks") next = "streamSink";
-    else return out;
-    const auto result = db.execute(previewSql(p,n),{500,2*1024*1024,8192},cancel);
-    out.error = result.error;
-    out.cancelled = result.cancelled;
-    out.truncated = result.truncated;
-    for (const auto &row : result.rows) {
-      auto node = child(n,next,row.value(0).toString(), next == "streamSchema");
-      if (next == "streamSchema") node.schema = node.name;
-      else node.object = node.name;
-      out.nodes << node;
-    }
-    return out;
-  }
+  if (p.driver==DatabaseKind::Materialize) return loadMaterializeCatalog(db,p,n,cancel);
   if (p.driver == DatabaseKind::QuestDb) return loadQuestDbCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::KwDb) return loadKwDbCatalog(db,p,n,cancel);
   if (nativeWireProfile(p.driver) && !usesPostgresCatalogDdl(p.driver) && !isMySqlFamily(p.driver) && !isAnalyticalMySql(p.driver)) {

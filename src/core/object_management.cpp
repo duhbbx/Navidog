@@ -1,3 +1,4 @@
+#include "navidog/materialize.hpp"
 #include "h2_objects.hpp"
 #include "hsql_objects.hpp"
 #include "derby_objects.hpp"
@@ -83,7 +84,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    if (kind==K::RisingWave) return true;
+    if (isStreamingSql(kind)) return true;
     if (kind==K::Ignite3 || kind==K::Ignite2) return true;
     if (kind==K::Dremio || isTrinoFamily(kind) || usesInformixObjectCatalog(kind) || kind==K::SunDb || kind==K::Oscar || kind==K::KwDb || kind==K::Firebird) return true;
     return kind==K::QuestDb || kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
@@ -388,6 +389,7 @@ struct ObjectRename {
 
 ObjectRename objectRename(K driver, const QString& kind) {
     using M = RenameMethod;
+    if (driver==K::Materialize && (materializeSourceKind(kind) || kind=="index")) return {driver,M::AlterObject};
     if (driver==K::RisingWave && (isSourceRelation(kind) || kind=="streamSource" || kind=="streamSink"))
         return {driver,M::AlterObject};
     if (driver==K::KwDb && (kind=="view" || kind=="materializedView" || kind=="trigger"))
@@ -868,6 +870,8 @@ QString catalogObjectTypeName(const QString& kind) {
     return names.value(kind, kind);
 }
 bool supportsObjectProperties(K driver, const QString& kind) {
+    if (driver==K::Materialize) return materializeSourceKind(kind) ||
+        QStringList{"table","database","schema","builtin","column","index"}.contains(kind);
     if (driver==K::Ignite3 || driver==K::Ignite2)
         return QStringList{"schema","table","view","column","primaryKey","index"}.contains(kind);
     if (driver==K::SapHana) return QStringList{"schema","table","view","column","index","primaryKey","foreignKey","check",
@@ -895,6 +899,7 @@ bool supportsObjectProperties(K driver, const QString& kind) {
            (!isCommandDatabase(driver) && driver != K::Unknown && (kind == "database" || kind == "schema"));
 }
 bool supportsObjectCascade(K driver, const QString& kind) {
+    if (driver==K::Materialize) return kind=="database" || kind=="schema" || kind=="table" || kind=="streamSource" || isSourceRelation(kind);
     if (driver==K::RisingWave) return kind=="schema" || kind=="table" || kind=="function" || isSourceRelation(kind);
     if (driver==K::Ignite3) return kind=="schema";
     if (driver==K::Trino) return kind=="schema";
@@ -1052,6 +1057,13 @@ bool supportsObjectBatchSql(K driver, const QString& kind, std::optional<Stateme
 }
 QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogNode& node, Change change,
                                const QString& newName) {
+    if (original.driver==K::Materialize && (materializeSourceKind(node.kind) || node.kind=="index" || node.kind=="table")) {
+        if (original.readOnly || original.http.enabled || isSystemCatalogNode(original.driver,node))
+            fail("请选择可写的 Materialize 用户对象。");
+        if (change==Change::Rename) return materializeObjectSql(node,false,newName);
+        if (change==Change::Drop || (change==Change::DropCascade && supportsObjectCascade(original.driver,node.kind)))
+            return materializeObjectSql(node,true,{},change==Change::DropCascade);
+    }
     if (original.driver==K::RisingWave && (supportsSourceDesign(original.driver,node.kind))) {
         if (original.readOnly || original.http.enabled || isSystemCatalogNode(original.driver,node))
             fail("请选择可写的 RisingWave 用户对象。");
@@ -1368,6 +1380,53 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
 
 CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProfile& original,
                                               const CatalogNode& node, const Cancellation& cancel) {
+    if (original.driver==K::Materialize) {
+        CatalogObjectDetails details;
+        try {
+            add(details.properties,"名称",node.name.isEmpty()?node.object:node.name);
+            add(details.properties,"数据库",node.database);
+            add(details.properties,"Schema",node.schema);
+            if (node.kind=="database" || node.kind=="schema") {
+                const auto rows=read(db,definitionSql(original,node),cancel,2);
+                if (rows.rows.size()!=1) fail("Materialize 命名空间已变化。");
+                add(details.properties,"所有者",rows.rows.front().value(1).toString());
+            } else if (node.kind=="builtin") {
+                const auto rows=read(db,"SELECT name,argument_type_ids::text,return_type_id"
+                    " FROM mz_catalog.mz_functions WHERE id="+literal(node.key,original.driver),cancel,2);
+                if (rows.rows.size()!=1) fail("Materialize 函数已变化。");
+                add(details.properties,"参数类型 ID",rows.rows.front().value(1).toString());
+                add(details.properties,"返回类型 ID",rows.rows.front().value(2).toString());
+            } else if (materializeSourceKind(node.kind)) {
+                const auto source=readMaterializeSource(db,node,cancel);
+                details.sql=source.sql;
+                add(details.properties,"目录 ID",source.node.key);
+            } else if (node.kind=="index") {
+                auto index=node;
+                index.object=index.name;
+                const auto rows=read(db,materializeDefinitionSql(index),cancel,2);
+                if (rows.rows.size()!=1) fail("Materialize 索引已变化。");
+                details.sql=rows.rows.front().value(1).toString();
+                add(details.properties,"目录 ID",rows.rows.front().value(0).toString());
+            } else {
+                auto parent=node;
+                parent.kind=node.kind=="column" ? node.tableProperties.value("materializeParentKind",node.tableProperties.value("parentKind","table")).toString() : node.kind;
+                const auto table=readMaterializeTable(db,original,parent,cancel,true);
+                details.sql=table.rawSql;
+                add(details.properties,"目录 ID",table.node.key);
+                if (node.kind=="column") for (const auto& field : table.columns) {
+                    if (field.name!=node.name) continue;
+                    add(details.properties,"类型",field.type);
+                    add(details.properties,"默认值",field.defaultExpression);
+                    add(details.properties,"注释",field.comment);
+                    break;
+                }
+            }
+        } catch (const std::exception& e) {
+            details.cancelled=cancel->load();
+            if (!details.cancelled) details.error=QString::fromUtf8(e.what());
+        }
+        return details;
+    }
     if (original.driver==K::RisingWave) {
         CatalogObjectDetails details;
         try {
@@ -2746,7 +2805,7 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
         auto sql = catalogObjectChangeSql(profile, node, change, newName);
         if (cancel->load()) { result.cancelled = true; return result; }
         auto targetProfile = profile;
-        if (profile.driver==K::BigQuery || profile.driver==K::RisingWave) {
+        if (profile.driver==K::BigQuery || isStreamingSql(profile.driver)) {
             targetProfile=scopeDatabase(profile,node);
             targetProfile.advanced.initialSql.clear();
         }
@@ -2787,6 +2846,11 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             targetProfile.advanced.initialSql.clear();
         }
         auto db = connectDatabase(targetProfile);
+        if (profile.driver==K::Materialize && (materializeSourceKind(node.kind) || node.kind=="table" || node.kind=="index") &&
+            (change==Change::Drop || change==Change::DropCascade || change==Change::Rename)) {
+            const auto identity=read(*db,materializeDefinitionSql(node),cancel,2);
+            if (identity.rows.size()!=1) fail("Materialize 对象身份已变化，请刷新目录。");
+        }
         if (profile.driver==K::RisingWave && supportsSourceDesign(profile.driver,node.kind) &&
             (change==Change::Drop || change==Change::DropCascade || change==Change::Rename)) {
             const auto definition=readRisingWaveSource(*db,node,cancel);
@@ -3236,7 +3300,7 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
         if (damengCascade || greatSqlViews || sqlServerCascade || driver==K::ManticoreSearch || driver==K::Access)
             target.advanced.initialSql.clear();
         if (driver==K::ManticoreSearch) target.database.clear();
-        if (driver==K::RisingWave) {
+        if (isStreamingSql(driver)) {
             target=scopeDatabase(profile,nodes.front());
             target.advanced.initialSql.clear();
         }
@@ -3279,6 +3343,12 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile& profile, const 
             verifyRoutineIdentity(*db,profile,node,context.cancel);
             if (greatSqlViews) readSourceDefinition(*db,profile,node,context.cancel);
             verifyMaterializedViewIdentity(*db, profile, node, context.cancel);
+        }
+        if (driver==K::Materialize) {
+            for (const auto& node : nodes) {
+                const auto identity=read(*db,materializeDefinitionSql(node),context.cancel,2);
+                if (identity.rows.size()!=1) fail("Materialize 对象身份已变化，请刷新目录。");
+            }
         }
         if (driver==K::RisingWave && supportsSourceDesign(driver,nodes.front().kind)) {
             for (int i=0; i<nodes.size(); ++i) {

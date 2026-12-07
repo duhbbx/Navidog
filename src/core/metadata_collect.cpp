@@ -1,3 +1,4 @@
+#include "navidog/materialize.hpp"
 #include "dremio.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "navidog/spanner.hpp"
@@ -135,6 +136,7 @@ void metadata_detail::appendPostgresTypeMetadata(
 MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const QString &schema,
                                  const Cancellation &cancel, bool searchOnly, bool includeSystemObjects) {
+  if (p.driver==DatabaseKind::Materialize) return collectMaterializeMetadata(db,p,schema,cancel,searchOnly);
   if (p.driver==DatabaseKind::RisingWave) return collectRisingWaveMetadata(db,p,schema,cancel,searchOnly);
   if (isSpanner(p.driver)) return collectSpannerMetadata(db,p,schema,cancel,searchOnly);
   if (p.driver==DatabaseKind::Ignite3 || p.driver==DatabaseKind::Ignite2) {

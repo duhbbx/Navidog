@@ -1,3 +1,4 @@
+#include "navidog/materialize.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
@@ -688,8 +689,10 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     if (!task.generation.preview && isMySqlFamily(driver) && driver != K::Dolt &&
         table.engine.compare("InnoDB", Qt::CaseInsensitive) != 0)
         fail("写入整批数据需要 InnoDB 事务表");
-    const auto charset = (iotdb || cnos || driver==K::RisingWave)?QString("utf8"):dbCharset(db, driver, table, cancel);
-    const auto foreign = (cql || tdengine || iotdb || cnos || driver==K::QuestDb || driver==K::RisingWave) ? QVector<TableObject>{} : readForeignKeys(db, profile, table, cancel, literal);
+    if (driver==K::Materialize && !task.generation.preview && !canEditMaterializeRows(profile,table))
+        fail("Materialize 数据生成需要普通可写表与支持精确绑定的字段。");
+    const auto charset = (iotdb || cnos || isStreamingSql(driver))?QString("utf8"):dbCharset(db, driver, table, cancel);
+    const auto foreign = (cql || tdengine || iotdb || cnos || driver==K::QuestDb || isStreamingSql(driver)) ? QVector<TableObject>{} : readForeignKeys(db, profile, table, cancel, literal);
     const auto keys = driver==K::ClickHouse ? QVector<QVector<int>>{} : uniqueKeys(table, driver);
     QVector<Field> fields;
     QSet<QString> known;
@@ -1050,7 +1053,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 if (value.userType()==QMetaType::QByteArray || fields[index].definition->type=="BINARY")
                     fail("QuestDB 的 PGWire 不能生成二进制字段");
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
-            } else if (trino || isH2Family(driver) || driver==K::HsqlDb || driver==K::Derby || driver==K::Ignite3 || driver==K::Ignite2 || driver==K::KwDb || driver==K::RisingWave || driver==K::Access || isSpanner(driver) || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a) {
+            } else if (trino || isH2Family(driver) || driver==K::HsqlDb || driver==K::Derby || driver==K::Ignite3 || driver==K::Ignite2 || driver==K::KwDb || isStreamingSql(driver) || driver==K::Access || isSpanner(driver) || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a) {
                 markers << bindDataColumn(arguments,value,driver,*fields[index].definition);
             } else if (driver == K::SQLServer) {
                 markers << literal(value, driver);

@@ -118,7 +118,7 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
         ? (pane->palette().window().color().lightness() < 128 ? "color:#ff9b91" : "color:#9c3028")
         : QString{});
   }
-  const bool schemaOnDatabase = p.driver==navidog::DatabaseKind::RisingWave ||
+  const bool schemaOnDatabase = navidog::isStreamingSql(p.driver) ||
                                 p.driver==navidog::DatabaseKind::XuguDb || p.driver==navidog::DatabaseKind::Redshift || navidog::usesNativePostgres(p.driver) ||
                                 navidog::usesPostgresDatabaseCatalogJdbc(p.driver) ||
                                 (navidog::hasAnalyticalJdbcWorkbench(p.driver) && !navidog::analyticalJdbcDatabaseScope(p.driver)) || spark;

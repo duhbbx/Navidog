@@ -1,3 +1,4 @@
+#include "navidog/materialize.hpp"
 #include "navidog/firebird_schema_export.hpp"
 #include "navidog/kwdb.hpp"
 #include "navidog/http_documents.hpp"
@@ -3505,6 +3506,76 @@ private slots:
         auto actions=nodeActions("table",true,profile.driver);
         QVERIFY(actions.contains(NodeAction::AlterTable));
         QVERIFY(actions.contains(NodeAction::TablePermissions));
+    }
+
+    void materializeWritesOnlyUniqueOriginalRowsAndSkipsSourceBackedTables() {
+        class MaterializeCatalog final : public Database {
+        public:
+            bool synchronized=false;
+            int affectedRows=1;
+            QString statement;
+            QVector<QVariant> arguments;
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "v26.0.0"; }
+            QueryResult execute(const QString& sql,QueryLimits,const Cancellation&) override {
+                if (sql.startsWith("SELECT o.id,o.create_sql") && sql.contains("d.name='dev'"))
+                    return mockRows({{"u14",synchronized ?
+                        "CREATE TABLE \"dev\".\"sales\".\"orders\" FROM SOURCE sales.source_orders" :
+                        "CREATE TABLE \"dev\".\"sales\".\"orders\" (id bigint NOT NULL, note text)"}});
+                if (sql.startsWith("SELECT c.name,c.type,c.nullable"))
+                    return mockRows({{"id","bigint",false,QVariant{},1,QVariant{}},
+                                     {"note","text",true,QVariant{},2,"note comment"}});
+                if (sql.startsWith("SELECT comment FROM mz_internal.mz_comments")) return {};
+                throw std::runtime_error("Unexpected Materialize catalog SQL");
+            }
+            QueryResult executeBound(const QString& sql,const QVector<QVariant>& values,QueryLimits,const Cancellation&) override {
+                statement=sql;
+                arguments=values;
+                QueryResult result;
+                result.affectedRows=affectedRows;
+                return result;
+            }
+        } db;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Materialize;
+        profile.database="dev";
+        CatalogNode node;
+        node.kind="table";
+        node.schema="sales";
+        node.object=node.name="orders";
+        const auto cancel=cancellation();
+        const auto table=readMaterializeTable(db,profile,node,cancel,false);
+        QCOMPARE(table.node.key,QString("u14"));
+        QCOMPARE(table.columns.at(1).comment,QString("note comment"));
+        QVERIFY(canEditMaterializeRows(profile,table));
+        DataRowChange change;
+        change.original={1,"old"};
+        change.values={1,"new"};
+        change.touched={1};
+        change.state=DataRowState::Modified;
+        const auto committed=writeMaterializeRows(db,profile,table,{change},cancel);
+        QVERIFY2(committed.error.isEmpty(),qPrintable(committed.error));
+        QCOMPARE(committed.updated,1);
+        QVERIFY(db.statement.startsWith(R"(UPDATE "dev"."sales"."orders" SET "note"=$1)"));
+        QVERIFY(db.statement.contains(R"((SELECT count(*) FROM "dev"."sales"."orders" WHERE "id" IS NOT DISTINCT FROM $2 AND "note" IS NOT DISTINCT FROM $3)=1)"));
+        QCOMPARE(db.arguments,(QVector<QVariant>{"new",1,"old"}));
+        db.affectedRows=0;
+        QVERIFY(!writeMaterializeRows(db,profile,table,{change},cancel).error.isEmpty());
+        db.synchronized=true;
+        const auto synced=readMaterializeTable(db,profile,node,cancel,false);
+        QVERIFY(!canWriteMaterializeTable(profile,synced));
+        QVERIFY_EXCEPTION_THROWN(materializeCopyTableSql(synced.node,synced.rawSql,synced.node),std::runtime_error);
+        QVERIFY(nodeActions("schema",true,profile.driver).contains(NodeAction::SearchDatabase));
+        QVERIFY(nodeActions("materializedView",true,profile.driver).contains(NodeAction::EditSource));
+        auto view=table.node;
+        view.key.clear();
+        view.kind="materializedView";
+        QCOMPARE(materializeReplacementSql(view,
+            "CREATE MATERIALIZED VIEW dev.sales.orders IN CLUSTER prod AS SELECT 1 AS id","staging"),
+            QString(R"(CREATE REPLACEMENT MATERIALIZED VIEW "dev"."sales"."staging" FOR "dev"."sales"."orders" IN CLUSTER prod AS SELECT 1 AS id)"));
+        QVERIFY_EXCEPTION_THROWN(materializeReplacementSql(view,
+            "CREATE MATERIALIZED VIEW other.sales.orders AS SELECT 1","staging"),std::runtime_error);
+        QCOMPARE( dropNamespaceSql(profile,NamespaceKind::Database,"dev"),QString(R"(DROP DATABASE "dev" RESTRICT;)"));
     }
 
     void risingWaveUsesCatalogIdentityAndSingleStatementWrites() {

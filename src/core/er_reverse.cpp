@@ -451,8 +451,8 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
         }
         return result;
     }
-    if (kind==K::Dremio || hasAnalyticalJdbcWorkbench(kind) || isSpanner(kind) || kind==K::SapHana || kind==K::RisingWave) {
-        project.schema=options.schema.isEmpty() && kind==K::RisingWave ? QString("public") : options.schema;
+    if (kind==K::Dremio || hasAnalyticalJdbcWorkbench(kind) || isSpanner(kind) || kind==K::SapHana || isStreamingSql(kind)) {
+        project.schema=options.schema.isEmpty() && isStreamingSql(kind) ? QString("public") : options.schema;
         project.title=(project.schema.isEmpty()?QString("默认 Schema"):project.schema)+" · ER 图";
         const QSet<QString> filter(options.exactNames.cbegin(),options.exactNames.cend());
         for (const auto& name : options.includeViews ? QStringList{"tables","views"} : QStringList{"tables"}) {
