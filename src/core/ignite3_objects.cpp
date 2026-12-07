@@ -407,7 +407,8 @@ QString exportIgnite3Schema(const ConnectionProfile& profile,const CatalogNode& 
         if (profile.driver!=kind || profile.http.enabled || path.isEmpty())
             fail("请选择 Ignite 3 用户 Schema 和输出文件。");
         auto target=profile;
-        target.readOnly=true;
+        // The thin client has no read-only connection option. The export
+        // submits only catalog SELECT statements on this isolated session.
         target.advanced.initialSql.clear();
         auto db=connectDatabase(target);
         const auto script=readIgnite3SchemaScript(*db,node,context);
