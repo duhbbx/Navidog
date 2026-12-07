@@ -335,7 +335,11 @@ QString informixText(Database& db,const QString& id,const QString& key,const Can
 }
 QueryResult informixMetadata(Database& db,const ConnectionProfile& p,const CatalogNode& n,const Cancellation& c,bool folder=false){
     if(n.schema.isEmpty())fail("请选择例程所属用户 / Schema");if(!folder && !n.key.isEmpty() && !QRegularExpression("^[1-9][0-9]{0,9}$").match(n.key).hasMatch())fail("例程 ID 无效，请刷新目录");
-    return run(db,"SELECT p.procid,p.procname,p.owner,p.specificname,p.langid,p.mode,p.numargs FROM sysprocedures p WHERE p.owner="+lit(n.schema)+" AND p.isproc="+lit(n.kind=="procedure" || n.kind=="procedures"?"t":"f")+" AND p.internal='f'"+(p.driver==K::GBase8s?" AND p.type=0 AND p.belongid=0":QString{})+(folder?QString{}:n.key.isEmpty()?" AND p.procname="+lit(n.object):" AND p.procid="+n.key)+" ORDER BY p.procname,p.procid",c);
+    // GBase 8s JDBC can misread the catalog's fixed-width routine names and subsequent columns.
+    const auto names=p.driver==K::GBase8s ?
+        QString("CAST(p.procname AS LVARCHAR(128)),p.owner,CAST(p.specificname AS LVARCHAR(128))") :
+        QString("p.procname,p.owner,p.specificname");
+    return run(db,"SELECT p.procid,"+names+",p.langid,p.mode,p.numargs FROM sysprocedures p WHERE p.owner="+lit(n.schema)+" AND p.isproc="+lit(n.kind=="procedure" || n.kind=="procedures"?"t":"f")+" AND p.internal='f'"+(p.driver==K::GBase8s?" AND p.type=0 AND p.belongid=0":QString{})+(folder?QString{}:n.key.isEmpty()?" AND p.procname="+lit(n.object):" AND p.procid="+n.key)+" ORDER BY p.procname,p.procid",c);
 }
 SourceDefinition readInformixRoutine(Database& db,const ConnectionProfile& p,const CatalogNode& requested,const Cancellation& c){
     const auto metadata=informixMetadata(db,p,requested,c);SourceDefinition selected;const auto session=run(db,"SELECT USER FROM systables WHERE tabid=1",c,1);if(session.rows.size()!=1)fail("无法确认当前例程用户");const auto currentUser=trimCatalogName(session.rows[0][0].toString());
