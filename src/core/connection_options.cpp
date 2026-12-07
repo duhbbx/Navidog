@@ -47,12 +47,15 @@ QJsonObject connectionOptionsJson(const ConnectionProfile& p){const auto& a=p.ad
     {"ssl",QJsonObject{{"verification",int(s.verification)},{"caFile",s.caFile},{"certificateFile",s.certificateFile},{"keyFile",s.keyFile},{"ciphers",s.ciphers},{"tlsVersions",s.tlsVersions},{"serverName",s.serverName},{"walletDirectory",s.walletDirectory},{"serverDN",s.serverDN},{"damengKeystoreDirectory",s.damengKeystoreDirectory},{"saveDamengKeystorePassword",s.saveDamengKeystorePassword}}},
     {"ssh",QJsonObject{{"enabled",t.enabled},{"host",t.host},{"port",t.port},{"user",t.user},{"authentication",int(t.authentication)},{"keyFile",t.keyFile},{"knownHostsFile",t.knownHostsFile},{"hostKey",t.hostKey},{"savePassword",t.savePassword},{"savePassphrase",t.savePassphrase},{"jumpIds",QJsonArray::fromStringList(t.jumpIds)},{"environment",int(t.environment)},{"sessionOptions",t.sessionOptions ? QJsonValue(sshSessionOptionsJson(*t.sessionOptions)) : QJsonValue(QJsonValue::Null)},{"startupCommand",t.startupCommand},{"runStartupCommand",t.runStartupCommand}}},
     {"http",QJsonObject{{"enabled",h.enabled},{"url",h.url},{"authentication",h.authentication},{"user",h.user},{"savePassword",h.savePassword},{"base64",h.base64},{"proxyEnabled",h.proxyEnabled},{"proxyHost",h.proxyHost},{"proxyPort",h.proxyPort},{"proxyUser",h.proxyUser}}},
+    {"interSystemsAtelierPort",p.interSystemsAtelierPort},{"interSystemsAtelierTls",p.interSystemsAtelierTls},
     {"redis",QJsonObject{{"mode",int(p.redis.mode)},{"extraSeeds",QJsonArray::fromStringList(p.redis.extraSeeds)},
                          {"sentinelMaster",p.redis.sentinelMaster},{"sentinelUser",p.redis.sentinelUser},
                          {"sentinelAuthentication",p.redis.sentinelAuthentication}}},
     {"oracle",QJsonObject{{"addressKind",int(o.addressKind)},{"role",int(o.role)},{"clientDirectory",o.clientDirectory},{"configDirectory",o.configDirectory},{"externalAuthentication",o.externalAuthentication}}}};
 }
 void readConnectionOptions(ConnectionProfile& p,const QJsonObject& value){auto a=value["advanced"].toObject(),s=value["ssl"].toObject(),t=value["ssh"].toObject(),h=value["http"].toObject(),o=value["oracle"].toObject();p.notes=value["notes"].toString();p.jdbcDriverJar=value["jdbcDriverJar"].toString();p.jdbcDriverClass=value["jdbcDriverClass"].toString();p.jdbcConnectionUrl=value["jdbcConnectionUrl"].toString();p.cacheJava=value["cacheJava"].toString();p.bigQueryLocation=value["bigQueryLocation"].toString();p.bigQueryMaxBilled=value["bigQueryMaxBilled"].toString();p.mongoAuthDatabase=value["mongoAuthDatabase"].toString();p.databendWarehouse=value["databendWarehouse"].toString();p.kafkaSasl=value["kafkaSasl"].toString();p.cnosTenant=value["cnosTenant"].toString();p.tdWsLibrary=value["tdWsLibrary"].toString();p.hiveHttpPath=value["hiveHttpPath"].toString();p.hivePrincipal=value["hivePrincipal"].toString();p.hiveJava=value["hiveJava"].toString();p.hiveKrb5Config=value["hiveKrb5Config"].toString();p.cassandraConsistency=value["cassandraConsistency"].toString();p.h2File=value["h2File"].toBool();p.iotdbTable=value["iotdbTable"].toBool();p.savePassword=value["savePassword"].toBool();
+    p.interSystemsAtelierPort=isInterSystems(p.driver)?qBound(0,value["interSystemsAtelierPort"].toInt(0),65535):0;
+    p.interSystemsAtelierTls=!isInterSystems(p.driver) || value["interSystemsAtelierTls"].toBool(true);
     const auto redis = value["redis"].toObject();
     p.redis = {};
     p.redis.mode = RedisMode(qBound(0, redis["mode"].toInt(), 2));
@@ -81,6 +84,9 @@ void readConnectionOptions(ConnectionProfile& p,const QJsonObject& value){auto a
     p.oracle.addressKind=OracleAddressKind(qBound(0,o["addressKind"].toInt(),2));p.oracle.role=OracleRole(qBound(0,o["role"].toInt(),2));p.oracle.clientDirectory=o["clientDirectory"].toString();p.oracle.configDirectory=o["configDirectory"].toString();p.oracle.externalAuthentication=o["externalAuthentication"].toBool();
 }
 void validateConnectionOptions(const ConnectionProfile& p){
+    if (isInterSystems(p.driver) && p.interSystemsAtelierPort!=0 &&
+        (p.interSystemsAtelierPort<1 || p.interSystemsAtelierPort>65535 || p.port==p.interSystemsAtelierPort))
+        fail("Atelier 端口必须是与 JDBC 不同的有效 Web 端口。");
     if (p.driver == DatabaseKind::Ssh) {
         const auto &ssh = p.ssh;
         if (ssh.jumpIds.size() > maxSshJumpHosts) fail("SSH 最多允许 8 个跳板");

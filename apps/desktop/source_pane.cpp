@@ -38,7 +38,9 @@ SourcePane::SourcePane(const navidog::ConnectionProfile& p,const navidog::Catalo
         navidog::isPackageObject(n.kind) || navidog::isPackageMember(n) ? "重新验证整个包" : "重新验证");
     compile->setVisible(navidog::supportsObjectCompile(p.driver,n.kind) &&
         !(p.driver == navidog::DatabaseKind::MogDb && navidog::isPackageMember(n)));
-    compile->setToolTip(p.driver==navidog::DatabaseKind::SQLServer ? "标记服务器上的例程，在下次运行时重新编译" : "编译服务器上的已保存定义；请先保存本地修改");
+    compile->setToolTip(p.driver==navidog::DatabaseKind::SQLServer ? "标记服务器上的例程，在下次运行时重新编译" :
+        navidog::isInterSystems(p.driver) ? "编译服务器上保存的整个所属类；请先保存本地修改" :
+        "编译服务器上的已保存定义；请先保存本地修改");
     toolbar->addWidget(compile);
     properties=new navidog::ui::Button("属性","sourceProperties",navidog::ui::QuickActionIcon::Info);
     toolbar->addWidget(properties);

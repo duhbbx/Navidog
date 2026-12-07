@@ -8,6 +8,9 @@
 #include "navidog/vendor_routines.hpp"
 #include "navidog/redshift_routines.hpp"
 #include "navidog/iris_sources.hpp"
+#include "../src/core/intersystems_atelier.hpp"
+#include <QJsonArray>
+#include <QJsonDocument>
 #include "navidog/object_management.hpp"
 #include "navidog/node_actions.hpp"
 #include "navidog/query_service.hpp"
@@ -602,6 +605,107 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(irisSourceCreateSql(p,n,QString(trigger).replace("\"owned_table\"","\"other_table\"")),std::runtime_error);
         QVERIFY(nodeActions("trigger",true,p.driver).contains(NodeAction::CompileObject));
         QVERIFY(!nodeActions("function",true,p.driver).contains(NodeAction::DebugSource));
+    }
+    void cacheAtelierEditsOneVersionedClassMemberAndReportsCompileErrors() {
+        auto p=profile(DatabaseKind::Cache);
+        p.interSystemsAtelierPort=57772;
+        p.interSystemsAtelierTls=false;
+        ConnectionProfile restored=profile(DatabaseKind::Cache);
+        readConnectionOptions(restored,connectionOptionsJson(p));
+        QCOMPARE(restored.interSystemsAtelierPort,57772);
+        QVERIFY(!restored.interSystemsAtelierTls);
+        readConnectionOptions(restored,{});
+        QCOMPARE(restored.interSystemsAtelierPort,0);
+        QVERIFY(restored.interSystemsAtelierTls);
+        for (const auto& kind:QStringList{"function","procedure","trigger"})
+            QVERIFY(nodeActions(kind,true,p.driver).contains(NodeAction::CompileObject));
+
+        SourceDefinition source;
+        source.node=node();
+        source.sql="  QUIT 1\n";
+        source.creationContext={{"className","Owned.Échantillon"},{"memberName","Example"},
+            {"classCreated","68900,12345.2"},{"classChanged","68901,54321.3"}};
+        const auto expected=cacheAtelierMember(source);
+        const QString prefix=R"XML(<?xml version="1.0" encoding="UTF-8"?>
+<Export generator="Cache" version="25">
+<Class name="Owned.Échantillon">
+<TimeCreated>68900,12345.2</TimeCreated>
+<TimeChanged>68901,54321.3</TimeChanged>
+<Method name="Example"><Language>objectscript</Language><Implementation>)XML";
+        const QString suffix=R"XML(</Implementation></Method>
+<Method name="Other"><Implementation><![CDATA[  QUIT -1]]></Implementation></Method>
+<Storage name="Default"><Type>%Library.CacheStorage</Type></Storage>
+</Class>
+</Export>)XML";
+        const QString xml=prefix+"<![CDATA[\n  QUIT 1\n]]>"+suffix;
+        QCOMPARE(atelierClassMemberXml(xml,expected),QString("\n  QUIT 1\n"));
+        const QString replacement=QString::fromUtf8("  QUIT \"<é]]>🚀&>\"\n");
+        const auto modified=atelierClassMemberXml(xml,expected,replacement);
+        QVERIFY(modified.startsWith(prefix));
+        QVERIFY(modified.endsWith(suffix));
+        auto updated=expected;
+        updated.body=replacement;
+        QCOMPARE(atelierClassMemberXml(modified,updated),replacement);
+        auto stale=expected;
+        stale.changed="68901,54321.2";
+        QVERIFY_EXCEPTION_THROWN(atelierClassMemberXml(xml,stale),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(atelierClassMemberXml(xml,expected,QString(" ")),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(atelierClassMemberXml(QString(xml).replace("68901,54321.3","68901,0"),expected),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(atelierClassMemberXml(QString(xml).replace("name=\"Other\"","name=\"Example\""),expected),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(atelierClassMemberXml(QString(xml).replace("</Export>","<Class name=\"Extra\"/></Export>"),expected),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(atelierClassMemberXml(QString(xml).replace("<Export","<!DOCTYPE Export [<!ENTITY x '</Class>'>]>\n<Export"),expected),std::runtime_error);
+        for (const auto& type:QStringList{"Trigger","Query"}) {
+            auto member=expected;
+            member.category=type;
+            member.bodyElement=type=="Trigger"?"Code":"SqlQuery";
+            auto xmlMember=xml;
+            xmlMember.replace("<Method name=\"Example\"","<"+member.category+" name=\"Example\"");
+            xmlMember.replace("</Implementation></Method>\n<Method","</"+member.bodyElement+"></"+member.category+">\n<Method");
+            xmlMember.replace("</Language><Implementation>","</Language><"+member.bodyElement+">");
+            QVERIFY(atelierClassMemberXml(xmlMember,member,replacement).contains("<"+member.bodyElement+">"));
+        }
+
+        struct Message { QByteArray method,path,payload; native::HttpHeaders headers; };
+        QVector<Message> calls;
+        QVector<native::HttpResponse> replies;
+        const auto encoded=[](const QJsonObject& result) {
+            return QJsonDocument(QJsonObject{
+                {"status",QJsonObject{{"errors",QJsonArray{}},{"summary",""}}},{"result",result}}).toJson();
+        };
+        const auto doc=QJsonObject{{"name",expected.document},{"status",""},{"enc",false},
+            {"content",QJsonArray::fromStringList(xml.split('\n'))}};
+        replies << native::HttpResponse{200,encoded(doc),{{"ETag","2026-12-07 09:04:03.012"}}}
+                << native::HttpResponse{200,encoded(doc),{}}
+                << native::HttpResponse{200,encoded({{"content",QJsonArray{QJsonObject{
+                    {"name",expected.document},{"status",""}}}}}),{}}
+                << native::HttpResponse{409,{},{}}
+                << native::HttpResponse{200,encoded({{"content",QJsonArray{QJsonObject{
+                    {"name",expected.document},{"status","ERROR #5001: invalid member"}}}}}),{}};
+        const AtelierRequest request=[&](const auto& method,const auto& path,const auto& payload,
+                                         const auto& headers,const auto&) {
+            calls<<Message{method,path,payload,headers};
+            if(replies.isEmpty()) throw std::runtime_error("unexpected request");
+            return replies.takeFirst();
+        };
+        const auto cancel=cancellation();
+        const auto baseline=readAtelierClass(request,"TEST-NS",expected,cancel);
+        QCOMPARE(baseline.xml,xml);
+        writeAtelierClass(request,"TEST-NS",expected,baseline,modified,cancel);
+        compileAtelierClass(request,"TEST-NS",expected,cancel);
+        QCOMPARE(calls[0].method,QByteArray("GET"));
+        QCOMPARE(calls[0].path,QByteArray("/api/atelier/v2/TEST-NS/doc/Owned.%C3%89chantillon.cls?format=xml"));
+        QCOMPARE(calls[1].method,QByteArray("PUT"));
+        QCOMPARE(calls[1].headers.value(1).first,QByteArray("If-None-Match"));
+        QCOMPARE(calls[1].headers.value(1).second,baseline.version);
+        QCOMPARE(QJsonDocument::fromJson(calls[1].payload).object().value("content").toArray(),
+                 QJsonArray::fromStringList(modified.split('\n')));
+        QCOMPARE(calls[2].method,QByteArray("POST"));
+        QCOMPARE(calls[2].path,QByteArray("/api/atelier/v1/TEST-NS/action/compile?flags=ckl&source=0"));
+        QCOMPARE(QJsonDocument::fromJson(calls[2].payload).array(),QJsonArray{expected.document});
+        QVERIFY_EXCEPTION_THROWN(writeAtelierClass(request,"TEST-NS",expected,baseline,modified,cancel),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(compileAtelierClass(request,"TEST-NS",expected,cancel),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(readAtelierClass(request,"%SYS",expected,cancel),std::runtime_error);
+        QCOMPARE(calls.size(),5);
     }
     void trinoSelectsExactOverloadAndPreservesCompoundDefinition() {
         auto p=profile(DatabaseKind::Trino);p.database="memory";auto n=node();n.database="memory";n.key="(integer)";

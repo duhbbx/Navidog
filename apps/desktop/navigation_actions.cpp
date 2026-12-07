@@ -2008,6 +2008,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
             (navidog::isPackageObject(kind) ? "验证"+navidog::catalogObjectTypeName(kind) : QString("验证定义")) :
         navidog::isPackageObject(kind) ? "编译"+navidog::catalogObjectTypeName(kind) :
         driver==navidog::DatabaseKind::PolarDbPostgres ? QString("编译或验证定义") :
+        navidog::isInterSystems(driver) ? QString("编译所属类") :
         (navidog::usesUpstreamPostgres(driver) || driver==navidog::DatabaseKind::YugabyteDb) ?
             QString("验证例程定义") : "编译"+navidog::catalogObjectTypeName(kind);
       added = menu.addAction(label, this,

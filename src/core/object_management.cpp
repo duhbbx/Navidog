@@ -964,7 +964,7 @@ bool supportsObjectCompile(K driver, const QString& kind) {
     if (driver == K::GoldenDb && (routine(kind) || kind=="trigger")) return true;
     if((driver==K::SunDb || driver==K::Oscar || driver==K::XuguDb) && routine(kind))return true;
     if(isPackageObject(kind))return supportsPackageCompile(driver);
-    if(driver==K::Iris && (routine(kind) || kind=="trigger"))return true;
+    if(isInterSystems(driver) && (routine(kind) || kind=="trigger"))return true;
     if(driver==K::SapHana && kind=="procedure")return true;
     if (driver == K::Dameng && (kind == "view" || kind == "materializedView")) return true;
     if (driver == K::OceanBase && kind == "view") return true;
@@ -1372,7 +1372,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
         }
         if (original.driver == K::OceanBase && node.kind == "view")
             return "ALTER VIEW " + viewQualifiedName(original,node) + " COMPILE";
-        if(original.driver==K::Iris)fail("IRIS 类编译通过官方源码接口执行，没有对应的 ALTER COMPILE SQL");
+        if (isInterSystems(original.driver)) return "-- 通过 InterSystems 源码 API 编译所属的类";
         if (original.driver==K::XuguDb && (node.kind=="trigger" || node.kind=="view"))
             return "ALTER "+node.kind.toUpper()+" "+quoteIdentifier(node.schema,original.driver)+"."+
                 quoteIdentifier(node.object,original.driver)+" RECOMPILE";
@@ -2912,8 +2912,11 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             result.applied=true;
             return result;
         }
-        if(profile.driver==K::Iris && change==Change::Compile) {
-            if(profile.readOnly || profile.http.enabled || !supportsObjectCompile(profile.driver,node.kind))fail("此对象编译需要可写的 IRIS 连接");
+        if(isInterSystems(profile.driver) && change==Change::Compile) {
+            if(profile.readOnly || profile.http.enabled || !supportsObjectCompile(profile.driver,node.kind))
+                fail("此对象编译需要可写的 InterSystems 连接。");
+            if (profile.driver==K::Cache && profile.interSystemsAtelierPort==0)
+                fail("请在连接的高级设置中填写 Atelier 源码 API 端口。");
             auto target=scopeDatabase(profile,node);
             target.advanced.initialSql.clear();
             auto db=connectDatabase(target);

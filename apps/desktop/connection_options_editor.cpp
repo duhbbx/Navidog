@@ -119,6 +119,11 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     select(advancedForm,"sqlServerOdbcDriver","SQL Server ODBC 驱动",{"自动（优先 18）","Microsoft ODBC 18","Microsoft ODBC 17"})
         ->setToolTip("选择本机安装的驱动。旧服务器的 TLS 能力取决于系统和服务器补丁。");
     file(advancedForm,"cacheJava","Caché 运行时")->setPlaceholderText("可选，选择 Java 17 的 bin/java");
+    auto* atelier=number(advancedForm,"atelierPort","Atelier 源码 API 端口",0,65535);
+    atelier->setSpecialValueText("关闭");
+    atelier->setToolTip("使用当前连接主机、Namespace 和凭据访问 Web Gateway。Caché 通过此端口保存并编译对象源码。");
+    check(advancedForm,"atelierTls","Atelier 使用 HTTPS（验证证书）")
+        ->setToolTip("远程连接需要 HTTPS 或 SSH 隧道。本机可使用 HTTP。");
     input(advancedForm,"jdbcDriverClass","JDBC 驱动类");
     input(advancedForm,"jdbcConnectionUrl","JDBC URL")->setToolTip("按厂商说明配置地址和 TLS。账号、密码和令牌请填写在凭据栏。");
     input(advancedForm,"hiveHttpPath","Thrift HTTP 路径")->setPlaceholderText("留空使用 binary，HTTP 默认路径为 cliservice");
@@ -310,6 +315,8 @@ void ConnectionOptionsEditor::setProfile(const navidog::ConnectionProfile& p){
     text_["jdbcDriverClass"]->setText(p.jdbcDriverClass);
     text_["jdbcConnectionUrl"]->setText(p.jdbcConnectionUrl);
     text_["cacheJava"]->setText(p.cacheJava);
+    number_["atelierPort"]->setValue(p.interSystemsAtelierPort);
+    check_["atelierTls"]->setChecked(p.interSystemsAtelierTls);
     text_["hiveHttpPath"]->setText(p.hiveHttpPath);
     text_["hivePrincipal"]->setText(p.hivePrincipal);
     text_["hiveJava"]->setText(p.hiveJava);
@@ -357,7 +364,9 @@ void ConnectionOptionsEditor::apply(navidog::ConnectionProfile& p)const {
     p.jdbcDriverJar=navidog::usesJdbcDriver(kind_)?text_["jdbcDriverJar"]->text().trimmed():QString{};
     p.jdbcDriverClass=navidog::isManualJdbc(kind_)?text_["jdbcDriverClass"]->text().trimmed():QString{};
     p.jdbcConnectionUrl=navidog::isManualJdbc(kind_)?text_["jdbcConnectionUrl"]->text().trimmed():QString{};
-    p.cacheJava=kind_==navidog::DatabaseKind::Cache?text_["cacheJava"]->text().trimmed():QString{};
+    p.cacheJava=kind_==K::Cache?text_["cacheJava"]->text().trimmed():QString{};
+    p.interSystemsAtelierPort=navidog::isInterSystems(kind_)?number_["atelierPort"]->value():0;
+    p.interSystemsAtelierTls=!navidog::isInterSystems(kind_) || check_["atelierTls"]->isChecked();
     p.bigQueryLocation=kind_==K::BigQuery?text_["bigQueryLocation"]->text().trimmed():QString{};
     p.bigQueryMaxBilled=kind_==K::BigQuery?text_["bigQueryMaxBilled"]->text().trimmed():QString{};
     p.hiveHttpPath=navidog::isHiveThrift(kind_)?text_["hiveHttpPath"]->text().trimmed():QString{};
@@ -452,6 +461,8 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     }
 
     showRow(advancedForm,rows_["cacheJava"],kind==K::Cache);
+    showRow(advancedForm,number_["atelierPort"],navidog::isInterSystems(kind));
+    showRow(advancedForm,check_["atelierTls"],navidog::isInterSystems(kind));
     showRow(advancedForm,text_["bigQueryLocation"],kind==K::BigQuery);
     showRow(advancedForm,text_["bigQueryMaxBilled"],kind==K::BigQuery);
     showRow(advancedForm,select_["sqlServerOdbcDriver"],kind==K::SQLServer);
