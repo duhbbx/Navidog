@@ -3,10 +3,13 @@
 #include "quesail/metadata_cache.hpp"
 #include "quesail/ai_profiles.hpp"
 #include <QDockWidget>
+#include <QSet>
 #include <functional>
 
 class QLabel;
 class QPlainTextEdit;
+class QTextBrowser;
+class QStackedWidget;
 class QPushButton;
 class QCheckBox;
 class QComboBox;
@@ -24,7 +27,7 @@ class AiAssistant final : public QDockWidget {
 public:
     using Context = std::function<AiQueryContext()>;
     using Profiles = std::function<QVector<quesail::ConnectionProfile>()>;
-    using OpenDraft = std::function<bool(const AiQueryContext &, const QString &)>;
+    using OpenDraft = std::function<bool(const AiQueryContext &, const QString &, quesail::AiDraftTarget)>;
     using Credentials = std::function<std::optional<quesail::ConnectionProfile>(const QString &)>;
     using ExecuteReview = std::function<bool(const QJsonObject &)>;
 
@@ -43,6 +46,10 @@ private:
     void showRequestPreview();
     void send();
     void setBusy(bool);
+    void showQuestion(const QString &question);
+    void updateAttachmentSummary();
+    void refreshSendButton();
+    void setStatus(const QString &message);
     void displayTurn(int index);
     bool isBusy() const;
     void complete(const QString &answer);
@@ -56,7 +63,6 @@ private:
     void saveHistory();
     void attachFile();
     void chooseSkill();
-    void showPrompts();
     void exportTurn();
     bool canAttachHistory(const AiQueryContext &context) const;
     AiQueryContext requestContext() const;
@@ -64,9 +70,9 @@ private:
     QJsonArray messages(const AiQueryContext &context) const;
 
     QString directory_, draft_, visibleContext_, sessionId_, fileName_, fileBody_;
-    QString skillName_, skillBody_, globalPrompt_;
-    QCheckBox *allowSkills_;
-    QJsonObject templates_;
+    QString skillName_, skillBody_;
+    QSet<QString> activeTemplates_;
+    std::optional<bool> includeResultOverride_;
     quesail::AiProfileCatalog models_;
     quesail::AiAssistantPreferences chatPreferences_;
     QHash<QString, quesail::AiProfileSecrets> &sessionSecrets_;
@@ -88,14 +94,17 @@ private:
     quesail::AiCompletion *client_;
     quesail::AiAgent *agent_;
     quesail::AiLocalCli *local_;
-    QLabel *contextLabel_, *status_, *toolsStatus_;
-    QPlainTextEdit *question_, *answer_, *trace_;
+    QLabel *contextIcon_, *contextLabel_, *status_, *toolsStatus_, *asked_;
+    QPlainTextEdit *question_, *trace_;
+    QTextBrowser *answer_;
+    QStackedWidget *results_;
+    QWidget *empty_, *replyPage_;
     QCheckBox *includeSelection_, *includeSchema_, *includeHistory_, *includeError_, *includeResult_, *keepHistory_;
-    QComboBox *mode_, *modelPicker_;
+    QComboBox *mode_, *modelPicker_, *task_;
     QLabel *attachmentsLabel_;
     QWidget *editorAttachmentRow_;
     QLabel *editorAttachmentLabel_;
     QComboBox *history_;
-    QPushButton *preview_, *send_, *stop_, *openSql_, *clear_, *newChat_;
+    QPushButton *preview_, *send_, *stop_, *openSql_, *clear_, *newChat_, *attach_, *copy_, *export_;
     QAction *sendShortcut_ = nullptr;
 };

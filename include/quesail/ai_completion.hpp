@@ -24,6 +24,8 @@ QString aiSqlDraft(const QString &answer);
 bool isAiReasoningLevel(const QString &level);
 QJsonArray aiAssistantMessages(const QJsonObject &request, bool agent = false);
 
+constexpr int aiMaxRequestRetries = 10;
+
 struct AiModelRequest {
     AiApi api = AiApi::ChatCompletions;
     QUrl endpoint;

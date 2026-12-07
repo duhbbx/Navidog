@@ -65,6 +65,8 @@
 #include <QStyleOptionViewItem>
 #include <QClipboard>
 #include <QTextLayout>
+#include <QListView>
+#include "ai_assistant.hpp"
 #include "main_window.hpp"
 #include "export_paths.hpp"
 #include "metadata_controller.hpp"
@@ -221,12 +223,33 @@ private slots:
         QVERIFY(!assistant->findChild<QPushButton *>("aiClearHistory")->isEnabled());
         QVERIFY(!assistant->findChild<QPushButton *>("aiNewChat")->isEnabled());
 
-        const QByteArray answer = R"({"choices":[{"message":{"content":"草稿\n```sql\nSELECT 42;\n```"}}]})";
+        const QString markdown = "## 查询草稿\n\n按 **客户** 统计，样例见下表。\n\n"
+                                 "- 用于检查 SQL 草稿\n\n"
+                                 "| 字段 | 示例 |\n| --- | --- |\n| 编号 | 42 |\n\n"
+                                 "```sql\nSELECT 42;\n```\n";
+        const auto answer = QJsonDocument(QJsonObject{{"choices", QJsonArray{QJsonObject{
+            {"message", QJsonObject{{"content", markdown}}}}}}}).toJson(QJsonDocument::Compact);
         request->write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
                        QByteArray::number(answer.size()) + "\r\nConnection: close\r\n\r\n" + answer);
         request->disconnectFromHost();
         auto *open = assistant->findChild<QPushButton *>("aiOpenDraft");
         QTRY_VERIFY(open->isEnabled());
+        auto *displayed = assistant->findChild<QTextBrowser *>("aiResponse");
+        QVERIFY(displayed && displayed->isVisible());
+        QVERIFY(displayed->document()->begin().blockFormat().headingLevel() == 2);
+        QVERIFY(displayed->document()->find("客户").charFormat().fontWeight() >= QFont::Bold);
+        QVERIFY(displayed->document()->toHtml().contains("<table"));
+        QVERIFY(!displayed->toPlainText().contains("```"));
+        QVERIFY(!displayed->openExternalLinks());
+        QImage image(8, 8, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        const auto imagePath = directory.filePath("fixture.png");
+        QVERIFY(image.save(imagePath));
+        QVERIFY(!displayed->document()->resource(QTextDocument::ImageResource, QUrl::fromLocalFile(imagePath)).isValid());
+        if (const auto path = qEnvironmentVariable("QUESAIL_AI_ASSISTANT_CAPTURE"); !path.isEmpty()) {
+            QCoreApplication::processEvents();
+            QVERIFY(assistant->grab().save(QDir(path).filePath("ai-conversation.png")));
+        }
         QSignalSpy execution(&window, &MainWindow::queryFinished);
         open->click();
         auto *draft = qobject_cast<QueryPane *>(tabs->currentWidget());
@@ -262,9 +285,110 @@ private slots:
         auto *turnHistory = assistant->findChild<QComboBox *>("aiHistory");
         QCOMPARE(turnHistory->count(), 2);
         QVERIFY(turnHistory->currentText().startsWith("未完成"));
-        QVERIFY(assistant->findChild<QPlainTextEdit *>("aiResponse")->toPlainText().contains("已停止"));
+        QVERIFY(assistant->findChild<QTextBrowser *>("aiResponse")->toPlainText().contains("已停止"));
         turnHistory->setCurrentIndex(0);
         QVERIFY(open->isEnabled());
+        auto prefs = quesail::loadAiAssistantPreferences(quesail::localStorePath(directory.path()));
+        prefs.draftTarget = quesail::AiDraftTarget::MatchingEditor;
+        quesail::saveAiAssistantPreferences(quesail::localStorePath(directory.path()), prefs);
+        static_cast<AiAssistant *>(assistant)->reloadModelSettings();
+        const auto count = tabs->count();
+        open->click();
+        QCOMPARE(tabs->count(), count);
+        QCOMPARE(tabs->currentWidget(), original);
+        QCOMPARE(original->editor->toPlainText(), QString("SELECT id FROM customers;\n\nSELECT 42;"));
+        QCOMPARE(other->editor->toPlainText(), sql);
+        original->editor->undo();
+        QCOMPARE(original->editor->toPlainText(), QString("SELECT id FROM customers;"));
+        QCOMPARE(execution.size(), 0);
+    }
+
+    void aiComposerUsesScopedMentionsAndSavedPreferences() {
+        using namespace quesail;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto workspace = localStorePath(dir.path());
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        QByteArray received;
+        connect(&server, &QTcpServer::newConnection, this, [&] {
+            auto *request = server.nextPendingConnection();
+            connect(request, &QTcpSocket::readyRead, &server, [&, request] { received += request->readAll(); });
+        });
+        AiProfile model;
+        model.id = "loopback-ai";
+        model.name = "AI fixture";
+        model.endpoint = QString("http://127.0.0.1:%1/v1/chat/completions").arg(server.serverPort());
+        model.model = "fixture";
+        model.sendApiKey = false;
+        saveAiProfiles(workspace, {{model}, model.id});
+        AiAssistantPreferences prefs;
+        prefs.sendResultPreview = true;
+        prefs.globalPrompt = "fixture-global-instructions";
+        prefs.templates = {{"Review SQL", "fixture-template-instructions"}};
+        saveAiAssistantPreferences(workspace, prefs);
+
+        auto metadata = std::make_shared<MetadataSnapshot>();
+        metadata->verified = true;
+        metadata->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+        MetadataObject table;
+        table.kind = "table";
+        table.schema = "public";
+        table.name = "customers";
+        table.columns.append(MetadataColumn{"customer_id", "integer"});
+        auto other = table;
+        other.schema = "restricted";
+        other.name = "customers_private";
+        metadata->objects = {table, other};
+        AiQueryContext context;
+        context.profileId = "fixture";
+        context.profileName = "Demo";
+        context.identity = "fixture-identity";
+        context.database = "demo";
+        context.schema = "public";
+        context.metadata = metadata;
+        context.result = {{"rows", QJsonArray{QJsonArray{"fixture-preview"}}}};
+        QHash<QString, AiProfileSecrets> sessionSecrets;
+        QMainWindow host;
+        host.resize(540, 690);
+        auto *assistant = new AiAssistant(dir.path(), [&] { return context; }, [] { return QVector<ConnectionProfile>{}; },
+            [](const auto &, const auto &, auto) { return false; }, [](const auto &) { return false; },
+            [](const auto &) { return std::optional<ConnectionProfile>{}; }, sessionSecrets, [] {}, [] {}, &host);
+        host.addDockWidget(Qt::RightDockWidgetArea, assistant);
+        host.show();
+        host.activateWindow();
+        auto *question = assistant->findChild<QPlainTextEdit *>("aiQuestion");
+        QVERIFY(question);
+        question->setFocus();
+        QTRY_VERIFY(question->hasFocus());
+        QTest::keyClicks(question, "Inspect @cus");
+        QListView *suggestions = nullptr;
+        for (auto *widget : QApplication::allWidgets())
+            if (widget->objectName() == "aiObjectSuggestions")
+                suggestions = qobject_cast<QListView *>(widget);
+        QVERIFY(suggestions);
+        QTRY_VERIFY(suggestions->isVisible());
+        QCOMPARE(suggestions->model()->rowCount(), 1);
+        QCOMPARE(suggestions->model()->index(0, 0).data().toString(), QString("public.customers"));
+        QTest::keyClick(question, Qt::Key_Return);
+        QCOMPARE(question->toPlainText(), QString("Inspect @public.customers "));
+        QVERIFY(assistant->findChild<QCheckBox *>("aiIncludeSchema")->isChecked());
+
+        auto *attachment = assistant->findChild<QPushButton *>("aiAttach");
+        auto *menu = assistant->findChild<QMenu *>("aiContextMenu");
+        auto *templates = assistant->findChild<QMenu *>("aiUsePromptTemplates");
+        QVERIFY(attachment && menu && templates);
+        attachment->click();
+        QVERIFY(!templates->actions().isEmpty());
+        templates->actions().front()->trigger();
+        menu->hide();
+        assistant->findChild<QPushButton *>("aiSend")->click();
+        QTRY_VERIFY(received.contains("fixture-template-instructions"));
+        QVERIFY(received.contains("fixture-global-instructions"));
+        QVERIFY(received.contains("fixture-preview"));
+        QVERIFY(received.contains("customer_id"));
+        QVERIFY(!received.contains("customers_private"));
+        assistant->findChild<QPushButton *>("aiStop")->click();
     }
 
     void aiModelsLiveInApplicationPreferences() {
@@ -291,7 +415,7 @@ private slots:
         auto *assistant = window.findChild<QDockWidget *>("aiAssistant");
         QVERIFY(assistant && !assistant->findChild<QPushButton *>("aiModelSettings"));
         const auto edit = [&](bool commit) {
-            QTimer::singleShot(0, &window, [&window, commit] {
+            QTimer::singleShot(0, &window, [&window, &directory, commit] {
                 auto *dialog = window.findChild<QDialog *>("applicationSettings");
                 QVERIFY(dialog);
                 const auto reject = qScopeGuard([&] { if (dialog->isVisible()) dialog->reject(); });
@@ -324,13 +448,51 @@ private slots:
                 auto *fontSize = page->findChild<QComboBox *>("aiChatFontSize");
                 fontSize->setCurrentIndex(fontSize->findData(16));
                 page->findChild<QComboBox *>("aiDefaultMode")->setCurrentIndex(1);
+                page->findChild<QCheckBox *>("aiSendResultPreview")->setChecked(true);
+                page->findChild<QComboBox *>("aiDraftTarget")->setCurrentIndex(1);
+                page->findChild<QCheckBox *>("aiCustomSkillDirectory")->setChecked(true);
+                page->findChild<QLineEdit *>("aiSkillDirectory")->setText(directory.path());
+                page->findChild<QCheckBox *>("aiAutoSkills")->setChecked(true);
+                page->findChild<QSpinBox *>("aiGlobalRetries")->setValue(5);
+                page->findChild<QPlainTextEdit *>("aiGlobalPrompt")->setPlainText("请使用明确的表别名。");
+                QTimer::singleShot(0, dialog, [dialog] {
+                    auto *editor = dialog->findChild<QDialog *>("aiPromptTemplateEditor");
+                    QVERIFY(editor);
+                    auto rejectTemplate = qScopeGuard([editor] { if (editor->isVisible()) editor->reject(); });
+                    editor->findChild<QLineEdit *>("aiPromptTemplateName")->setText("审阅查询");
+                    editor->findChild<QPlainTextEdit *>("aiPromptTemplateBody")->setPlainText("检查索引的使用情况。");
+                    editor->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+                });
+                page->findChild<QPushButton *>("aiAddPromptTemplate")->click();
+                QCOMPARE(page->findChild<QListWidget *>("aiPromptTemplates")->item(0)->text(), QString("审阅查询"));
+                if (commit) {
+                    if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty()) {
+                        auto *field = page->findChild<QPlainTextEdit *>("aiGlobalPrompt");
+                        for (auto *parent = field->parentWidget(); parent; parent = parent->parentWidget()) {
+                            if (auto *scroll = qobject_cast<QScrollArea *>(parent)) {
+                                scroll->ensureWidgetVisible(field);
+                                break;
+                            }
+                        }
+                        QCoreApplication::processEvents();
+                        QVERIFY(dialog->grab().save(QDir(path).filePath("ai-assistant-preferences.png")));
+                    }
+                }
                 dialog->findChild<QDialogButtonBox *>()->button(commit ? QDialogButtonBox::Save : QDialogButtonBox::Cancel)->click();
             });
             window.findChild<QAction *>("applicationSettingsAction")->trigger();
         };
         edit(false);
         QCOMPARE(quesail::loadAiProfiles(workspace).entries.front().model, QString("before"));
+        QVERIFY(!quesail::loadAiAssistantPreferences(workspace).sendResultPreview);
         edit(true);
+        const auto preferences = quesail::loadAiAssistantPreferences(workspace);
+        QVERIFY(preferences.sendResultPreview && preferences.autoSkills && preferences.useCustomSkillDirectory);
+        QCOMPARE(preferences.draftTarget, quesail::AiDraftTarget::MatchingEditor);
+        QCOMPARE(preferences.skillDirectory, directory.path());
+        QCOMPARE(preferences.maxRetries.value_or(-1), 5);
+        QCOMPARE(preferences.globalPrompt, QString("请使用明确的表别名。"));
+        QCOMPARE(preferences.templates.value("审阅查询").toString(), QString("检查索引的使用情况。"));
         const auto saved = quesail::loadAiProfiles(workspace).entries.front();
         QCOMPARE(saved.model, QString("updated"));
         QCOMPARE(saved.maxRetries, 3);
@@ -410,8 +572,24 @@ private slots:
             dialog->findChild<QPushButton *>("aiAddProfile")->click();
             auto *preset = dialog->findChild<QComboBox *>("aiProviderPreset");
             QVERIFY(preset && preset->isVisible());
-            preset->setCurrentIndex(4);
-            QVERIFY(QMetaObject::invokeMethod(preset, "activated", Qt::DirectConnection, Q_ARG(int, 4)));
+            const auto choose = [preset](const QString &provider) {
+                const auto index = preset->findText(provider);
+                if (index < 0)
+                    return false;
+                preset->setCurrentIndex(index);
+                return QMetaObject::invokeMethod(preset, "activated", Qt::DirectConnection, Q_ARG(int, index));
+            };
+            auto *endpoint = dialog->findChild<QLineEdit *>("aiEndpoint");
+            QVERIFY(choose("Gemini"));
+            QCOMPARE(endpoint->text(), QString("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"));
+            dialog->findChild<QLineEdit *>("aiApiKey")->setText("fixture-secret");
+            QVERIFY(choose("Claude Code"));
+            QVERIFY(!endpoint->isVisible());
+            QVERIFY(choose("自定义接口"));
+            QVERIFY(endpoint->isVisible());
+            QVERIFY(dialog->findChild<QComboBox *>("aiAuthentication")->currentData().toBool());
+            QVERIFY(dialog->findChild<QLineEdit *>("aiApiKey")->text().isEmpty());
+            QVERIFY(choose("Ollama（本机）"));
             dialog->findChild<QLineEdit *>("aiProfileName")->setText("本机 Ollama");
             dialog->findChild<QComboBox *>("aiModel")->setEditText("fixture-local");
             if (const auto path = qEnvironmentVariable("QUESAIL_AI_PREFERENCES_CAPTURE"); !path.isEmpty()) {

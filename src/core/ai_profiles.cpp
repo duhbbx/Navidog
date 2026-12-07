@@ -6,6 +6,7 @@
 #include <QSettings>
 #include <algorithm>
 #include <stdexcept>
+#include <tuple>
 
 namespace quesail {
 namespace {
@@ -33,20 +34,56 @@ QString secretId(const AiProfile &profile) {
 }
 }
 
+bool AiAssistantPreferences::operator==(const AiAssistantPreferences &other) const {
+    return std::tie(fontFamily, fontSize, startInAgent, restoreLastTurn, sendResultPreview, draftTarget,
+                    useCustomSkillDirectory, skillDirectory, autoSkills, maxRetries, globalPrompt, templates) ==
+           std::tie(other.fontFamily, other.fontSize, other.startInAgent, other.restoreLastTurn, other.sendResultPreview,
+                    other.draftTarget, other.useCustomSkillDirectory, other.skillDirectory, other.autoSkills,
+                    other.maxRetries, other.globalPrompt, other.templates);
+}
+
 AiAssistantPreferences loadAiAssistantPreferences(const QString &workspace) {
+    AiAssistantPreferences result;
     if (!QFileInfo(workspace).isFile())
-        return {};
-    const auto saved = LocalStore(workspace).document(appearanceKey);
-    const auto data = saved ? QJsonDocument::fromJson(*saved).object() : QJsonObject{};
+        return result;
+    const LocalStore store(workspace);
+    const auto data = QJsonDocument::fromJson(store.document(appearanceKey).value_or(QByteArray{})).object();
     const auto size = data.value("fontSize").toInt();
-    return {data.value("fontFamily").toString().left(128), size >= 10 && size <= 24 ? size : 0,
-            data.value("startInAgent").toBool(), data.value("restoreLastTurn").toBool(true)};
+    result.fontFamily = data.value("fontFamily").toString().left(128);
+    result.fontSize = size >= 10 && size <= 24 ? size : 0;
+    result.startInAgent = data.value("startInAgent").toBool();
+    result.restoreLastTurn = data.value("restoreLastTurn").toBool(true);
+    result.sendResultPreview = data.value("sendResultPreview").toBool();
+    result.draftTarget = data.value("draftTarget").toString() == "matching-editor" ?
+        AiDraftTarget::MatchingEditor : AiDraftTarget::NewQuery;
+    result.skillDirectory = data.contains("skillDirectory") ? data.value("skillDirectory").toString() :
+        QString::fromUtf8(store.document("ai-skill-directory").value_or(QByteArray{}));
+    result.useCustomSkillDirectory = data.value("useCustomSkillDirectory").toBool(!result.skillDirectory.isEmpty());
+    if (data.value("maxRetries").isDouble())
+        result.maxRetries = std::clamp(data.value("maxRetries").toInt(), 0, aiMaxRequestRetries);
+
+    const auto prompts = data.contains("globalPrompt") ? data :
+        QJsonDocument::fromJson(store.document("ai-prompts-v2").value_or(QByteArray{})).object();
+    result.globalPrompt = prompts.value("globalPrompt").toString(prompts.value("global").toString()).left(8000);
+    result.autoSkills = prompts.value("autoSkills").toBool();
+    const auto templates = prompts.value("templates").toObject();
+    for (auto it = templates.begin(); it != templates.end() && result.templates.size() < 30; ++it) {
+        if (!it.key().trimmed().isEmpty() && it.key().size() <= 80 && it.value().isString())
+            result.templates.insert(it.key(), it.value().toString().left(5000));
+    }
+    return result;
 }
 
 void saveAiAssistantPreferences(const QString &workspace, const AiAssistantPreferences &preferences) {
     LocalStore(workspace).putDocument(appearanceKey, QJsonDocument(QJsonObject{
         {"fontFamily", preferences.fontFamily}, {"fontSize", preferences.fontSize},
-        {"startInAgent", preferences.startInAgent}, {"restoreLastTurn", preferences.restoreLastTurn}}).toJson(QJsonDocument::Compact));
+        {"startInAgent", preferences.startInAgent}, {"restoreLastTurn", preferences.restoreLastTurn},
+        {"sendResultPreview", preferences.sendResultPreview},
+        {"draftTarget", preferences.draftTarget == AiDraftTarget::MatchingEditor ? "matching-editor" : "new-query"},
+        {"useCustomSkillDirectory", preferences.useCustomSkillDirectory}, {"skillDirectory", preferences.skillDirectory},
+        {"autoSkills", preferences.autoSkills},
+        {"maxRetries", preferences.maxRetries ? QJsonValue(*preferences.maxRetries) : QJsonValue(QJsonValue::Null)},
+        {"globalPrompt", preferences.globalPrompt}, {"templates", preferences.templates}}).toJson(QJsonDocument::Compact));
 }
 
 AiProfileCatalog loadAiProfiles(const QString &workspace) {

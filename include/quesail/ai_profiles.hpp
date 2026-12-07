@@ -17,11 +17,24 @@ struct AiProfile {
     bool sendApiKey = true;
 };
 
+enum class AiDraftTarget { NewQuery, MatchingEditor };
+
 struct AiAssistantPreferences {
     QString fontFamily;
     int fontSize = 0;
     bool startInAgent = false;
     bool restoreLastTurn = true;
+    bool sendResultPreview = false;
+    AiDraftTarget draftTarget = AiDraftTarget::NewQuery;
+    bool useCustomSkillDirectory = false;
+    QString skillDirectory;
+    bool autoSkills = false;
+    std::optional<int> maxRetries;
+    QString globalPrompt;
+    QJsonObject templates;
+
+    bool operator==(const AiAssistantPreferences &other) const;
+
 };
 
 AiAssistantPreferences loadAiAssistantPreferences(const QString &workspace);

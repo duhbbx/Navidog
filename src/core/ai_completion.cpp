@@ -214,7 +214,7 @@ void AiCompletion::start(const AiModelRequest &model, const QUrl &url, const QBy
     } else if (!model.key.isEmpty()) {
         request.setRawHeader("Authorization", "Bearer " + model.key);
     }
-    attempt(request, body, model.api, discovery, discovery ? 0 : qBound(0, model.maxRetries, 3));
+    attempt(request, body, model.api, discovery, discovery ? 0 : qBound(0, model.maxRetries, aiMaxRequestRetries));
 }
 
 void AiCompletion::attempt(const QNetworkRequest &request, const QByteArray &body, AiApi api, bool discovery,
@@ -256,7 +256,7 @@ void AiCompletion::attempt(const QNetworkRequest &request, const QByteArray &bod
             networkError == QNetworkReply::TemporaryNetworkFailureError || networkError == QNetworkReply::RemoteHostClosedError);
         if (retriesLeft > 0 && (*timedOut || (errorText->isEmpty() &&
             (transientNetwork || status == 408 || status == 429 || status == 500 || status == 502 || status == 503 || status == 504)))) {
-            qint64 delay = 500 * (1 << (retryNumber - 1));
+            qint64 delay = qMin(20000, 500 * (1 << (retryNumber - 1)));
             const auto after = reply->rawHeader("Retry-After").trimmed();
             bool secondsOk = false;
             const auto seconds = after.toLongLong(&secondsOk);

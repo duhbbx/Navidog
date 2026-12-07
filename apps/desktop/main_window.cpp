@@ -899,7 +899,7 @@ void MainWindow::openAiAssistant() {
                     const int width = std::min<int>(cached.columns.size(), 12);
                     for (int index = 0; index < width; ++index)
                         columns.append(cached.columns.at(index).left(120));
-                    for (int index = 0; index < cached.rows.size() && index < 8; ++index) {
+                    for (int index = 0; index < cached.rows.size() && index < 5; ++index) {
                         QJsonArray row;
                         for (int column = 0; column < width; ++column) {
                             const auto cell = cached.rows.at(index).value(column);
@@ -910,7 +910,7 @@ void MainWindow::openAiAssistant() {
                         rows.append(row);
                     }
                     result.result = {{"columns", columns}, {"rows", rows}, {"truncated",
-                        cached.truncated || cached.cellTruncated || cached.rows.size() > 8 || cached.columns.size() > width}};
+                        cached.truncated || cached.cellTruncated || cached.rows.size() > 5 || cached.columns.size() > width}};
                 }
             }
             const auto cursor = pane->editor->textCursor();
@@ -922,13 +922,41 @@ void MainWindow::openAiAssistant() {
             }
             return result;
         };
-        auto openDraft = [this](const AiQueryContext &context, const QString &sql) {
+        auto openDraft = [this](const AiQueryContext &context, const QString &sql, quesail::AiDraftTarget target) {
             if (!context.profileId.isEmpty()) {
                 const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
                     [&context](const auto &p) { return p.id == context.profileId; });
                 if (profile == profiles_.cend() ||
                     (quesail::metadataIdentity(*profile) + QChar::Null + profile->database) != context.identity)
                     return false;
+
+                if (target == quesail::AiDraftTarget::MatchingEditor) {
+                    const auto matches = [&context, &profile](const QueryPane *pane) {
+                        return pane && pane->kind == quesail::WorkspaceTabKind::Query && !pane->editor->isReadOnly() &&
+                            pane->profileId == context.profileId && pane->schema == context.schema &&
+                            quesail::metadataDatabase(*profile, pane->database) == context.database;
+                    };
+                    auto *destination = currentPane();
+                    if (!matches(destination)) {
+                        destination = nullptr;
+                        for (int i = 0; i < tabs_->count(); ++i) {
+                            auto *candidate = dynamic_cast<QueryPane *>(tabs_->widget(i));
+                            if (matches(candidate)) {
+                                destination = candidate;
+                                break;
+                            }
+                        }
+                    }
+                    if (destination) {
+                        auto cursor = destination->editor->textCursor();
+                        cursor.movePosition(QTextCursor::End);
+                        cursor.insertText((destination->editor->document()->isEmpty() ? QString{} : QStringLiteral("\n\n")) + sql);
+                        destination->editor->setTextCursor(cursor);
+                        tabs_->setCurrentWidget(destination);
+                        destination->editor->setFocus();
+                        return true;
+                    }
+                }
             }
             newQuery(sql, context.profileId, context.database, quesail::WorkspaceTabKind::Query,
                      context.schema, true, false);
