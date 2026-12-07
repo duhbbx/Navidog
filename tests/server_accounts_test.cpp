@@ -14,6 +14,35 @@ using S = AccountScope;
 class ServerAccountsTest final : public QObject {
     Q_OBJECT
 private slots:
+    void milvusAccountPreviewsPreserveScopeAndHideCredentials() {
+        ConnectionProfile profile;
+        profile.driver=K::Milvus;
+        profile.database="default";
+        QCOMPARE(accountEngine(profile.driver),E::Milvus);
+        ServerAccountChange change;
+        change.principal={"reader",{},P::User,{},false};
+        change.action=A::Password;
+        change.currentPassword="old_fixture_secret";
+        change.password="new_fixture_secret";
+        const auto password=previewServerAccountChange(profile,change);
+        QVERIFY(password.startsWith("POST /v2/vectordb/users/update_password\n"));
+        QVERIFY(!password.contains(change.currentPassword));
+        QVERIFY(!password.contains(change.password));
+        change.action=A::Grant;
+        change.principal={"research_role",{},P::Role,{},false};
+        change.scope=S::Relation;
+        change.schema="research";
+        change.object="embeddings";
+        change.privilege="Search";
+        const auto grant=previewServerAccountChange(profile,change);
+        QVERIFY(grant.startsWith("POST /v2/vectordb/roles/grant_privilege_v2\n"));
+        QVERIFY(grant.contains(R"("dbName": "research")"));
+        QVERIFY(grant.contains(R"("collectionName": "embeddings")"));
+        QVERIFY(grant.contains(R"("privilege": "Search")"));
+        change.object="*";
+        QVERIFY_EXCEPTION_THROWN(previewServerAccountChange(profile,change),std::runtime_error);
+    }
+
     void trinoRoleChangesRequireAnExplicitCatalog() {
         ConnectionProfile p;
         p.driver=K::Trino;

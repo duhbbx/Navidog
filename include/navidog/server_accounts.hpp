@@ -6,7 +6,7 @@ namespace navidog {
 
 enum class AccountEngine {
     None, File, Postgres, Cockroach, SqlServer, SqlServerInstance, Oracle, MySql, Doris, StarRocks,
-    ClickHouse, H2, Db2, Mongo, Redis, Firebird, Cassandra, Snowflake, Databricks, Hive, Impala, Manticore, Spanner, Hana, Databend, Vertica, Teradata, Exasol, GBase8a, QuestDb, Tdengine, IoTDb, CnosDb, Informix, SunDb, Oscar, XuguDb, Redshift, Trino, Dremio, HsqlDb, Derby
+    ClickHouse, H2, Db2, Mongo, Redis, Firebird, Cassandra, Snowflake, Databricks, Hive, Impala, Manticore, Spanner, Hana, Databend, Vertica, Teradata, Exasol, GBase8a, QuestDb, Tdengine, IoTDb, CnosDb, Informix, SunDb, Oscar, XuguDb, Redshift, Trino, Dremio, HsqlDb, Derby, Milvus
 };
 enum class AccountRealm { Database, Instance };
 enum class PrincipalKind { User, Role };
@@ -45,6 +45,7 @@ struct ServerAccountChange {
     QString defaultTablespace, defaultIndexTablespace, temporaryTablespace;
     std::optional<int> tablespaceQuotaMiB;
     int permanentSpaceMiB = 0;
+    QString currentPassword;
 };
 
 AccountEngine accountEngine(DatabaseKind, AccountRealm = AccountRealm::Database);

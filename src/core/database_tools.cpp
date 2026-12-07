@@ -28,6 +28,7 @@
 #include "navidog/access.hpp"
 #include "table_design_internal.hpp"
 #include "database_search_internal.hpp"
+#include "navidog/vector_service.hpp"
 #include "jdbc_catalog.hpp"
 
 #include <QRegularExpression>
@@ -715,6 +716,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         const auto error = databaseSearchRegexError(request.text);
         require(error.isEmpty(), "正则表达式无效：" + error);
     }
+    if (supportsVectorService(profile.driver))
+        return search_detail::vectorObjects(profile, database, request, cachePath, canRefresh, cancel, onHit);
     if (isCommandDatabase(profile.driver)) {
         if (!isRedisFamily(profile.driver) && !isMongoFamily(profile.driver)) {
             DatabaseSearchResult unavailable;

@@ -3,6 +3,7 @@
 #include "databend_table.hpp"
 #include "postgres_catalog_names.hpp"
 #include "server_accounts_internal.hpp"
+#include "navidog/vector_service.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
 #include "navidog/cnosdb.hpp"
@@ -384,6 +385,31 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
     const auto engine=accountEngine(p.driver,change.realm);
     if (!accountActionAvailable(engine,change.action,change.principal,p.driver))
         fail("此账号或数据库类型不可执行该操作。");
+    if (engine==E::Milvus) {
+        const auto& name = change.principal.name;
+        checkName(name);
+        if (change.action != A::Password && (change.principal.kind == P::Role ?
+            name == "admin" || name == "public" : name == "root" || name == p.user ||
+                (p.password.contains(':') && name == p.password.section(':',0,0))))
+            fail("请使用其他 Milvus 用户或自定义角色。");
+        if (change.action == A::Create && change.principal.kind == P::User) checkName(change.password,1024);
+        if (change.action == A::Password) {
+            checkName(change.currentPassword,1024);
+            checkName(change.password,1024);
+        }
+        if (permissionAction(change.action) && change.scope == S::Membership) {
+            checkName(change.object);
+            if (change.object == "public") fail("public 为自动授予的内置角色。");
+        }
+        if (permissionAction(change.action) && (change.scope == S::Relation || change.scope == S::Schema)) {
+            checkName(change.schema);
+            if (change.schema == "*") fail("请选择目标数据库。");
+        }
+        if (permissionAction(change.action) && change.scope == S::Relation) {
+            checkName(change.object);
+            if (change.object == "*") fail("请选择目标集合。");
+        }
+    }
     if (engine==E::GBase8a) {
         if (change.principal.name.compare("root",Qt::CaseInsensitive)==0 ||
             (change.action!=A::Create && change.principal.kind==P::User && change.principal.name==p.user) ||
@@ -493,9 +519,36 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
         fail("请从当前范围的权限列表中选择。");
 }
 
+QJsonObject milvusAccountCommand(const ServerAccountChange& change) {
+    const bool role = change.principal.kind == P::Role;
+    QJsonObject command{{role ? "roleName" : "userName",change.principal.name}};
+    if (change.action == A::Create) command["operation"] = role ? "accountCreateRole" : "accountCreateUser";
+    else if (change.action == A::Drop) command["operation"] = role ? "accountDropRole" : "accountDropUser";
+    else if (change.action == A::Password) command["operation"] = "accountPassword";
+    else if (change.scope == S::Membership) {
+        command["operation"] = change.action == A::Grant ? "accountGrantRole" : "accountRevokeRole";
+        command["roleName"] = change.object;
+    } else {
+        command["operation"] = change.action == A::Grant ? "accountGrantPrivilege" : "accountRevokePrivilege";
+        command["dbName"] = change.scope == S::Server ? "*" : change.schema;
+        command["collectionName"] = change.scope == S::Relation ? change.object : "*";
+        command["privilege"] = change.privilege;
+    }
+    return command;
+}
+
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::Milvus) {
+        auto command = milvusAccountCommand(change);
+        if (change.action == A::Password) command["newPassword"] = "••••••••";
+        if ((change.action == A::Create && change.principal.kind == P::User) ||
+            change.action == A::Password) command["password"] = "••••••••";
+        const auto request = vectorServiceRequest(p, command, {});
+        return QString::fromLatin1(request.method) + ' ' + QString::fromLatin1(request.path) +
+            "\n" + vectorServiceCommandText(request.body);
+    }
     if (engine==E::Derby) {
         const auto name=identifier(change.principal.name,p.driver);
         const bool role=change.principal.kind==P::Role;
@@ -1175,6 +1228,28 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         fail("账号变更需要可写的直连或 SSH 连接。");
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::Milvus) {
+        const auto command = milvusAccountCommand(change);
+        if (change.action != A::Create) {
+            const auto kind = change.principal.kind == P::User ? "accountListUsers" : "accountListRoles";
+            if (!firstColumn(milvusAccountResult(db,{{"operation",kind}},cancel)).contains(change.principal.name))
+                fail("目标 Milvus 账号已变更，请刷新列表。");
+        }
+        if (permissionAction(change.action)) {
+            if (change.scope == S::Membership &&
+                !firstColumn(milvusAccountResult(db,{{"operation","accountListRoles"}},cancel)).contains(change.object))
+                fail("Milvus 角色已变更，请刷新列表。");
+            if (change.scope == S::Schema && !serverAccountSchemas(db,p,cancel).contains(change.schema))
+                fail("Milvus 数据库已变更，请刷新目录。");
+            if (change.scope == S::Relation && !serverAccountObjects(db,p,change.scope,change.schema,cancel).contains(change.object))
+                fail("Milvus 集合已变更，请刷新目录。");
+        }
+        QVector<QVariant> parameters;
+        if (change.action == A::Password) parameters << change.currentPassword << change.password;
+        else if (change.action == A::Create && change.principal.kind == P::User) parameters << change.password;
+        milvusAccountResult(db, command, cancel, parameters);
+        return;
+    }
     const bool secret=credentialChange(engine,change);
     if (p.driver == DatabaseKind::CustomMySql || p.driver == DatabaseKind::PolarDbXStandard || p.driver == DatabaseKind::GreatSql)
         checkMySqlRoleVersion(p,change,db.serverVersion());

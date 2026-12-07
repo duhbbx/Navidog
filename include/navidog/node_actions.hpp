@@ -15,6 +15,7 @@
 #include "object_management.hpp"
 #include "tablespaces.hpp"
 #include "http_documents.hpp"
+#include "vector_service.hpp"
 #include "innodb_tablespace_transport.hpp"
 #include "debugger.hpp"
 #include "server_accounts.hpp"
@@ -27,7 +28,7 @@
 #include "db2_materialized_query.hpp"
 #include <QUuid>
 namespace navidog {
-enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoEditIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace, EditMaterializedViewSettings, NewCqlIndex, DropCqlIndex, SetDatabaseTablespace, NewCqlView, EditCqlView, MoveDb2Table, NewSqlServerIndexedView, BuildSqlServerIndexedView, NewDb2Mqt, EditDb2Mqt, RefreshDb2Mqt, DropDb2Mqt, NewCqlTable, EditCqlTableOptions, AddCqlColumn, DropCqlColumn, RenameCqlKeyColumn, InnoDbTablespaceTransport, ManageSearchIndex, ManticoreManageObject, DynamoManageTable, ManageHttpDocuments, DesignGraphObject };
+enum class NodeAction { GenerateSql, Separator, NewConnection, DuplicateConnection, NewGroup, ServerAccounts, Connect, Disconnect, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoEditIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace, EditMaterializedViewSettings, NewCqlIndex, DropCqlIndex, SetDatabaseTablespace, NewCqlView, EditCqlView, MoveDb2Table, NewSqlServerIndexedView, BuildSqlServerIndexedView, NewDb2Mqt, EditDb2Mqt, RefreshDb2Mqt, DropDb2Mqt, NewCqlTable, EditCqlTableOptions, AddCqlColumn, DropCqlColumn, RenameCqlKeyColumn, InnoDbTablespaceTransport, ManageSearchIndex, ManticoreManageObject, DynamoManageTable, ManageHttpDocuments, DesignGraphObject, VectorCommands };
 inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     using A=NodeAction;
     const auto details = [&](QVector<A> actions) {
@@ -102,6 +103,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
            supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Ignite3)a<<A::NewSchema;
         if (driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::NewDatabase;
         a<<A::NewQuery;
+        if (supportsVectorService(driver)) a<<A::VectorCommands<<A::SearchDatabase;
         if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access || driver==DatabaseKind::QuestDb || driver==DatabaseKind::KwDb || driver==DatabaseKind::Tdengine || driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) a<<A::DatabaseConsole<<A::SearchDatabase;
@@ -462,6 +464,16 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             return {A::Preview,A::ManageSearchIndex,A::Refresh};
         }
         if (kind == "searchAliases") return {A::Preview,A::Refresh};
+    }
+    if (supportsVectorService(driver)) {
+        if (kind == "vectorDatabases" || kind == "vectorCollections" || kind == "vectorIndexes" || kind == "vectorPartitions")
+            return {A::Preview,A::VectorCommands,A::Refresh,A::CopyName};
+        if (kind == "vectorDatabase")
+            return {A::Preview,A::Definition,A::VectorCommands,A::SearchDatabase,A::Refresh,A::CopyName};
+        if (kind == "vectorCollection" || kind == "vectorPartition" || kind == "vectorIndex")
+            return {A::Preview,A::Definition,A::VectorCommands,A::Refresh,A::CopyName};
+        if (kind == "vectorFields") return {A::Preview,A::VectorCommands,A::Refresh};
+        if (kind == "vectorField") return {A::Definition,A::VectorCommands,A::CopyName};
     }
     if (isHttpMetadataService(driver) || driver==DatabaseKind::Mqtt)
         return kind == "httpServiceInfo" ? QVector<A>{A::Preview,A::CopyName} : QVector<A>{A::CopyName};

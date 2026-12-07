@@ -19,6 +19,7 @@
 #include "navidog/local_store.hpp"
 #include "navidog/mysql_event_design.hpp"
 #include "navidog/secret_store.hpp"
+#include "navidog/vector_service.hpp"
 
 #include <QButtonGroup>
 #include <QClipboard>
@@ -71,7 +72,9 @@ QString searchObjectKind(const QString& kind) {
         {"table", "表"}, {"view", "视图"}, {"column", "字段"}, {"materializedView", "物化视图"}, {"function", "函数"},
         {"procedure", "存储过程"}, {"database", "数据库"}, {"schema", "Schema"}, {"index", "索引"},
         {"constraint", "约束"}, {"sequence", "序列"}, {"trigger", "触发器"}, {"event", "事件"}, {"type", "类型"},
-        {"synonym", "同义词"}, {"package", "包"}, {"redisKey", "键"}, {"mongoCollection", "集合"}};
+        {"synonym", "同义词"}, {"package", "包"}, {"redisKey", "键"}, {"mongoCollection", "集合"},
+        {"vectorDatabase", "数据库"}, {"vectorCollection", "集合"}, {"vectorField", "字段"},
+        {"vectorIndex", "索引"}, {"vectorPartition", "分区"}};
     return labels.value(kind, kind);
 }
 
@@ -658,6 +661,7 @@ struct SearchNamespaces {
 
 SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
     const auto kind = profile.driver;
+    if (supportsVectorService(kind)) return {true,false};
     if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird || kind == K::ManticoreSearch || kind == K::QuestDb ||
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
@@ -717,7 +721,12 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
         root.database = profile.database;
         auto catalog = loadCatalog(*connection, profile, root, cancel);
         if (!catalog.error.isEmpty()) throw std::runtime_error(catalog.error.toStdString());
-        if (controls.database) result.databases = catalog.nodes;
+        if (controls.database && supportsVectorService(profile.driver)) {
+            root.kind = "vectorDatabases";
+            const auto databases = loadCatalog(*connection, profile, root, cancel);
+            if (!databases.error.isEmpty()) throw std::runtime_error(databases.error.toStdString());
+            result.databases = databases.nodes;
+        } else if (controls.database) result.databases = catalog.nodes;
         if (controls.schema) {
             if (profile.driver==K::MogDb && !cancel->load()) {
                 const auto current = std::find_if(catalog.nodes.cbegin(),catalog.nodes.cend(),
@@ -749,6 +758,8 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
 }
 
 QStringList searchKinds(K driver, SearchNamespaces scope) {
+    if (supportsVectorService(driver))
+        return {"vectorDatabase","vectorCollection","vectorField","vectorIndex","vectorPartition"};
     if (isRedisFamily(driver)) return {"redisKey"};
     if (isMongoFamily(driver)) return {"mongoCollection","index"};
     if (isCqlFamily(driver)) return {"table","view","column","schema","index"};
@@ -820,7 +831,10 @@ public:
     using NamespaceLookup = std::function<QVector<CatalogNode>(const QString&)>;
     std::function<void(const QString&, const DatabaseSearchHit&)> openMatch;
     std::function<void(const QString&, const DatabaseSearchHit&, const QPoint&)> showMatchMenu;
-    void refreshResults() { search(); }
+    void refreshResults() {
+        if (supportsVectorService(drivers_.value(profileId))) refreshVectorCatalog_ = true;
+        search();
+    }
 
     DatabaseSearchPane(const QVector<ConnectionProfile>& profiles, const QString& id,
                        const CatalogNode& node, const QJsonObject& state, QString cachePath,
@@ -1047,7 +1061,10 @@ public:
             resetResults();
             updateControls();
         });
-        connect(refreshNamespaces_, &QToolButton::clicked, this, [this] { refreshNamespaceChoices(true); });
+        connect(refreshNamespaces_, &QToolButton::clicked, this, [this] {
+            if (supportsVectorService(drivers_.value(profileId))) refreshVectorCatalog_ = true;
+            refreshNamespaceChoices(true);
+        });
         scope_->changed = [this] { resetResults(); updateControls(); };
         connect(excludeSystem_, &QCheckBox::toggled, this, &DatabaseSearchPane::resetResults);
         kinds_->changed = [this] { resetResults(); updateControls(); };
@@ -1202,7 +1219,7 @@ private:
         QStringList choices{QString{}};
         const auto nodes = liveDatabases_ ? *liveDatabases_ : namespaces_(profileId);
         for (const auto& node : nodes)
-            if ((node.kind=="database" || node.kind=="redisDatabase") && !choices.contains(node.database))
+            if ((node.kind=="database" || node.kind=="redisDatabase" || node.kind=="vectorDatabase") && !choices.contains(node.database))
                 choices.append(node.database);
         const auto initial = initialDatabases_.value(profileId);
         if (!choices.contains(initial)) choices.append(initial);
@@ -1233,9 +1250,12 @@ private:
         for (const auto& kind : supported) types.append({kind, searchObjectKind(kind)});
         auto defaultKinds = supported;
         defaultKinds.removeAll("column");
+        if (supportsVectorService(driver)) defaultKinds = {"vectorDatabase","vectorCollection"};
         if (isMongoFamily(driver)) defaultKinds.removeAll("index");
         kinds_->setChoices(types, defaultKinds);
-        if (isRedisFamily(driver)) {
+        if (supportsVectorService(driver)) {
+            scope_->setChoices({{"names", "名称"}, {"comments", "注释"}}, {"names", "comments"});
+        } else if (isRedisFamily(driver)) {
             scope_->setChoices({{"names", "名称"}, {"data", "数据"}}, {"names"});
         } else {
             QList<QPair<QString, QString>> scopes{{"names", "名称"}, {"comments", "注释"}};
@@ -1288,7 +1308,7 @@ private:
         const auto term = term_->text();
         const bool regex = modes_->checkedId() == int(DatabaseSearchMode::Regex);
         const auto regexError = regex && !term.isEmpty() ? databaseSearchRegexError(term) : QString{};
-        const bool slowSearch = scope_->isChecked("data") || kinds_->isChecked("column");
+        const bool slowSearch = scope_->isChecked("data") || kinds_->isChecked("column") || kinds_->isChecked("vectorField");
         QString hint;
         if (!regexError.isEmpty()) hint = "正则表达式无效";
         else if (slowSearch) hint = "搜索可能较慢，可缩小搜索范围。";
@@ -1348,7 +1368,7 @@ private:
         resetResults();
         const DatabaseSearchRequest request{namespaces.schema ? schema_->currentText().trimmed() : QString{},
             term_->text(), scopes, DatabaseSearchMode(modes_->checkedId()),
-            kinds_->selected(), false, excludeSystem_->isChecked(), true};
+            kinds_->selected(), false, excludeSystem_->isChecked(), true, std::exchange(refreshVectorCatalog_, false)};
         const auto cancel = cancel_ = cancellation();
         const bool canRefresh = fileDatabase ||
             !profile->password.isEmpty() || profile->savePassword || profile->credentialSource == CredentialSource::Passwordless ||
@@ -1404,7 +1424,7 @@ private:
     QString liveSchemaDatabase_;
     QPair<QString, QString> requestedNamespace_;
     Cancellation cancel_, namespaceCancel_;
-    bool namespaceNeedsCredentials_ = false, namespaceReloadPending_ = false;
+    bool namespaceNeedsCredentials_ = false, namespaceReloadPending_ = false, refreshVectorCatalog_ = false;
     static constexpr int minCriteriaWidth = 340;
     int criteriaWidth_ = 380;
     QSplitter* split_;

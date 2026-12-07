@@ -37,6 +37,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::SunDb: return realm==AccountRealm::Database ? E::SunDb : E::None;
     case K::Informix: case K::GBase8s: return realm==AccountRealm::Database ? E::Informix : E::None;
     case K::MongoDb: case K::DocumentDb: return E::Mongo;
+    case K::Milvus: return realm==AccountRealm::Database ? E::Milvus : E::None;
     case K::Redis: case K::Valkey: return E::Redis;
     case K::Cassandra: case K::ScyllaDb: return E::Cassandra;
     case K::Snowflake: return E::Snowflake;
@@ -74,6 +75,7 @@ QString accountEngineDescription(E engine) {
     case E::Oracle:
         return "管理当前服务或容器中的用户和角色。新用户连接数据库需要 CREATE SESSION。";
     case E::Derby: return "在当前 Derby 数据库管理角色和对象授权。用户操作需要已启用的本地 NATIVE 认证。";
+    case E::Milvus: return "管理 Milvus 用户、角色和集合权限。账号由当前实例管理，修改密码需要验证原密码。";
     case E::HsqlDb: return "管理 HyperSQL 当前数据库的用户、角色、成员和表权限。";
     case E::Dremio: return "管理 Dremio Enterprise 用户、角色和表授权。外部账号的登录密码由身份提供方管理。";
     case E::Trino: return "管理当前 Catalog 的角色和表授权。用户身份由外部认证服务管理。";
@@ -137,8 +139,8 @@ QString accountScopeLabel(E engine, S scope) {
     case S::Membership: return engine==E::Impala ? "外部组成员资格" : "所属角色";
     case S::Server: return engine == E::Cassandra ? "全部键空间" : engine == E::Oracle ? "系统权限" : engine == E::SqlServerInstance ? "实例权限" : "全局";
     case S::Database: return engine==E::Databricks ? "Catalog" : "数据库";
-    case S::Schema: return engine==E::Teradata || engine==E::GBase8a || engine==E::Tdengine || engine==E::IoTDb || engine==E::CnosDb ? "数据库" : engine == E::Cassandra ? "键空间" : engine == E::Doris || engine == E::StarRocks ? "数据库" : "架构";
-    case S::Relation: return engine == E::Mongo ? "集合" : engine==E::Spanner ? "表" : "表 / 视图";
+    case S::Schema: return engine==E::Teradata || engine==E::GBase8a || engine==E::Tdengine || engine==E::IoTDb || engine==E::CnosDb || engine==E::Milvus ? "数据库" : engine == E::Cassandra ? "键空间" : engine == E::Doris || engine == E::StarRocks ? "数据库" : "架构";
+    case S::Relation: return engine == E::Mongo || engine == E::Milvus ? "集合" : engine==E::Spanner ? "表" : "表 / 视图";
     case S::Sequence: return "序列";
     case S::Routine: return engine == E::Firebird ? "存储过程" : "例程";
     case S::Function: return "函数";
@@ -160,6 +162,9 @@ bool accountActionAvailable(E engine, A action, const ServerPrincipal &principal
         return false;
     if (engine == E::None || engine == E::File)
         return false;
+    if (engine==E::Milvus)
+        return (principal.kind==P::User && action==A::Password) || (!principal.fixed &&
+            (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke));
     if (engine==E::Dremio) return !principal.fixed &&
         (action==A::Create || action==A::Drop || action==A::Grant || action==A::Revoke ||
          (action==A::Password && principal.kind==P::User && principal.status=="LOCAL"));
@@ -244,6 +249,7 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::SqlServerInstance: return {S::Membership,S::Server};
     case E::Oracle: return {S::Membership, S::Server, S::Relation, S::Sequence, S::Routine};
     case E::Dremio: return {S::Membership,S::Relation};
+    case E::Milvus: return kind==P::User ? QVector<S>{S::Membership} : QVector<S>{S::Relation,S::Schema,S::Server};
     case E::Trino: case E::Redshift: return {S::Membership,S::Schema,S::Relation};
     case E::XuguDb: return {S::Membership,S::Relation};
     case E::Oscar: return kind==P::User ? QVector<S>{S::Membership,S::Relation} : QVector<S>{S::Relation};
@@ -293,6 +299,14 @@ QVector<S> accountScopes(E engine, P kind) {
 }
 
 QStringList accountPrivileges(E engine, S scope) {
+    if (engine==E::Milvus) {
+        if (scope==S::Relation) return {"Query","Search","Insert","Upsert","Delete","DescribeCollection","Load","Release",
+            "GetStatistics","IndexDetail","CreateIndex","DropIndex","ShowPartitions","CreatePartition","DropPartition"};
+        if (scope==S::Schema) return {"ShowCollections","DescribeDatabase","AlterDatabase","CreateCollection","DropCollection"};
+        if (scope==S::Server) return {"ListDatabases","CreateDatabase","DropDatabase","SelectOwnership","ManageOwnership",
+            "CreateOwnership","DropOwnership","SelectUser","UpdateUser"};
+        return {};
+    }
     if (engine==E::Dremio && scope==S::Relation) return {"SELECT","INSERT","UPDATE","DELETE","ALTER","TRUNCATE","DROP"};
     if (engine==E::Derby && scope==S::Relation) return {"SELECT","INSERT","UPDATE","DELETE","REFERENCES","TRIGGER"};
     if (engine==E::Trino && (scope==S::Schema || scope==S::Relation))
@@ -440,6 +454,7 @@ QStringList accountPrivileges(E engine, S scope) {
 }
 
 bool accountDelegationAvailable(E engine, S scope) {
+    if (engine==E::Milvus) return false;
     if (engine==E::Trino) return scope==S::Membership || scope==S::Schema || scope==S::Relation;
     if (engine==E::Oscar || engine==E::XuguDb || engine==E::Redshift || engine==E::Dremio || engine==E::HsqlDb || engine==E::Derby) return false;
     if (engine==E::Informix) return scope==S::Membership || scope==S::Relation;

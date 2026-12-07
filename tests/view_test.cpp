@@ -11,7 +11,10 @@
 #include "navidog/view_design.hpp"
 #include "navidog/postgres_materialized_view.hpp"
 #include "navidog/table_design.hpp"
+#include "navidog/result_filter.hpp"
+#include "navidog/vector_service.hpp"
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QTest>
 #include <functional>
@@ -54,6 +57,135 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void milvusUsesScopedNativeRestRequests() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Milvus;
+        profile.database = "research";
+        const auto request = vectorServiceRequest(profile, {{"operation","query"},{"collectionName","embeddings"},
+            {"filter","rank >= 2"},{"limit",500}}, {40});
+        QCOMPARE(request.method, "POST");
+        QCOMPARE(request.path, "/v2/vectordb/entities/query");
+        QCOMPARE(request.body.value("dbName").toString(), "research");
+        QCOMPARE(request.body.value("limit").toInt(), 40);
+        QVERIFY(request.headers.contains(qMakePair(QByteArray("Accept-Type-Allow-Int64"), QByteArray("true"))));
+        QVERIFY(!request.writes);
+        const auto rename = vectorServiceRequest(profile, {{"operation","renameCollection"},{"collectionName","embeddings"},
+            {"newCollectionName","descriptions"},{"confirm","research/embeddings"}}, {});
+        QCOMPARE(rename.body.value("newDbName").toString(), "research");
+        QVERIFY(!rename.body.contains("confirm"));
+        QVERIFY(rename.writes);
+        QVERIFY(vectorCatalogWrite(profile.driver,rename.operation));
+        QJsonObject remove{{"operation","delete"},{"collectionName","embeddings"},{"partitionName","jobs"},
+                           {"filter","id == 1"},{"confirm","research/jobs"}};
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile, remove, {}), std::runtime_error);
+        remove["confirm"] = "research/embeddings/jobs";
+        QVERIFY(vectorServiceRequest(profile, remove, {}).writes);
+        profile.readOnly = true;
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile, remove, {}), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile, {{"operation","query"},{"collectionName","embeddings"},
+            {"offset",16384}}, {}), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile, {{"operation","query"},{"collectionName","embeddings"},
+            {"path","/alternate"}}, {}), std::runtime_error);
+    }
+
+    void milvusPreservesPrecisionAndReportsNativeErrors() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::Milvus;
+        const auto command = vectorServiceRequest(profile, {{"operation","query"},{"collectionName","embeddings"},
+            {"outputFields",QJsonArray{"id","title","vector"}}}, {});
+        const auto result = decodeVectorServiceResult(profile.driver, command, 200,
+            R"({"code":0,"data":[{"id":9223372036854775806,"title":"alpha","vector":[1.02,0.3]},
+                                {"id":9007199254740993,"title":"beta","nullable":null}]})", {}, cancellation());
+        QCOMPARE(result.rows.size(), 2);
+        QCOMPARE(result.columns, QStringList({"id","title","vector","nullable"}));
+        QCOMPARE(result.columnTypes.first(), "BIGINT");
+        QCOMPARE(result.rows.first().first().toLongLong(), 9223372036854775806LL);
+        QCOMPARE(result.rows.first().value(2).toString(), "[1.02,0.3]");
+        QVERIFY(!result.rows.last().last().isValid());
+        QCOMPARE(filterCachedResult(result, profile.driver, "WHERE id > 9007199254740993", cancellation()), QVector<int>{0});
+        const auto failure = decodeVectorServiceResult(profile.driver, command, 200,
+            R"({"code":101,"message":"collection not loaded"})", {}, cancellation());
+        QVERIFY(failure.error.contains("collection not loaded"));
+        QVERIFY(failure.rows.isEmpty());
+        const auto truncated = decodeVectorServiceResult(profile.driver, command, 200,
+            R"({"code":0,"data":[{"title":"wide cell"},{"title":"another"}]})", {1,4096,6}, cancellation());
+        QVERIFY(truncated.cellTruncated);
+        QVERIFY(truncated.truncated);
+    }
+
+    void milvusCatalogCommandsKeepParentScope() {
+        CatalogNode node;
+        node.kind="vectorPartition";
+        node.database="research";
+        node.object="embeddings";
+        node.name=node.key="recent";
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Milvus;
+        const auto command=QJsonDocument::fromJson(previewSql(profile,node).toUtf8()).object();
+        QCOMPARE(command.value("partitionNames").toArray(), QJsonArray{"recent"});
+        QVERIFY(nodeActions(node,false,profile.driver).contains(NodeAction::VectorCommands));
+        const auto definition=QJsonDocument::fromJson(definitionSql(profile,node).toUtf8()).object();
+        QCOMPARE(definition.value("operation").toString(),"partitionStats");
+        QCOMPARE(definition.value("partitionName").toString(),"recent");
+        node.kind="vectorField";
+        node.name=node.key="weight";
+        const auto field=vectorServiceRequest(profile,vectorServiceCommand(profile.driver,node,true),{});
+        QVERIFY(!field.body.contains("fieldName"));
+        QCOMPARE(field.body.value("collectionName").toString(),"embeddings");
+        const auto result=decodeVectorServiceResult(profile.driver,field,200,
+            R"({"code":0,"data":{"fields":[{"name":"id","type":"Int64"},{"name":"weight","type":"Float"}]}})",{},cancellation());
+        QCOMPARE(result.rows.size(),1);
+        QCOMPARE(result.rows.first().first().toString(),"weight");
+    }
+
+    void milvusSearchReusesOnlyCurrentCatalogMetadata() {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const auto path = directory.filePath("catalog.sqlite");
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Milvus;
+        profile.id="milvus-offline-catalog";
+        profile.database="research";
+        profile.host="offline-fixture";
+        constexpr auto scope="navidog-vector-search-comments";
+        MetadataSnapshot snapshot;
+        snapshot.key=metadataKey(profile,profile.database,scope);
+        snapshot.profileId=profile.id;
+        snapshot.identity=metadataIdentity(profile);
+        snapshot.database=profile.database;
+        snapshot.schema=scope;
+        snapshot.driver=profile.driver;
+        snapshot.refreshedMs=QDateTime::currentMSecsSinceEpoch();
+        snapshot.tablesComplete=true;
+        snapshot.definitionsRead=true;
+        snapshot.commentsRead=true;
+        snapshot.commentsComplete=true;
+        MetadataObject collection;
+        collection.kind="vectorCollection";
+        collection.key=collection.name=collection.type="embeddings";
+        collection.database=profile.database;
+        collection.comments="Text embeddings for search";
+        snapshot.objects << collection;
+        MetadataStore store(path);
+        store.replace(snapshot);
+        DatabaseSearchRequest criteria;
+        criteria.text="embeddings";
+        criteria.scope=DatabaseSearchScope::ObjectNames | DatabaseSearchScope::Comments;
+        criteria.objectKinds={"vectorCollection"};
+        int streamed=0;
+        const auto match=searchDatabaseObjects(profile,profile.database,criteria,path,false,cancellation(),
+            [&](const auto&) { ++streamed; });
+        QCOMPARE(match.cachedScopes,1);
+        QCOMPARE(match.hits.size(),1);
+        QCOMPARE(streamed,1);
+        QCOMPARE(match.hits.first().node.object,"embeddings");
+        QCOMPARE(match.hits.first().matchedIn,"名称、注释");
+        store.invalidate(profile.id, profile.database);
+        const auto invalid=searchDatabaseObjects(profile,profile.database,criteria,path,false,cancellation());
+        QVERIFY(invalid.hits.isEmpty());
+        QCOMPARE(invalid.cachedScopes,0);
+    }
+
     void ignite2RequiresCalciteAndNativeTransactionSupport() {
         CatalogNode table;
         table.kind="table";

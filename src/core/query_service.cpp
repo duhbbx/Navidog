@@ -10,6 +10,7 @@
 #include "navidog/query_service.hpp"
 #include "navidog/remote_sqlite.hpp"
 #include "navidog/search_index.hpp"
+#include "navidog/vector_service.hpp"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include "navidog/db2_materialized_query.hpp"
@@ -159,8 +160,12 @@ public:
                 const bool dynamoCatalog=profile.driver==DatabaseKind::DynamoDb && outcome.result.affectedRows>0 &&
                     QStringList{"createTable","updateTable","deleteTable"}.contains(
                         QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
+                const bool vectorCatalog = supportsVectorService(profile.driver) && vectorCatalogWrite(profile.driver,
+                    QJsonDocument::fromJson(script.toUtf8()).object().value("operation").toString());
                 outcome.catalogChanged = (mongoCatalog || neo4jCatalog || searchCatalog || dynamoCatalog) &&
                     outcome.result.error.isEmpty() && !outcome.result.cancelled;
+                outcome.catalogChanged |= vectorCatalog && (outcome.result.executionUnknown ||
+                    (outcome.result.error.isEmpty() && !outcome.result.cancelled));
                 if(outcome.catalogChanged && structureChanged)structureChanged();
             } catch(const std::exception& error) {
                 outcome.result.error=QString::fromUtf8(error.what());
@@ -584,7 +589,7 @@ bool QueryService::runQuery(const ConnectionProfile& profile,const QString& sql,
             },
             [this, profile] {
                 QMetaObject::invokeMethod(this, [this, profile] {
-                    invalidateMetadata(profile.id, profile.database);
+                    invalidateMetadata(profile.id, supportsVectorService(profile.driver) ? QString{} : profile.database);
                 }, Qt::QueuedConnection);
             }, preview);
         const int count = lane->worker->sessions.size();
@@ -648,7 +653,7 @@ bool QueryService::run(const ConnectionProfile& profile,const QString& sql,Query
     if(busy())return false;
     busy_ = true; cancellation_ = cancellation(); auto token = cancellation_;
     QMetaObject::invokeMethod(worker_, [this, profile, sql, limits, token,options] {
-        auto outcome = worker_->execute(profile,sql,limits,token,options,{},[this,profile]{QMetaObject::invokeMethod(this,[this,profile]{invalidateMetadata(profile.id,profile.database);},Qt::QueuedConnection);});
+        auto outcome = worker_->execute(profile,sql,limits,token,options,{},[this,profile]{QMetaObject::invokeMethod(this,[this,profile]{invalidateMetadata(profile.id,supportsVectorService(profile.driver) ? QString{} : profile.database);},Qt::QueuedConnection);});
         const int count = worker_->sessions.size(); const auto ids=worker_->connectedProfiles();
         QMetaObject::invokeMethod(this, [this, count, ids, outcome = std::move(outcome)]() mutable {
             if (outcome.catalogChanged)

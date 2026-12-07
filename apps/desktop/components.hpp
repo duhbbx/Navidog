@@ -232,6 +232,8 @@ inline QIcon objectIcon(const QString& kind, bool expandable = false) {
         {"querySnippets", Icon::Query}, {"querySnippet", Icon::Document}, {"snippetGroup", Icon::Folder},
         {"tableGroup", Icon::Folder}, {"users", Icon::Users}, {"events", Icon::Events}, {"event", Icon::Events},
         {"mongoCollection", Icon::Tables}, {"mongoCollections", Icon::Tables}, {"constraints", Icon::Check},
+        {"vectorDatabase", Icon::Database}, {"vectorCollection", Icon::Tables}, {"vectorField", Icon::Columns},
+        {"vectorIndex", Icon::Key}, {"vectorPartition", Icon::Folder},
         {"hivePartition", Icon::Tables}, {"hivePartitions", Icon::Tables},
         {"tdChildren", Icon::Tables}, {"tdStables", Icon::Tables},
         {"iotdbDevice", Icon::Network}, {"iotdbDevices", Icon::Network}, {"iotdbMeasurements", Icon::Bi},

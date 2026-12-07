@@ -18,6 +18,7 @@ struct DatabaseSearchRequest {
     bool inferDocumentFields = true;
     bool excludeSystemObjects = true;
     bool separateFields = false;
+    bool refreshVectorCatalog = false;
 };
 using SearchHighlightRanges = QVector<QPair<int, int>>;
 struct DatabaseSearchSnippet {

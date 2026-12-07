@@ -2,6 +2,7 @@
 #include "navidog/package_design.hpp"
 #include "navidog/database_sql.hpp"
 #include "navidog/sequence_design.hpp"
+#include "navidog/vector_service.hpp"
 #include "main_window.hpp"
 #include "navidog/query_data_source.hpp"
 #include "query_snippet_controller.hpp"
@@ -1076,7 +1077,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
             if (navidog::isRedisFamily(p.driver))
                 currentPane()->setProperty("redisPreviewKey", node.key);
             tabs_->setTabText(tabs_->currentIndex(),
-                              node.name + ((navidog::isHttpMetadataService(p.driver) &&
+                              node.name + ((navidog::isHttpMetadataService(p.driver) && !navidog::supportsVectorService(p.driver) &&
                                   (!navidog::usesRemoteSqliteDialect(p.driver) || node.kind=="httpServiceInfo")) ? " · 连接" : p.driver == navidog::DatabaseKind::RabbitMq ? " · 管理指标" : definition ? " · 定义" : " · 数据"));
             tabs_->setTabToolTip(tabs_->currentIndex(),
                                  p.name + " · " + node.database + " · " +

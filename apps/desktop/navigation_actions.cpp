@@ -29,6 +29,7 @@
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QLineEdit>
+#include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QMimeData>
@@ -141,6 +142,7 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::ManticoreManageObject: return Icon::Settings;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
+  case A::VectorCommands:
   case A::NewSnippet: return Icon::NewQuery;
   case A::NewTable: return Icon::NewTable;
   case A::AlterTable: return Icon::EditTable;
@@ -170,6 +172,62 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::Separator: break;
   }
   return Icon::Document;
+}
+std::optional<QJsonObject> milvusEntityForm(QWidget* parent, navidog::ConnectionProfile profile,
+                                           const navidog::CatalogNode& node, QJsonObject command, const QString& title) {
+  navidog::ui::Dialog dialog(parent);
+  dialog.setWindowTitle(title);
+  dialog.resize(540, 350);
+  auto *form = new QFormLayout(&dialog);
+  const auto database = command.value("dbName").toString(profile.database.isEmpty() ? QString("default") : profile.database);
+  const auto partition = command.value("partitionName").toString();
+  QString target = database + '/' + node.object;
+  if (!partition.isEmpty()) target += '/' + partition;
+  auto *targetLabel = new QLabel(target, &dialog);
+  targetLabel->setTextFormat(Qt::PlainText);
+  targetLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  form->addRow("目标", targetLabel);
+  const bool remove = command.value("operation") == "delete";
+  auto *value = new QPlainTextEdit(&dialog);
+  value->setObjectName("milvusEntityValue");
+  value->setPlaceholderText(remove ? QString("id in [1, 2]") : QString("[{ ... }]"));
+  form->addRow(remove ? "筛选条件" : "实体 JSON", value);
+  QLineEdit *confirmation = nullptr;
+  if (command.contains("confirm")) {
+    confirmation = new QLineEdit(&dialog);
+    confirmation->setObjectName("milvusEntityConfirmation");
+    confirmation->setPlaceholderText(target);
+    form->addRow("输入完整目标以确认", confirmation);
+  }
+  auto *errorLabel = new QLabel(&dialog);
+  errorLabel->setTextFormat(Qt::PlainText);
+  errorLabel->setWordWrap(true);
+  errorLabel->setStyleSheet("color: #a52121");
+  form->addRow(errorLabel);
+  auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+  buttons->button(QDialogButtonBox::Ok)->setText("执行");
+  form->addRow(buttons);
+  QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+  QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+    if (remove) command["filter"] = value->toPlainText();
+    else {
+      QJsonParseError error;
+      const auto document = QJsonDocument::fromJson(value->toPlainText().toUtf8(), &error);
+      if (error.error != QJsonParseError::NoError || (!document.isObject() && !document.isArray())) {
+        errorLabel->setText("请输入一个 JSON 对象或对象数组。");
+        return;
+      }
+      command["data"] = document.isArray() ? QJsonValue(document.array()) : QJsonValue(document.object());
+    }
+    if (confirmation) command["confirm"] = confirmation->text();
+    try {
+      navidog::vectorServiceRequest(profile, command, {});
+      dialog.accept();
+    } catch (const std::exception& error) {
+      errorLabel->setText(QString::fromUtf8(error.what()));
+    }
+  });
+  return dialog.exec() == QDialog::Accepted ? std::optional(command) : std::nullopt;
 }
 } // namespace
 
@@ -675,6 +733,34 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setShortcutVisibleInContextMenu(true);
       break;
     }
+    case A::VectorCommands: {
+      const auto templates = navidog::vectorServiceTemplates(driver, node);
+      if (templates.isEmpty()) break;
+      auto *commands = menu.addMenu("向量库操作");
+      for (const auto& entry : templates) {
+        const auto operation = entry.command.value("operation").toString();
+        const bool entityForm = driver == navidog::DatabaseKind::Milvus &&
+            (operation == "insert" || operation == "upsert" || operation == "delete");
+        const auto icon = operation == "insert" ? Icon::Add : operation == "upsert" ? Icon::Edit :
+            operation == "delete" ? Icon::Remove : entry.writes ? Icon::Settings : Icon::Search;
+        auto *command = addIconAction(*commands, icon, entry.label, this, [this, id, node, entry, entityForm] {
+          if (entityForm) {
+            const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto& p) { return p.id == id; });
+            if (profile == profiles_.cend() || profile->readOnly) return;
+            const auto selected = milvusEntityForm(this, *profile, node, entry.command, entry.label);
+            if (!selected) return;
+            newQuery(navidog::vectorServiceCommandText(*selected), id, node.database, navidog::WorkspaceTabKind::Query, node.schema);
+            runCurrent();
+          } else {
+            newQuery(navidog::vectorServiceCommandText(entry.command), id, node.database, navidog::WorkspaceTabKind::Query, node.schema);
+          }
+        });
+        command->setEnabled(!entry.writes || !readOnly);
+      }
+      added = commands->menuAction();
+      added->setObjectName("contextVectorCommands");
+      break;
+    }
     case A::NewTableChild:
     case A::EditTableChild:
     case A::DeleteTableChild:
@@ -728,7 +814,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = nullptr;
       break;
     case A::Refresh:
-      added = menu.addAction("刷新", this, [this, item, refreshSearch] {
+      added = menu.addAction("刷新", this, [this, item, refreshSearch, driver, id, node] {
         if (refreshSearch) {
           refreshSearch();
           return;
@@ -739,6 +825,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                            .expandable)
           target = target->parent();
         if (target) {
+          if (navidog::supportsVectorService(driver)) service_.invalidateMetadata(id, node.database, false);
           navigation_->expandCatalog(target, true);
           target->setExpanded(true);
         }
@@ -751,6 +838,12 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
                      [node] { QApplication::clipboard()->setText(node.name); });
       break;
     case A::Preview:
+      if (navidog::supportsVectorService(driver) && node.kind.startsWith("vector")) {
+        const auto label = kind == "vectorCollection" || kind == "vectorPartition" ? "预览实体" :
+            kind == "vectorIndex" ? "查看索引" : "查看目录";
+        added = menu.addAction(label, this, [this, item] { openObject(item, false); });
+        break;
+      }
       added = menu.addAction(driver == navidog::DatabaseKind::ZooKeeper ? "查看节点数据" : driver == navidog::DatabaseKind::Kafka ? "查看 Kafka 数据" : navidog::isEtcd(driver) ? "查看键值" : driver == navidog::DatabaseKind::RabbitMq ? "查看管理指标" : kind == "table" ? "打开表" : kind == "redisKey" ? "查看键" : kind == "mongoCollection" ? "预览集合" : "预览前 100 行", this,
                              [this, item] { openObject(item, false); });
       break;

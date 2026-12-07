@@ -30,5 +30,6 @@ QString activeDatabase(Database &, const ConnectionProfile &, const Cancellation
 QString commandChange(const ConnectionProfile &, const ServerAccountChange &, bool preview);
 ServerAccountCatalog readCommandAccounts(Database &, const ConnectionProfile &, const Cancellation &);
 ServerAccountDetails readCommandDetails(Database &, const ConnectionProfile &, const ServerPrincipal &, const Cancellation &);
+QueryResult milvusAccountResult(Database&, const QJsonObject&, const Cancellation&, const QVector<QVariant>& parameters = {});
 
 } // namespace navidog::accounts

@@ -1,6 +1,7 @@
 #include "navidog/catalog.hpp"
 #include "navidog/http_services.hpp"
 #include "navidog/http_documents.hpp"
+#include "navidog/vector_service.hpp"
 #include "navidog/meilisearch.hpp"
 #include "navidog/dynamodb.hpp"
 #include "navidog/remote_sqlite.hpp"
@@ -142,6 +143,79 @@ class HttpServiceDatabase final : public Database {
             fail(message.isEmpty() ? status : status + " · " + message.left(2048));
         }
         return decode(response.body, limits, cancel);
+    }
+
+    QueryResult vectorQuery(const QJsonObject& command, QueryLimits limits, const Cancellation& cancel) {
+        const auto request = vectorServiceRequest(profile_, command, limits);
+        auto headers = headers_;
+        for (const auto& header : request.headers) headers << header;
+        const auto body = QJsonDocument(request.body).toJson(QJsonDocument::Compact);
+        if (body.size() > 8 * 1024 * 1024) fail("向量服务请求超过 8 MiB。");
+        const auto seconds = qBound(1, profile_.advanced.readTimeout > 0 ?
+            profile_.advanced.readTimeout : profile_.advanced.connectTimeout, 300);
+        native::HttpResponse response;
+        try {
+            response = transport_.request(request.method, request.path, body, headers, cancel, seconds * 1000);
+        } catch (const std::exception& error) {
+            QueryResult result;
+            result.error = QString::fromUtf8(error.what());
+            result.executionUnknown = request.writes;
+            return result;
+        }
+        if (response.cancelled || cancel->load()) {
+            QueryResult result;
+            result.cancelled = true;
+            result.executionUnknown = request.writes;
+            return result;
+        }
+        auto result = decodeVectorServiceResult(info_.kind, request, response.status, response.body, limits, cancel);
+        result.executionUnknown = request.writes && (result.cancelled || (response.status >= 500 && !result.error.isEmpty()));
+        return result;
+    }
+
+    CatalogResult vectorCatalog(const CatalogNode& parent, const Cancellation& cancel) {
+        CatalogResult out;
+        if (parent.kind == "vectorCollection") {
+            for (const auto& group : {qMakePair("vectorFields","字段"), qMakePair("vectorIndexes","索引"),
+                                      qMakePair("vectorPartitions","分区")}) {
+                auto node = parent;
+                node.kind = QString::fromLatin1(group.first);
+                node.name = QString::fromUtf8(group.second);
+                node.expandable = true;
+                out.nodes << node;
+            }
+            return out;
+        }
+        QString childKind;
+        if (parent.kind == "vectorDatabases") childKind = "vectorDatabase";
+        else if (parent.kind == "vectorDatabase" || parent.kind == "vectorCollections") childKind = "vectorCollection";
+        else if (parent.kind == "vectorFields") childKind = "vectorField";
+        else if (parent.kind == "vectorIndexes") childKind = "vectorIndex";
+        else if (parent.kind == "vectorPartitions") childKind = "vectorPartition";
+        else return out;
+        const auto result = execute(vectorServiceCommandText(vectorServiceCommand(info_.kind, parent)),
+                                    {10000, 12 * 1024 * 1024, 65536}, cancel);
+        out.error = result.error;
+        out.cancelled = result.cancelled;
+        out.truncated = result.truncated || result.cellTruncated;
+        if (result.cellTruncated || result.cancelled || !result.error.isEmpty()) return out;
+        for (const auto& row : result.rows) {
+            auto node = parent;
+            node.kind = childKind;
+            node.name = row.value(0).toString();
+            if (node.name.isEmpty()) continue;
+            node.expandable = childKind == "vectorDatabase" || childKind == "vectorCollection";
+            if (childKind == "vectorDatabase") node.database = node.name;
+            else if (childKind == "vectorCollection") node.object = node.name;
+            else node.key = node.name;
+            if (childKind == "vectorField") {
+                node.detail = row.value(result.columns.indexOf("type")).toString();
+                const int description = result.columns.indexOf("description");
+                if (description >= 0) node.comment = row.value(description).toString();
+            }
+            out.nodes << node;
+        }
+        return out;
     }
 
     QJsonObject searchApiObject(const QByteArray& method, const QByteArray& path, const Cancellation& cancel,
@@ -1157,6 +1231,29 @@ public:
     TransactionState transactionState() const override { return TransactionState::Unavailable; }
     QueryResult executeBound(const QString& sql, const QVector<QVariant>& parameters, QueryLimits limits,
                              const Cancellation& cancel) override {
+        if (info_.kind == K::Milvus) {
+            QueryResult result;
+            try {
+                if (cancel->load()) throw Interrupted{};
+                auto command = QJsonDocument::fromJson(sql.toUtf8()).object();
+                const auto action = command.value("operation").toString();
+                if (!action.startsWith("account") || command.contains("password") || command.contains("newPassword"))
+                    fail("此接口只接受用户与权限工作区的参数绑定。");
+                const int count = action == "accountCreateUser" ? 1 : action == "accountPassword" ? 2 : 0;
+                if (parameters.size() != count) fail("Milvus 账号操作缺少密码参数。");
+                if (count > 0) command["password"] = parameters.at(0).toString();
+                if (count > 1) command["newPassword"] = parameters.at(1).toString();
+                result = vectorQuery(command, limits, cancel);
+                if (count && !result.error.isEmpty()) {
+                    result.error = "Milvus 拒绝密码操作或请求失败，请核对当前权限、密码策略和目标账号。";
+                }
+            } catch (const Interrupted&) {
+                result.cancelled = true;
+            } catch (const std::exception& error) {
+                result.error = QString::fromUtf8(error.what());
+            }
+            return result;
+        }
         if (!usesRemoteSqliteDialect(info_.kind)) return Database::executeBound(sql, parameters, limits, cancel);
         QueryResult result;
         try {
@@ -1206,6 +1303,8 @@ public:
             if (cancel->load()) throw Interrupted{};
             const auto command = QJsonDocument::fromJson(script.toUtf8()).object();
             const auto operation=command.value("operation").toString();
+            if (info_.kind == K::Milvus && operation.startsWith("account")) fail("请从用户与权限工作区操作。");
+            if (supportsVectorService(info_.kind) && operation != "info") return vectorQuery(command, limits, cancel);
             if (info_.kind == K::InfluxDb && operation != "info") {
                 if (version_.startsWith("1.") || version_.startsWith("v1."))
                     return timeSeriesQuery(native::influxQlV1Query(script, profile_.database), limits, cancel,
@@ -1284,6 +1383,8 @@ public:
         out.cancelled = cancel->load();
         if (usesRemoteSqliteDialect(info_.kind) && parent.kind != "connection")
             return remoteSqliteCatalog(parent, cancel);
+        if (supportsVectorService(info_.kind) && !out.cancelled && parent.kind != "connection")
+            return vectorCatalog(parent, cancel);
         if (!out.cancelled && parent.kind == "connection") {
             auto node = parent;
             node.kind = "httpServiceInfo";
@@ -1291,6 +1392,18 @@ public:
             node.detail = version_;
             node.expandable = false;
             out.nodes << node;
+            if (supportsVectorService(info_.kind)) {
+                node.kind = "vectorCollections";
+                node.name = "集合";
+                node.database = profile_.database.isEmpty() ? QString("default") : profile_.database;
+                node.detail.clear();
+                node.expandable = true;
+                out.nodes << node;
+                node.kind = "vectorDatabases";
+                node.name = "数据库";
+                node.database.clear();
+                out.nodes << node;
+            }
             if (usesRemoteSqliteDialect(info_.kind)) {
                 node.schema = "main";
                 node.detail.clear();

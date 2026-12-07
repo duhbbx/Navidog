@@ -1,6 +1,7 @@
 #include "navidog/database_sql.hpp"
 #include "navidog/redis_commands.hpp"
 #include "navidog/document_commands.hpp"
+#include "navidog/vector_service.hpp"
 #include "editor_diagnostics.hpp"
 #include "navidog/sql.hpp"
 #include "navidog/sql/compiler/compiler.hpp"
@@ -8,6 +9,7 @@
 #include <QRunnable>
 #include "navidog/sql/compiler/worker_stack.hpp"
 #include <QThreadPool>
+#include <QJsonDocument>
 #include <algorithm>
 #include <chrono>
 #include <stdexcept>
@@ -143,6 +145,18 @@ SqlCheckResult checkEditorSql(const QString &text, navidog::DatabaseKind kind,
   constexpr int maxBytes = 1024 * 1024;
   if (text.size() > maxBytes) {
     out.status = "超出实时检查上限（1 MiB）";
+    return out;
+  }
+  if (navidog::supportsVectorService(kind)) {
+    out.status = "向量查询 · JSON 命令";
+    if (text.trimmed().isEmpty()) return out;
+    QJsonParseError parseError;
+    const auto bytes = text.toUtf8();
+    const auto command = QJsonDocument::fromJson(bytes, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !command.isObject()) {
+      const auto start = qBound(0, int(QString::fromUtf8(bytes.left(parseError.offset)).size()), int(text.size()) - 1);
+      out.diagnostics << SqlEditorDiagnostic{start, start + 1, "请输入一个 JSON 对象作为向量查询命令。"};
+    }
     return out;
   }
   if (navidog::isHttpMetadataService(kind) || kind==navidog::DatabaseKind::Mqtt) {

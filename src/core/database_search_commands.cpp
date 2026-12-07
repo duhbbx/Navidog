@@ -1,6 +1,8 @@
 #include "database_search_internal.hpp"
 #include "navidog/document_commands.hpp"
 #include "navidog/redis_commands.hpp"
+#include "navidog/metadata_cache.hpp"
+#include "navidog/vector_service.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
@@ -34,6 +36,184 @@ QString jsonString(const QString& text) {
     return QString::fromUtf8(bytes.mid(1,bytes.size()-2));
 }
 }
+
+DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QString& selected,
+                                   const DatabaseSearchRequest& request, const QString& cachePath,
+                                   bool canRefresh, const Cancellation& cancel, const DatabaseSearchHitSink& onHit) {
+    DatabaseSearchResult out;
+    const bool names = request.scope.testFlag(DatabaseSearchScope::ObjectNames);
+    const bool comments = request.scope.testFlag(DatabaseSearchScope::Comments);
+    if (!names && !comments) return out;
+    const auto includes = [&](const QString& kind) {
+        return request.objectKinds.isEmpty() || request.objectKinds.contains(kind);
+    };
+    const bool fields = includes("vectorField");
+    const bool indexes = includes("vectorIndex");
+    const bool partitions = includes("vectorPartition");
+    const bool collections = includes("vectorCollection");
+    const bool needsChildren = collections || fields || indexes || partitions;
+    const QString cacheScope = QString("navidog-vector-search") + (fields ? "-fields" : "") +
+        (indexes ? "-indexes" : "") + (partitions ? "-partitions" : "") + (comments ? "-comments" : "");
+    const auto warn = [&](const QString& message) {
+        ++out.skipped;
+        if (out.warnings.size() < 10) out.warnings << message.left(500);
+    };
+    std::unique_ptr<MetadataStore> cache;
+    if (!cachePath.isEmpty()) try {
+        cache = std::make_unique<MetadataStore>(cachePath);
+    } catch (const std::exception&) { warn("向量对象缓存暂不可用。"); }
+    const auto identity = metadataIdentity(profile);
+    const TextMatcher matcher(request);
+    qint64 bytes = 0;
+    const auto match = [&](const CatalogNode& node) {
+        if (!includes(node.kind) || (request.excludeSystemObjects && node.kind=="vectorPartition" && node.key=="_default"))
+            return;
+        ++out.scanned;
+        const auto nameRanges = names ? matcher.ranges(node.name) : SearchHighlightRanges{};
+        const bool hitComment = comments && matcher.matches(node.comment);
+        if (nameRanges.isEmpty() && !hitComment && (!names || !matcher.matches(node.name))) return;
+        QStringList matched;
+        if (!nameRanges.isEmpty() || (names && matcher.matches(node.name))) matched << "名称";
+        if (hitComment) matched << "注释";
+        const auto sample = hitComment ? matcher.snippet(node.comment, "注释") : DatabaseSearchSnippet{};
+        DatabaseSearchHit hit{node, matched.size(), previewSql(profile,node), {}, matched.join("、"), sample.text};
+        hit.nameHighlights = nameRanges;
+        hit.matchPreview = sample;
+        bytes += 2LL * (node.name.size() + node.comment.size() + node.database.size() + node.object.size());
+        out.hits << hit;
+        if (onHit) onHit(hit);
+    };
+    const auto limitReached = [&] { return out.hits.size() >= 5000 || out.scanned >= 20000 || bytes >= 8 * 1024 * 1024; };
+    auto target = profile;
+    target.readOnly = true;
+    target.advanced.initialSql.clear();
+    target.advanced.connectTimeout = qBound(1, target.advanced.connectTimeout, 5);
+    target.advanced.readTimeout = qBound(1, target.advanced.readTimeout > 0 ? target.advanced.readTimeout : 10, 15);
+    std::unique_ptr<Database> service;
+    const auto connection = [&]() -> Database& {
+        if (!service) service = connectDatabase(target);
+        return *service;
+    };
+    QStringList databases;
+    bool databaseListRead = false;
+    if (!selected.isEmpty()) databases << selected;
+    else if (canRefresh) try {
+        CatalogNode root;
+        root.kind = "vectorDatabases";
+        const auto catalog = loadCatalog(connection(), target, root, cancel);
+        if (!catalog.error.isEmpty()) throw std::runtime_error(catalog.error.toStdString());
+        databaseListRead = !catalog.cancelled;
+        if (catalog.truncated) warn("数据库目录达到读取上限。");
+        for (const auto& node : catalog.nodes) databases << node.database;
+    } catch (const std::exception& error) { warn(QString::fromUtf8(error.what())); }
+    if (databases.isEmpty() && !databaseListRead && !cancel->load()) {
+        if (cache) try {
+            for (const auto& scope : cache->searchScopes(profile))
+                if (scope.second == cacheScope) databases << scope.first;
+        } catch (const std::exception&) { warn("向量对象缓存暂不可用。"); }
+        const auto fallback = profile.database.isEmpty() ? QString("default") : profile.database;
+        if (canRefresh || databases.isEmpty()) databases << fallback;
+    }
+    databases.removeDuplicates();
+    for (const auto& name : databases) {
+        if (cancel->load() || limitReached()) break;
+        CatalogNode database;
+        database.kind = "vectorDatabase";
+        database.name = database.database = name;
+        match(database);
+        if (!needsChildren || limitReached()) continue;
+        const auto key = metadataKey(profile, name, cacheScope);
+        qint64 generation = -1;
+        if (cache) try {
+            generation = cache->generation(profile.id);
+            const auto snapshot = cache->load(key);
+            const auto now = QDateTime::currentMSecsSinceEpoch();
+            if (!request.refreshVectorCatalog && snapshot && snapshot->identity == identity && !snapshot->invalidated && snapshot->tablesComplete &&
+                snapshot->refreshedMs >= now - MetadataSnapshot::ttlMs && snapshot->refreshedMs <= now) {
+                ++out.cachedScopes;
+                for (const auto& object : snapshot->objects) {
+                    if (cancel->load() || limitReached()) break;
+                    CatalogNode node = database;
+                    node.kind = object.kind;
+                    node.name = object.name;
+                    node.comment = object.comments;
+                    node.object = node.kind == "vectorCollection" ? node.name : object.type;
+                    node.expandable = node.kind == "vectorCollection";
+                    if (!node.expandable) node.key = node.name;
+                    match(node);
+                }
+                continue;
+            }
+        } catch (const std::exception&) { warn("无法读取向量对象缓存。"); }
+        if (!canRefresh) { warn("请打开连接以刷新向量对象目录。"); continue; }
+        try {
+            auto& db = connection();
+            MetadataSnapshot snapshot;
+            snapshot.key = key;
+            snapshot.profileId = profile.id;
+            snapshot.identity = identity;
+            snapshot.database = name;
+            snapshot.schema = cacheScope;
+            snapshot.driver = profile.driver;
+            snapshot.serverVersion = db.serverVersion();
+            snapshot.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+            snapshot.definitionsRead = true;
+            snapshot.commentsRead = comments;
+            bool complete = true;
+            const auto list = [&](const CatalogNode& parent) {
+                auto result = loadCatalog(db,target,parent,cancel);
+                if (!result.error.isEmpty()) { complete = false; warn(result.error); }
+                else if (result.truncated) { complete = false; warn("向量对象目录达到读取上限。"); }
+                return result.nodes;
+            };
+            const auto record = [&](const CatalogNode& node) {
+                MetadataObject object;
+                object.key = metadataObjectFingerprint(node.kind, node.object, node.name);
+                object.kind = node.kind;
+                object.database = node.database;
+                object.name = node.name;
+                object.type = node.object;
+                object.comments = node.comment;
+                snapshot.objects << std::move(object);
+                match(node);
+            };
+            for (auto collection : list(database)) {
+                if (cancel->load() || limitReached() || snapshot.objects.size() >= 20000) { complete = false; break; }
+                if (comments && collections) {
+                    const auto properties = db.execute(definitionSql(profile,collection),{512,2*1024*1024,65536},cancel);
+                    if (!properties.error.isEmpty() || properties.truncated || properties.cellTruncated) {
+                        complete = false;
+                        warn(properties.error.isEmpty() ? QString("集合属性已截断。") : properties.error);
+                    } else {
+                        for (const auto& row : properties.rows)
+                            if (row.value(0).toString()=="description") collection.comment=row.value(1).toString();
+                    }
+                }
+                record(collection);
+                for (const auto& folder : list(collection)) {
+                    if (cancel->load() || limitReached()) { complete = false; break; }
+                    if ((fields && folder.kind=="vectorFields") || (indexes && folder.kind=="vectorIndexes") ||
+                        (partitions && folder.kind=="vectorPartitions")) {
+                        for (const auto& child : list(folder)) {
+                            if (cancel->load() || limitReached() || snapshot.objects.size() >= 20000) { complete = false; break; }
+                            record(child);
+                        }
+                    }
+                }
+            }
+            ++out.refreshedScopes;
+            if (cache && generation >= 0 && complete && !cancel->load()) {
+                snapshot.tablesComplete = true;
+                snapshot.commentsComplete = comments;
+                try { cache->replace(snapshot, generation); }
+                catch (const std::exception&) { warn("向量对象缓存已变更或达到写入上限。"); }
+            }
+        } catch (const std::exception& error) { warn(QString::fromUtf8(error.what())); }
+    }
+    if (limitReached()) warn("向量对象搜索达到处理上限，请缩小范围。");
+    return out;
+}
+
 DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& selected,const DatabaseSearchRequest& request,
                              const Cancellation& cancel, const DatabaseSearchHitSink& onHit) {
     DatabaseSearchResult out;

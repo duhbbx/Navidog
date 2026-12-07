@@ -24,6 +24,7 @@
 #include "navidog/spark_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
 #include "navidog/catalog.hpp"
+#include "navidog/vector_service.hpp"
 #include "navidog/questdb.hpp"
 #include "navidog/tdengine.hpp"
 #include "navidog/iotdb.hpp"
@@ -827,6 +828,8 @@ static QString qualified(const ConnectionProfile &p, const CatalogNode &node) {
   return quoted.join('.');
 }
 QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
+  if (supportsVectorService(p.driver))
+    return vectorServiceCommandText(vectorServiceCommand(p.driver, node));
   if (usesInformixObjectCatalog(p.driver) && (node.kind=="table" || isSourceRelation(node.kind)))
     return "SELECT FIRST 100 * FROM "+tableQualifiedName(p,node);
   if (p.driver == DatabaseKind::QuestDb) {
@@ -1021,6 +1024,8 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   return "SELECT * FROM " + name + " LIMIT 100;";
 }
 QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
+  if (supportsVectorService(p.driver))
+    return vectorServiceCommandText(vectorServiceCommand(p.driver, n, true));
   if (p.driver==DatabaseKind::Dremio) {
     const auto name=dremioObjectName(n);
     if (n.kind=="function") return "DESCRIBE FUNCTION "+name;

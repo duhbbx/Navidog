@@ -12,6 +12,7 @@
 #include "navidog/cnosdb.hpp"
 #include "navidog/snowflake_catalog.hpp"
 #include "navidog/databricks_catalog.hpp"
+#include "navidog/vector_service.hpp"
 #include <QRegularExpression>
 #include <QJsonDocument>
 #include <QSet>
@@ -443,6 +444,22 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
     if (engine == E::Mongo || engine == E::Redis)
         return readCommandAccounts(db, p, cancel);
     ServerAccountCatalog out;
+    if (engine == E::Milvus) {
+        out.database = p.database.isEmpty() ? QString("default") : p.database;
+        for (const auto kind : {P::User, P::Role}) {
+            const auto operation = kind == P::User ? "accountListUsers" : "accountListRoles";
+            readSection(out.notice,cancel,kind == P::User ? "用户" : "角色", [&] {
+                for (const auto& name : firstColumn(milvusAccountResult(db, {{"operation",operation}}, cancel))) {
+                    if (name.isEmpty()) continue;
+                    const bool fixed = kind == P::User ? name == "root" || name == p.user ||
+                        (p.password.contains(':') && p.password.section(':',0,0) == name) :
+                        name == "admin" || name == "public";
+                    out.principals << ServerPrincipal{name,{},kind,{},fixed};
+                }
+            });
+        }
+        return out;
+    }
     readSection(out.notice, cancel, "当前数据库", [&] { out.database = activeDatabase(db,p,cancel); });
     switch (engine) {
     case E::Postgres: case E::Cockroach: catalogPg(db,p,cancel,out); break;
@@ -900,6 +917,28 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
     if (engine==E::Mongo || engine==E::Redis)
         return readCommandDetails(db,p,principal,cancel);
     checkName(principal.name,128,engine==E::MySql);
+    if (engine==E::Milvus) {
+        ServerAccountDetails details;
+        if (principal.kind == P::User) {
+            const auto roles = milvusAccountResult(db, {{"operation","accountUser"},{"userName",principal.name}}, cancel);
+            for (const auto& role : firstColumn(roles)) details.permissions << "所属角色 · " + role;
+        } else {
+            const auto database = p.database.isEmpty() ? QString("default") : p.database;
+            const auto grants = milvusAccountResult(db, {{"operation","accountRole"},{"roleName",principal.name},{"dbName",database}}, cancel);
+            const int privilege = grants.columns.indexOf("privilege");
+            const int grantDatabase = grants.columns.indexOf("dbName");
+            const int object = grants.columns.indexOf("objectName");
+            const int grantor = grants.columns.indexOf("grantor");
+            for (const auto& row : grants.rows) {
+                auto label = row.value(privilege).toString() + " · " + row.value(grantDatabase).toString() +
+                    " / " + row.value(object).toString();
+                const auto grantedBy = row.value(grantor).toString();
+                if (!grantedBy.isEmpty()) label += " · " + grantedBy;
+                details.permissions << label;
+            }
+        }
+        return details;
+    }
     const auto key=literal(principal.name);
     ServerAccountDetails details;
     switch (engine) {
@@ -1319,6 +1358,8 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
 
 QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const Cancellation &cancel) {
     switch (accountEngine(p.driver)) {
+    case E::Milvus:
+        return firstColumn(read(db, R"({"operation":"databases"})", cancel));
     case E::Exasol: {
         QStringList schemas;
         for (const auto& name:firstColumn(read(db,"SELECT schema_name FROM EXA_ALL_SCHEMAS ORDER BY 1",cancel))) {
@@ -1443,6 +1484,8 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
 QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S scope,
                                   const QString &schema, const Cancellation &cancel) {
     const auto engine=accountEngine(p.driver);
+    if (engine==E::Milvus && scope==S::Relation)
+        return firstColumn(read(db, vectorServiceCommandText({{"operation","collections"},{"dbName",schema}}), cancel));
     if (engine==E::Mongo) {
         QStringList names;
         for (const auto &row:read(db,"{\"listCollections\":1,\"nameOnly\":true,\"authorizedCollections\":true}",cancel).rows)

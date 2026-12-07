@@ -616,6 +616,12 @@ void ServerAccountsPane::principalAction(A action, P kind) {
             form->addRow("密码",secret);
             form->addRow("确认密码",again);
         }
+        TextInput *oldPassword = nullptr;
+        if (action==A::Password && engine_==E::Milvus) {
+            oldPassword = new TextInput;
+            oldPassword->setEchoMode(QLineEdit::Password);
+            form->insertRow(0,"原密码",oldPassword);
+        }
         QSpinBox *permanentSpace=nullptr;
         if (action==A::Create && user && engine_==E::Teradata) {
             permanentSpace=new QSpinBox(&dialog);
@@ -696,6 +702,10 @@ void ServerAccountsPane::principalAction(A action, P kind) {
                 (secret->text().isEmpty() && !(action==A::Create && engine_==E::SqlServer)))) {
                 message->setText("请输入一致的密码。"); return;
             }
+            if (oldPassword && oldPassword->text().isEmpty()) {
+                message->setText("请输入原密码。");
+                return;
+            }
             if (engine_==E::SqlServer && !secret->text().isEmpty() && !extra->text().trimmed().isEmpty()) {
                 message->setText("请选择关联登录或包含用户密码中的一项。"); return;
             }
@@ -732,6 +742,7 @@ void ServerAccountsPane::principalAction(A action, P kind) {
             change.extra=name->text().trimmed();
         }
         change.password=secret->text();
+        if (oldPassword) change.currentPassword=oldPassword->text();
     }
     confirm(std::move(change));
 }
@@ -785,6 +796,7 @@ void ServerAccountsPane::confirm(Change change) {
     dispatch([change=std::move(change)](auto &db,const auto &p,const auto &cancel) mutable {
         applyServerAccountChange(db,p,change,cancel);
         change.password.clear();
+        change.currentPassword.clear();
         Result out;
         try {
             out.catalog=readServerAccounts(db,p,cancel,change.realm);

@@ -9,6 +9,7 @@
 #include "navidog/bigquery.hpp"
 #include "navidog/warehouse_data_edit.hpp"
 #include "navidog/result_export.hpp"
+#include "navidog/vector_service.hpp"
 #include "jdbc_catalog.hpp"
 #include "navidog/analytical_jdbc.hpp"
 #include "clickhouse_table.hpp"
@@ -576,8 +577,15 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         if (row.size() != result.columns.size()) fail("结果列数不一致");
         if (format == ResultExportFormat::Json) {
             QJsonArray values;
-            for (const auto& value : row) {
+            for (qsizetype column = 0; column < row.size(); ++column) {
+                const auto& value = row.at(column);
                 if (!value.isValid() || value.isNull()) values << QJsonValue(QJsonValue::Null);
+                else if (supportsVectorService(kind) && result.columnTypes.value(column) == "JSON") {
+                    const auto nested = QJsonDocument::fromJson(value.toString().toUtf8());
+                    if (nested.isArray()) values << nested.array();
+                    else if (nested.isObject()) values << nested.object();
+                    else values << QJsonValue::fromVariant(value);
+                }
                 else if (value.userType() == QMetaType::QByteArray)
                     values << QJsonObject{{"base64", QString::fromLatin1(value.toByteArray().toBase64())}};
                 else if ((value.userType() == QMetaType::LongLong &&
