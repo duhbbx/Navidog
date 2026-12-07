@@ -368,10 +368,10 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(driver==DatabaseKind::Ignite3) {
         if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewSchema,
             A::DropNamespace,A::DropCascade,A::NewQuery,A::DatabaseConsole,A::NewTable,
-            A::SearchDatabase,A::Refresh,A::CopyName};
+            A::SearchDatabase,A::DumpDatabaseSql,A::Refresh,A::CopyName};
         if (kind=="tables") return {A::NewTable,A::Refresh,A::CopyName};
         if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
-            A::AlterTable,A::DropTable,A::DeleteRows,A::ImportTable,A::ExportTable,A::GenerateTableData,
+            A::AlterTable,A::DropTable,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,A::GenerateTableData,
             A::Dictionary,A::TableModel,A::Refresh,A::CopyName};
         if (kind=="view") return {A::Preview,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
         if (QStringList{"views","columns","primaryKeys","indexes"}.contains(kind)) return {A::Refresh,A::CopyName};

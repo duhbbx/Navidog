@@ -67,6 +67,7 @@ using DatabaseProgress = std::function<void(int, int)>;
 bool supportsDatabaseEdit(DatabaseKind);
 bool supportsDatabaseSqlDump(DatabaseKind, bool schema, bool withData = false);
 QString exportDerbySchema(const ConnectionProfile&,const CatalogNode&,const QString&,const TaskContext&);
+QString exportIgnite3Schema(const ConnectionProfile&,const CatalogNode&,const QString&,const TaskContext&);
 QString exportIgnite2Schema(const ConnectionProfile&,const CatalogNode&,const QString&,const TaskContext&);
 QString exportHsqlSchema(const ConnectionProfile&,const CatalogNode&,const QString&,const TaskContext&);
 QString exportTrinoSchema(const ConnectionProfile&,const CatalogNode&,const QString&,const TaskContext&);

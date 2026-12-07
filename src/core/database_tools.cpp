@@ -439,7 +439,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
     if (kind==K::Materialize || isInterSystems(kind)) return !withData;
     if (kind==K::RisingWave) return schema && !withData;
-    if (kind==K::HsqlDb || kind==K::Derby || kind==K::Ignite2) return schema && !withData;
+    if (kind==K::HsqlDb || kind==K::Derby || kind==K::Ignite3 || kind==K::Ignite2) return schema && !withData;
     if (kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || kind==K::Firebird) return !schema;
     if (kind==K::Neo4j || kind==K::Teradata || kind==K::GBase8a || hasOlapWorkbench(kind)) return !schema && !withData;
     if (isTrinoFamily(kind) || kind==K::Vertica || kind==K::Exasol || kind==K::Phoenix || kind==K::BigQuery || isSpanner(kind) || kind==K::SapHana) return schema && !withData;

@@ -870,7 +870,7 @@ bool supportsTableAction(K k,A a) {
             a==A::Dictionary || a==A::TablePrivileges || a==A::GrantPrivileges || a==A::GenerateData;
     if(k==K::Unknown)return false;
     if (k==K::Ignite3) return a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::Dictionary ||
-        a==A::ExportCsv || a==A::ImportCsv || a==A::GenerateData || a==A::ReverseModel;
+        a==A::CopyStructure || a==A::CopyData || a==A::ExportSql || a==A::ExportCsv || a==A::ImportCsv || a==A::GenerateData || a==A::ReverseModel;
     if (k==K::Ignite2) return a==A::Drop || a==A::DeleteRows || a==A::CountRows || a==A::Dictionary ||
         a==A::CopyStructure || a==A::CopyData || a==A::ExportSql || a==A::ExportCsv || a==A::ImportCsv || a==A::GenerateData || a==A::ReverseModel || a==A::Analyze;
     if (k==K::Derby) return a!=A::Repair && a!=A::BuildBI;
@@ -1908,6 +1908,11 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
         }
         if (p.driver==K::Ignite3 || p.driver==K::Ignite2) connection.advanced.initialSql.clear();
         db = connectDatabase(connection);
+        if (p.driver==K::Ignite3) {
+            if (a==A::ExportSql) return exportIgnite3Table(*db,task,{cancel,backgroundProgress});
+            if (a==A::CopyStructure || a==A::CopyData)
+                return copyIgnite3Table(*db,task,{cancel,backgroundProgress});
+        }
         if (p.driver==K::Ignite2) {
             if (a==A::ExportSql) return exportIgnite2Table(*db,task,{cancel,backgroundProgress});
             if (a==A::CopyStructure || a==A::CopyData)

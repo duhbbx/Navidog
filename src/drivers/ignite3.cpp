@@ -5,6 +5,7 @@
 #include <ignite/client/ignite_client.h>
 #include <QDateTime>
 #include <QSemaphore>
+#include <QStringDecoder>
 #include <QTimeZone>
 #include <thread>
 #include <cstring>
@@ -83,7 +84,11 @@ QVariant resultValue(const ignite::primitive &value,native::Collector &collector
             collector.result.cellTruncated=true;
             while (length && (uchar(text[length])&0xc0)==0x80) --length;
         }
-        return QString::fromUtf8(text.data(),int(length));
+        QStringDecoder decode(QStringDecoder::Utf8);
+        const QString decoded=decode(QByteArrayView(text.data(),qsizetype(length)));
+        if (collector.limits.rejectInvalidTextEncoding && decode.hasError())
+            fail("Ignite 3 返回无法无损导出的 UTF-8 文本。");
+        return decoded;
     }
     case Type::BYTE_ARRAY: {
         const auto &binary=value.get<std::vector<std::byte>>();
@@ -182,7 +187,10 @@ public:
                 else active.rollback();
                 transactionOutcomeUnknown_=false;
             }
-        } catch (const std::exception &error) { result.error=QString::fromUtf8(error.what()); }
+        } catch (const std::exception &error) {
+            result.error=QString::fromUtf8(error.what());
+            result.executionUnknown=transactionOutcomeUnknown_;
+        }
         return result;
     }
     QueryResult execute(const QString &sql,QueryLimits limits,const Cancellation &cancel) override {
@@ -247,6 +255,11 @@ public:
                 if (out.truncated || cancel->load() || !result.has_more_pages()) break;
                 result.fetch_next_page();
             }
+        } catch (const ignite::ignite_error &error) {
+            const auto code=error.get_status_code();
+            out.executionUnknown=code==ignite::error::code::CONNECTION ||
+                code==ignite::error::code::NODE_LEFT || code==ignite::error::code::PROTOCOL;
+            if (!cancel->load()) out.error=QString::fromUtf8(error.what());
         } catch (const std::exception &error) {
             if (!cancel->load()) out.error=QString::fromUtf8(error.what());
         }

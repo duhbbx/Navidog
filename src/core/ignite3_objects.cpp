@@ -1,6 +1,9 @@
 #include "ignite3_objects.hpp"
 #include "navidog/data_edit.hpp"
 #include "navidog/database_tools.hpp"
+#include "navidog/result_export.hpp"
+#include <QSaveFile>
+#include <QUuid>
 #include "table_design_internal.hpp"
 #include <QSet>
 #include <limits>
@@ -106,7 +109,9 @@ QString ignite3TableId(Database& db, const CatalogNode& node, const Cancellation
         {node.schema,node.object},cancel);
     bool ok=false;
     const auto id=result.rows.value(0).value(0).toInt(&ok);
-    return result.rows.size()==1 && ok && id>0 ? QString::number(id) : QString{};
+    if (result.rows.isEmpty()) return {};
+    if (result.rows.size()!=1 || !ok || id<=0) fail("无法确认 Ignite 3 表目录身份。");
+    return QString::number(id);
 }
 
 QString ignite3ColumnType(const QString& nativeType, int precision, int scale, int length) {
@@ -300,6 +305,224 @@ QString ignite3CreateTable(const TableDefinition& table) {
     if (!zone.isEmpty()) statement+=" ZONE "+ignite3Identifier(zone);
     if (!storage.isEmpty()) statement+=" STORAGE PROFILE "+design::lit(storage,kind);
     return statement;
+}
+
+namespace {
+void verifyIgnite3Table(Database& db,const TableDefinition& original,const Cancellation& cancel) {
+    const auto current=readIgnite3Table(db,original.node,cancel,true);
+    if (current.node.key!=original.node.key || current.node.tableProperties!=original.node.tableProperties ||
+        current.columns!=original.columns || current.objects!=original.objects ||
+        current.primaryKeyName!=original.primaryKeyName)
+        fail("Ignite 3 表结构已变化，请重新读取。");
+}
+
+QStringList ignite3FieldNames(const TableDefinition& table) {
+    QStringList fields;
+    for (const auto& field:table.columns) fields<<field.name;
+    return fields;
+}
+
+void writeIgnite3Sql(QIODevice& file,const QStringList& script,const Cancellation& cancel) {
+    for (const auto& sql:script) {
+        if (cancel->load()) fail("导出已停止。");
+        const auto bytes=(sql+";\n\n").toUtf8();
+        if (file.write(bytes)!=bytes.size()) fail(file.errorString());
+    }
+}
+
+void checkIgnite3Result(const QueryResult& result,const Cancellation& cancel) {
+    if (result.cancelled || cancel->load()) fail("Ignite 3 操作已停止。");
+    if (!result.error.isEmpty()) fail(result.error);
+    if (result.executionUnknown) fail("Ignite 3 请求结果待确认。");
+    if (result.truncated || result.cellTruncated) fail("Ignite 3 结果截断。");
+}
+
+bool sameIgnite3Layout(const TableDefinition& first,const TableDefinition& second) {
+    if (first.columns!=second.columns || first.objects.size()!=second.objects.size()) return false;
+    for (const auto& key:{"ignite3Zone","ignite3StorageProfile","ignite3Colocate",
+        "ignite3PrimaryMethod","ignite3PrimaryExpression"}) {
+        if (first.node.tableProperties.value(key)!=second.node.tableProperties.value(key)) return false;
+    }
+    const auto layout=[](const QVector<TableObject>& objects) {
+        QStringList definitions;
+        for (const auto& item:objects) definitions<<item.method+":"+item.expression;
+        definitions.sort();
+        return definitions;
+    };
+    return layout(first.objects)==layout(second.objects);
+}
+}
+
+QStringList ignite3TableScript(const TableDefinition& original,const CatalogNode& destination) {
+    if (!original.exists || !original.detailsLoaded || original.node.kind!="table" || destination.kind!="table" ||
+        destination.schema.isEmpty() || destination.object.isEmpty() || isSystemCatalogNode(kind,destination))
+        fail("请选择目录中已完整读取的 Ignite 3 用户表。");
+    auto table=original;
+    table.node.schema=destination.schema;
+    table.node.object=destination.object;
+    QStringList script{ignite3CreateTable(table)};
+    QSet<QString> columns;
+    for (const auto& field:table.columns) columns.insert(field.name);
+    for (auto index:table.objects) {
+        if (!index.enabled || !index.protectedReason.isEmpty())
+            fail("有索引正在变更，请等待目录稳定后重试。");
+        if (destination.object!=original.node.object || destination.schema!=original.node.schema)
+            index.name="NDG_"+QUuid::createUuid().toString(QUuid::Id128).toUpper();
+        script<<ignite3IndexSql(table.node,index,&columns);
+    }
+    return script;
+}
+
+QStringList readIgnite3SchemaScript(Database& db,const CatalogNode& scope,const TaskContext& context) {
+    const auto& cancel=context.cancel;
+    if (scope.kind!="schema" || scope.schema.isEmpty() || isSystemCatalogNode(kind,scope))
+        fail("请选择 Ignite 3 用户 Schema。");
+    const QString schemasSql="SELECT SCHEMA_ID FROM SYSTEM.SCHEMAS WHERE SCHEMA_NAME=?";
+    const QString tablesSql="SELECT TABLE_NAME,TABLE_ID FROM SYSTEM.TABLES WHERE SCHEMA_NAME=? ORDER BY TABLE_NAME";
+    const auto inventory=[&](const QString& sql) { return metadata(db,sql,{scope.schema},cancel).rows; };
+    const auto schema=inventory(schemasSql);
+    if (schema.size()!=1 || schema.front().value(0).isNull()) fail("Ignite 3 Schema 已变化。");
+    const auto tables=inventory(tablesSql);
+    QVector<TableDefinition> definitions;
+    QStringList script{"CREATE SCHEMA IF NOT EXISTS "+ignite3Identifier(scope.schema)};
+    for (const auto& entry:tables) {
+        auto node=scope;
+        node.kind="table";
+        node.name=node.object=entry.value(0).toString();
+        node.key=entry.value(1).toString();
+        if (node.object.isEmpty() || !node.key.toInt()) fail("Ignite 3 Schema 表目录不完整。");
+        definitions<<readIgnite3Table(db,node,cancel,true);
+        script<<ignite3TableScript(definitions.back(),node);
+        if (context.report) context.report({definitions.size(),tables.size(),TaskUnit::Items,"正在读取 Ignite 3 表结构"});
+    }
+    for (const auto& table:definitions) verifyIgnite3Table(db,table,cancel);
+    if (inventory(schemasSql)!=schema || inventory(tablesSql)!=tables)
+        fail("Ignite 3 Schema 在读取期间发生变化。");
+    return script;
+}
+
+QString exportIgnite3Schema(const ConnectionProfile& profile,const CatalogNode& node,const QString& path,
+                            const TaskContext& context) {
+    try {
+        if (profile.driver!=kind || profile.http.enabled || path.isEmpty())
+            fail("请选择 Ignite 3 用户 Schema 和输出文件。");
+        auto target=profile;
+        target.readOnly=true;
+        target.advanced.initialSql.clear();
+        auto db=connectDatabase(target);
+        const auto script=readIgnite3SchemaScript(*db,node,context);
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly)) fail(file.errorString());
+        const QByteArray header="-- Apache Ignite 3. Configure the referenced distribution zones and storage profiles before replay.\n"
+            "-- The Ignite 3.1 SQL catalog does not report field defaults. Supply defaults from the original DDL.\n\n";
+        if (file.write(header)!=header.size()) fail(file.errorString());
+        writeIgnite3Sql(file,script,context.cancel);
+        if (context.cancel->load()) fail("导出已停止。");
+        if (!file.commit()) fail(file.errorString());
+        return {};
+    } catch (const std::exception& error) {
+        return QString::fromUtf8(error.what());
+    }
+}
+
+TableTaskResult exportIgnite3Table(Database& db,const TableTask& task,const TaskContext& context) {
+    TableTaskResult result;
+    const auto& cancel=context.cancel;
+    const auto table=readIgnite3Table(db,task.node,cancel,true);
+    const auto script=ignite3TableScript(table,table.node);
+    if (task.path.isEmpty()) fail("请选择输出文件。");
+    QSaveFile file(task.path);
+    if (!file.open(QIODevice::WriteOnly)) fail(file.errorString());
+    const QByteArray header="-- Apache Ignite 3. Configure the referenced distribution zone and storage profile before replay.\n"
+        "-- The Ignite 3.1 SQL catalog does not report field defaults. Supply defaults from the original DDL.\n\n";
+    if (file.write(header)!=header.size()) fail(file.errorString());
+    writeIgnite3Sql(file,script,cancel);
+    if (task.withData) {
+        const auto fields=ignite3FieldNames(table);
+        const auto columnList=formatIdentifierList(fields,kind);
+        const auto ordering=formatIdentifierList(keyNames(table),kind);
+        auto rows=db.execute("SELECT "+columnList+" FROM "+tableName(table.node)+" ORDER BY "+ordering,
+            {qBound(1,task.maxRows,100000),48*1024*1024,1024*1024,true},cancel);
+        checkIgnite3Result(rows,cancel);
+        if (rows.columns!=fields) fail("Ignite 3 表字段在读取期间发生变化。");
+        rows.columnTypes.clear();
+        for (const auto& field:table.columns) rows.columnTypes<<field.type;
+        const auto sql=exportInsertRows(rows,kind,table.node.schema,table.node.object,cancel);
+        if (file.write(sql)!=sql.size()) fail(file.errorString());
+        result.rows=rows.rows.size();
+    }
+    verifyIgnite3Table(db,table,cancel);
+    if (cancel->load()) fail("导出已停止。");
+    if (!file.commit()) fail(file.errorString());
+    result.applied=true;
+    result.report=task.withData ? QString("已导出 Ignite 3 表结构和 %1 行。").arg(result.rows) :
+        "已导出 Ignite 3 表结构。";
+    result.report+=" 字段默认值请根据原始 DDL 补充。";
+    return result;
+}
+
+TableTaskResult copyIgnite3Table(Database& db,const TableTask& task,const TaskContext& context) {
+    TableTaskResult result;
+    const auto& cancel=context.cancel;
+    bool created=false,writing=false,transaction=false,committing=false;
+    try {
+        const auto source=readIgnite3Table(db,task.node,cancel,true);
+        auto target=source.node;
+        target.object=target.name=task.targetName;
+        target.key.clear();
+        if (source.node.object==target.object || !ignite3TableId(db,target,cancel).isEmpty())
+            fail("目标表名称已存在。");
+        const auto script=ignite3TableScript(source,target);
+        verifyIgnite3Table(db,source,cancel);
+        for (int i=0;i<script.size();++i) {
+            if (cancel->load()) fail("复制已停止。");
+            writing=true;
+            const auto response=db.execute(script[i],{1,8192,4096},cancel);
+            writing=response.executionUnknown || response.cancelled || cancel->load();
+            checkIgnite3Result(response,cancel);
+            created=true;
+            if (context.report) context.report({i+1,script.size(),TaskUnit::Items,"正在复制 Ignite 3 表结构"});
+        }
+        const auto destination=readIgnite3Table(db,target,cancel,true);
+        if (destination.node.key==source.node.key || !sameIgnite3Layout(source,destination))
+            fail("目标表结构与提交的定义不符。");
+        verifyIgnite3Table(db,source,cancel);
+        if (task.action==TableAction::CopyData) {
+            const auto begin=db.transaction(TransactionAction::Begin,cancel);
+            transaction=begin.error.isEmpty() && !begin.cancelled && !begin.executionUnknown;
+            checkIgnite3Result(begin,cancel);
+            if (ignite3TableId(db,source.node,cancel)!=source.node.key ||
+                ignite3TableId(db,destination.node,cancel)!=destination.node.key)
+                fail("复制事务中的表身份发生变化。");
+            const auto fields=formatIdentifierList(ignite3FieldNames(source),kind);
+            const auto insert=db.execute("INSERT INTO "+tableName(destination.node)+" ("+fields+") SELECT "+
+                fields+" FROM "+tableName(source.node),{1,8192,4096},cancel);
+            checkIgnite3Result(insert,cancel);
+            committing=true;
+            const auto commit=db.transaction(TransactionAction::Commit,cancel);
+            checkIgnite3Result(commit,cancel);
+            transaction=false;
+            committing=false;
+            result.rows=insert.affectedRows;
+        }
+        result.applied=true;
+        result.report=task.action==TableAction::CopyData ?
+            QString("已复制 Ignite 3 表结构和 %1 行。").arg(result.rows) : "已复制 Ignite 3 表结构。";
+        result.report+=" 字段默认值请根据原始 DDL 补充。";
+    } catch (const std::exception& error) {
+        result.error=QString::fromUtf8(error.what());
+        result.cancelled=cancel->load();
+        result.commitUnknown=writing || committing;
+        result.partial=created;
+        if (transaction && !committing && db.healthy()) {
+            try {
+                const auto rollback=db.transaction(TransactionAction::Rollback,cancellation());
+                result.rolledBack=rollback.error.isEmpty() && !rollback.cancelled && !rollback.executionUnknown;
+            } catch (const std::exception&) {}
+        }
+        if (created) result.error+="\n已保留新建的目标表，请核对目录。";
+    }
+    return result;
 }
 
 QStringList ignite3TableChanges(const TableDefinition& before, const TableDefinition& after) {

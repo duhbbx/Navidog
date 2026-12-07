@@ -399,15 +399,18 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             },title,path,false,target->id+"/"+node.database);
         return;
     }
-    if (target->driver==DatabaseKind::Ignite2) {
+    if (target->driver==DatabaseKind::Ignite2 || target->driver==DatabaseKind::Ignite3) {
         if (navidog::isSystemCatalogNode(target->driver,node)) return;
-        const QString title="导出 Ignite 2 Schema 结构";
+        const bool ignite3=target->driver==DatabaseKind::Ignite3;
+        const QString engine=ignite3?"Ignite 3":"Ignite 2";
+        const QString title="导出 "+engine+" Schema 结构";
         const auto path=navidog::ui::chooseExportFile(this,title,
-            navidog::ui::exportContext(*target,node.database,node.schema),"Ignite 2 Schema",
+            navidog::ui::exportContext(*target,node.database,node.schema),engine+" Schema",
             "SQL 文件 (*.sql)",nullptr,QFileDialog::DontConfirmOverwrite);
         if (!path.isEmpty())
-            startBackupOperation([profile=*target,node,path](const navidog::TaskContext& task) {
-                return navidog::exportIgnite2Schema(profile,node,path,task);
+            startBackupOperation([profile=*target,node,path,ignite3](const navidog::TaskContext& task) {
+                return ignite3 ? navidog::exportIgnite3Schema(profile,node,path,task) :
+                    navidog::exportIgnite2Schema(profile,node,path,task);
             },title,path,false,target->id+"/"+node.schema);
         return;
     }

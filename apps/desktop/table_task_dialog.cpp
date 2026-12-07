@@ -355,6 +355,9 @@ TableTaskDialog::TableTaskDialog(const navidog::ConnectionProfile& p,navidog::Ta
         "将删除表及其中的数据。数据库会按普通删除规则检查依赖。";
     if(task.action==A::Truncate)note="清除全部记录并重置自增计数。SQLite 使用 DELETE 与计数重置；其他引擎执行 TRUNCATE，事务和触发器行为由数据库决定。";
     if(task.action==A::CopyData || task.action==A::CopyStructure)note=p.driver==navidog::DatabaseKind::SQLite?"保留原始建表定义及索引，外键仍指向原引用对象；不复制触发器。":"按数据库 LIKE 语义复制字段与索引；不复制外键、触发器或权限。PostgreSQL 的 serial 默认值可能仍引用原序列。";
+    if ((task.action==A::CopyData || task.action==A::CopyStructure || task.action==A::ExportSql) &&
+        p.driver==navidog::DatabaseKind::Ignite3)
+        note="保留主键、索引、共置键、分布区和存储配置。Ignite 3.1 目录未提供字段默认值，需按原始 DDL 补充。";
     if ((task.action == A::CopyData || task.action == A::CopyStructure) && p.driver == navidog::DatabaseKind::SQLServer)
         note = "在同一 Schema 复制表定义、索引和约束。选择复制数据时保留标识值。触发器和权限可单独管理。";
     if(task.action==A::ImportCsv)note="UTF-8 CSV，首行为目标字段名，按名称匹配并追加导入；移除生成字段等不可写列。未加引号的 \\N 表示 NULL，二进制字段使用 base64: 编码。重复键或格式错误时回滚整批；MySQL 要求 InnoDB。";

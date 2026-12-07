@@ -36,6 +36,7 @@
 #include "navidog/vector_service.hpp"
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QFile>
 #include <QTemporaryDir>
 #include <QTest>
 #include <functional>
@@ -1662,6 +1663,88 @@ private slots:
         QVERIFY_EXCEPTION_THROWN(readIgnite3Table(db,table,cancellation(),false),std::runtime_error);
         QCOMPARE(dropNamespaceSql(profile,NamespaceKind::Schema,"Mixed",true),QString("DROP SCHEMA \"Mixed\" CASCADE;"));
         QVERIFY_EXCEPTION_THROWN(dropNamespaceSql(profile,NamespaceKind::Schema,"SYSTEM",true),std::runtime_error);
+    }
+
+    void ignite3TransfersExactTableLayoutsAndRejectsIncompleteData() {
+        ViewCatalog db;
+        CatalogNode scope;
+        scope.kind="schema";
+        scope.name=scope.schema="Mixed";
+        CatalogNode source=scope;
+        source.kind="table";
+        source.name=source.object="orders";
+        source.key="71";
+        bool created=false, truncated=false, failInsert=false;
+        QString copiedIndex;
+        db.answer=[&](const QString& sql) {
+            if (sql.startsWith("SELECT SCHEMA_ID")) return rows({{50}});
+            if (sql.startsWith("SELECT TABLE_NAME,TABLE_ID")) return rows({{"orders",71}});
+            const bool target=db.bindings.value(1)=="copy";
+            if (sql.startsWith("SELECT TABLE_ID FROM"))
+                return target ? (created ? rows({{81}}) : QueryResult{}) : rows({{71}});
+            if (sql.startsWith("SELECT TABLE_ID,TABLE_PK_INDEX_ID"))
+                return target ? rows({{81,82,"Default","default"}}) : rows({{71,72,"Default","default"}});
+            if (sql.contains("FROM SYSTEM.TABLE_COLUMNS"))
+                return rows({{"code","INT32",false,-1,-1,-1,0,0},
+                             {"amount","DECIMAL",true,22,7,-1,QVariant{},QVariant{}}});
+            if (sql.contains("FROM SYSTEM.INDEXES")) {
+                if (db.bindings.value(0)==81)
+                    return rows({{82,"copy_PK","HASH",true,"AVAILABLE","code",QVariant{}},
+                                 {84,copiedIndex,"SORTED",false,"AVAILABLE","amount","DESC_NULLS_FIRST"}});
+                return rows({{72,"orders_PK","HASH",true,"AVAILABLE","code",QVariant{}},
+                             {74,"amount_ix","SORTED",false,"AVAILABLE","amount","DESC_NULLS_FIRST"}});
+            }
+            if (sql.startsWith("SELECT \"code\", \"amount\"")) {
+                auto out=rows({{1,"987654321012345.1234567"}},{"code","amount"});
+                out.truncated=truncated;
+                return out;
+            }
+            if (sql.startsWith("CREATE TABLE")) created=true;
+            if (sql.startsWith("CREATE INDEX")) copiedIndex=sql.section('"',1,1);
+            QueryResult result;
+            if (sql.startsWith("INSERT INTO")) {
+                if (failInsert) result.error="Fixture write failed";
+                else result.affectedRows=1;
+            }
+            return result;
+        };
+        const auto scopeScript=readIgnite3SchemaScript(db,scope,{cancellation(),{}});
+        QCOMPARE(scopeScript.size(),3);
+        QCOMPARE(scopeScript.front(),QString(R"(CREATE SCHEMA IF NOT EXISTS "Mixed")"));
+        QVERIFY(scopeScript.back().contains(R"(INDEX "amount_ix")"));
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        TableTask task;
+        task.node=source;
+        task.action=TableAction::ExportSql;
+        task.path=folder.filePath("orders.sql");
+        auto exported=exportIgnite3Table(db,task,{cancellation(),{}});
+        QVERIFY(exported.applied);
+        QCOMPARE(exported.rows,1);
+        QFile file(task.path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto content=file.readAll();
+        file.close();
+        QVERIFY(content.contains("987654321012345.1234567"));
+        truncated=true;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,exportIgnite3Table(db,task,{cancellation(),{}}));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(),content);
+        task.action=TableAction::CopyData;
+        task.targetName="copy";
+        auto copied=copyIgnite3Table(db,task,{cancellation(),{}});
+        QVERIFY2(copied.applied,qPrintable(copied.error));
+        QCOMPARE(copied.rows,1);
+        QVERIFY(copiedIndex.startsWith("NDG_"));
+        QVERIFY(db.statements.contains(QString(R"(INSERT INTO "Mixed"."copy" ("code", "amount") SELECT "code", "amount" FROM "Mixed"."orders")")));
+        QCOMPARE(db.statements.back(),QString("COMMIT"));
+        const auto collision=copyIgnite3Table(db,task,{cancellation(),{}});
+        QVERIFY(!collision.applied && !collision.partial);
+        created=false;
+        failInsert=true;
+        const auto rejected=copyIgnite3Table(db,task,{cancellation(),{}});
+        QVERIFY(rejected.partial && rejected.rolledBack && !rejected.commitUnknown);
+        QCOMPARE(db.statements.back(),QString("ROLLBACK"));
     }
 
     void ignite3BindsBinaryAndRejectsLossyTemporalValues() {
