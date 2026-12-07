@@ -28,7 +28,14 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
         const auto catalog = database.rows.value(0).value(0).toString();
         if(catalog.isEmpty())throw std::runtime_error("无法读取 DuckDB Catalog");
         sql="USE "+quoteIdentifier(catalog,profile.driver)+'.'+quoteIdentifier(schema,profile.driver);
-    }else if(profile.driver==DatabaseKind::Ignite3 || isCqlFamily(profile.driver)) {
+    }else if(profile.driver==DatabaseKind::Ignite2 || profile.driver==DatabaseKind::Ignite3 || isCqlFamily(profile.driver)) {
+        if (profile.driver==DatabaseKind::Ignite2) {
+            const auto exists=db.executeBound("SELECT SCHEMA_NAME FROM SYS.SCHEMAS WHERE SCHEMA_NAME=?",
+                {schema},{1,8192,512},token);
+            if (exists.cancelled || token->load()) throw std::runtime_error("Ignite 2 Schema 切换已停止。");
+            if (!exists.error.isEmpty()) throw std::runtime_error(exists.error.toStdString());
+            if (exists.rows.isEmpty()) throw std::runtime_error("Ignite 2 Schema 不存在。");
+        }
         db.setQuerySchema(schema,token);
         return;
     }else if(profile.driver==DatabaseKind::Dremio) {

@@ -194,6 +194,7 @@ bool isOceanBaseSystemNamespace(const QString& name) {
 
 bool isSystemSchema(K driver, const QString& schema) {
     if (driver==K::Ignite3) return QStringList{"SYSTEM","DEFINITION_SCHEMA","INFORMATION_SCHEMA"}.contains(schema);
+    if (driver==K::Ignite2) return schema=="SYS" || schema=="INFORMATION_SCHEMA";
     if (driver == K::OceanBaseOracle && isOceanBaseSystemNamespace(schema))
         return true;
     if (driver==K::KwDb) return schema=="pg_catalog" || schema=="information_schema" || schema=="kwdb_internal" || schema.startsWith("pg_temp");
@@ -735,7 +736,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool tdengine=profile.driver==K::Tdengine;
     const bool iotdb=profile.driver==K::IoTDb;
     const bool cnos=profile.driver==K::CnosDb;
-    const bool ignite=profile.driver==K::Ignite3;
+    const bool ignite=profile.driver==K::Ignite3 || profile.driver==K::Ignite2;
     const bool kwdb=profile.driver==K::KwDb;
     QSet<QString> globalObjects;
     const bool flatServer=manticore || quest;
@@ -778,7 +779,8 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const bool cql=isCqlFamily(profile.driver);
     const bool igniteFields=ignite && (fieldsSearch || dataSearch || (!request.separateFields && namesSearch));
     const bool igniteIndexes=ignite && (request.objectKinds.isEmpty() || request.objectKinds.contains("index"));
-    const auto igniteSuffix=QString("-ignite3")+(igniteIndexes?"-indexes":"")+(igniteFields?"-fields":"");
+    const auto igniteSuffix=QString(profile.driver==K::Ignite2?"-ignite2":"-ignite3")+
+        (igniteIndexes?"-indexes":"")+(igniteFields?"-fields":"");
     const bool cnosFields=cnos && (fieldsSearch || dataSearch || (!request.separateFields && namesSearch));
     const bool kwdbFields=kwdb && (fieldsSearch || dataSearch || (!request.separateFields && namesSearch));
     const auto kwdbSuffix=QString("-kwdb-search")+(kwdbFields?"-fields":"")+
@@ -983,7 +985,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
                 auto fresh = kwdb ? search_detail::collectKwDb(*db,target,cancel,kwdbFields,codeSearch,!request.excludeSystemObjects) : spark ? collectSparkMetadata(*db,target,scope.first,scope.second,cancel,true) :
                     manticore ? search_detail::collectManticore(*db,target,cancel,manticoreFields,manticoreIndexes,codeSearch,dataSearch) :
                     cnos ? search_detail::collectCnosDb(*db,target,cancel,cnosFields) :
-                    ignite ? search_detail::collectIgnite3(*db,target,scope.second,cancel,igniteFields,igniteIndexes) :
+                    ignite ? search_detail::collectIgnite(*db,target,scope.second,cancel,igniteFields,igniteIndexes) :
                     iotdb ? search_detail::collectIoTDb(*db,target,cancel,iotdbFields) :
                     tdengine ? search_detail::collectTdengine(*db,target,cancel,tdengineFields,codeSearch) :
                     quest ? search_detail::collectQuestDb(*db,target,cancel,questFields,questIndexes) :

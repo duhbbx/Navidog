@@ -126,7 +126,10 @@ public:
         else if(kind==K::Spanner)options=QStringList{"INT64","STRING(MAX)","BYTES(MAX)","BOOL","NUMERIC","FLOAT64","FLOAT32","DATE","TIMESTAMP","UUID","JSON","ARRAY<STRING(MAX)>","ARRAY<FLOAT64>"};
         else if(kind==K::BigQuery)options=QStringList{"STRING","INT64","FLOAT64","NUMERIC","BIGNUMERIC","BOOL","BYTES","DATE","TIME","DATETIME","TIMESTAMP","JSON","GEOGRAPHY","ARRAY<STRING>","ARRAY<FLOAT64>"};
         else if(kind==K::ManticoreSearch)options=QStringList{"TEXT","STRING","INT","BIGINT","FLOAT","BOOL","JSON","MULTI","MULTI64","TIMESTAMP","UUID"};
-        else if(kind==K::Ignite3)options=QStringList{"INTEGER","BIGINT","SMALLINT","TINYINT","VARCHAR(255)","VARBINARY(255)","BOOLEAN","DECIMAL(18,2)","REAL","DOUBLE","UUID","DATE","TIME","TIMESTAMP","TIMESTAMP WITH LOCAL TIME ZONE"};
+        else if(kind==K::Ignite3 || kind==K::Ignite2) {
+            options=QStringList{"INTEGER","BIGINT","SMALLINT","TINYINT","VARCHAR(255)","VARBINARY(255)","BOOLEAN","DECIMAL(18,2)","REAL","DOUBLE","UUID","DATE","TIME","TIMESTAMP"};
+            if (kind==K::Ignite3) options<<"TIMESTAMP WITH LOCAL TIME ZONE";
+        }
         else if(navidog::usesOracleSql(kind) || kind==K::YashanDb)options=QStringList{"NUMBER","NUMBER(18,2)","VARCHAR2(255)","DATE","TIMESTAMP","CLOB","BLOB"};
         else if(kind==K::Dameng)options=QStringList{"INT","BIGINT","SMALLINT","TINYINT","BIT","DECIMAL(18,2)","NUMBER","FLOAT","DOUBLE","VARCHAR(255)","CHAR(1)","DATE","TIME","TIMESTAMP","DATETIME","VARBINARY(255)","CLOB","BLOB"};
         else if(kind==K::SQLServer)options=QStringList{"INT","BIGINT","NVARCHAR(255)","VARCHAR(255)","DECIMAL(18,2)","BIT","DATETIME2","VARBINARY(MAX)"};
@@ -235,6 +238,7 @@ if (driver_==navidog::DatabaseKind::Access && !columns[i.row()].originalName.isE
         return f;
     if (driver_==navidog::DatabaseKind::Phoenix && (!columns[i.row()].originalName.isEmpty() ||
         i.column()==6 || i.column()==7 || i.column()==8 || i.column()==9)) return f;
+    if (driver_==navidog::DatabaseKind::Ignite2 && !columns[i.row()].originalName.isEmpty()) return f;
     if(!columns[i.row()].protectedReason.isEmpty())return i.column()==6?f|Qt::ItemIsEditable:f;if(i.column()==2 || i.column()==3 || i.column()==7)return f|Qt::ItemIsUserCheckable;return i.column()==5?f:f|Qt::ItemIsEditable;}
 bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int role) {
     if(!i.isValid() || i.row()>=columns.size())return false;
@@ -606,7 +610,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         generation->clear();
         generation->addItems({"", "ALWAYS", "BY DEFAULT"});
     }
-    if (p.driver==K::Ignite3) {
+    if (p.driver==K::Ignite3 || p.driver==K::Ignite2) {
         for (const auto column:{5,6,7,8,9,10}) fields->hideColumn(column);
         for (const auto& position:QList<QPair<int,int>>{{0,2},{0,3},{0,4},{1,0},{1,1},{1,4}}) {
             if (const auto item=propertyGrid->itemAtPosition(position.first,position.second))
@@ -915,7 +919,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
             ((p.driver==K::Spanner || p.driver==K::SapHana) && type==O::Trigger))
             sections->setTabVisible(tab,false);
         if (p.driver==K::KwDb && (type==O::Trigger || navidog::kwdbTimeSeries(n))) sections->setTabVisible(tab,false);
-        if (p.driver==K::Ignite3) {
+        if (p.driver==K::Ignite3 || p.driver==K::Ignite2) {
             if (type!=O::Index || !existing) sections->setTabVisible(tab,false);
             else for (const auto column:{2,4,5,6}) view->hideColumn(column);
         }
@@ -1197,6 +1201,11 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
         options.value("ignite3Colocate")->setPlaceholderText("默认使用主键，可通过逗号分隔字段");
         for (const auto& key:QStringList{"ignite3Zone","ignite3StorageProfile","ignite3Colocate"})
             options.value(key)->setReadOnly(existing);
+    } else if (p.driver==K::Ignite2) {
+        auto* storage=formStyle::section(settingsColumn,"缓存配置","server");
+        option(storage,"ignite2Atomicity","原子模式");
+        options.value("ignite2Atomicity")->setPlaceholderText("ATOMIC / TRANSACTIONAL");
+        options.value("ignite2Atomicity")->setReadOnly(existing);
     } else if (navidog::supportsTableTablespace(p.driver)) {
         tablespaceOption(formStyle::section(settingsColumn, "存储", "server"));
     } else if (p.driver == K::SQLite) {
@@ -1244,7 +1253,7 @@ TablePane::TablePane(const navidog::ConnectionProfile& p,const navidog::CatalogN
     comment = new navidog::ui::MultiLineInput(this);
     comment->setObjectName("tableComment");
     comment->setPlaceholderText("表注释");
-    if (p.driver != K::SQLite && p.driver != K::QuestDb && p.driver!=K::Ignite3) {
+    if (p.driver != K::SQLite && p.driver != K::QuestDb && p.driver!=K::Ignite3 && p.driver!=K::Ignite2) {
         auto* commentPage = new QWidget;
         auto* commentLayout = new QVBoxLayout(commentPage);
         commentLayout->setContentsMargins(18, 18, 18, 18);
@@ -1380,6 +1389,8 @@ navidog::TableDefinition TablePane::definition()const {auto d=baseline;d.node.ob
         d.node.tableProperties["ignite3StorageProfile"]=options.value("ignite3StorageProfile")->text().trimmed();
         d.node.tableProperties["ignite3ColocateInput"]=options.value("ignite3Colocate")->text().trimmed();
     }
+    if (profile.driver==K::Ignite2 && !d.exists && options.contains("ignite2Atomicity"))
+        d.node.tableProperties["ignite2Atomicity"]=options.value("ignite2Atomicity")->text().trimmed().toUpper();
     if (storageProvider_ && !d.exists) {
         d.engine=storageProvider_->currentText();
         if (inceptorBuckets_) {
@@ -1556,7 +1567,7 @@ void TablePane::updateSql() {
         sql->setSourceSql(changes.join(";\n\n") + (changes.isEmpty() ? "" : ";"));
         if (!designInProgress_) {
             const bool autoCommit = navidog::isMySqlFamily(profile.driver) || navidog::isDistributedPostgres(profile.driver) ||
-                profile.driver==K::Snowflake || profile.driver==K::DatabricksSql || profile.driver==K::ClickHouse || profile.driver==K::Databend || profile.driver==K::Ignite3 ||
+                profile.driver==K::Snowflake || profile.driver==K::DatabricksSql || profile.driver==K::ClickHouse || profile.driver==K::Databend || profile.driver==K::Ignite3 || profile.driver==K::Ignite2 ||
                                     navidog::usesOracleSql(profile.driver) || navidog::usesSchemaOnlyJdbc(profile.driver) || profile.driver == K::H2;
             if (needsReload)
                 setFeedback("需要重新读取完整表结构；重新读取前可复制 SQL 保留当前草稿。", Feedback::Warning);
@@ -1688,6 +1699,16 @@ void TablePane::acceptDefinition(const navidog::TableDefinition& d){baseline=d;i
             if (object.isValid() && object.toInt()==int(O::Index)) sections->setTabVisible(tab,d.exists);
         }
     }
+    if (profile.driver==K::Ignite2 && options.contains("ignite2Atomicity")) {
+        auto* input=options.value("ignite2Atomicity");
+        const QSignalBlocker guard(input);
+        input->setReadOnly(d.exists);
+        input->setText(d.node.tableProperties.value("ignite2Atomicity").toString());
+        for (int tab=0;tab<sections->count();++tab) {
+            const auto object=sections->widget(tab)->property("objectKind");
+            if (object.isValid() && object.toInt()==int(O::Index)) sections->setTabVisible(tab,d.exists);
+        }
+    }
     if (storageProvider_) {
         const QSignalBlocker storageBlock(storageProvider_);
         const QSignalBlocker transactionalBlock(storageWriteMode_);
@@ -1788,7 +1809,7 @@ void TablePane::addItem(bool insertAtCurrent){
     if (type==O::Index && profile.driver==K::GBase8a) o.method="HASH";
     if (type==O::Index && profile.driver==K::QuestDb) o.method="BITMAP";
     if (type==O::Index && profile.driver==K::Phoenix) o.method="GLOBAL";
-    if (type==O::Index && profile.driver==K::Ignite3) o.method="SORTED";
+    if (type==O::Index && (profile.driver==K::Ignite3 || profile.driver==K::Ignite2)) o.method="SORTED";
     if (type==O::Index && profile.driver==K::Hive) { o.constraint=true; o.unique=true; }
     if(type==O::Trigger){auto d=definition();if(profile.driver==K::Dameng && !baseline.exists)d.node.schema.clear();auto table=draftTriggerTarget(profile,d.node,baseline.exists);auto trigger=d.node;trigger.object=o.name;auto id=navidog::tableQualifiedName(profile,trigger);if(profile.driver==K::SQLite)o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+table+" BEGIN\n    SELECT 1;\nEND";else if(navidog::usesNativePostgres(profile.driver))o.sql="CREATE TRIGGER "+navidog::quoteIdentifier(o.name,profile.driver)+" AFTER INSERT ON "+table+" FOR EACH ROW EXECUTE FUNCTION "+navidog::quoteIdentifier(d.node.schema,profile.driver)+".trigger_function()";else if(profile.driver==K::SQLServer)o.sql="CREATE TRIGGER "+id+" ON "+table+" AFTER INSERT AS\nBEGIN\n    SET NOCOUNT ON;\nEND";else if(profile.driver==K::Firebird)o.sql="CREATE TRIGGER "+id+" FOR "+table+" ACTIVE AFTER INSERT POSITION 0 AS\nBEGIN\nEND";else if(navidog::usesOracleSql(profile.driver) || navidog::usesSchemaOnlyJdbc(profile.driver))o.sql="CREATE OR REPLACE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    NULL;\nEND;";else o.sql="CREATE TRIGGER "+id+" AFTER INSERT ON "+table+" FOR EACH ROW\nBEGIN\n    SET @navidog_trigger_seen = 1;\nEND";}
     m->append(o);auto* view=objectViews[int(type)];view->setCurrentIndex(m->index(m->rowCount()-1,0));view->edit(view->currentIndex());}

@@ -129,7 +129,7 @@ QString embeddedJdbcInsertValue(const QVariant& value,const QString& type,Databa
         }
         return "CAST("+literal(scalar,driver)+" AS "+spelling+")";
     }
-    if (driver==DatabaseKind::Ignite3 && base=="UUID")
+    if ((driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) && base=="UUID")
         return "CAST("+literal(scalar,driver)+" AS UUID)";
     if (driver==DatabaseKind::Ignite3 && (base=="PERIOD" || base=="DURATION"))
         fail("Ignite 3 区间缓存值请使用 CSV 或 JSON 导出。");
@@ -508,7 +508,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const bool clickhouse=kind==DatabaseKind::ClickHouse;
         const bool databend=kind==DatabaseKind::Databend;
         const bool olap=hasOlapWorkbench(kind);
-        const bool typed=kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || kind==DatabaseKind::Ignite3 || isTrinoFamily(kind) || quest || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || usesInformixObjectCatalog(kind) || kind==DatabaseKind::Firebird || kind==DatabaseKind::KwDb || kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
+        const bool typed=kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || kind==DatabaseKind::Ignite3 || kind==DatabaseKind::Ignite2 || isTrinoFamily(kind) || quest || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || usesInformixObjectCatalog(kind) || kind==DatabaseKind::Firebird || kind==DatabaseKind::KwDb || kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
             kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
             usesPostgresResultValues(kind) || kind==DatabaseKind::Phoenix || manticore || access || bigquery || spanner || clickhouse || databend || olap || kind==DatabaseKind::SapHana;
@@ -520,7 +520,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             if (typed) {
                 const auto folded = manticore ? manticoreCreatedName(name) :
                     kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) ? QString::fromUtf8(name.toUtf8().toLower()) :
-                    usesPostgresResultValues(kind) || usesInformixObjectCatalog(kind) || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || kind==DatabaseKind::Firebird || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || kind==DatabaseKind::Ignite3 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
+                    usesPostgresResultValues(kind) || usesInformixObjectCatalog(kind) || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || kind==DatabaseKind::Firebird || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || kind==DatabaseKind::Ignite3 || kind==DatabaseKind::Ignite2 || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
@@ -607,7 +607,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields<<cnosDbLiteral(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::QuestDb) {
                     fields<<questDbInsertLiteral(value,result.columnTypes.value(column));
-                } else if (kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || kind==DatabaseKind::Ignite3) {
+                } else if (kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || kind==DatabaseKind::Ignite3 || kind==DatabaseKind::Ignite2) {
                     fields<<embeddedJdbcInsertValue(value,result.columnTypes.value(column),kind);
                 } else if (isH2Family(kind)) {
                     const auto type=result.columnTypes.value(column).trimmed().toUpper();

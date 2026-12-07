@@ -16,6 +16,7 @@
 #include "navidog/manticore.hpp"
 #include "database_search_internal.hpp"
 #include "ignite3_objects.hpp"
+#include "ignite2_objects.hpp"
 #include "table_design_internal.hpp"
 #include <QHash>
 #include <QJsonDocument>
@@ -446,8 +447,8 @@ MetadataSnapshot collectManticore(Database& db,const ConnectionProfile& p,const 
     return result;
 }
 
-MetadataSnapshot collectIgnite3(Database& db, const ConnectionProfile& profile, const QString& schema,
-                               const Cancellation& cancel, bool fields, bool indexes) {
+MetadataSnapshot collectIgnite(Database& db, const ConnectionProfile& profile, const QString& schema,
+                              const Cancellation& cancel, bool fields, bool indexes) {
     MetadataSnapshot snapshot;
     snapshot.driver=profile.driver;
     snapshot.profileId=profile.id;
@@ -462,7 +463,7 @@ MetadataSnapshot collectIgnite3(Database& db, const ConnectionProfile& profile, 
     if (schema.isEmpty()) return snapshot;
     const auto list=[&](const CatalogNode& folder) {
         auto result=loadCatalog(db,profile,folder,cancel);
-        if (result.cancelled || cancel->load()) design::fail("Ignite 3 搜索已停止。");
+        if (result.cancelled || cancel->load()) design::fail("Ignite 对象搜索已停止。");
         if (!result.error.isEmpty()) design::fail(result.error);
         return result;
     };
@@ -483,15 +484,22 @@ MetadataSnapshot collectIgnite3(Database& db, const ConnectionProfile& profile, 
     const auto found=std::find_if(schemas.nodes.cbegin(),schemas.nodes.cend(),[&](const auto& node) {return node.schema==schema;});
     if (found==schemas.nodes.cend()) return snapshot;
     snapshot.objects<<record(*found);
-    folder.kind=schema=="SYSTEM" ? "views" : "tables";
     folder.schema=schema;
-    const auto tables=list(folder);
-    snapshot.tablesComplete=!tables.truncated;
-    for (const auto& node:tables.nodes) {
+    const auto old=profile.driver==K::Ignite2;
+    QVector<CatalogNode> relations;
+    const auto readFolder=[&](const QString& child) {
+        folder.kind=child;
+        const auto directory=list(folder);
+        snapshot.tablesComplete&=!directory.truncated;
+        relations+=directory.nodes;
+    };
+    if (!(schema=="SYSTEM" && !old) && !(schema=="SYS" && old)) readFolder("tables");
+    if (schema=="SYSTEM" || old) readFolder("views");
+    for (const auto& node:relations) {
         auto object=record(node);
         if (fields) {
             try {
-                const auto definition=readIgnite3Table(db,node,cancel,false);
+                const auto definition=old ? readIgnite2Table(db,node,cancel,false) : readIgnite3Table(db,node,cancel,false);
                 for (const auto& field:definition.columns) {
                     MetadataColumn column;
                     column.name=field.name;

@@ -1,6 +1,7 @@
 #include "h2_objects.hpp"
 #include "derby_objects.hpp"
 #include "ignite3_objects.hpp"
+#include "ignite2_objects.hpp"
 #include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
@@ -371,6 +372,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     if (p.driver==K::KwDb) return readKwDbTable(db,p,node,cancel,details);
     if (p.driver==K::CnosDb) return readCnosDbTable(db,p,node,cancel,details);
     if (p.driver==K::Ignite3) return readIgnite3Table(db,node,cancel,details);
+    if (p.driver==K::Ignite2) return readIgnite2Table(db,node,cancel,details);
     if (hasAnalyticalJdbcWorkbench(p.driver)) return readAnalyticalJdbcTable(db,p,node,cancel,details);
     if (hasOlapWorkbench(p.driver)) return readOlapTable(db,p,node,cancel,details);
     if (p.driver==K::Databend) return readDatabendTable(db,p,node,cancel,details);
@@ -579,6 +581,7 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& after) 
     if (p.driver==K::IoTDb && p.iotdbTable) return iotdbTableChanges({},after).value(0);
     if (p.driver==K::CnosDb) return cnosDbTableChanges({},after).value(0);
     if (p.driver==K::Ignite3) return ignite3CreateTable(after);
+    if (p.driver==K::Ignite2) return ignite2CreateTable(after);
     if (p.driver==K::Dremio) return dremioTableChanges({},after).value(0);
     if (hasAnalyticalJdbcWorkbench(p.driver)) return analyticalJdbcTableChanges(p,{},after).value(0);
     if (hasOlapWorkbench(p.driver)) return olapTableChanges(p,{},after).value(0);
@@ -770,6 +773,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
     if (p.driver==K::IoTDb && p.iotdbTable) return iotdbTableChanges(before,input);
     if (p.driver==K::CnosDb) return cnosDbTableChanges(before,input);
     if (p.driver==K::Ignite3) return ignite3TableChanges(before,input);
+    if (p.driver==K::Ignite2) return ignite2TableChanges(before,input);
     if (p.driver==K::Dremio) return dremioTableChanges(before,input);
     if (hasAnalyticalJdbcWorkbench(p.driver)) return analyticalJdbcTableChanges(p,before,input);
     if (hasOlapWorkbench(p.driver)) return olapTableChanges(p,before,input);
@@ -1458,7 +1462,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
         if(p.http.enabled)fail("HTTP 隧道不支持表设计会话，请使用直连或 SSH 保存结构");
         if(p.readOnly)fail("只读连接无法保存表结构");
         if(cancel->load()) {result.cancelled=true;return result;}
-        if (p.driver==K::Ignite3) {
+        if (p.driver==K::Ignite3 || p.driver==K::Ignite2) {
             auto connection=p;
             connection.advanced.initialSql.clear();
             db=connectDatabase(connection);
@@ -1709,6 +1713,22 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
                 if (!available || !original.contains(replacement->originalName) ||
                     original.value(replacement->originalName)!=indexes.value(replacement->originalName))
                     fail("替代索引尚未验证或原索引身份已变化，已保留原索引。");
+            }
+            if (p.driver==K::Ignite2 && statements.size()==2 && result.appliedStatements==1) {
+                const auto replacement=std::find_if(after.objects.cbegin(),after.objects.cend(),[](const auto& index) {
+                    return !index.originalName.isEmpty() && index.name!=index.originalName;
+                });
+                if (replacement==after.objects.cend()) fail("缺少 Ignite 2 替代索引。");
+                const auto original=std::find_if(before.objects.cbegin(),before.objects.cend(),[&](const auto& index) {
+                    return index.name==replacement->originalName;
+                });
+                const auto current=readIgnite2Table(*db,after.node,cancel,true);
+                const auto available=std::any_of(current.objects.cbegin(),current.objects.cend(),[&](const auto& index) {
+                    return index.name==replacement->name && index.protectedReason.isEmpty();
+                });
+                if (!available || original==before.objects.cend() ||
+                    std::find(current.objects.cbegin(),current.objects.cend(),*original)==current.objects.cend())
+                    fail("Ignite 2 新索引无法确认或原索引定义已变化，已保留原索引。");
             }
             if (!gbaseRecoverKey.isEmpty() && sql.endsWith(" DROP PRIMARY KEY")) gbaseKeyDropped=true;
             if (asyncColumn) waitForOlapColumnChange(*db,p,after.node,priorJob,priorDefinition,cancel);

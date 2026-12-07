@@ -757,7 +757,7 @@ QStringList searchKinds(K driver, SearchNamespaces scope) {
     if (driver==K::Tdengine) return {"table","view","column","database","function","tdStream","tdRsma"};
     if (driver==K::KwDb) return {"table","view","materializedView","column","index","trigger","procedure","function","schema","database"};
     if (driver==K::CnosDb) return {"table","cnosStream","column","database"};
-    if (driver==K::Ignite3) return {"table","view","column","schema","index"};
+    if (driver==K::Ignite3 || driver==K::Ignite2) return {"table","view","column","schema","index"};
     if (driver==K::IoTDb) return {"table","iotdbDevice","view","column","database","function","trigger"};
     if (driver==K::Access) return {"table","view","accessSavedQuery","column","index"};
     if (driver==K::Spanner) return {"table","view","column","schema","index","function"};

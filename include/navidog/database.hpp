@@ -16,7 +16,7 @@ enum class JdbcMetadata : quint8 {
     Schemas, Tables, Columns, PrimaryKeys, Functions, Procedures,
     CurrentSchema = 6, ExportedKeys = 7, CurrentCatalog = 8, FunctionColumns = 9, ProcedureColumns = 10,
     SpannerDatabaseDdl = 11, ImportedKeys = 12, Indexes = 13,
-    AccessTables = 14, AccessQueries = 15, AccessProperties = 16, PhoenixTablePermissions = 17
+    AccessTables = 14, AccessQueries = 15, AccessProperties = 16, PhoenixTablePermissions = 17, TransactionSupport = 18
 };
 enum class IrisSourceAction : quint8 { ReadMethod, SaveMethod, CompileMethod, ReadTrigger, SaveTrigger, CompileTrigger, ReadQuery, SaveQuery, CompileQuery };
 struct IrisSourceRequest {

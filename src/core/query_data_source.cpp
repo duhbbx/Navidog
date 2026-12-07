@@ -2,6 +2,7 @@
 #include "hsql_objects.hpp"
 #include "derby_objects.hpp"
 #include "ignite3_objects.hpp"
+#include "ignite2_objects.hpp"
 #include <QCryptographicHash>
 #include "dremio.hpp"
 #include "navidog/informix.hpp"
@@ -255,7 +256,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
         if (databricks ? !databricksManagedTable(object) : !snowflakeWritableTable(object)) return {};
         return QueryDataSource{object.database,object.schema,object.object,relation.filter};
     }
-    if (profile.database.isEmpty() && kind!=K::HsqlDb && kind!=K::Derby && kind!=K::Ignite3 && !isH2Family(kind) && !usesInformixObjectCatalog(kind) && kind != K::OceanBaseOracle && !usesVerifiedJdbcBaseTables(kind) && !usesSchemaOnlyJdbc(kind)) return {};
+    if (profile.database.isEmpty() && kind!=K::HsqlDb && kind!=K::Derby && kind!=K::Ignite3 && kind!=K::Ignite2 && !isH2Family(kind) && !usesInformixObjectCatalog(kind) && kind != K::OceanBaseOracle && !usesVerifiedJdbcBaseTables(kind) && !usesSchemaOnlyJdbc(kind)) return {};
     const bool qualified = relation.names.size() == 2;
     constexpr QueryLimits limits{3, 16384, 4096};
     bool foldLower = usesInformixObjectCatalog(kind) || kind==K::Redshift;
@@ -323,6 +324,10 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
         result = database.executeBound(QString("SELECT TABSCHEMA, TABNAME FROM SYSCAT.TABLES "
             "WHERE TABNAME=? AND TABSCHEMA NOT IN ('SESSION','SYSIBM','SYSCAT','SYSSTAT') AND TYPE='T' "
             "AND OWNERTYPE<>'S' AND TABSCHEMA=") + (qualified ? "?" : "CURRENT SCHEMA"), bindings, limits, cancel);
+    } else if (kind==K::Ignite2) {
+        if (!qualified) return {};
+        result=database.executeBound("SELECT SCHEMA_NAME,TABLE_NAME FROM SYS.TABLES WHERE TABLE_NAME=? AND SCHEMA_NAME=?",
+            bindings,limits,cancel);
     } else if (kind==K::Ignite3) {
         if (!qualified) return {};
         result=database.executeBound("SELECT SCHEMA_NAME,TABLE_NAME FROM SYSTEM.TABLES "
@@ -394,7 +399,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    if (driver==DatabaseKind::Ignite3) return true;
+    if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) return true;
     return isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby || driver==DatabaseKind::Dremio || isTrinoFamily(driver) || usesInformixObjectCatalog(driver) || usesVerifiedJdbcBaseTables(driver) || driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Phoenix ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
@@ -403,6 +408,7 @@ QString queryEditTableIdentity(Database& database, const CatalogNode& node, cons
                                  DatabaseKind driver) {
     if (driver==DatabaseKind::Derby) return derbyTableId(database,node,cancel);
     if (driver==DatabaseKind::Ignite3) return ignite3TableId(database,node,cancel);
+    if (driver==DatabaseKind::Ignite2) return ignite2TableIdentity(database,node,cancel);
     if (driver==DatabaseKind::HsqlDb) {
         if (!hsqlWritableBaseTable(database,node,cancel)) return {};
         const auto current=database.execute("VALUES (DATABASE_NAME(),DATABASE(),CURRENT_CATALOG)",{2,16384,4096},cancel);
@@ -859,6 +865,12 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
         if (snapshot.truncated || schema.node.key!=identity ||
             !std::all_of(schema.columns.cbegin(),schema.columns.cend(),ignite3WritableColumn)) return {};
         schema.node.tableProperties["ignite3Transactional"]=true;
+    }
+    if (profile.driver==DatabaseKind::Ignite2) {
+        if (snapshot.truncated || schema.node.key!=identity ||
+            !std::all_of(schema.columns.cbegin(),schema.columns.cend(),ignite2ScalarColumn) ||
+            !ignite2TransactionalTable(db,schema.node,cancel)) return {};
+        schema.node.tableProperties["ignite2Transactional"]=true;
     }
     if (profile.driver==DatabaseKind::Derby) {
         if (snapshot.truncated || schema.node.key!=identity ||

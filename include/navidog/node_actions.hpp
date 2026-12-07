@@ -104,7 +104,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         a<<A::NewQuery;
         if (driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::Access || driver==DatabaseKind::QuestDb || driver==DatabaseKind::KwDb || driver==DatabaseKind::Tdengine || driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
         if (driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana) a<<A::DatabaseConsole<<A::RunDatabaseSqlFile;
-        if (driver==DatabaseKind::Ignite3) a<<A::DatabaseConsole<<A::SearchDatabase;
+        if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) a<<A::DatabaseConsole<<A::SearchDatabase;
         if (driver==DatabaseKind::NebulaGraph) a<<A::DesignGraphObject;
         if(isRedisFamily(driver))a<<A::BrowseRedisKeys;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;
@@ -354,9 +354,16 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         return {A::CopyName};
     }
     if(driver==DatabaseKind::Ignite2) {
-        if(kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NewQuery,A::Refresh,A::CopyName};
-        if(kind=="table" || kind=="view") return {A::Preview,A::NewQuery,A::Refresh,A::CopyName};
-        if(QStringList{"tables","views","columns"}.contains(kind))return {A::Refresh,A::CopyName};
+        if (kind=="schema") return {opened?A::CloseDatabase:A::OpenDatabase,A::NamespaceProperties,A::NewQuery,
+            A::DatabaseConsole,A::NewTable,A::SearchDatabase,A::Refresh,A::CopyName};
+        if (kind=="tables") return {A::NewTable,A::Refresh,A::CopyName};
+        if (kind=="table") return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::GenerateSql,
+            A::AlterTable,A::DropTable,A::DeleteRows,A::ImportTable,A::ExportTable,A::GenerateTableData,
+            A::MaintainTable,A::Dictionary,A::TableModel,A::Refresh,A::CopyName};
+        if (kind=="views") return {A::NewSource,A::Refresh,A::CopyName};
+        if (kind=="view") return {A::Preview,A::Definition,A::EditSource,A::ObjectProperties,A::DropSource,A::NewQuery,A::Refresh,A::CopyName};
+        if (QStringList{"columns","primaryKeys","indexes"}.contains(kind)) return {A::Refresh,A::CopyName};
+        if (QStringList{"column","primaryKey","index"}.contains(kind)) return {A::ObjectProperties,A::CopyName};
         return {A::CopyName};
     }
     if (isStreamingSql(driver) && kind.startsWith("stream"))
@@ -924,10 +931,13 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
         n.tableProperties.value("teradataRoutineMetadataOnly").toBool())
         return {NodeAction::ObjectProperties,NodeAction::Separator,NodeAction::Refresh,NodeAction::CopyName};
     if (driver==DatabaseKind::Derby && n.kind=="schema" && n.schema=="APP") actions.removeAll(NodeAction::DropNamespace);
-    if (driver==DatabaseKind::Ignite3 && isSystemCatalogNode(driver,n)) {
+    if ((driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) && isSystemCatalogNode(driver,n)) {
         actions.removeAll(NodeAction::NewTable);
         actions.removeAll(NodeAction::ClearAllTables);
         actions.removeAll(NodeAction::DropAllTables);
+        actions.removeAll(NodeAction::NewSource);
+        actions.removeAll(NodeAction::EditSource);
+        actions.removeAll(NodeAction::DropSource);
     }
     const bool oceanBaseDatabase = driver == DatabaseKind::OceanBase && n.kind == "database";
     if (!oceanBaseDatabase && (n.kind == "database" || n.kind == "schema") &&

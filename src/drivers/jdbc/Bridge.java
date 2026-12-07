@@ -19,7 +19,7 @@ public final class Bridge {
     private static final int CANCEL = 0, OPEN = 1, CLOSE = 2, QUERY = 3, AUTO_COMMIT = 4;
     private static final int COMMIT = 5, ROLLBACK = 6, TABLES = 7, METADATA = 8, DAMENG_PLAN_TEXT = 9, IRIS_SOURCE = 10;
     private static final int DB2_SCHEMA_DDL = 11, DB2_DROP_SCHEMA = 12, ROUTINE_CALL = 13, YASHAN_DEBUG = 14,
-        DB2_TABLE_DDL = 15;
+        DB2_TABLE_DDL = 15, SET_SCHEMA = 16;
     private static final int OK = 0, ERROR = 1, DISCONNECTED = 2, CANCELLED = 3;
     private static final DataOutputStream output = new DataOutputStream(
         new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
@@ -173,6 +173,7 @@ public final class Bridge {
                             case AUTO_COMMIT -> connection.setAutoCommit(data.readBoolean());
                             case COMMIT -> connection.commit();
                             case ROLLBACK -> connection.rollback();
+                            case SET_SCHEMA -> connection.setSchema(readText(data));
                             case TABLES -> tables(connection, response);
                             case METADATA -> metadata(request, connection, data, response);
                             case IRIS_SOURCE -> irisSource(request, connection, data, response);
@@ -707,6 +708,17 @@ public final class Bridge {
             return;
         }
         var metadata = connection.getMetaData();
+        if (kind == 18) {
+            request.checkCancelled();
+            response.data.writeInt(1);
+            response.data.writeInt(1);
+            writeText(response.data, "TRANSACTION_SUPPORT");
+            writeText(response.data, "BOOLEAN");
+            response.data.writeInt(1);
+            new Cell(metadata.supportsTransactions() ? "true" : "false", null, false).write(response.data);
+            finish(response, 0, 206, false, false);
+            return;
+        }
         var schemaPattern = exactPattern(metadata, schema);
         var objectPattern = exactPattern(metadata, object);
         // null catalog selects the current database on engines without catalogs.

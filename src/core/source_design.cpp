@@ -1,5 +1,6 @@
 #include "h2_objects.hpp"
 #include "derby_objects.hpp"
+#include "ignite2_objects.hpp"
 #include "dremio.hpp"
 #include "navidog/redshift_catalog.hpp"
 #include "navidog/sundb.hpp"
@@ -316,7 +317,7 @@ Target target(const QByteArray& bytes,K kind){auto parsed=sql::lex(bytes.toStdSt
         }
         return identifier;
     }
-    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return (navidog::usesPostgresCompatibleSql(kind) || kind==K::Redshift)?value.toLower():(kind==K::SunDb || kind==K::Oscar || kind==K::XuguDb || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || isH2Family(kind) || kind==K::HsqlDb || kind==K::Derby || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake || kind==K::Phoenix)?value.toUpper():value;};
+    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return (navidog::usesPostgresCompatibleSql(kind) || kind==K::Redshift)?value.toLower():(kind==K::SunDb || kind==K::Oscar || kind==K::XuguDb || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || isH2Family(kind) || kind==K::HsqlDb || kind==K::Derby || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake || kind==K::Phoenix || kind==K::Ignite2)?value.toUpper():value;};
     if (kind==K::Dremio) {
         out.begin=tokens[index].begin;
         QStringList parts{name(index)};
@@ -536,6 +537,7 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
         return "CREATE FUNCTION "+quoteIdentifier(n.object,p.driver)+"(VARCHAR) RETURNS VARCHAR\n"
             "AS 'com.example.PhoenixFunction';";
     if (p.driver==K::Derby && n.kind=="view") return "CREATE VIEW "+name+" (VALUE_ID) AS\nVALUES 1;";
+    if (p.driver==K::Ignite2 && n.kind=="view") return "CREATE VIEW "+name+" AS\nSELECT 1 AS VALUE_ID;";
     if (p.driver==K::Phoenix && n.kind=="view")
         return "CREATE VIEW "+name+" AS\nSELECT * FROM "+
             (n.schema.isEmpty()?QString{}:quoteIdentifier(n.schema,p.driver)+".")+quoteIdentifier("BASE_TABLE",p.driver)+";";
@@ -945,6 +947,20 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
     auto p=original;if(isRoutineObject(node.kind) || (node.kind=="trigger" && routineSqlKind(p.driver)==K::MySQL))p.driver=routineSqlKind(p.driver);if(node.kind=="view")p.driver=viewSqlKind(p.driver);
 
     if(node.kind=="sequence")return readSequenceDefinition(db,p,node,cancel);
+    if (p.driver==K::Ignite2 && node.kind=="view") {
+        SourceDefinition out;
+        out.node=node;
+        out.exists=true;
+        const auto query=ignite2ViewQuery(db,node,cancel);
+        if (query.isEmpty() && !isSystemCatalogNode(p.driver,node))
+            fail("Ignite 2 目录未返回用户视图查询。");
+        if (isSystemCatalogNode(p.driver,node)) {
+            out.creationContext["readOnlyDefinition"]=true;
+            out.creationContext["readOnlyReason"]="Ignite 2 系统视图由引擎维护。";
+        }
+        if (!query.isEmpty()) out.sql="CREATE VIEW "+qualified(p,node)+" AS\n"+query;
+        return out;
+    }
     if (p.driver == K::PolarDbX && node.kind == "materializedView") {
         SourceDefinition out;
         out.node = node;
@@ -1353,6 +1369,11 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     if(node.kind=="trigger" && before.exists && !before.creationContext["charset"].toString().isEmpty())connection.advanced.charset=before.creationContext["charset"].toString();
     if((isRoutineObject(node.kind) || isSourceRelation(node.kind)) && mysql(p.driver) && before.exists && !before.creationContext["character_set_client"].toString().isEmpty())connection.advanced.charset=before.creationContext["character_set_client"].toString();
     try{if(!supportsSourceDesign(original.driver,node.kind))fail("不支持此对象类型");if(p.readOnly)fail("只读连接不能修改对象");if(p.http.enabled)fail("HTTP 隧道不支持对象设计会话，请使用直连或 SSH");if(!supportsSourceDesign(p.driver,node.kind))fail("不支持此对象类型");if(remove && !before.exists)fail("对象尚未创建");
+        if (p.driver==K::Ignite2) {
+            if (node.kind!="view" || node.schema.isEmpty() || isSystemCatalogNode(p.driver,node))
+                fail("请选择 Ignite 2 用户 Schema 下的普通视图。");
+            connection.advanced.initialSql.clear();
+        }
         if (p.driver==K::H2 && node.kind=="materializedView") {
             if (node.schema.isEmpty() || node.object.isEmpty() || isSystemCatalogNode(p.driver,node))
                 fail("请选择 H2 用户物化视图。");
@@ -1544,6 +1565,11 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if (p.driver==K::HsqlDb && node.kind=="view" && (node.schema.isEmpty() || isSystemCatalogNode(p.driver,node)))
             fail("请选择 HyperSQL 用户 Schema 中的视图。");
         db=connectDatabase(connection);
+        if (p.driver==K::Ignite2) {
+            applyQuerySchema(*db,p,node.schema,cancel);
+            if (before.exists && readSourceDefinition(*db,p,before.node,cancel).sql!=before.sql)
+                fail("Ignite 2 视图定义已变化，请重新读取。");
+        }
         if (derbyView) checked(*db,"SET ISOLATION SERIALIZABLE",cancel);
         if (p.driver==K::HsqlDb && node.kind=="view") {
             applyQuerySchema(*db,connection,node.schema,cancel);

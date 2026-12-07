@@ -44,6 +44,7 @@
 #include "navidog/trigger_design.hpp"
 #include "navidog/object_management.hpp"
 #include "ignite3_objects.hpp"
+#include "ignite2_objects.hpp"
 #include "jdbc_catalog.hpp"
 #include "navidog/tablespaces.hpp"
 #include "navidog/namespace_design.hpp"
@@ -81,7 +82,7 @@ bool tableChild(const QString& kind) {
            kind == "foreignKey" || kind == "check" || kind == "trigger";
 }
 bool tableMetadataSupported(K kind) {
-    if (kind==K::Ignite3) return true;
+    if (kind==K::Ignite3 || kind==K::Ignite2) return true;
     if (kind==K::Dremio || isTrinoFamily(kind) || usesInformixObjectCatalog(kind) || kind==K::SunDb || kind==K::Oscar || kind==K::KwDb || kind==K::Firebird) return true;
     return kind==K::QuestDb || kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind == K::SQLite || kind == K::SQLServer || kind==K::Databend || kind==K::BigQuery || kind==K::Snowflake || kind==K::DatabricksSql || kind==K::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==K::Impala || usesOracleSql(kind) ||
            isMySqlFamily(kind) || usesNativePostgres(kind) || usesGaussJdbc(kind) || usesSchemaOnlyJdbc(kind) || kind == K::DuckDb || usesJdbcCatalog(kind);
@@ -652,6 +653,22 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         }
         details.warning="结构按系统目录生成。Ignite 3.1 SQL 目录未公开字段默认表达式。";
     }
+    if (node.kind=="table" && profile.driver==K::Ignite2) {
+        add(fields,"缓存名称",definition.node.tableProperties.value("ignite2CacheName").toString());
+        add(fields,"缓存模式",definition.node.tableProperties.value("ignite2CacheMode").toString());
+        add(fields,"缓存原子性",definition.node.tableProperties.value("ignite2Atomicity").toString());
+        add(fields,"数据区域",definition.node.tableProperties.value("ignite2DataRegion").toString());
+        add(fields,"Affinity 字段",definition.node.tableProperties.value("ignite2Affinity").toString());
+        details.warning="SQL 按目录中的字段、主键与索引生成。集群缓存模板和数据区域配置需在服务端保留。";
+        try {
+            details.sql=ignite2CreateTable(definition)+";";
+            for (const auto& index:definition.objects)
+                if (index.protectedReason.isEmpty()) details.sql+="\n\n"+ignite2IndexSql(definition.node,index)+";";
+        } catch (const std::exception& error) {
+            if (cancel->load()) throw;
+            details.warning+="\n"+QString::fromUtf8(error.what());
+        }
+    }
     if (node.kind=="table" && profile.driver==K::Derby) {
         add(fields,"表标识",definition.node.key);
         try {
@@ -844,7 +861,8 @@ QString catalogObjectTypeName(const QString& kind) {
     return names.value(kind, kind);
 }
 bool supportsObjectProperties(K driver, const QString& kind) {
-    if (driver==K::Ignite3) return QStringList{"schema","table","view","column","primaryKey","index"}.contains(kind);
+    if (driver==K::Ignite3 || driver==K::Ignite2)
+        return QStringList{"schema","table","view","column","primaryKey","index"}.contains(kind);
     if (driver==K::SapHana) return QStringList{"schema","table","view","column","index","primaryKey","foreignKey","check",
         "function","procedure","sequence","trigger"}.contains(kind);
     if (driver==K::Neo4j) return kind=="database";
@@ -1625,6 +1643,21 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
     add(props, "连接", profile.name);
     add(props, "数据库", database.isEmpty() ? "—" : database);
     add(props, "Schema", schema.isEmpty() ? "—" : schema);
+    if (profile.driver==K::Ignite2 && node.kind=="schema") {
+        try {
+            const auto row=db.executeBound("SELECT PREDEFINED FROM SYS.SCHEMAS WHERE SCHEMA_NAME=?",
+                {schema},{2,8192,512},cancel);
+            if (row.cancelled || cancel->load()) { details.cancelled=true; return details; }
+            if (!row.error.isEmpty()) fail(row.error);
+            if (row.rows.size()!=1 || row.truncated || row.cellTruncated)
+                fail("Ignite 2 Schema 目录返回不完整。");
+            add(props,"预配置 Schema",row.rows.front().value(0).toBool()?"是":"否");
+        } catch (const std::exception& error) {
+            details.cancelled=cancel->load();
+            if (!details.cancelled) details.error=QString::fromUtf8(error.what());
+        }
+        return details;
+    }
     if (profile.driver==K::Ignite3 &&
         (node.kind=="schema" || node.kind=="view" || (node.kind=="column" && schema=="SYSTEM"))) {
         try {

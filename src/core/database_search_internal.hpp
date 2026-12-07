@@ -17,7 +17,7 @@ private:
     QRegularExpression expression_;
 };
 MetadataSnapshot collect(Database&, const ConnectionProfile&, const QString&, const Cancellation&, bool includeSystemObjects);
-MetadataSnapshot collectIgnite3(Database&, const ConnectionProfile&, const QString&, const Cancellation&, bool fields, bool indexes);
+MetadataSnapshot collectIgnite(Database&, const ConnectionProfile&, const QString&, const Cancellation&, bool fields, bool indexes);
 MetadataSnapshot collectKwDb(Database&, const ConnectionProfile&, const Cancellation&, bool fields, bool code, bool system);
 MetadataSnapshot collectCnosDb(Database&, const ConnectionProfile&, const Cancellation&, bool fields);
 MetadataSnapshot collectIoTDb(Database&, const ConnectionProfile&, const Cancellation&, bool fields);

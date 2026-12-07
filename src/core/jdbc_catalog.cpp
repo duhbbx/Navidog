@@ -403,9 +403,9 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             }
         }
     } else if (parent.kind == "schema") {
-        add("tables", "表");
+        if (profile.driver!=DatabaseKind::Ignite2 || parent.schema!="SYS") add("tables", "表");
         add("views", "视图");
-        if (!isSpanner(profile.driver) && profile.driver!=DatabaseKind::Phoenix) {
+        if (!isSpanner(profile.driver) && profile.driver!=DatabaseKind::Phoenix && profile.driver!=DatabaseKind::Ignite2) {
             add("functions", "函数");
             add("procedures", "存储过程");
         }
@@ -537,6 +537,10 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
         if (profile.driver==DatabaseKind::DatabricksSql) out.nodes.last().tableProperties["databricksRelationKind"]=parent.kind;
     } else if (parent.kind == "table" || parent.kind == "view") {
         add("columns", "字段");
+        if (profile.driver==DatabaseKind::Ignite2 && parent.kind=="table") {
+            add("primaryKeys","主键");
+            add("indexes","索引");
+        }
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
         if (usesGaussJdbc(profile.driver) && parent.kind == "table")
             add("constraints", "约束");
@@ -562,6 +566,15 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             add("indexes", "索引");
             add("foreignKeys", "外键");
             add("checks", "检查");
+        }
+    } else if (profile.driver==DatabaseKind::Ignite2 && (parent.kind=="primaryKeys" || parent.kind=="indexes")) {
+        auto relation=parent;
+        relation.kind="table";
+        const auto table=readTableDefinition(db,profile,relation,cancel);
+        if (parent.kind=="primaryKeys") {
+            if (!table.primaryKeyName.isEmpty()) add("primaryKey",table.primaryKeyName,"PRIMARY KEY",false);
+        } else {
+            for (const auto& index:table.objects) add("index",index.name,index.expression,false);
         }
     } else if (profile.driver==DatabaseKind::Phoenix && parent.kind=="indexes") {
         auto relation=parent;

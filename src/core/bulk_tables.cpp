@@ -11,6 +11,7 @@
 #include "navidog/spark_catalog.hpp"
 #include "navidog/impala_catalog.hpp"
 #include "navidog/bulk_tables.hpp"
+#include "ignite2_objects.hpp"
 #include "dolt_catalog.hpp"
 #include "navidog/tdsql_table.hpp"
 #include "navidog/database_tools.hpp"
@@ -34,7 +35,7 @@ bool pg(K k) { return usesPostgresCompatibleSql(k) && k != K::CockroachDb; }
 bool oracle(K k) { return usesOracleSql(k) || k == K::Dameng; }
 bool jdbc(K k) { return usesJdbcCatalog(k) || isManualJdbc(k) || k == K::Access; }
 bool noForeignKeys(K k) {
-    return isTrinoFamily(k) || isCqlFamily(k) || k==K::Phoenix || k == K::ClickHouse || k == K::Ignite3 || k == K::Tdengine || k==K::IoTDb ||
+    return isTrinoFamily(k) || isCqlFamily(k) || k==K::Phoenix || k == K::ClickHouse || k == K::Ignite3 || k==K::Ignite2 || k == K::Tdengine || k==K::IoTDb ||
            k == K::Databend || k == K::CnosDb || k == K::BigQuery || k==K::Impala || (isHiveThrift(k) && k!=K::Hive) || k == K::Redis || k == K::Valkey || isMongoFamily(k);
 }
 bool sqlTableEngine(K k) {
@@ -131,6 +132,25 @@ bool truth(const QVariant& value) {
 QVector<CatalogNode> inventory(Database& db, const ConnectionProfile& p, CatalogNode scope, const Cancellation& cancel) {
     QVector<CatalogNode> out;
     const auto k=p.driver;
+    if (k==K::Ignite2) {
+        if (scope.schema.isEmpty() || isSystemCatalogNode(k,scope)) design::fail("请选择 Ignite 2 用户 Schema。");
+        const auto single=scope.kind=="table";
+        auto folder=scope;
+        folder.kind="tables";
+        folder.object.clear();
+        const auto catalog=loadCatalog(db,p,folder,cancel);
+        if (catalog.cancelled || cancel->load()) design::fail("批量目录读取已停止。");
+        if (!catalog.error.isEmpty()) design::fail(catalog.error);
+        if (catalog.truncated || catalog.nodes.size()>2000) design::fail("Ignite 2 表目录超过批量维护上限。");
+        for (auto table:catalog.nodes) {
+            if (table.kind!="table" || (single && table.object!=scope.object)) continue;
+            table.key=ignite2TableIdentity(db,table,cancel);
+            if (table.key.isEmpty() || (single && !scope.key.isEmpty() && scope.key!=table.key))
+                design::fail("Ignite 2 表与缓存的目录身份已变化。");
+            out<<std::move(table);
+        }
+        return out;
+    }
     if (k==K::KwDb) {
         if (isSystemCatalogNode(k,scope)) design::fail("请选择 KWDB 用户数据库。");
         QVector<CatalogNode> schemas;
@@ -528,19 +548,19 @@ BulkTablePlan planBulkTables(const ConnectionProfile& p,const BulkTableInventory
         out.statements<<std::move(statement);
         out.affected<<std::move(affected);
     };
-    if (k==K::Ignite3) {
+    if (k==K::Ignite3 || k==K::Ignite2) {
         if (action==A::DeleteRows) out.transaction="JDBC_TX";
         for (int i=0;i<in.tables.size();++i) {
             const auto& table=in.tables[i];
             if (table.key.isEmpty() || table.schema.isEmpty() || isSystemCatalogNode(k,table)) {
-                out.blockers<<label(table)+" 缺少可核对的 Ignite 3 用户表标识。";
+                out.blockers<<label(table)+" 缺少可核对的 Ignite 用户表标识。";
                 continue;
             }
             out.dependencyProof<<QStringList{label(table),table.key};
             add(QString(action==A::Drop ? "DROP TABLE " : "DELETE FROM ")+qualified[i],{out.tables[i]});
         }
-        out.notes<<(action==A::Drop ? "Ignite 3 表 DDL 逐项提交，失败时列出已完成的表。" :
-            "Ignite 3 在同一原生事务中清空所选表。");
+        out.notes<<(action==A::Drop ? "Ignite 表 DDL 逐项提交，失败时列出已完成的表。" :
+            "Ignite 在同一原生事务中清空所选表。");
         return out;
     }
     if (isRedisFamily(k)) {
@@ -908,6 +928,11 @@ BulkTableResult executeBulkTablePlan(const ConnectionProfile& p,const CatalogNod
                 design::fail("表目录或外键已变化，请刷新后重新确认。\n"+fresh.blockers.join('\n'));
         };
         verify();
+        if (target.driver==K::Ignite2 && approved.action==A::DeleteRows) {
+            for (const auto& table:inventory(*db,target,scope,task.cancel))
+                if (!ignite2TransactionalTable(*db,table,task.cancel))
+                    design::fail(label(table)+" 需要启用 Calcite SQL 事务和 TRANSACTIONAL 缓存。");
+        }
         for (const auto& sql:approved.beforeTransaction) run(*db,sql,task.cancel);
         restore=approved.restore;
         for (const auto& rule:approved.sessionExternalConstraints) {
@@ -929,7 +954,7 @@ BulkTableResult executeBulkTablePlan(const ConnectionProfile& p,const CatalogNod
             }
             if (!names.isEmpty()) run(*db,"LOCK TABLE "+names.join(", ")+" IN ACCESS EXCLUSIVE MODE",task.cancel);
         }
-        if (target.driver==K::SQLite || pg(target.driver) || (target.driver==K::Ignite3 && active) ||
+        if (target.driver==K::SQLite || pg(target.driver) || ((target.driver==K::Ignite3 || target.driver==K::Ignite2) && active) ||
             !approved.beforeTransaction.isEmpty()) verify();
         for (const auto& constraint:approved.temporaryConstraints) run(*db,constraint.first,task.cancel);
         const int total=approved.statements.size();

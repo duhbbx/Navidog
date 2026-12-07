@@ -135,9 +135,13 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                                  const QString &schema,
                                  const Cancellation &cancel, bool searchOnly, bool includeSystemObjects) {
   if (p.driver==DatabaseKind::Spanner) return collectSpannerMetadata(db,p,schema,cancel,searchOnly);
-  if (p.driver==DatabaseKind::Ignite3) {
-    const auto resolved=schema.isEmpty() ? (p.database.isEmpty()?QString("PUBLIC"):p.database) : schema;
-    auto out=search_detail::collectIgnite3(db,p,resolved,cancel,true,false);
+  if (p.driver==DatabaseKind::Ignite3 || p.driver==DatabaseKind::Ignite2) {
+    auto resolved=schema.isEmpty() ? (p.database.isEmpty()?QString("PUBLIC"):p.database) : schema;
+    if (schema.isEmpty() && p.driver==DatabaseKind::Ignite2) {
+      const auto current=db.jdbcMetadata(JdbcMetadata::CurrentSchema,{},{},{1,4096,512},cancel);
+      if (!current.rows.value(0).value(0).toString().isEmpty()) resolved=current.rows.front().front().toString();
+    }
+    auto out=search_detail::collectIgnite(db,p,resolved,cancel,true,false);
     out.schema=schema;
     out.key=metadataKey(p,p.database,schema);
     out.searchPath<<resolved;

@@ -47,6 +47,8 @@ QVariant TableObjectModel::data(const QModelIndex& i,int role)const{if(!i.isVali
 Qt::ItemFlags TableObjectModel::flags(const QModelIndex& i)const {auto f=QAbstractTableModel::flags(i);if(!i.isValid() || i.row()>=objects.size())return f;auto& o=objects[i.row()];int c=i.column();if(!o.protectedReason.isEmpty())return f;
     if (driver==K::Ignite3 && kind==O::Index)
         return c==0 || c==1 || c==3 ? f|Qt::ItemIsEditable : f;
+    if (driver==K::Ignite2 && kind==O::Index)
+        return c==0 || c==1 ? f|Qt::ItemIsEditable : f;
     if (driver==K::Databend && kind==O::Index) return c<2 ? f|Qt::ItemIsEditable : f;
     if (driver==K::Phoenix && kind==O::Index) {
         if (o.originalName.isEmpty() && (c==0 || c==1 || c==3)) return f|Qt::ItemIsEditable;

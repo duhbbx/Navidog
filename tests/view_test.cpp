@@ -2,6 +2,7 @@
 #include "../src/core/hsql_objects.hpp"
 #include "../src/core/derby_objects.hpp"
 #include "../src/core/ignite3_objects.hpp"
+#include "../src/core/ignite2_objects.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/node_actions.hpp"
@@ -53,6 +54,77 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void ignite2RequiresCalciteAndNativeTransactionSupport() {
+        CatalogNode table;
+        table.kind="table";
+        table.schema="PUBLIC";
+        table.object="T_OWNED";
+        bool transactions=true;
+        QString engine="calcite";
+        QString mode="TRANSACTIONAL";
+        ViewCatalog db;
+        db.answer=[&](const QString& sql) {
+            if (sql=="SELECT QUERY_ENGINE()") return rows({{engine}});
+            if (sql.contains("FROM SYS.TABLES")) {
+                return rows({{58,"OWNED_CACHE","I2_TEST_KEY","I2_TEST_VALUE","ID",mode,
+                    "default","PARTITIONED",0,false}});
+            }
+            return QueryResult{};
+        };
+        db.metadata=[&](JdbcMetadata item,const QString&,const QString&) {
+            return item==JdbcMetadata::TransactionSupport ? rows({{transactions}}) : QueryResult{};
+        };
+        table.key=ignite2TableIdentity(db,table,cancellation());
+        QVERIFY(!table.key.isEmpty());
+        QVERIFY(ignite2TransactionalTable(db,table,cancellation()));
+        engine="h2";
+        QVERIFY(!ignite2TransactionalTable(db,table,cancellation()));
+        engine="calcite";
+        transactions=false;
+        QVERIFY(!ignite2TransactionalTable(db,table,cancellation()));
+        transactions=true;
+        mode="ATOMIC";
+        QVERIFY(!ignite2TransactionalTable(db,table,cancellation()));
+    }
+
+    void ignite2ReadsNativeViewAndRestrictsInPlaceColumnChanges() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Ignite2;
+        const auto view=viewNode("PUBLIC","OWNED_VIEW");
+        ViewCatalog db;
+        db.answer=[](const QString& sql) {
+            return sql.contains("FROM SYS.VIEWS") ? rows({{"SELECT 1 AS ID"}}) : QueryResult{};
+        };
+        const auto source=readSourceDefinition(db,profile,view,cancellation());
+        QCOMPARE(source.sql,QString("CREATE VIEW \"PUBLIC\".\"OWNED_VIEW\" AS\nSELECT 1 AS ID"));
+        QCOMPARE(db.bindings,(QVector<QVariant>{"PUBLIC","OWNED_VIEW"}));
+        auto actions=nodeActions(view,false,profile.driver);
+        QVERIFY(actions.contains(NodeAction::EditSource));
+        auto system=viewNode("SYS","OWNED_VIEW");
+        actions=nodeActions(system,false,profile.driver);
+        QVERIFY(!actions.contains(NodeAction::EditSource));
+        TableDefinition before;
+        before.node.kind="table";
+        before.node.schema="PUBLIC";
+        before.node.object="OWNED_TABLE";
+        before.exists=true;
+        TableColumn id;
+        id.name=id.originalName="ID";
+        id.type="INTEGER";
+        id.primaryKey=1;
+        id.nullable=false;
+        before.columns<<id;
+        auto after=before;
+        TableColumn column;
+        column.name="VALUE_TEXT";
+        column.type="VARCHAR(128)";
+        after.columns<<column;
+        QCOMPARE(tableChangeSql(profile,before,after),(QStringList{QString(
+            R"(ALTER TABLE "PUBLIC"."OWNED_TABLE" ADD COLUMN ("VALUE_TEXT" VARCHAR(128)))")}));
+        after.columns.front().type="SMALLINT";
+        QVERIFY_EXCEPTION_THROWN(tableChangeSql(profile,before,after),std::runtime_error);
+    }
+
     void ignite3ReadsExactCatalogAndLimitsDdlToNativeOperations() {
         ConnectionProfile profile;
         profile.driver=DatabaseKind::Ignite3;

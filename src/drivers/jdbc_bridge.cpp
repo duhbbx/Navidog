@@ -22,7 +22,7 @@ namespace navidog {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema };
 
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());
@@ -341,6 +341,15 @@ public:
     }
     bool healthy() const override { return !broken_ && bridge_->healthy(); }
     QString serverVersion() override { return version_; }
+    void setQuerySchema(const QString& schema,const Cancellation& token) override {
+        QByteArray data;
+        QDataStream out(&data,QIODevice::WriteOnly);
+        configure(out);
+        // Ignite JDBC strips the outer pair rather than decoding SQL identifier escapes.
+        out<<('"' + schema + '"');
+        if (!exchange(Operation::SetSchema,data,10000,token,[](QDataStream&) {}))
+            fail("JDBC Schema 切换已取消。");
+    }
     TransactionState transactionState() const override {
         if (!supportsTransactions_) return TransactionState::Unavailable;
         if (!healthy())
