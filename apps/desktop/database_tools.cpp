@@ -74,7 +74,7 @@ QString searchObjectKind(const QString& kind) {
         {"constraint", "约束"}, {"sequence", "序列"}, {"trigger", "触发器"}, {"event", "事件"}, {"type", "类型"},
         {"synonym", "同义词"}, {"package", "包"}, {"redisKey", "键"}, {"mongoCollection", "集合"},
         {"vectorDatabase", "数据库"}, {"vectorCollection", "集合"}, {"vectorField", "字段"},
-        {"vectorIndex", "索引"}, {"vectorPartition", "分区"}};
+        {"vectorIndex", "索引"}, {"vectorPartition", "分区"}, {"vectorAlias", "别名"}};
     return labels.value(kind, kind);
 }
 
@@ -661,7 +661,7 @@ struct SearchNamespaces {
 
 SearchNamespaces searchNamespaces(const ConnectionProfile& profile) {
     const auto kind = profile.driver;
-    if (supportsVectorService(kind)) return {true,false};
+    if (supportsVectorService(kind)) return {vectorUsesDatabaseNamespace(kind),false};
     if (kind == K::Unknown || kind == K::Ssh || kind == K::Firebird || kind == K::ManticoreSearch || kind == K::QuestDb ||
         (isCommandDatabase(kind) && !isRedisFamily(kind) && !isMongoFamily(kind)))
         return {};
@@ -758,6 +758,7 @@ SearchNamespaceResult readSearchNamespaces(ConnectionProfile profile, SearchName
 }
 
 QStringList searchKinds(K driver, SearchNamespaces scope) {
+    if (driver==K::Qdrant) return {"vectorCollection","vectorField","vectorIndex","vectorAlias"};
     if (supportsVectorService(driver))
         return {"vectorDatabase","vectorCollection","vectorField","vectorIndex","vectorPartition"};
     if (isRedisFamily(driver)) return {"redisKey"};
@@ -1062,7 +1063,14 @@ public:
             updateControls();
         });
         connect(refreshNamespaces_, &QToolButton::clicked, this, [this] {
-            if (supportsVectorService(drivers_.value(profileId))) refreshVectorCatalog_ = true;
+            const auto driver = drivers_.value(profileId);
+            if (supportsVectorService(driver)) {
+                refreshVectorCatalog_ = true;
+                if (!vectorUsesDatabaseNamespace(driver)) {
+                    if (search_->isEnabled()) search();
+                    return;
+                }
+            }
             refreshNamespaceChoices(true);
         });
         scope_->changed = [this] { resetResults(); updateControls(); };
@@ -1250,7 +1258,11 @@ private:
         for (const auto& kind : supported) types.append({kind, searchObjectKind(kind)});
         auto defaultKinds = supported;
         defaultKinds.removeAll("column");
-        if (supportsVectorService(driver)) defaultKinds = {"vectorDatabase","vectorCollection"};
+        if (supportsVectorService(driver)) {
+            defaultKinds = {"vectorCollection"};
+            if (vectorUsesDatabaseNamespace(driver)) defaultKinds.prepend("vectorDatabase");
+            if (driver == K::Qdrant) defaultKinds << "vectorAlias";
+        }
         if (isMongoFamily(driver)) defaultKinds.removeAll("index");
         kinds_->setChoices(types, defaultKinds);
         if (supportsVectorService(driver)) {
@@ -1294,7 +1306,7 @@ private:
             label->setText(databaseTitle);
         if (auto* header=model_->horizontalHeaderItem(3); header && header->text()!=databaseTitle)
             header->setText(databaseTitle);
-        refreshNamespaces_->setVisible(hasDatabase || hasSchema);
+        refreshNamespaces_->setVisible(hasDatabase || hasSchema || supportsVectorService(drivers_.value(profileId)));
         refreshNamespaces_->setEnabled(!active && !namespaceCancel_);
         namespaceStatus_->setVisible(hasDatabase || hasSchema);
         database_->setVisible(hasDatabase);

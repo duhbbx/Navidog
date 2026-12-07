@@ -124,7 +124,11 @@ QJsonObject milvusScope(const CatalogNode& node) {
 }
 
 bool isInt64Id(const QJsonValue& id) {
-    const auto type = id.toVariant().typeId();
+#if QT_VERSION < QT_VERSION_CHECK(6,0,0)
+    if (id.isDouble() && std::floor(id.toDouble()) == id.toDouble() && std::abs(id.toDouble()) <= 9007199254740991.0)
+        return true;
+#endif
+    const auto type = id.toVariant().userType();
     return type == QMetaType::LongLong || type == QMetaType::Int;
 }
 
@@ -231,7 +235,8 @@ QueryResult decodeMilvusResult(const VectorServiceRequest& request, int status, 
                                QueryLimits limits, const Cancellation& cancel) {
     native::Collector out(limits);
     if (cancel->load()) { out.result.cancelled = true; return std::move(out.result); }
-    const auto response = QJsonDocument::fromJson(bytes).object();
+    const auto response = QJsonDocument::fromJson(QT_VERSION < QT_VERSION_CHECK(6,0,0) ?
+        preserveWideJsonIntegers(bytes) : bytes).object();
     const auto code = response.value("code");
     if (status < 200 || status >= 300 || !code.isDouble() || code.toInt(-1) != 0) {
         auto message = response.value("message").toString().left(2048);

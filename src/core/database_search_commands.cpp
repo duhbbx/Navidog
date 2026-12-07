@@ -49,11 +49,14 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
     };
     const bool fields = includes("vectorField");
     const bool indexes = includes("vectorIndex");
-    const bool partitions = includes("vectorPartition");
+    const bool partitions = profile.driver == DatabaseKind::Milvus && includes("vectorPartition");
     const bool collections = includes("vectorCollection");
-    const bool needsChildren = collections || fields || indexes || partitions;
+    const bool aliases = profile.driver == DatabaseKind::Qdrant && includes("vectorAlias");
+    const bool namespaced = vectorUsesDatabaseNamespace(profile.driver);
+    const bool needsChildren = collections || fields || indexes || partitions || aliases;
     const QString cacheScope = QString("navidog-vector-search") + (fields ? "-fields" : "") +
-        (indexes ? "-indexes" : "") + (partitions ? "-partitions" : "") + (comments ? "-comments" : "");
+        (indexes ? "-indexes" : "") + (partitions ? "-partitions" : "") + (aliases ? "-aliases" : "") +
+        (comments ? "-comments" : "");
     const auto warn = [&](const QString& message) {
         ++out.skipped;
         if (out.warnings.size() < 10) out.warnings << message.left(500);
@@ -96,7 +99,8 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
     };
     QStringList databases;
     bool databaseListRead = false;
-    if (!selected.isEmpty()) databases << selected;
+    if (!namespaced) databases << QString{};
+    else if (!selected.isEmpty()) databases << selected;
     else if (canRefresh) try {
         CatalogNode root;
         root.kind = "vectorDatabases";
@@ -118,9 +122,9 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
     for (const auto& name : databases) {
         if (cancel->load() || limitReached()) break;
         CatalogNode database;
-        database.kind = "vectorDatabase";
+        database.kind = namespaced ? "vectorDatabase" : "vectorCollections";
         database.name = database.database = name;
-        match(database);
+        if (namespaced) match(database);
         if (!needsChildren || limitReached()) continue;
         const auto key = metadataKey(profile, name, cacheScope);
         qint64 generation = -1;
@@ -177,7 +181,16 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
                 snapshot.objects << std::move(object);
                 match(node);
             };
-            for (auto collection : list(database)) {
+            if (aliases) {
+                CatalogNode root;
+                root.kind = "vectorAliases";
+                for (const auto& alias : list(root)) {
+                    if (cancel->load() || limitReached()) { complete = false; break; }
+                    record(alias);
+                }
+            }
+            const auto collectionNodes = collections || fields || indexes || partitions ? list(database) : QVector<CatalogNode>{};
+            for (auto collection : collectionNodes) {
                 if (cancel->load() || limitReached() || snapshot.objects.size() >= 20000) { complete = false; break; }
                 if (comments && collections) {
                     const auto properties = db.execute(definitionSql(profile,collection),{512,2*1024*1024,65536},cancel);
@@ -185,11 +198,16 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
                         complete = false;
                         warn(properties.error.isEmpty() ? QString("集合属性已截断。") : properties.error);
                     } else {
-                        for (const auto& row : properties.rows)
+                        for (const auto& row : properties.rows) {
                             if (row.value(0).toString()=="description") collection.comment=row.value(1).toString();
+                            if (profile.driver==DatabaseKind::Qdrant && row.value(0).toString()=="config")
+                                collection.comment=QJsonDocument::fromJson(row.value(1).toString().toUtf8()).object()
+                                    .value("metadata").toObject().value("description").toString();
+                        }
                     }
                 }
                 record(collection);
+                if (!fields && !indexes && !partitions) continue;
                 for (const auto& folder : list(collection)) {
                     if (cancel->load() || limitReached()) { complete = false; break; }
                     if ((fields && folder.kind=="vectorFields") || (indexes && folder.kind=="vectorIndexes") ||

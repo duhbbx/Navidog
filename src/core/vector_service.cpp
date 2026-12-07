@@ -2,14 +2,24 @@
 #include "../drivers/collector.hpp"
 #include <QJsonDocument>
 #include <QSet>
+#include <cmath>
 
 namespace navidog {
 
 bool supportsVectorService(DatabaseKind kind) {
+    return kind == DatabaseKind::Milvus || kind == DatabaseKind::Qdrant;
+}
+
+bool vectorUsesDatabaseNamespace(DatabaseKind kind) {
     return kind == DatabaseKind::Milvus;
 }
 
 bool vectorCatalogWrite(DatabaseKind kind, const QString& operation) {
+    if (kind == DatabaseKind::Qdrant) {
+        static const QSet<QString> qdrantChanges{"createCollection","updateCollection","dropCollection",
+            "createIndex","dropIndex","createAlias","renameAlias","dropAlias","createShard","dropShard"};
+        return qdrantChanges.contains(operation);
+    }
     if (kind != DatabaseKind::Milvus) return false;
     static const QSet<QString> changes{"createDatabase","alterDatabase","dropDatabase","createCollection","alterCollection",
         "renameCollection","dropCollection","createPartition","dropPartition","addField","alterField",
@@ -19,22 +29,26 @@ bool vectorCatalogWrite(DatabaseKind kind, const QString& operation) {
 
 VectorServiceRequest vectorServiceRequest(const ConnectionProfile& profile, const QJsonObject& command, QueryLimits limits) {
     if (profile.driver == DatabaseKind::Milvus) return vector_service::milvusRequest(profile, command, limits);
+    if (profile.driver == DatabaseKind::Qdrant) return vector_service::qdrantRequest(profile, command, limits);
     native::fail("此连接类型没有向量查询工作区。");
 }
 
 QueryResult decodeVectorServiceResult(DatabaseKind kind, const VectorServiceRequest& request, int status,
                                       const QByteArray& body, QueryLimits limits, const Cancellation& cancel) {
     if (kind == DatabaseKind::Milvus) return vector_service::decodeMilvusResult(request, status, body, limits, cancel);
+    if (kind == DatabaseKind::Qdrant) return vector_service::decodeQdrantResult(request, status, body, limits, cancel);
     native::fail("此连接类型没有向量查询工作区。");
 }
 
 QJsonObject vectorServiceCommand(DatabaseKind kind, const CatalogNode& node, bool definition) {
     if (kind == DatabaseKind::Milvus) return vector_service::milvusCommand(node, definition);
+    if (kind == DatabaseKind::Qdrant) return vector_service::qdrantCommand(node, definition);
     return {{"operation", "info"}};
 }
 
 QVector<VectorServiceTemplate> vectorServiceTemplates(DatabaseKind kind, const CatalogNode& node) {
     if (kind == DatabaseKind::Milvus) return vector_service::milvusTemplates(node);
+    if (kind == DatabaseKind::Qdrant) return vector_service::qdrantTemplates(node);
     return {};
 }
 
@@ -42,14 +56,69 @@ QString vectorServiceCommandText(const QJsonObject& command) {
     return QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Indented)).trimmed();
 }
 
+QJsonObject parseVectorServiceCommand(DatabaseKind kind, const QByteArray& json) {
+    const auto document = QJsonDocument::fromJson(json);
+    if (!document.isObject()) native::fail("请输入一个 JSON 对象作为向量查询命令。");
+    if (kind == DatabaseKind::Qdrant)
+        return QJsonDocument::fromJson(vector_service::preserveWideJsonIntegers(json)).object();
+#if QT_VERSION < QT_VERSION_CHECK(6,0,0)
+    if (vector_service::preserveWideJsonIntegers(json) != json)
+        native::fail("此兼容版本不能精确提交大整数。请在 Milvus filter 中使用数值表达式，或使用当前版本的应用。");
+#endif
+    return document.object();
+}
+
 namespace vector_service {
+QByteArray preserveWideJsonIntegers(const QByteArray& bytes) {
+    QByteArray result;
+    result.reserve(bytes.size());
+    bool inString = false, escaped = false;
+    const auto digit = [](char ch) { return ch >= '0' && ch <= '9'; };
+    for (qsizetype i = 0; i < bytes.size();) {
+        const char ch = bytes.at(i);
+        if (inString) {
+            result += ch;
+            ++i;
+            if (escaped) escaped = false;
+            else if (ch == '\\') escaped = true;
+            else if (ch == '"') inString = false;
+        } else if (ch == '"') {
+            inString = true;
+            result += ch;
+            ++i;
+        } else if (digit(ch) || ch == '-') {
+            const auto begin = i++;
+            while (i < bytes.size() && (digit(bytes.at(i)) || QByteArrayLiteral(".eE+-").contains(bytes.at(i)))) ++i;
+            const auto token = bytes.mid(begin, i - begin);
+            const auto sign = token.startsWith('-') ? 1 : 0;
+            const auto digits = token.mid(sign);
+            const auto bound = QT_VERSION < QT_VERSION_CHECK(6,0,0) ? QByteArrayLiteral("9007199254740991") :
+                sign ? QByteArrayLiteral("9223372036854775808") : QByteArrayLiteral("9223372036854775807");
+            if (!token.contains('.') && !token.contains('e') && !token.contains('E') &&
+                (digits.size() > bound.size() || (digits.size() == bound.size() && digits > bound))) {
+                result += '"';
+                result += token;
+                result += '"';
+            } else result += token;
+        } else {
+            result += ch;
+            ++i;
+        }
+    }
+    return result;
+}
+
 namespace {
 
 QString fieldType(const QJsonValue& value) {
     switch (value.type()) {
     case QJsonValue::Bool: return "BOOLEAN";
     case QJsonValue::Double: {
-        const auto type = value.toVariant().typeId();
+        const auto type = value.toVariant().userType();
+#if QT_VERSION < QT_VERSION_CHECK(6,0,0)
+        if (std::floor(value.toDouble()) == value.toDouble() && std::abs(value.toDouble()) <= 9007199254740991.0)
+            return "BIGINT";
+#endif
         return type == QMetaType::LongLong || type == QMetaType::Int ? "BIGINT" : "DOUBLE";
     }
     case QJsonValue::String: return "TEXT";

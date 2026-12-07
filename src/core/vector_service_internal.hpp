@@ -12,6 +12,13 @@ QueryResult decodeMilvusResult(const VectorServiceRequest&, int status, const QB
 QJsonObject milvusCommand(const CatalogNode&, bool definition);
 QVector<VectorServiceTemplate> milvusTemplates(const CatalogNode&);
 
+VectorServiceRequest qdrantRequest(const ConnectionProfile&, const QJsonObject&, QueryLimits);
+QueryResult decodeQdrantResult(const VectorServiceRequest&, int status, const QByteArray&, QueryLimits,
+                               const Cancellation&);
+QJsonObject qdrantCommand(const CatalogNode&, bool definition);
+QVector<VectorServiceTemplate> qdrantTemplates(const CatalogNode&);
+QByteArray preserveWideJsonIntegers(const QByteArray&);
+
 QueryResult objectRows(const QJsonArray&, const QStringList& preferredFields, QueryLimits, const Cancellation&);
 
 }

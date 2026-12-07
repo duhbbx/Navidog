@@ -149,7 +149,8 @@ class HttpServiceDatabase final : public Database {
         const auto request = vectorServiceRequest(profile_, command, limits);
         auto headers = headers_;
         for (const auto& header : request.headers) headers << header;
-        const auto body = QJsonDocument(request.body).toJson(QJsonDocument::Compact);
+        const auto body = request.method == "GET" || request.method == "DELETE" ? QByteArray{} :
+            request.wireBody.isEmpty() ? QJsonDocument(request.body).toJson(QJsonDocument::Compact) : request.wireBody;
         if (body.size() > 8 * 1024 * 1024) fail("向量服务请求超过 8 MiB。");
         const auto seconds = qBound(1, profile_.advanced.readTimeout > 0 ?
             profile_.advanced.readTimeout : profile_.advanced.connectTimeout, 300);
@@ -176,8 +177,9 @@ class HttpServiceDatabase final : public Database {
     CatalogResult vectorCatalog(const CatalogNode& parent, const Cancellation& cancel) {
         CatalogResult out;
         if (parent.kind == "vectorCollection") {
-            for (const auto& group : {qMakePair("vectorFields","字段"), qMakePair("vectorIndexes","索引"),
-                                      qMakePair("vectorPartitions","分区")}) {
+            QVector<QPair<const char*,const char*>> groups{{"vectorFields","字段"},{"vectorIndexes","索引"}};
+            if (info_.kind == K::Milvus) groups << qMakePair("vectorPartitions","分区");
+            for (const auto& group : groups) {
                 auto node = parent;
                 node.kind = QString::fromLatin1(group.first);
                 node.name = QString::fromUtf8(group.second);
@@ -192,6 +194,7 @@ class HttpServiceDatabase final : public Database {
         else if (parent.kind == "vectorFields") childKind = "vectorField";
         else if (parent.kind == "vectorIndexes") childKind = "vectorIndex";
         else if (parent.kind == "vectorPartitions") childKind = "vectorPartition";
+        else if (parent.kind == "vectorAliases") childKind = "vectorAlias";
         else return out;
         const auto result = execute(vectorServiceCommandText(vectorServiceCommand(info_.kind, parent)),
                                     {10000, 12 * 1024 * 1024, 65536}, cancel);
@@ -207,6 +210,7 @@ class HttpServiceDatabase final : public Database {
             node.expandable = childKind == "vectorDatabase" || childKind == "vectorCollection";
             if (childKind == "vectorDatabase") node.database = node.name;
             else if (childKind == "vectorCollection") node.object = node.name;
+            else if (childKind == "vectorAlias") node.object = row.value(1).toString();
             else node.key = node.name;
             if (childKind == "vectorField") {
                 node.detail = row.value(result.columns.indexOf("type")).toString();
@@ -1301,7 +1305,8 @@ public:
         native::Collector out(limits);
         try {
             if (cancel->load()) throw Interrupted{};
-            const auto command = QJsonDocument::fromJson(script.toUtf8()).object();
+            const auto command = supportsVectorService(info_.kind) ? parseVectorServiceCommand(info_.kind,script.toUtf8()) :
+                QJsonDocument::fromJson(script.toUtf8()).object();
             const auto operation=command.value("operation").toString();
             if (info_.kind == K::Milvus && operation.startsWith("account")) fail("请从用户与权限工作区操作。");
             if (supportsVectorService(info_.kind) && operation != "info") return vectorQuery(command, limits, cancel);
@@ -1395,12 +1400,13 @@ public:
             if (supportsVectorService(info_.kind)) {
                 node.kind = "vectorCollections";
                 node.name = "集合";
-                node.database = profile_.database.isEmpty() ? QString("default") : profile_.database;
+                node.database = vectorUsesDatabaseNamespace(info_.kind) ?
+                    (profile_.database.isEmpty() ? QString("default") : profile_.database) : QString{};
                 node.detail.clear();
                 node.expandable = true;
                 out.nodes << node;
-                node.kind = "vectorDatabases";
-                node.name = "数据库";
+                node.kind = vectorUsesDatabaseNamespace(info_.kind) ? "vectorDatabases" : "vectorAliases";
+                node.name = vectorUsesDatabaseNamespace(info_.kind) ? "数据库" : "别名";
                 node.database.clear();
                 out.nodes << node;
             }

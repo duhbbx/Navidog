@@ -466,11 +466,12 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind == "searchAliases") return {A::Preview,A::Refresh};
     }
     if (supportsVectorService(driver)) {
-        if (kind == "vectorDatabases" || kind == "vectorCollections" || kind == "vectorIndexes" || kind == "vectorPartitions")
+        if (kind == "vectorDatabases" || kind == "vectorCollections" || kind == "vectorIndexes" ||
+            kind == "vectorPartitions" || kind == "vectorAliases")
             return {A::Preview,A::VectorCommands,A::Refresh,A::CopyName};
         if (kind == "vectorDatabase")
             return {A::Preview,A::Definition,A::VectorCommands,A::SearchDatabase,A::Refresh,A::CopyName};
-        if (kind == "vectorCollection" || kind == "vectorPartition" || kind == "vectorIndex")
+        if (kind == "vectorCollection" || kind == "vectorPartition" || kind == "vectorIndex" || kind == "vectorAlias")
             return {A::Preview,A::Definition,A::VectorCommands,A::Refresh,A::CopyName};
         if (kind == "vectorFields") return {A::Preview,A::VectorCommands,A::Refresh};
         if (kind == "vectorField") return {A::Definition,A::VectorCommands,A::CopyName};

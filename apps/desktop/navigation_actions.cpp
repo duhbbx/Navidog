@@ -173,29 +173,35 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   }
   return Icon::Document;
 }
-std::optional<QJsonObject> milvusEntityForm(QWidget* parent, navidog::ConnectionProfile profile,
+std::optional<QJsonObject> vectorEntityForm(QWidget* parent, navidog::ConnectionProfile profile,
                                            const navidog::CatalogNode& node, QJsonObject command, const QString& title) {
   navidog::ui::Dialog dialog(parent);
   dialog.setWindowTitle(title);
   dialog.resize(540, 350);
   auto *form = new QFormLayout(&dialog);
+  const bool qdrant = profile.driver == navidog::DatabaseKind::Qdrant;
   const auto database = command.value("dbName").toString(profile.database.isEmpty() ? QString("default") : profile.database);
   const auto partition = command.value("partitionName").toString();
-  QString target = database + '/' + node.object;
+  QString target = qdrant ? node.object : database + '/' + node.object;
   if (!partition.isEmpty()) target += '/' + partition;
   auto *targetLabel = new QLabel(target, &dialog);
   targetLabel->setTextFormat(Qt::PlainText);
   targetLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
   form->addRow("目标", targetLabel);
   const bool remove = command.value("operation") == "delete";
+  const bool payloadOnly = command.value("operation") == "setPayload";
   auto *value = new QPlainTextEdit(&dialog);
-  value->setObjectName("milvusEntityValue");
-  value->setPlaceholderText(remove ? QString("id in [1, 2]") : QString("[{ ... }]"));
-  form->addRow(remove ? "筛选条件" : "实体 JSON", value);
+  value->setObjectName("vectorEntityValue");
+  if (qdrant)
+    value->setPlaceholderText(remove ? QString("[1, 2]") : payloadOnly ? QString(R"({"points":[1],"payload":{"tag":"example"}})") :
+        QString(R"([{"id":1,"vector":[0.1,0.2],"payload":{}}])"));
+  else value->setPlaceholderText(remove ? QString("id in [1, 2]") : QString("[{ ... }]"));
+  form->addRow(qdrant ? (remove ? "点 ID 或过滤条件 JSON" : payloadOnly ? "属性更新 JSON" : "点 JSON") :
+      remove ? "筛选条件" : "实体 JSON", value);
   QLineEdit *confirmation = nullptr;
   if (command.contains("confirm")) {
     confirmation = new QLineEdit(&dialog);
-    confirmation->setObjectName("milvusEntityConfirmation");
+    confirmation->setObjectName("vectorEntityConfirmation");
     confirmation->setPlaceholderText(target);
     form->addRow("输入完整目标以确认", confirmation);
   }
@@ -209,19 +215,40 @@ std::optional<QJsonObject> milvusEntityForm(QWidget* parent, navidog::Connection
   form->addRow(buttons);
   QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
   QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-    if (remove) command["filter"] = value->toPlainText();
-    else {
-      QJsonParseError error;
-      const auto document = QJsonDocument::fromJson(value->toPlainText().toUtf8(), &error);
-      if (error.error != QJsonParseError::NoError || (!document.isObject() && !document.isArray())) {
-        errorLabel->setText("请输入一个 JSON 对象或对象数组。");
-        return;
-      }
-      command["data"] = document.isArray() ? QJsonValue(document.array()) : QJsonValue(document.object());
-    }
-    if (confirmation) command["confirm"] = confirmation->text();
+    auto input = command;
     try {
-      navidog::vectorServiceRequest(profile, command, {});
+      if (qdrant) {
+        const auto document = navidog::parseVectorServiceCommand(profile.driver,
+            QByteArray("{\"value\":") + value->toPlainText().toUtf8() + '}').value("value");
+        if (remove || payloadOnly) {
+          input.remove("points");
+          input.remove("filter");
+        }
+        if (remove) {
+          if (document.isArray()) input["points"] = document;
+          else if (document.isObject()) input["filter"] = document;
+          else throw std::runtime_error("请输入点 ID 数组或 Qdrant 过滤条件。");
+        } else if (payloadOnly) {
+          if (!document.isObject()) throw std::runtime_error("请输入包含目标与 payload 的对象。");
+          const auto operation = document.toObject();
+          for (auto field = operation.constBegin(); field != operation.constEnd(); ++field) {
+            if (!QStringList{"points","filter","payload","key"}.contains(field.key()))
+              throw std::runtime_error("属性更新只接受 points、filter、payload 或 key。");
+            input[field.key()] = field.value();
+          }
+        } else {
+          input["points"] = document.isObject() ? QJsonValue(QJsonArray{document}) : document;
+        }
+      } else if (remove) input["filter"] = value->toPlainText();
+      else {
+        const auto document = navidog::parseVectorServiceCommand(profile.driver,
+            QByteArray("{\"value\":") + value->toPlainText().toUtf8() + '}').value("value");
+        if (!document.isObject() && !document.isArray()) throw std::runtime_error("请输入一个 JSON 对象或对象数组。");
+        input["data"] = document;
+      }
+      if (confirmation) input["confirm"] = confirmation->text();
+      navidog::vectorServiceRequest(profile, input, {});
+      command = std::move(input);
       dialog.accept();
     } catch (const std::exception& error) {
       errorLabel->setText(QString::fromUtf8(error.what()));
@@ -739,15 +766,15 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       auto *commands = menu.addMenu("向量库操作");
       for (const auto& entry : templates) {
         const auto operation = entry.command.value("operation").toString();
-        const bool entityForm = driver == navidog::DatabaseKind::Milvus &&
-            (operation == "insert" || operation == "upsert" || operation == "delete");
-        const auto icon = operation == "insert" ? Icon::Add : operation == "upsert" ? Icon::Edit :
+        const bool entityForm = (driver == navidog::DatabaseKind::Milvus || driver == navidog::DatabaseKind::Qdrant) &&
+            (operation == "insert" || operation == "upsert" || operation == "delete" || operation == "setPayload");
+        const auto icon = operation == "insert" ? Icon::Add : operation == "upsert" || operation == "setPayload" ? Icon::Edit :
             operation == "delete" ? Icon::Remove : entry.writes ? Icon::Settings : Icon::Search;
         auto *command = addIconAction(*commands, icon, entry.label, this, [this, id, node, entry, entityForm] {
           if (entityForm) {
             const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto& p) { return p.id == id; });
             if (profile == profiles_.cend() || profile->readOnly) return;
-            const auto selected = milvusEntityForm(this, *profile, node, entry.command, entry.label);
+            const auto selected = vectorEntityForm(this, *profile, node, entry.command, entry.label);
             if (!selected) return;
             newQuery(navidog::vectorServiceCommandText(*selected), id, node.database, navidog::WorkspaceTabKind::Query, node.schema);
             runCurrent();

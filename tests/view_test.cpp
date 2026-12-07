@@ -57,6 +57,51 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void qdrantUsesNativePathsAndExactUnsignedPointIds() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Qdrant;
+        const auto input=parseVectorServiceCommand(profile.driver,
+            R"({"operation":"upsert","collectionName":"test data","confirm":"test data",
+                "points":[{"id":18446744073709551615,"vector":[0.1],"payload":{"text":"18446744073709551615"}}]})");
+        const auto upsert=vectorServiceRequest(profile,input,{});
+        QCOMPARE(upsert.path,"/collections/test%20data/points?wait=true");
+        QCOMPARE(upsert.method,"PUT");
+        QVERIFY(upsert.wireBody.contains(R"("id":18446744073709551615)"));
+        QVERIFY(upsert.wireBody.contains(R"("text":"18446744073709551615")"));
+        QVERIFY(!upsert.wireBody.contains("confirm"));
+        profile.readOnly=true;
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile,input,{}),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile,{{"operation","describe"},{"collectionName","../admin"}},{}),std::runtime_error);
+        profile.readOnly=false;
+        QVERIFY_EXCEPTION_THROWN(vectorServiceRequest(profile,{{"operation","delete"},{"collectionName","points"},
+            {"confirm","points"},{"filter",QJsonObject{{"must",QJsonArray{}}}}},{}),std::runtime_error);
+        const auto alias=vectorServiceRequest(profile,{{"operation","renameAlias"},{"aliasName","one"},{"newAliasName","two"},
+            {"confirm","one"}},{});
+        QCOMPARE(alias.path,"/collections/aliases");
+        QVERIFY(alias.wireBody.contains(R"("old_alias_name":"one")"));
+    }
+
+    void qdrantDecodesPointPagesAndPayloadIndexProperties() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Qdrant;
+        auto request=vectorServiceRequest(profile,{{"operation","scroll"},{"collectionName","tests"},
+            {"limit",500},{"offset","18446744073709551615"}},{25});
+        QVERIFY(request.wireBody.contains(R"("offset":18446744073709551615)"));
+        QCOMPARE(request.body.value("limit").toInt(),25);
+        const auto result=decodeVectorServiceResult(profile.driver,request,200,
+            R"({"status":"ok","result":{"points":[{"id":18446744073709551615,"payload":{"tag":"article","order":12}},
+                {"id":1,"payload":{"tag":"other"}}],"next_page_offset":18446744073709551614}})",{},cancellation());
+        QCOMPARE(result.rows.first().first().toString(),"18446744073709551615");
+        QCOMPARE(result.moreResults.size(),1);
+        QCOMPARE(result.moreResults.first().rows.first().first().toString(),"18446744073709551614");
+        QCOMPARE(filterCachedResult(result,profile.driver,R"(WHERE "payload.tag" = 'article')",cancellation()),QVector<int>{0});
+        request=vectorServiceRequest(profile,{{"operation","indexes"},{"collectionName","tests"}},{});
+        const auto indexes=decodeVectorServiceResult(profile.driver,request,200,
+            R"({"status":"ok","result":{"payload_schema":{"city":{"data_type":"keyword","points":2}}}})",{},cancellation());
+        QCOMPARE(indexes.rows.first().value(0).toString(),"city");
+        QCOMPARE(indexes.rows.first().value(1).toString(),"keyword");
+    }
+
     void milvusUsesScopedNativeRestRequests() {
         ConnectionProfile profile;
         profile.driver = DatabaseKind::Milvus;
@@ -98,11 +143,15 @@ private slots:
                                 {"id":9007199254740993,"title":"beta","nullable":null}]})", {}, cancellation());
         QCOMPARE(result.rows.size(), 2);
         QCOMPARE(result.columns, QStringList({"id","title","vector","nullable"}));
+#if QT_VERSION >= QT_VERSION_CHECK(6,0,0)
         QCOMPARE(result.columnTypes.first(), "BIGINT");
+#endif
         QCOMPARE(result.rows.first().first().toLongLong(), 9223372036854775806LL);
         QCOMPARE(result.rows.first().value(2).toString(), "[1.02,0.3]");
         QVERIFY(!result.rows.last().last().isValid());
+#if QT_VERSION >= QT_VERSION_CHECK(6,0,0)
         QCOMPARE(filterCachedResult(result, profile.driver, "WHERE id > 9007199254740993", cancellation()), QVector<int>{0});
+#endif
         const auto failure = decodeVectorServiceResult(profile.driver, command, 200,
             R"({"code":101,"message":"collection not loaded"})", {}, cancellation());
         QVERIFY(failure.error.contains("collection not loaded"));

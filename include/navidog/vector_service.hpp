@@ -12,6 +12,7 @@ struct VectorServiceRequest {
     QString operation;
     bool writes = false;
     QString selectedField;
+    QByteArray wireBody;
 };
 
 struct VectorServiceTemplate {
@@ -21,7 +22,9 @@ struct VectorServiceTemplate {
 };
 
 bool supportsVectorService(DatabaseKind kind);
+bool vectorUsesDatabaseNamespace(DatabaseKind kind);
 bool vectorCatalogWrite(DatabaseKind kind, const QString& operation);
+QJsonObject parseVectorServiceCommand(DatabaseKind kind, const QByteArray& json);
 VectorServiceRequest vectorServiceRequest(const ConnectionProfile&, const QJsonObject&, QueryLimits);
 QueryResult decodeVectorServiceResult(DatabaseKind, const VectorServiceRequest&, int status, const QByteArray&,
                                       QueryLimits, const Cancellation&);
