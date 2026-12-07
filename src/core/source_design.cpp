@@ -528,7 +528,7 @@ QString sourceTemplate(const ConnectionProfile& original,const CatalogNode& n){
     if (isGenericJdbc(original.driver)) {
         auto syntax=original;
         syntax.driver=genericJdbcViewDialect(n);
-        if (syntax.driver==K::Unknown || n.kind!="view") fail("此 JDBC 对象不支持视图定义编辑。");
+        if (syntax.driver==K::Unknown || !isSourceRelation(n.kind)) fail("此 JDBC 对象不支持视图定义编辑。");
         return sourceTemplate(syntax,n);
     }
     if (original.driver==K::Materialize) return materializeSourceTemplate(n);
@@ -619,7 +619,7 @@ QString rewriteSourceTarget(const QString& sql,const ConnectionProfile& original
     if (isGenericJdbc(original.driver)) {
         auto syntax=original;
         syntax.driver=genericJdbcViewDialect(node);
-        if (syntax.driver==K::Unknown || node.kind!="view") fail("此 JDBC 对象不支持视图定义编辑。");
+        if (syntax.driver==K::Unknown || !isSourceRelation(node.kind)) fail("此 JDBC 对象不支持视图定义编辑。");
         return rewriteSourceTarget(sql,syntax,node);
     }
     if (original.driver==K::Materialize) return rewriteMaterializeSource(node,sql);
@@ -851,7 +851,7 @@ QString sourceCallSql(const ConnectionProfile& original,const SourceDefinition& 
 }
 namespace {
 QString genericJdbcViewName(const CatalogNode& node,K kind) {
-    if (kind==K::Unknown || node.kind!="view") fail("请选择支持编辑的 JDBC 普通视图。");
+    if (kind==K::Unknown || !isSourceRelation(node.kind)) fail("请选择支持编辑的 JDBC 视图。");
     const auto identifier=[kind](const QString& name) {
         const auto length=kind==K::PostgreSQL ? name.toUtf8().size() : name.size();
         if (name.trimmed().isEmpty() || length>(kind==K::PostgreSQL ? 63 : 128) ||
@@ -895,6 +895,8 @@ QString genericJdbcViewIdentity(Database& db,const CatalogNode& node,K kind,cons
 SourceDefinition readGenericJdbcView(Database& db,const ConnectionProfile& profile,const CatalogNode& node,
                                      const Cancellation& cancel) {
     const auto kind=requireGenericJdbcViewScope(db,node,cancel);
+    if (node.kind=="materializedView")
+        return readPostgresMaterializedView(db,profile,node,cancel);
     const auto id=genericJdbcViewIdentity(db,node,kind,cancel);
     if (kind==K::PostgreSQL && !node.key.isEmpty() && node.key!=id)
         fail("PostgreSQL 视图身份已变化，请刷新目录。");
@@ -920,21 +922,24 @@ QString genericJdbcViewSaveSql(const CatalogNode& node,const QString& sql,bool e
     std::string error;
     if (!sql::isSingleStatement(bytes.toStdString(),dialect(kind),error)) fail(QString::fromStdString(error));
     auto tokens=design::tokens(sql,kind);
-    tokens.removeIf([](const auto& token){return token.kind==sql::TokenKind::Comment;});
+    tokens.erase(std::remove_if(tokens.begin(),tokens.end(),[](const auto& token) {
+        return token.kind==sql::TokenKind::Comment;
+    }),tokens.end());
     const auto word=[&](int i,const QString& expected) {
         return i<tokens.size() && tokens[i].kind==sql::TokenKind::Word &&
             tokens[i].text.compare(expected,Qt::CaseInsensitive)==0;
     };
+    const bool materialized=node.kind=="materializedView";
     const auto view=word(1,"OR") && word(2,"REPLACE") ? 3 : 1;
-    if (!word(0,"CREATE") || !word(view,"VIEW"))
-        fail("请提交一条普通 CREATE VIEW 定义。");
+    if (!word(0,"CREATE") || (materialized ? (!word(1,"MATERIALIZED") || !word(2,"VIEW")) : !word(view,"VIEW")))
+        fail("请提交与对象类型一致的单条 CREATE VIEW 定义。");
     const auto found=target(bytes,kind);
-    if (found.kind!="view" || found.ifNotExists || found.name!=node.object ||
+    if (found.kind!=node.kind || found.ifNotExists || found.name!=node.object ||
         (!found.schema.isEmpty() && found.schema!=node.schema) || !found.database.isEmpty())
         fail("视图定义必须与当前 Schema 和名称一致。");
     auto statement=bytes;
     statement.replace(found.begin,found.end-found.begin,name.toUtf8());
-    return createMode(QString::fromUtf8(statement),kind,existing,kind==K::HsqlDb);
+    return createMode(QString::fromUtf8(statement),kind,existing && !materialized,kind==K::HsqlDb);
 }
 
 namespace {
@@ -953,12 +958,14 @@ SourceDesignResult applyGenericJdbcView(const ConnectionProfile& profile,const S
             fail("视图身份已变化，请重新打开编辑器。");
         if (remove && !before.exists) fail("请先读取视图定义。");
         const auto name=genericJdbcViewName(node,kind);
-        const auto statement=remove ? QString("DROP VIEW ")+name+" RESTRICT" :
-            genericJdbcViewSaveSql(node,sql,before.exists);
+        const auto statement=remove ? sourceDropSql(profile,node) : genericJdbcViewSaveSql(node,sql,before.exists);
         auto connection=profile;
         connection.advanced.initialSql.clear();
         db=connectDatabase(connection);
         requireGenericJdbcViewScope(*db,node,cancel);
+        const bool materialized=node.kind=="materializedView";
+        if (materialized && before.exists && !remove)
+            return replacePostgresMaterializedView(*db,connection,before,node,statement,cancel);
         const auto transact=[&](TransactionAction action,const Cancellation& token) {
             const auto result=db->transaction(action,token);
             if (result.cancelled || token->load()) fail("操作已停止");
@@ -970,7 +977,11 @@ SourceDesignResult applyGenericJdbcView(const ConnectionProfile& profile,const S
             checked(*db,"SET LOCAL lock_timeout = '5s'",cancel);
             // Deparse with a stable path, including qualification for application objects.
             checked(*db,"SET LOCAL search_path = pg_catalog",cancel);
-            if (before.exists) checked(*db,"LOCK TABLE ONLY "+name+" IN ACCESS EXCLUSIVE MODE",cancel);
+            if (before.exists && materialized)
+                checked(*db,"ALTER MATERIALIZED VIEW "+name+" OWNER TO "+
+                    quoteIdentifier(before.creationContext.value("pgMatOwner").toString(),kind),cancel);
+            else if (before.exists)
+                checked(*db,"LOCK TABLE ONLY "+name+" IN ACCESS EXCLUSIVE MODE",cancel);
         } else {
             db->setQuerySchema(node.schema,cancel);
         }
@@ -1017,7 +1028,8 @@ SourceDesignResult applyGenericJdbcView(const ConnectionProfile& profile,const S
 
 QString sourceDropSql(const ConnectionProfile& original,const CatalogNode& n){
     if (isGenericJdbc(original.driver))
-        return "DROP VIEW "+genericJdbcViewName(n,genericJdbcViewDialect(n))+" RESTRICT";
+        return QString(n.kind=="materializedView" ? "DROP MATERIALIZED VIEW " : "DROP VIEW ")+
+            genericJdbcViewName(n,genericJdbcViewDialect(n))+" RESTRICT";
     if (original.driver==K::Materialize) return materializeObjectSql(n,true);
     if (original.driver==K::RisingWave) return risingWaveSourceDrop(n);
     if (original.driver==K::KwDb) return kwdbSourceDrop(n);

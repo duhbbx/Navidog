@@ -271,6 +271,7 @@ void MainWindow::openSource(const QString& id, navidog::CatalogNode node, bool e
         !((profile->driver==navidog::DatabaseKind::OpenGauss || profile->driver==navidog::DatabaseKind::GaussDb) && existing && navidog::isRoutineObject(node.kind)))) return;
     if (navidog::isGenericJdbc(profile->driver) && profile->http.enabled) return;
     if (existing && node.kind == "materializedView" &&
+        navidog::genericJdbcViewDialect(node)!=navidog::DatabaseKind::PostgreSQL &&
         profile->driver != navidog::DatabaseKind::QuestDb && profile->driver!=navidog::DatabaseKind::GBase8s && !navidog::isStreamingSql(profile->driver) &&
         profile->driver != navidog::DatabaseKind::ClickHouse && profile->driver!=navidog::DatabaseKind::Snowflake && profile->driver!=navidog::DatabaseKind::DatabricksSql &&
         !navidog::isDistributedPostgres(profile->driver) &&

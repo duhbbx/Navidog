@@ -930,10 +930,10 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
 }
 
 inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown){
-    if (isGenericJdbc(driver) && (n.kind=="view" || n.kind=="views")) {
+    if (isGenericJdbc(driver) && (isSourceRelation(n.kind) || n.kind=="views" || n.kind=="materializedViews")) {
         auto actions=nodeActions(n.kind,opened,driver);
         if (genericJdbcViewDialect(n)!=DatabaseKind::Unknown) {
-            if (n.kind=="views") actions.prepend(NodeAction::NewSource);
+            if (n.kind=="views" || n.kind=="materializedViews") actions.prepend(NodeAction::NewSource);
             else {
                 const auto at=actions.indexOf(NodeAction::Refresh);
                 actions.insert(at,NodeAction::EditSource);

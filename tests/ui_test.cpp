@@ -6903,6 +6903,44 @@ private slots:
         QVERIFY(!dialog.isVisible());
     }
 
+    void customJdbcTableDraftRestoresItsDialectAndOriginalColumn() {
+        using namespace navidog;
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::JdbcX;
+        TableDefinition before;
+        before.exists=before.detailsLoaded=true;
+        before.node.kind="table";
+        before.node.name=before.node.object="orders";
+        before.node.schema="public";
+        before.node.database="app";
+        before.node.key="901";
+        before.node.detail="TABLE";
+        before.node.tableProperties["jdbcTableDesignProduct"]="PostgreSQL";
+        before.node.tableProperties["jdbcTableDesignVersion"]="16.3";
+        TableColumn column;
+        column.name=column.originalName="amount";
+        column.type="INTEGER";
+        before.columns={column};
+        TablePane pane(profile,before.node,true);
+        pane.acceptDefinition(before);
+        QVERIFY(pane.model->setData(pane.model->index(0,0),"total",Qt::EditRole));
+        QVERIFY(pane.canSave());
+        QCOMPARE(pane.definition().columns.front().name,"total");
+
+        auto fresh=before.node;
+        fresh.detail.clear();
+        fresh.key.clear();
+        fresh.tableProperties.clear();
+        TablePane restored(profile,fresh,true);
+        restored.restoreState(pane.sessionState());
+        QCOMPARE(restored.originalDefinition().node.key,"901");
+        QCOMPARE(restored.originalDefinition().columns.front().name,"amount");
+        QCOMPARE(restored.definition().columns.front().name,"total");
+        QVERIFY(restored.dirty());
+        QVERIFY(restored.canSave());
+        QVERIFY(restored.sql->toPlainText().contains("RENAME COLUMN \"amount\" TO \"total\""));
+    }
+
     void tableDraftTriggerFollowsTableNameAndShowsPrimaryKey() {
         using namespace navidog;
         ConnectionProfile profile;

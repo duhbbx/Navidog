@@ -1815,10 +1815,55 @@ void TablePane::acceptDefinition(const navidog::TableDefinition& d){baseline=d;i
         placementKey_->refreshDisplay();
     }
     reload->show();updateTools();setBusy(workspaceBusy_);syncTriggerEditor();if(!pendingKind.isEmpty()){auto k=pendingKind,n=pendingName;auto op=pendingOperation;pendingKind.clear();focusObject(k,n,op);}}
-QJsonObject TablePane::sessionState()const {return {{"kind",baseline.exists?"alterTable":"createTable"},{"profileId",profileId},{"database",database},{"schema",baseline.node.schema},{"object",baseline.node.object},{"tableName",name->text()},{"baseline",navidog::tableDefinitionJson(baseline)},{"draft",navidog::tableDefinitionJson(definition())},{"loaded",loaded},{"needsReload",needsReload},{"tableObjectsV1",true},{"section",sections->currentIndex()}};}
-void TablePane::restoreState(const QJsonObject& state){auto before=state["baseline"],draft=state["draft"];bool legacy=before.isArray();if(legacy){before=QJsonObject{{"columns",before}};draft=QJsonObject{{"columns",state["columns"]}};}auto savedNode=baseline.node;bool exists=baseline.exists;auto b=navidog::tableDefinitionFromJson(before.toObject());b.node=savedNode;b.exists=exists;auto after=navidog::tableDefinitionFromJson(draft.toObject());after.node=savedNode;after.node.object=after.node.name=state["tableName"].toString();after.exists=exists;acceptDefinition(after);baseline=b;kind=exists?navidog::WorkspaceTabKind::AlterTable:navidog::WorkspaceTabKind::CreateTable;name->setReadOnly(exists);reload->setVisible(exists);loaded=state["loaded"].toBool();needsReload=state["needsReload"].toBool() || (exists &&
-        ((navidog::usesPostgresTableDesignJdbc(profile.driver) || profile.driver==K::Db2) && !state["tableObjectsV1"].toBool())) ||
-        (exists && (!b.detailsLoaded || ((profile.driver == K::Dameng || profile.driver == K::GoldenDb) && b.rawSql.isEmpty())));sections->setCurrentIndex(qBound(0,state["section"].toInt(),sections->count()-1));setBusy(workspaceBusy_);}
+QJsonObject TablePane::sessionState()const {
+    QJsonObject state{{"kind",baseline.exists?"alterTable":"createTable"},{"profileId",profileId},
+        {"database",database},{"schema",baseline.node.schema},{"object",baseline.node.object},
+        {"tableName",name->text()},{"baseline",navidog::tableDefinitionJson(baseline)},
+        {"draft",navidog::tableDefinitionJson(definition())},{"loaded",loaded},{"needsReload",needsReload},
+        {"tableObjectsV1",true},{"section",sections->currentIndex()}};
+    if (navidog::isGenericJdbc(profile.driver)) {
+        state["jdbcTableDesign"] = QJsonObject{{"product",QJsonValue::fromVariant(baseline.node.tableProperties.value("jdbcTableDesignProduct"))},
+            {"version",QJsonValue::fromVariant(baseline.node.tableProperties.value("jdbcTableDesignVersion"))},
+            {"type",baseline.node.detail},{"id",baseline.node.key}};
+    }
+    return state;
+}
+void TablePane::restoreState(const QJsonObject& state) {
+    auto before=state["baseline"],draft=state["draft"];
+    if (before.isArray()) {
+        before=QJsonObject{{"columns",before}};
+        draft=QJsonObject{{"columns",state["columns"]}};
+    }
+    auto savedNode=baseline.node;
+    if (navidog::isGenericJdbc(profile.driver)) {
+        const auto saved=state.value("jdbcTableDesign").toObject();
+        savedNode.detail=saved.value("type").toString();
+        savedNode.key=saved.value("id").toString();
+        savedNode.tableProperties["jdbcTableDesignProduct"]=saved.value("product").toString();
+        savedNode.tableProperties["jdbcTableDesignVersion"]=saved.value("version").toString();
+    }
+    const bool exists=baseline.exists;
+    auto original=navidog::tableDefinitionFromJson(before.toObject());
+    original.node=savedNode;
+    original.exists=exists;
+    auto after=navidog::tableDefinitionFromJson(draft.toObject());
+    after.node=savedNode;
+    after.node.object=after.node.name=state["tableName"].toString();
+    after.exists=exists;
+    acceptDefinition(after);
+    baseline=original;
+    kind=exists?navidog::WorkspaceTabKind::AlterTable:navidog::WorkspaceTabKind::CreateTable;
+    name->setReadOnly(exists);
+    reload->setVisible(exists);
+    loaded=state["loaded"].toBool();
+    needsReload=state["needsReload"].toBool() || (exists &&
+        (((navidog::usesPostgresTableDesignJdbc(profile.driver) || profile.driver==K::Db2) &&
+         !state["tableObjectsV1"].toBool()) || !original.detailsLoaded ||
+         ((profile.driver==K::Dameng || profile.driver==K::GoldenDb) && original.rawSql.isEmpty())));
+    sections->setCurrentIndex(qBound(0,state["section"].toInt(),sections->count()-1));
+    setBusy(workspaceBusy_);
+}
+
 void TablePane::updateTools() {
     const bool column = sections->currentWidget() == fieldPage_;
     const auto value = sections->currentWidget()->property("objectKind");

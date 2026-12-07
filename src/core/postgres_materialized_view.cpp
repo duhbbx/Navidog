@@ -252,7 +252,8 @@ SourceDesignResult replaceYsqlMaterializedView(Database& db,const ConnectionProf
 SourceDefinition readPostgresMaterializedView(Database& db, const ConnectionProfile& profile,
                                               const CatalogNode& node, const Cancellation& cancel) {
     const bool yugabyte=profile.driver==DatabaseKind::YugabyteDb;
-    const bool jdbc=usesRenamedPostgresCatalog(profile.driver);
+    const bool generic=isGenericJdbc(profile.driver) && genericJdbcViewDialect(node)==DatabaseKind::PostgreSQL;
+    const bool jdbc=usesRenamedPostgresCatalog(profile.driver) || generic;
     const bool cloudberry=profile.driver==DatabaseKind::Cloudberry;
     if ((!usesPostgresCatalogDdl(profile.driver) && !yugabyte && !jdbc) || node.kind != "materializedView")
         fail("请选择 PostgreSQL 兼容的物化视图。");
@@ -467,7 +468,8 @@ SourceDesignResult replacePostgresMaterializedView(Database& db, const Connectio
     result.definition = before;
     bool transaction = false, committing = false;
     try {
-        if ((!usesPostgresCatalogDdl(profile.driver) && !(usesRenamedPostgresCatalog(profile.driver))) ||
+        const bool generic=isGenericJdbc(profile.driver) && genericJdbcViewDialect(node)==DatabaseKind::PostgreSQL;
+        if ((!usesPostgresCatalogDdl(profile.driver) && !usesRenamedPostgresCatalog(profile.driver) && !generic) ||
             profile.readOnly || profile.http.enabled || !before.exists ||
             node.kind != "materializedView" || node.schema != before.node.schema ||
             node.object != before.node.object || node.database != before.node.database)
@@ -482,6 +484,7 @@ SourceDesignResult replacePostgresMaterializedView(Database& db, const Connectio
         transaction = true;
         apply("BEGIN");
         apply("SET LOCAL lock_timeout = '5s'");
+        if (generic) apply("SET LOCAL search_path = pg_catalog");
         if (profile.driver==DatabaseKind::IvorySql)
             apply("SET LOCAL ivorysql.identifier_case_switch = normal");
         // A no-op owner assignment acquires the same relation lock used for DDL.
@@ -491,7 +494,9 @@ SourceDesignResult replacePostgresMaterializedView(Database& db, const Connectio
             fail("物化视图定义、索引或权限已变化，请重新读取。");
         apply("SET LOCAL ROLE " + ident(owner));
         apply("DROP MATERIALIZED VIEW " + name + " RESTRICT");
+        if (generic) apply("SET LOCAL search_path = " + ident(node.schema) + ", pg_catalog");
         apply(statement);
+        if (generic) apply("SET LOCAL search_path = pg_catalog");
         auto newNode = node;
         newNode.key.clear();
         const auto created = readPostgresMaterializedView(db,profile,newNode,cancel);

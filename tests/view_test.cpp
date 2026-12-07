@@ -2748,6 +2748,70 @@ private slots:
         QVERIFY(fixture.statements.contains(R"sql(ALTER INDEX "reporting"."summary_idx" SET TABLESPACE "index storage")sql"));
         QCOMPARE(fixture.statements.last(),QString("COMMIT"));
     }
+    void customJdbcPostgresMaterializedViewsBindAndPreserveCatalogIdentity() {
+        using K=DatabaseKind;
+        const auto makeNode=[](const QString& product) {
+            auto node=viewNode("reporting","summary");
+            node.kind="materializedView";
+            node.database="sample";
+            node.tableProperties["jdbcViewProduct"]=product;
+            node.tableProperties["jdbcViewVersion"]="16.3";
+            return node;
+        };
+        for (const auto driver:{K::CustomJdbc,K::JdbcX}) {
+            ConnectionProfile profile;
+            profile.driver=driver;
+            auto node=makeNode("PostgreSQL");
+            QCOMPARE(genericJdbcViewDialect(node),K::PostgreSQL);
+            QVERIFY(nodeActions(node,true,driver).contains(NodeAction::EditSource));
+            QVERIFY(nodeActions(node,true,driver).contains(NodeAction::DropSource));
+            auto folder=node;
+            folder.kind="materializedViews";
+            QVERIFY(nodeActions(folder,true,driver).contains(NodeAction::NewSource));
+            QCOMPARE(genericJdbcViewSaveSql(node,sourceTemplate(profile,node),false),
+                "CREATE MATERIALIZED VIEW \"reporting\".\"summary\" AS\nSELECT 1 AS id;");
+            QCOMPARE(sourceDropSql(profile,node),"DROP MATERIALIZED VIEW \"reporting\".\"summary\" RESTRICT");
+
+            bool rebuilt=false, rejectDrop=true, boundIdentity=false;
+            ViewCatalog fixture;
+            fixture.answer=[&](const QString& statement) {
+                if (statement.startsWith("SELECT pg_catalog.current_database()")) {
+                    boundIdentity=statement.contains("n.nspname=? AND c.relname=?") &&
+                        fixture.bindings==QVector<QVariant>{"reporting","summary"};
+                    return rows({{"sample","reporting","summary",rebuilt?"26":"25",
+                                  rebuilt?"SELECT 2 AS id;":"SELECT 1 AS id;","reports",true,
+                                  "heap","fast","note",false,"8"}});
+                }
+                if (statement.startsWith("SELECT a.attname,pg_catalog.col_description"))
+                    return rows({{"id",{},false}});
+                if (statement.startsWith("SELECT a.grantee::text"))
+                    return rows({{"8","reports","SELECT",false,"8"}});
+                if (statement.startsWith("DROP MATERIALIZED VIEW") && rejectDrop) {
+                    QueryResult denied;
+                    denied.error="dependent view";
+                    return denied;
+                }
+                if (statement.startsWith("CREATE MATERIALIZED VIEW")) rebuilt=true;
+                return QueryResult{};
+            };
+            const auto token=cancellation();
+            const auto before=readPostgresMaterializedView(fixture,profile,node,token);
+            QVERIFY(boundIdentity);
+            auto sql=before.sql;
+            sql.replace("SELECT 1","SELECT 2");
+            sql=genericJdbcViewSaveSql(before.node,sql,true);
+            const auto failed=replacePostgresMaterializedView(fixture,profile,before,before.node,sql,token);
+            QVERIFY(failed.rolledBack);
+            QVERIFY(!rebuilt);
+            rejectDrop=false;
+            const auto saved=replacePostgresMaterializedView(fixture,profile,before,before.node,sql,token);
+            QVERIFY2(saved.applied,qPrintable(saved.error));
+            QCOMPARE(saved.definition.node.key,"26");
+            QCOMPARE(fixture.statements.constLast(),"COMMIT");
+            QVERIFY(!nodeActions(makeNode("H2"),true,driver).contains(NodeAction::EditSource));
+        }
+    }
+
     void cloudberryMaterializedViewKeepsIncrementalPlacement() {
         auto node=viewNode("reporting","summary");
         node.kind="materializedView";

@@ -311,9 +311,12 @@ DatabaseKind genericJdbcTableDesignDialect(const CatalogNode& node) {
 }
 
 DatabaseKind genericJdbcViewDialect(const CatalogNode& node) {
-    if ((node.kind!="view" && node.kind!="views") || node.schema.isEmpty()) return DatabaseKind::Unknown;
+    if (!QStringList{"view","views","materializedView","materializedViews"}.contains(node.kind) ||
+        node.schema.isEmpty()) return DatabaseKind::Unknown;
     const auto dialect=genericJdbcStructuralDialect(node.tableProperties.value("jdbcViewProduct").toString(),
                                                     node.tableProperties.value("jdbcViewVersion").toString());
+    if (node.kind.startsWith("materialized") && dialect!=DatabaseKind::PostgreSQL)
+        return DatabaseKind::Unknown;
     return dialect!=DatabaseKind::Unknown && !isSystemCatalogNode(dialect,node) ? dialect : DatabaseKind::Unknown;
 }
 
@@ -397,7 +400,7 @@ CatalogResult loadGenericJdbcCatalog(Database& db,const CatalogNode& parent,cons
     if (parent.kind=="schema") {
         append("tables","表");
         setGenericViewProduct(append("views","视图"),names);
-        append("materializedViews","物化视图");
+        setGenericViewProduct(append("materializedViews","物化视图"),names);
         append("functions","函数");
         append("procedures","存储过程");
     } else if (parent.kind=="tables" || parent.kind=="views" || parent.kind=="materializedViews") {
@@ -428,7 +431,7 @@ CatalogResult loadGenericJdbcCatalog(Database& db,const CatalogNode& parent,cons
             seen.insert(name);
             auto& node=append(kind,name,type,true,records.get(row,"REMARKS").toString());
             node.object=name;
-            if (kind=="view") setGenericViewProduct(node,names);
+            if (kind=="view" || kind=="materializedView") setGenericViewProduct(node,names);
             if (kind=="table") {
                 node.tableProperties["genericJdbcCanWrite"]=names.writable && names.serializable &&
                     genericJdbcTransactionalProduct(names.product);
