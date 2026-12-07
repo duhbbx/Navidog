@@ -617,13 +617,19 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
                 actions << A::Separator;
             }
             actions << A::NewQuery << A::NewTable;
-            if (driver == DatabaseKind::Db2 || isH2Family(driver) || driver==DatabaseKind::HsqlDb) actions << A::DatabaseConsole;
+            if (driver == DatabaseKind::Db2 || isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby) actions << A::DatabaseConsole;
             if (supportsDatabaseSqlDump(driver, true)) actions << A::DumpDatabaseSql;
             return actions << A::SearchDatabase << A::Separator << A::Refresh << A::CopyName;
         }
-        if (driver==DatabaseKind::HsqlDb && kind=="triggers") return {A::NewSource,A::Refresh,A::CopyName};
-        if (driver==DatabaseKind::HsqlDb && kind=="trigger") return {A::EditSource,A::Definition,A::ObjectProperties,A::DropSource,A::Refresh,A::CopyName};
-        if ((isH2Family(driver) || driver==DatabaseKind::HsqlDb) && kind=="views") return {A::NewSource,A::Refresh,A::CopyName};
+        if ((driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby) && kind=="triggers") return {A::NewSource,A::Refresh,A::CopyName};
+        if ((driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby) && kind=="trigger") return {A::EditSource,A::Definition,A::ObjectProperties,A::DropSource,A::Refresh,A::CopyName};
+        if ((isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby) && kind=="views") return {A::NewSource,A::Refresh,A::CopyName};
+        if (driver==DatabaseKind::Derby && kind=="view")
+            return {A::Preview,A::NewQuery,A::EditSource,A::Definition,A::ObjectProperties,A::DropSource,A::Refresh,A::CopyName};
+        if (driver==DatabaseKind::Derby && kind=="table")
+            return details({A::Preview,A::NewQuery,A::Definition,A::GenerateSql,A::AlterTable,A::RenameTable,
+                A::DropTable,A::DeleteRows,A::TruncateTable,A::CopyTable,A::ImportTable,A::ExportTable,
+                A::DumpTable,A::Dictionary,A::MaintainTable,A::GenerateTableData,A::TablePermissions,A::TableModel,A::Refresh,A::CopyName});
         if ((isH2Family(driver) || driver==DatabaseKind::HsqlDb) && kind=="view") {
             QVector<A> actions{A::Preview,A::NewQuery,A::EditSource,A::Definition,A::ObjectProperties,A::DropSource,
                 A::DropCascade,A::RenameObject,A::Refresh,A::CopyName};
@@ -644,9 +650,9 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(kind=="tables")return {A::NewTable,A::Separator,A::Refresh,A::CopyName};
         const bool jdbcTableChild = hasJdbcTableObjects(driver) &&
             QStringList{"columns","column","indexes","index","primaryKey","foreignKeys","foreignKey","checks","check"}.contains(kind);
-        const bool hsqlSource=driver==DatabaseKind::HsqlDb &&
+        const bool standardJdbcSource=(driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby) &&
             (isRoutineObject(kind) || QStringList{"triggers","trigger","functions","procedures"}.contains(kind));
-        if (!jdbcTableChild && !hsqlSource) {
+        if (!jdbcTableChild && !standardJdbcSource) {
             if(QStringList{"views","columns","functions","procedures"}.contains(kind))return {A::Refresh,A::CopyName};
             return {A::CopyName};
         }
@@ -903,6 +909,7 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
     if (driver==DatabaseKind::Teradata && isRoutineObject(n.kind) &&
         n.tableProperties.value("teradataRoutineMetadataOnly").toBool())
         return {NodeAction::ObjectProperties,NodeAction::Separator,NodeAction::Refresh,NodeAction::CopyName};
+    if (driver==DatabaseKind::Derby && n.kind=="schema" && n.schema=="APP") actions.removeAll(NodeAction::DropNamespace);
     const bool oceanBaseDatabase = driver == DatabaseKind::OceanBase && n.kind == "database";
     if (!oceanBaseDatabase && (n.kind == "database" || n.kind == "schema") &&
         isSystemCatalogNode(driver, n)) {

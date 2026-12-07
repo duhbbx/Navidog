@@ -1,4 +1,5 @@
 #include "h2_objects.hpp"
+#include "derby_objects.hpp"
 #include "dremio.hpp"
 #include "navidog/redshift_catalog.hpp"
 #include "navidog/sundb.hpp"
@@ -315,7 +316,7 @@ Target target(const QByteArray& bytes,K kind){auto parsed=sql::lex(bytes.toStdSt
         }
         return identifier;
     }
-    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return (navidog::usesPostgresCompatibleSql(kind) || kind==K::Redshift)?value.toLower():(kind==K::SunDb || kind==K::Oscar || kind==K::XuguDb || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || isH2Family(kind) || kind==K::HsqlDb || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake || kind==K::Phoenix)?value.toUpper():value;};
+    value.replace(quote=="["?"]]":quote+quote,quote=="["?"]":quote);return value;}if(token.kind!=sql::TokenKind::Word)fail("对象名称无效");return (navidog::usesPostgresCompatibleSql(kind) || kind==K::Redshift)?value.toLower():(kind==K::SunDb || kind==K::Oscar || kind==K::XuguDb || usesOracleSql(kind) || usesSchemaOnlyJdbc(kind) || isH2Family(kind) || kind==K::HsqlDb || kind==K::Derby || kind==K::Db2 || kind==K::Firebird || kind==K::Snowflake || kind==K::Phoenix)?value.toUpper():value;};
     if (kind==K::Dremio) {
         out.begin=tokens[index].begin;
         QStringList parts{name(index)};
@@ -534,6 +535,7 @@ if(n.kind=="sequence")return sequenceTemplate(p,n);auto name=qualified(p,n);
     if (p.driver==K::Phoenix && n.kind=="function")
         return "CREATE FUNCTION "+quoteIdentifier(n.object,p.driver)+"(VARCHAR) RETURNS VARCHAR\n"
             "AS 'com.example.PhoenixFunction';";
+    if (p.driver==K::Derby && n.kind=="view") return "CREATE VIEW "+name+" (VALUE_ID) AS\nVALUES 1;";
     if (p.driver==K::Phoenix && n.kind=="view")
         return "CREATE VIEW "+name+" AS\nSELECT * FROM "+
             (n.schema.isEmpty()?QString{}:quoteIdentifier(n.schema,p.driver)+".")+quoteIdentifier("BASE_TABLE",p.driver)+";";
@@ -1102,6 +1104,15 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
         out.creationContext["readOnlyDefinition"]=true;
         out.creationContext["readOnlyReason"]="PrestoSQL 350 未返回物化视图存储配置。替换可能重置存储属性和授权。";
     }
+    if (p.driver==K::Derby && node.kind=="view") {
+        const auto id=result.rows.front().value(1).toString().trimmed();
+        if (QUuid(id).isNull() || (!node.key.isEmpty() && node.key!=id))
+            fail("Derby 视图身份发生变化，请刷新目录。");
+        out.node.key=id;
+        out.creationContext["derbyViewId"]=id;
+        out.creationContext["derbyCompileSchema"]=result.rows.front().value(2).toString();
+        out.sql=rewriteSourceTarget(out.sql,p,node);
+    }
     if (p.driver==K::Exasol && node.kind=="view") out.sql=rewriteSourceTarget(out.sql,p,node);
     if ((usesStandardMySqlDialect(p.driver) || p.driver == K::OceanBase || p.driver == K::PolarDbMySql) &&
         isSourceRelation(node.kind) &&
@@ -1336,6 +1347,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
     SourceDesignResult out;out.definition=before;std::unique_ptr<Database> db;bool transaction=false,dropped=false,commitAttempted=false,ddlAttempted=false,created=false;QStringList grants;auto connection=original;
     const bool goldenMaterialized = p.driver == K::GoldenDb && node.kind == "materializedView";
     const bool replaceExternalFunction=(p.driver==K::Hive || p.driver==K::Impala) && node.kind=="function" && before.exists && !remove;
+    const bool derbyView=p.driver==K::Derby && node.kind=="view";
     const bool replaceTdSqlView = p.driver == K::TdSql && node.kind == "view" && before.exists && !remove;
     QString stagedViewDrop;
     if(node.kind=="trigger" && before.exists && !before.creationContext["charset"].toString().isEmpty())connection.advanced.charset=before.creationContext["charset"].toString();
@@ -1413,7 +1425,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             } else if (clickHouseMaterializedView && before.exists)
                 statement = clickHouseMaterializedViewAlterSql(p, node, QString::fromUtf8(definition), before.sql);
             else
-                statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !postgresMaterializedView && !cockroachView && !replaceTdSqlView && !replaceExternalFunction && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")),heatWaveView || ((p.driver==K::HsqlDb || p.driver==K::Impala || hasOlapWorkbench(p.driver)) && node.kind=="view"));
+                statement=createMode(rewriteSourceTarget(QString::fromUtf8(definition),p,node),p.driver,before.exists && p.driver!=K::SQLite && !derbyView && !postgresMaterializedView && !cockroachView && !replaceTdSqlView && !replaceExternalFunction && !(mysql(p.driver) && (isRoutineObject(node.kind) || node.kind=="trigger")),heatWaveView || ((p.driver==K::HsqlDb || p.driver==K::Impala || hasOlapWorkbench(p.driver)) && node.kind=="view"));
         }
         if (p.driver==K::Phoenix) connection.advanced.initialSql.clear();
         if (p.driver==K::Impala) {
@@ -1526,10 +1538,13 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 fail("请选择虚谷用户视图。");
             connection.advanced.initialSql.clear();
         }
-        if (p.driver==K::Exasol || p.driver==K::HsqlDb) connection.advanced.initialSql.clear();
+        if (p.driver==K::Exasol || p.driver==K::HsqlDb || derbyView) connection.advanced.initialSql.clear();
+        if (derbyView && (node.schema.isEmpty() || isSystemCatalogNode(p.driver,node)))
+            fail("请选择 Derby 用户 Schema 下的视图。");
         if (p.driver==K::HsqlDb && node.kind=="view" && (node.schema.isEmpty() || isSystemCatalogNode(p.driver,node)))
             fail("请选择 HyperSQL 用户 Schema 中的视图。");
         db=connectDatabase(connection);
+        if (derbyView) checked(*db,"SET ISOLATION SERIALIZABLE",cancel);
         if (p.driver==K::HsqlDb && node.kind=="view") {
             applyQuerySchema(*db,connection,node.schema,cancel);
             if (before.exists && readSourceDefinition(*db,connection,before.node,cancel).sql!=before.sql)
@@ -1613,8 +1628,14 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
         if(p.driver==K::SQLite){checked(*db,"BEGIN IMMEDIATE",cancel);transaction=true;}
         else if((p.driver==K::Oscar && isSourceRelation(node.kind)) || (usesNativePostgres(p.driver) && original.driver!=K::YugabyteDb && !cockroachView && !gaussRoutineWrite) || p.driver==K::SQLServer ||
                 ((node.kind=="view" || (node.kind=="materializedView" && (usesRenamedPostgresCatalog(p.driver)))) && (usesPostgresCompatibleSql(p.driver) || p.driver==K::DuckDb || p.driver==K::Db2 ||
-                    p.driver==K::Firebird || p.driver==K::SunDb) && original.driver!=K::YugabyteDb)) {
+                    p.driver==K::Firebird || p.driver==K::SunDb || p.driver==K::Derby) && original.driver!=K::YugabyteDb)) {
             transact(TransactionAction::Begin,cancel);transaction=true;
+        }
+        if (derbyView) {
+            const auto context=before.exists ? before.creationContext.value("derbyCompileSchema").toString() : node.schema;
+            if (context.isEmpty() && !remove) fail("Derby 视图缺少原编译 Schema。");
+            if (!context.isEmpty()) applyQuerySchema(*db,p,context,cancel);
+            if (before.exists && !remove) grants=derbyViewGrants(*db,p,before.node,cancel);
         }
         if (p.driver==K::IvorySql && node.kind=="view" && before.exists && !remove) {
             const auto mode=before.creationContext.value("ivoryForceViewMode").toString("normal");
@@ -1693,7 +1714,7 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
                 fail("对象定义已变化，请刷新后重试。");
         }
         ddlAttempted=true;
-        if(remove || (before.exists && (replaceTdSqlView || replaceExternalFunction || p.driver==K::SQLite || (mysql(p.driver) && !replaceGreatSql && (isRoutineObject(node.kind) || node.kind=="trigger"))))){checked(*db,sourceDropSql(original,before.node),cancel);dropped=true;}
+        if(remove || (before.exists && (derbyView || replaceTdSqlView || replaceExternalFunction || p.driver==K::SQLite || (mysql(p.driver) && !replaceGreatSql && (isRoutineObject(node.kind) || node.kind=="trigger"))))){checked(*db,sourceDropSql(original,before.node),cancel);dropped=true;}
         if(!remove){
             checked(*db,statement,cancel);created=true;
             if (p.driver==K::Oscar) {
@@ -1720,7 +1741,9 @@ SourceDesignResult applySourceChanges(const ConnectionProfile& original,const So
             for(auto trigger:triggers)checked(*db,trigger,cancel);
             for(auto grant:grants)checked(*db,grant,cancel);
         }
-        auto actualNode=node;if(navidog::usesNativePostgres(p.driver) && isRoutineObject(node.kind) && !remove){auto current=pgOids(*db,(usesRenamedPostgresCatalog(original.driver)) ? original : p,node,cancel);if(before.exists && current!=priorOids)fail(original.driver==K::YugabyteDb?"例程重载目录在保存期间发生变化，请重新读取核对。":"已有例程的参数签名发生变化，请新建重载；本次修改已回滚");if(before.exists)actualNode=before.node;else{for(auto oid:current)if(!priorOids.contains(oid))actualNode.key=oid;if(actualNode.key.isEmpty())fail("未能唯一确认新建例程");if(original.driver==K::Doltgres){auto args=actualNode;args.kind="parameters";const auto r=loadCatalog(*db,original,args,cancel);if(!r.error.isEmpty() || r.truncated || r.cancelled)fail("未能完整读取新建例程参数签名："+r.error);actualNode.detail=routineInputTypeSignature(r.nodes);}else{auto r=checked(*db,"SELECT "+PostgresCatalogNames((usesRenamedPostgresCatalog(original.driver)) ? original.driver : p.driver)
+        auto actualNode=node;
+        if (derbyView && !remove) actualNode.key.clear();
+        if(navidog::usesNativePostgres(p.driver) && isRoutineObject(node.kind) && !remove){auto current=pgOids(*db,(usesRenamedPostgresCatalog(original.driver)) ? original : p,node,cancel);if(before.exists && current!=priorOids)fail(original.driver==K::YugabyteDb?"例程重载目录在保存期间发生变化，请重新读取核对。":"已有例程的参数签名发生变化，请新建重载；本次修改已回滚");if(before.exists)actualNode=before.node;else{for(auto oid:current)if(!priorOids.contains(oid))actualNode.key=oid;if(actualNode.key.isEmpty())fail("未能唯一确认新建例程");if(original.driver==K::Doltgres){auto args=actualNode;args.kind="parameters";const auto r=loadCatalog(*db,original,args,cancel);if(!r.error.isEmpty() || r.truncated || r.cancelled)fail("未能完整读取新建例程参数签名："+r.error);actualNode.detail=routineInputTypeSignature(r.nodes);}else{auto r=checked(*db,"SELECT "+PostgresCatalogNames((usesRenamedPostgresCatalog(original.driver)) ? original.driver : p.driver)
     .object("get_function_identity_arguments")+"("+actualNode.key+")",cancel);actualNode.detail=r.rows[0][0].toString();}}}
         if (!remove && p.driver==K::ArgoDb && node.kind=="materializedView")
             actualNode.tableProperties["argoMaterializedV2"]=!statement.startsWith("CREATE MATERIALIZED VIEW",Qt::CaseInsensitive);

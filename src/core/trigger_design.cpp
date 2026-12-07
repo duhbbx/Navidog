@@ -1,5 +1,6 @@
 #include "postgres_catalog_names.hpp"
 #include "hsql_objects.hpp"
+#include "derby_objects.hpp"
 #include "navidog/database_tools.hpp"
 #include "navidog/routine_design.hpp"
 #include "navidog/query_context.hpp"
@@ -113,7 +114,7 @@ struct Tokens {
             }
             if (values[j].kind != sql::TokenKind::Word)
                 fail("对象名称无效");
-            return usesOracleTriggers(k) || k == K::SapHana || k == K::Db2 || isH2Family(k) || k==K::HsqlDb || k==K::Firebird ? s.toUpper()
+            return usesOracleTriggers(k) || k == K::SapHana || k == K::Db2 || isH2Family(k) || k==K::HsqlDb || k==K::Derby || k==K::Firebird ? s.toUpper()
                    : usesPostgresTriggers(k)                          ? s.toLower()
                                                                       : s;
         };
@@ -223,6 +224,87 @@ QStringList statements(const QString &text, K k) {
     }
     return {text.trimmed()};
 }
+QString derbyTriggerScope(const QString& schema,const QString& table) {
+    return " FROM SYS.SYSTRIGGERS tr JOIN SYS.SYSTABLES t ON t.TABLEID=tr.TABLEID "
+        "JOIN SYS.SYSSCHEMAS s ON s.SCHEMAID=tr.SCHEMAID JOIN SYS.SYSSCHEMAS ts ON ts.SCHEMAID=t.SCHEMAID WHERE "+
+        (table.isEmpty() ? "s.SCHEMANAME="+lit(schema,K::Derby) :
+            "ts.SCHEMANAME="+lit(schema,K::Derby)+" AND t.TABLENAME="+lit(table,K::Derby));
+}
+
+SourceDefinition derbyTriggerDefinition(Database& db,const ConnectionProfile& profile,const CatalogNode& node,
+                                        const Cancellation& cancel) {
+    const auto k=profile.driver;
+    const auto when=run(db,"SELECT c.COLUMNNAME FROM SYS.SYSCOLUMNS c JOIN SYS.SYSTABLES t ON t.TABLEID=c.REFERENCEID "
+        "JOIN SYS.SYSSCHEMAS s ON s.SCHEMAID=t.SCHEMAID WHERE s.SCHEMANAME='SYS' AND t.TABLENAME='SYSTRIGGERS' "
+        "AND c.COLUMNNAME='WHENCLAUSETEXT'",cancel,2);
+    const auto catalog=run(db,QString("SELECT tr.TRIGGERID,tr.EVENT,tr.FIRINGTIME,tr.TYPE,tr.STATE,tr.REFERENCEDCOLUMNS,"
+        "tr.REFERENCINGOLD,tr.REFERENCINGNEW,tr.OLDREFERENCINGNAME,tr.NEWREFERENCINGNAME,tr.TRIGGERDEFINITION,")+
+        (when.rows.isEmpty()?"CAST(NULL AS VARCHAR(1))":"tr.WHENCLAUSETEXT")+
+        ",ts.SCHEMANAME,t.TABLENAME,t.TABLEID,tr.ACTIONSTMTID,tr.CREATIONTIMESTAMP"+
+        derbyTriggerScope(node.schema,{})+" AND tr.TRIGGERNAME="+lit(node.object,k),cancel,2);
+    if (catalog.rows.size()!=1) fail("Derby 触发器不存在或目录身份不唯一。");
+    const auto row=catalog.rows.front();
+    const auto triggerId=row.value(0).toString().trimmed(), tableId=row.value(14).toString().trimmed();
+    const auto tableSchema=row.value(12).toString(), table=row.value(13).toString();
+    const auto expected=node.tableProperties.value("derbyTriggerId").toString();
+    if (QUuid(triggerId).isNull() || QUuid(tableId).isNull() || (!expected.isEmpty() && expected!=triggerId) ||
+        (!node.key.isEmpty() && node.key!=table))
+        fail("Derby 触发器目录已变化，请重新选择。");
+    const QHash<QString,QString> events{{"I","INSERT"},{"U","UPDATE"},{"D","DELETE"}};
+    const auto event=events.value(row.value(1).toString());
+    const auto timing=row.value(2).toString();
+    const auto orientation=row.value(3).toString();
+    const auto body=row.value(10).toString().trimmed();
+    if (event.isEmpty() || !QStringList{"A","B"}.contains(timing) || !QStringList{"R","S"}.contains(orientation) ||
+        tableSchema.isEmpty() || table.isEmpty() || body.isEmpty())
+        fail("Derby 未返回可验证的触发器定义。");
+    const auto compilation=run(db,"SELECT s.SCHEMANAME FROM SYS.SYSSTATEMENTS t "
+        "JOIN SYS.SYSSCHEMAS s ON s.SCHEMAID=t.COMPILATIONSCHEMAID WHERE t.STMTID="+lit(row.value(15).toString(),k),cancel,2);
+    const auto assigned=compilation.rows.value(0).value(0).toString();
+    const auto follower=run(db,"SELECT x.TRIGGERID FROM SYS.SYSTRIGGERS x JOIN SYS.SYSTRIGGERS a ON x.TABLEID=a.TABLEID "
+        "WHERE a.TRIGGERID="+lit(triggerId,k)+" AND x.TRIGGERID<>a.TRIGGERID AND x.EVENT=a.EVENT "
+        "AND x.FIRINGTIME=a.FIRINGTIME AND x.TYPE=a.TYPE AND x.CREATIONTIMESTAMP>=a.CREATIONTIMESTAMP "
+        "FETCH FIRST ROW ONLY",cancel,2);
+    QString updates;
+    const auto descriptor=row.value(5).toString();
+    if (event=="UPDATE" && !descriptor.isEmpty() && descriptor!="NULL") {
+        CatalogNode base;
+        base.kind="table"; base.schema=tableSchema; base.object=base.name=table;
+        const auto fields=readTableDefinition(db,profile,base,cancel,false);
+        const auto names=derbyColumnOrdinals(descriptor,fields.columns);
+        if (names.isEmpty()) fail("Derby UPDATE OF 字段定义不完整。");
+        updates=" OF "+formatIdentifierList(names,k);
+    }
+    const auto transition=[&](bool old) -> QString {
+        const auto label=row.value(old?8:9).toString();
+        if (!row.value(old?6:7).toBool()) return {};
+        if (label.isEmpty()) fail("Derby 触发器缺少过渡变量名称。");
+        return QString(old?" OLD":" NEW")+(orientation=="S"?"_TABLE":"")+" AS "+q(label,k);
+    };
+    const auto references=transition(true)+transition(false);
+    const auto condition=row.value(11).toString();
+    SourceDefinition out;
+    out.node=node;
+    out.node.key=table;
+    out.node.tableProperties["derbyTriggerId"]=triggerId;
+    out.exists=true;
+    out.sql="CREATE TRIGGER "+qualified(node.schema,node.object,k)+"\n"+
+        (timing=="A"?"AFTER ":"NO CASCADE BEFORE ")+event+updates+" ON "+qualified(tableSchema,table,k)+
+        (references.isEmpty()?QString{}:"\nREFERENCING"+references)+
+        (orientation=="R"?"\nFOR EACH ROW":"\nFOR EACH STATEMENT")+
+        (condition.trimmed().isEmpty()?QString{}:"\nWHEN ("+condition+")")+"\n"+body;
+    out.creationContext={{"id",triggerId},{"tableId",tableId},{"tableSchema",tableSchema},{"table",table},
+        {"event",event},{"timing",timing},{"derbyOrientation",orientation},{"derbyCompileSchema",assigned},
+        {"derbyCreated",row.value(16).toString()}};
+    if (row.value(4)!="E" || assigned.isEmpty() || !follower.rows.isEmpty()) {
+        out.creationContext["readOnlyDefinition"]=true;
+        out.creationContext["readOnlyReason"]=!follower.rows.isEmpty() ?
+            "此触发器之后仍有同类触发器，重建会改变执行顺序。" :
+            "此触发器已禁用或缺少原编译环境。";
+    }
+    return out;
+}
+
 QString hsqlRestoreOrder(const QString& sql, const SourceDefinition& baseline) {
     const auto previous=baseline.creationContext.value("hsqlPrevious").toString();
     if (previous.isEmpty() && baseline.creationContext.value("hsqlHasFollower").toBool())
@@ -357,7 +439,7 @@ bool usesOracleTriggers(K k) {
     return k==K::XuguDb || usesOracleSql(k) || k == K::Dameng || k==K::YashanDb || k==K::Oscar;
 }
 bool supportsCrossDatabaseTriggers(K k) {
-    return k==K::HsqlDb || k == K::SapHana || k == K::Iris || k == K::SQLite || k == K::SQLServer || k == K::Db2 || (k == K::H2 || k == K::H2Legacy) || k==K::Firebird ||
+    return k==K::HsqlDb || k==K::Derby || k == K::SapHana || k == K::Iris || k == K::SQLite || k == K::SQLServer || k == K::Db2 || (k == K::H2 || k == K::H2Legacy) || k==K::Firebird ||
            usesPostgresTriggers(k) || usesOracleTriggers(k);
 }
 bool supportsTriggerState(K k) {
@@ -365,6 +447,8 @@ bool supportsTriggerState(K k) {
            k == K::SQLServer || k==K::Firebird || k==K::GreatSql || k==K::GoldenDb || k==K::Teradata;
 }
 QString triggerDesignHint(K k) {
+    if (k==K::Derby)
+        return "Derby 使用事务重建触发器。保存保留原编译 Schema，同类触发器后续顺序会受影响时仅允许查看和删除。";
     if (k==K::HsqlDb)
         return "HyperSQL 支持 SQL/PSM 与 Java 触发器。保存通过删除重建，失败时尝试恢复。已有触发器保留事件、时机和执行粒度。";
     if(k==K::XuguDb)return "虚谷 DML 触发器默认按语句执行。可用 FOR EACH ROW 逐行触发，并在代码中引用 NEW 和 OLD。";
@@ -433,6 +517,8 @@ QString triggerTemplate(const ConnectionProfile &p, const CatalogNode &n) {
     if (usesOracleTriggers(k))
         return "CREATE OR REPLACE TRIGGER " + name + "\nBEFORE INSERT ON " + table +
                "\nFOR EACH ROW\nBEGIN\n    NULL;\nEND;";
+    if (k==K::Derby)
+        return "CREATE TRIGGER "+name+"\nAFTER INSERT ON "+table+"\nFOR EACH ROW\nVALUES 1";
     if (k==K::HsqlDb)
         return "CREATE TRIGGER "+name+"\nAFTER INSERT ON "+table+
             "\nFOR EACH ROW\nBEGIN ATOMIC\n    DECLARE v_value INTEGER DEFAULT 0;\n    SET v_value = v_value;\nEND";
@@ -473,6 +559,9 @@ QString triggerDefinitionSql(const ConnectionProfile &p, const CatalogNode &n) {
                lit(scope, k) + " AND c.relname=" + lit(n.key, k) +
                " AND t.tgname=" + lit(n.object, k);
     }
+    if(k==K::Derby)
+        return "SELECT tr.TRIGGERDEFINITION,tr.EVENT,tr.FIRINGTIME,tr.TYPE,tr.STATE"+
+            derbyTriggerScope(scope,{})+" AND tr.TRIGGERNAME="+lit(n.object,k);
     if(k==K::HsqlDb)
         return "SELECT ACTION_STATEMENT,EVENT_MANIPULATION,ACTION_TIMING,ACTION_ORIENTATION FROM "
             "INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA="+lit(scope,k)+" AND TRIGGER_NAME="+lit(n.object,k);
@@ -499,6 +588,24 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
     const auto scope = schema(p, folder);
     const auto table = folder.object;
     QString sql;
+    if (k==K::Derby) {
+        const auto catalog=run(db,"SELECT tr.TRIGGERNAME,t.TABLENAME,s.SCHEMANAME,tr.STATE,tr.TRIGGERID,ts.SCHEMANAME"+
+            derbyTriggerScope(scope,table)+" ORDER BY t.TABLENAME,tr.CREATIONTIMESTAMP,tr.TRIGGERNAME",c,10000);
+        CatalogResult out;
+        for (const auto& row:catalog.rows) {
+            auto node=folder;
+            node.kind="trigger";
+            node.object=node.name=row.value(0).toString();
+            node.key=row.value(1).toString();
+            node.schema=row.value(2).toString();
+            node.expandable=false;
+            node.tableProperties["derbyTriggerId"]=row.value(4).toString().trimmed();
+            node.tableProperties["derbyTriggerTableSchema"]=row.value(5).toString();
+            node.detail=node.key+(row.value(3)=="E"?" · 已启用":" · 已禁用");
+            if (!node.object.isEmpty() && !isSystemCatalogNode(k,node)) out.nodes<<node;
+        }
+        return out;
+    }
     if (k==K::XuguDb) {
         const auto native=run(db,QString("SELECT t.TRIG_NAME,o.OBJ_NAME,s.SCHEMA_NAME,CASE WHEN t.ENABLE THEN 1 ELSE 0 END,")
             +"CASE WHEN t.VALID THEN 1 ELSE 0 END,t.TRIG_ID,b.SCHEMA_NAME"+
@@ -610,6 +717,7 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
     d.node.schema = schema(p, input);
     const auto k = p.driver;
     const auto scope = d.node.schema;
+    if (k==K::Derby) return derbyTriggerDefinition(db,p,d.node,c);
     if (k==K::HsqlDb) {
         const auto identity=run(db,"SELECT EVENT_OBJECT_SCHEMA,EVENT_OBJECT_TABLE,EVENT_MANIPULATION,ACTION_TIMING,"
             "ACTION_ORIENTATION,ACTION_ORDER FROM INFORMATION_SCHEMA.TRIGGERS WHERE TRIGGER_SCHEMA="+lit(scope,k)+
@@ -982,6 +1090,9 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                 if (QRegularExpression(R"(\bTRIGGER\s+IF\s+NOT\s+EXISTS\b)",QRegularExpression::CaseInsensitiveOption).match(sql.back()).hasMatch())
                     fail("保存触发器时请移除 IF NOT EXISTS。");
             }
+            if (k==K::Derby && before.exists &&
+                (h.table.name!=before.node.key || (!h.table.scope.isEmpty() && h.table.scope!=before.creationContext.value("tableSchema").toString())))
+                fail("编辑 Derby 触发器时请保留原所属表。");
             if (h.table.scope.isEmpty() && k != K::SQLite) {
                 auto bytes = sql.back().toUtf8();
                 const auto owner = before.exists
@@ -1033,6 +1144,10 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             if(k==K::SapHana && sql.back().trimmed().endsWith(';')){sql.back()=sql.back().trimmed();sql.back().chop(1);}
         }
         auto connection = p;
+        if (k==K::Derby) {
+            if (n.schema.isEmpty() || isSystemCatalogNode(k,n)) fail("请选择 Derby 用户触发器。");
+            connection.advanced.initialSql.clear();
+        }
         if (k==K::HsqlDb) {
             if (n.schema.isEmpty() || isSystemCatalogNode(k,n)) fail("请选择 HyperSQL 用户触发器。");
             connection.advanced.initialSql.clear();
@@ -1043,6 +1158,12 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             connection.advanced.initialSql.clear();
         }
         db = connectDatabase(connection);
+        if (k==K::Derby) {
+            const auto compiler=before.exists && !remove ? before.creationContext.value("derbyCompileSchema").toString() : n.schema;
+            if (compiler.isEmpty()) fail("无法确认 Derby 触发器的编译 Schema。");
+            applyQuerySchema(*db,connection,compiler,c);
+            run(*db,"SET ISOLATION SERIALIZABLE",c);
+        }
         if (k==K::HsqlDb) applyQuerySchema(*db,connection,n.schema,c);
         if (k==K::XuguDb) {
             if (n.schema.isEmpty() || isSystemCatalogNode(k,n)) fail("请选择虚谷用户触发器。");
@@ -1056,7 +1177,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
         // independently committed unless its optional server feature is enabled.
         // Failed rebuilds restore the old trigger below instead of claiming rollback.
         const bool transactional =
-            k == K::SQLite || (usesPostgresTriggers(k) && k!=K::CockroachDb && k!=K::YugabyteDb) || k == K::SQLServer || k == K::Db2 || k==K::Firebird;
+            k == K::SQLite || (usesPostgresTriggers(k) && k!=K::CockroachDb && k!=K::YugabyteDb) || k == K::SQLServer || k == K::Db2 || k==K::Firebird || k==K::Derby;
         if (transactional) {
             if(k==K::Firebird)db->setAutoCommit(false);
             if (hasGaussDatabaseNode(k)) gaussTransaction(*db,TransactionAction::Begin,c);
@@ -1094,7 +1215,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
         }
         attempted = true;
         if (remove ||
-            (before.exists && (k==K::SQLite || usesPostgresTriggers(k) || isH2Family(k) || k==K::HsqlDb))) {
+            (before.exists && (k==K::SQLite || usesPostgresTriggers(k) || isH2Family(k) || k==K::HsqlDb || k==K::Derby))) {
             run(*db, triggerDropSql(p, before.node), c);
             changed = true;
         }
@@ -1114,6 +1235,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                     fail("触发器编译失败：\n" + errors);
             }
             restoreState(*db, p, before, n, c);
+            if (k==K::Derby) n.tableProperties.remove("derbyTriggerId");
             if (k==K::XuguDb) n.tableProperties.remove("xuguTriggerId");
             if(k==K::SapHana){n.tableProperties.remove("triggerOid");const auto checked=readTriggerDefinition(*db,p,n,c);if(checked.creationContext.value("valid").toString().compare("TRUE",Qt::CaseInsensitive)!=0)fail("服务器报告触发器处于无效状态");}
         }

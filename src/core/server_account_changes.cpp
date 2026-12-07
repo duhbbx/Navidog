@@ -408,6 +408,14 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
     if (p.driver == DatabaseKind::YashanDb && (protectedSchema(p.driver, change.principal.name) ||
         (change.action != A::Create && change.principal.kind == P::User && change.principal.name == p.user)))
         fail("内置账号和当前连接用户不能通过此工作台修改。");
+    if (engine==E::Derby) {
+        if (change.principal.name=="PUBLIC" || change.principal.name=="_SYSTEM" ||
+            (change.action!=A::Create && change.principal.name==p.user))
+            fail("请选择其他 Derby 用户或角色。");
+        if (permissionAction(change.action) && change.scope==S::Membership &&
+            (change.object=="PUBLIC" || change.object==change.principal.name))
+            fail("请选择其他 Derby 用户角色。");
+    }
     if (engine==E::HsqlDb) {
         static const QSet<QString> protectedNames{"_SYSTEM","DBA","PUBLIC","CREATE_SCHEMA","CHANGE_AUTHORIZATION","SCRIPT_OPS"};
         if (protectedNames.contains(change.principal.name) ||
@@ -488,6 +496,30 @@ void validate(const ConnectionProfile &p, const ServerAccountChange &change) {
 QString build(const ConnectionProfile &p, const ServerAccountChange &change, bool preview, bool mysqlLiteral = false) {
     validate(p,change);
     const auto engine=accountEngine(p.driver,change.realm);
+    if (engine==E::Derby) {
+        const auto name=identifier(change.principal.name,p.driver);
+        const bool role=change.principal.kind==P::Role;
+        if (role && change.action==A::Create) return "CREATE ROLE "+name;
+        if (role && change.action==A::Drop) return "DROP ROLE "+name;
+        if (change.action==A::Drop) return "CALL SYSCS_UTIL.SYSCS_DROP_USER("+literal(name)+")";
+        if (change.action==A::Create || change.action==A::Password) {
+            checkName(change.password,1024);
+            return QString(change.action==A::Create ? "CALL SYSCS_UTIL.SYSCS_CREATE_USER(" : "CALL SYSCS_UTIL.SYSCS_RESET_PASSWORD(")+
+                literal(name)+", "+passwordSql(p.driver,change.password,preview)+")";
+        }
+        const bool grant=change.action==A::Grant;
+        const auto command=QString(grant?"GRANT ":"REVOKE ");
+        const auto recipient=QString(grant?" TO ":" FROM ")+name;
+        if (change.scope==S::Membership) return command+identifier(change.object,p.driver)+recipient;
+        CatalogNode relation;
+        relation.schema=change.schema;
+        relation.object=change.object;
+        relation.kind="table";
+        if (relation.schema.isEmpty() || relation.object.isEmpty() || isSystemCatalogNode(p.driver,relation))
+            fail("请选择 Derby 用户表或视图。");
+        return command+change.privilege+" ON TABLE "+identifier(relation.schema,p.driver)+"."+
+            identifier(relation.object,p.driver)+recipient;
+    }
     if (engine==E::HsqlDb) {
         const bool role=change.principal.kind==P::Role;
         const auto name=identifier(change.principal.name,p.driver);
@@ -1170,6 +1202,38 @@ void applyServerAccountChange(Database &db, const ConnectionProfile &p, const Se
         if (actual!=expected)
             fail("连接打开的数据库与预览范围不一致。请刷新工作台。");
         scoped.database=actual;
+    }
+    if (engine==E::Derby) {
+        const bool userManagement=change.principal.kind==P::User &&
+            (change.action==A::Create || change.action==A::Drop || change.action==A::Password);
+        if (userManagement) {
+            const auto mode=firstColumn(read(db,"VALUES SYSCS_UTIL.SYSCS_GET_DATABASE_PROPERTY('derby.authentication.provider')",cancel)).value(0);
+            if (mode.compare("NATIVE::LOCAL",Qt::CaseInsensitive)!=0)
+                fail("仅已启用本地 NATIVE 认证的 Derby 数据库允许管理用户。");
+            const auto auth=read(db,"SELECT s.AUTHORIZATIONID,CURRENT_USER FROM SYS.SYSSCHEMAS s WHERE s.SCHEMANAME='SYSIBM'",cancel);
+            const auto owner=auth.rows.value(0).value(0).toString();
+            const auto current=auth.rows.value(0).value(1).toString();
+            if (auth.rows.size()!=1 || owner.isEmpty() || owner!=current || owner==change.principal.name)
+                fail("请由数据库所有者管理其他 Derby 用户。");
+            const auto nativeName=identifier(change.principal.name,p.driver);
+            const auto found=read(db,"SELECT USERNAME FROM SYS.SYSUSERS WHERE USERNAME="+literal(change.principal.name),cancel);
+            if ((change.action==A::Create)!=found.rows.isEmpty())
+                fail("Derby 用户目录已变化，请重新读取。");
+            const auto drop=change.action==A::Drop;
+            const auto result=db.executeBound(drop?"CALL SYSCS_UTIL.SYSCS_DROP_USER(?)":
+                change.action==A::Create?"CALL SYSCS_UTIL.SYSCS_CREATE_USER(?,?)":"CALL SYSCS_UTIL.SYSCS_RESET_PASSWORD(?,?)",
+                drop?QVector<QVariant>{nativeName}:QVector<QVariant>{nativeName,change.password},{2,8192,1024},cancel);
+            if (result.cancelled || cancel->load()) fail("操作已停止，请核对 Derby 用户目录。");
+            if (!result.error.isEmpty()) fail("Derby 拒绝账号变更。请核对数据库权限和密码策略。");
+            return;
+        }
+        if (permissionAction(change.action) && change.scope==S::Membership) {
+            const auto roles=firstColumn(read(db,"SELECT ROLEID FROM SYS.SYSROLES WHERE ISDEF='Y'",cancel));
+            if (!roles.contains(change.object)) fail("请选择仍存在的 Derby 自定义角色。");
+        }
+        if (permissionAction(change.action) && change.scope==S::Relation &&
+            !serverAccountObjects(db,p,S::Relation,change.schema,cancel).contains(change.object))
+            fail("Derby 关系目录已变化，请刷新后再授权。");
     }
     if (engine==E::HsqlDb && change.action!=A::Create) {
         const auto current=readServerAccounts(db,p,cancel,change.realm);

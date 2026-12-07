@@ -92,18 +92,21 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
             fail("崖山外键支持 NO ACTION、CASCADE 和 SET NULL");
         if(k==K::Dameng && (del=="RESTRICT" || upd=="RESTRICT"))fail("达梦请使用 NO ACTION 代替 RESTRICT");if(usesOracleSql(k)){if(upd!="NO ACTION")fail("Oracle 方言不支持外键 ON UPDATE");if(del!="NO ACTION" && del!="CASCADE" && del!="SET NULL")fail("Oracle 删除规则仅支持 NO ACTION / CASCADE / SET NULL");if(del!="NO ACTION")out+=" ON DELETE "+del;}else{if(mysql(k) && (del=="SET DEFAULT" || upd=="SET DEFAULT"))fail("MySQL / OceanBase 不支持 SET DEFAULT 外键规则");if(k==K::Db2 && (del=="SET DEFAULT" || (upd!="NO ACTION" && upd!="RESTRICT")))
             fail("Db2 的更新规则支持 NO ACTION / RESTRICT，删除规则支持 NO ACTION / RESTRICT / CASCADE / SET NULL");
+        if(k==K::Derby && ((upd!="NO ACTION" && upd!="RESTRICT") || del=="SET DEFAULT"))
+            fail("Derby 外键更新规则支持 NO ACTION 或 RESTRICT，删除不支持 SET DEFAULT。");
         if(k==K::Firebird && (del=="RESTRICT" || upd=="RESTRICT"))fail("Firebird 请使用 NO ACTION 代替 RESTRICT");
         if(k==K::SQLServer && (del=="RESTRICT" || upd=="RESTRICT"))fail("SQL Server 请使用 NO ACTION 代替 RESTRICT");out+=" ON DELETE "+del+" ON UPDATE "+upd;}
     }else if(o.kind==TableObjectKind::Check){if(o.expression.trimmed().isEmpty())fail("请填写检查表达式");expression(o.expression,k);out+="CHECK ("+o.expression+")";if(usesHiveFieldDdl(k))out+=o.enabled ? " ENABLE NOVALIDATE" : " DISABLE NOVALIDATE";
     }else if(o.kind==TableObjectKind::Index && o.constraint){if(o.expression.isEmpty())fail("唯一约束需要字段");expression("("+o.expression+")",k);out+="UNIQUE ("+o.expression+")";if(usesHiveFieldDdl(k))out+=" DISABLE NOVALIDATE";}else fail("无效的约束类型");
     if ((k==K::Firebird || k==K::Db2 || k==K::Snowflake || usesPostgresTableDesignJdbc(k)) && !o.enabled)
         fail("请通过 SQL 管理该数据库约束的验证或启用状态");
+    if (k==K::Derby && !o.enabled) fail("请用原生 SQL 管理未执行约束。");
     if (k==K::HsqlDb && !o.enabled) fail("HyperSQL 不支持逐条禁用关系约束。");
     if (isH2Family(k) && !o.enabled) fail("H2 通过表级引用完整性开关控制外键状态");
     if (k==K::DuckDb && o.kind==TableObjectKind::ForeignKey &&
         (action(o.onDelete)!="NO ACTION" || action(o.onUpdate)!="NO ACTION"))
         fail("DuckDB 外键操作请选择 NO ACTION");
-    if(o.deferrable){if(!usesPostgresCatalogDdl(k) && k!=K::YugabyteDb && !usesOracleSql(k) && k!=K::YashanDb && !usesPostgresTableDesignJdbc(k) && k!=K::SQLite)fail("该引擎不支持可延迟约束");out+=" DEFERRABLE";if(o.initiallyDeferred)out+=" INITIALLY DEFERRED";}
+    if(o.deferrable){if(!usesPostgresCatalogDdl(k) && k!=K::YugabyteDb && !usesOracleSql(k) && k!=K::YashanDb && k!=K::Derby && !usesPostgresTableDesignJdbc(k) && k!=K::SQLite)fail("该引擎不支持可延迟约束");out+=" DEFERRABLE";if(o.initiallyDeferred)out+=" INITIALLY DEFERRED";}
     if(mysql(k) && o.kind==TableObjectKind::Check && !o.enabled){if(k==K::MariaDB)fail("MariaDB 不支持逐个禁用 CHECK 约束，请保留启用状态。");out+=" NOT ENFORCED";}if((usesOracleSql(k) || usesSchemaOnlyJdbc(k)) && !o.enabled)out+=" DISABLE";
     return out;
 }
@@ -277,7 +280,7 @@ QString indexSql(const ConnectionProfile& p,const TableDefinition& d,const Table
     }if(o.expression.trimmed().isEmpty())fail("请填写索引字段或表达式");expression("("+o.expression+")",k);if(k!=K::TiDB && !o.predicate.trimmed().isEmpty())expression(o.predicate,k);
     auto method=o.method.trimmed().toUpper();
     if(k==K::DuckDb && method=="ART")method.clear();if(k==K::Dameng && method=="FUNCTION-BASED NORMAL")method.clear();if(!method.isEmpty() && !QRegularExpression("^[A-Z][A-Z0-9_]*$").match(method).hasMatch())fail("索引方法格式无效");
-    auto index=quoteIdentifier(o.name,k);if(k==K::SQLite || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || isH2Family(k) || k==K::Db2)index=qualifiedObject(p,d.node,o.name);
+    auto index=quoteIdentifier(o.name,k);if(k==K::SQLite || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || isH2Family(k) || k==K::Db2 || k==K::Derby)index=qualifiedObject(p,d.node,o.name);
     auto table=tableQualifiedName(p,d.node);if(k==K::SQLite)table=quoteIdentifier(d.node.object,k);
     if (k == K::Dameng && method == "FULLTEXT") {
         const auto fields = parseIdentifierList(o.expression);
@@ -744,15 +747,15 @@ QString tableOptionsSql(const ConnectionProfile& p,const TableDefinition& d){QSt
     return out;
 }
 QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& before,const TableDefinition& after){QStringList out;auto k=p.driver;auto table=tableQualifiedName(p,after.node);
-    if (k==K::Doltgres) {
+    if (k==K::Doltgres || k==K::Derby) {
         if (before.comment!=after.comment || std::any_of(after.columns.cbegin(),after.columns.cend(),[&](const auto& column) {
                 const auto old=std::find_if(before.columns.cbegin(),before.columns.cend(),[&](const auto& field) {
                     return field.name==column.originalName;
                 });
                 return column.comment!=(old==before.columns.cend() ? QString{} : old->comment);
             }))
-            fail("DoltgreSQL 不保存表或字段注释。");
-        if (!after.tablespace.isEmpty()) fail("DoltgreSQL 不支持指定表空间。");
+            fail(k==K::Derby?"Derby 没有表或字段注释 DDL。":"DoltgreSQL 不保存表或字段注释。");
+        if (!after.tablespace.isEmpty()) fail(k==K::Derby?"Derby 表不支持指定表空间。":"DoltgreSQL 不支持指定表空间。");
         return out;
     }
     if(mysql(k) && before.exists && std::tie(before.engine,before.charset,before.collation,before.rowFormat,before.comment)!=std::tie(after.engine,after.charset,after.collation,after.rowFormat,after.comment)){

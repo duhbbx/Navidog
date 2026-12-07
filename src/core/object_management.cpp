@@ -1,5 +1,6 @@
 #include "h2_objects.hpp"
 #include "hsql_objects.hpp"
+#include "derby_objects.hpp"
 #include "navidog/redshift_catalog.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/oscar.hpp"
@@ -636,6 +637,15 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
     }
     const auto definition = readTableDefinition(db, profile, table, cancel, node.kind != "column");
     auto& fields = details.properties;
+    if (node.kind=="table" && profile.driver==K::Derby) {
+        add(fields,"表标识",definition.node.key);
+        try {
+            details.sql=derbyTableStructure(db,profile,table,cancel).join(";\n\n")+";";
+        } catch (const std::exception& error) {
+            if (cancel->load()) throw;
+            details.warning="无法读取可重放的 Derby 表结构："+QString::fromUtf8(error.what());
+        }
+    }
     if (node.kind == "table" && profile.driver==K::HsqlDb) {
         add(fields,"存储类型",definition.engine);
         add(fields,"只读",definition.node.tableProperties.value("hsqlReadOnly").toBool()?"是":"否");
@@ -2486,6 +2496,22 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
                 }
                 result.applied=true;
             }
+            return result;
+        }
+        if (profile.driver==K::Derby && change==Change::Drop &&
+            (node.kind=="view" || node.kind=="trigger" || routine(node.kind))) {
+            if (profile.readOnly || profile.http.enabled || isSystemCatalogNode(profile.driver,node))
+                fail("请选择可写 Derby 连接中的用户对象。");
+            auto target=profile;
+            target.advanced.initialSql.clear();
+            auto db=connectDatabase(target);
+            const auto definition=readSourceDefinition(*db,target,node,cancel);
+            db.reset();
+            const auto outcome=applySourceChanges(target,definition,definition.node,{},true,cancel);
+            result.applied=outcome.applied;
+            result.cancelled=outcome.cancelled;
+            result.error=outcome.error;
+            result.diagnostics=outcome.warning;
             return result;
         }
         if (usesInformixObjectCatalog(profile.driver) && change==Change::Compile) {

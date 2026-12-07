@@ -1,4 +1,5 @@
 #include "h2_objects.hpp"
+#include "derby_objects.hpp"
 #include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
@@ -109,7 +110,7 @@ QString columnSql(const TableColumn& c,K k,bool attributes=true) {
         else if(usesOracleSql(k) || k==K::YashanDb || k==K::DuckDb)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") VIRTUAL";
         else if (k==K::Snowflake) out+=" AS ("+c.generatedExpression+")";
         else if (k==K::DatabricksSql) out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
-        else if(isH2Family(k) || k==K::HsqlDb || k==K::Firebird || k==K::Db2)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
+        else if(isH2Family(k) || k==K::HsqlDb || k==K::Derby || k==K::Firebird || k==K::Db2)out+=" GENERATED ALWAYS AS ("+c.generatedExpression+")";
         else out+=" GENERATED ALWAYS AS ("+c.generatedExpression+") "+(c.generation=="VIRTUAL" && k!=K::PostgreSQL?"VIRTUAL":"STORED");
     }else {
         if(c.autoIncrement && k!=K::SQLite) {
@@ -441,9 +442,9 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     }
     if(usesJdbcCatalog(p.driver)){
         auto target = node;
-        if ((usesPostgresTableDesignJdbc(p.driver) || p.driver == K::Db2 || isH2Family(p.driver) || p.driver==K::HsqlDb ||
+        if ((usesPostgresTableDesignJdbc(p.driver) || p.driver == K::Db2 || isH2Family(p.driver) || p.driver==K::HsqlDb || p.driver==K::Derby ||
              hasGaussDatabaseNode(p.driver)) && target.schema.isEmpty()) {
-            const auto sql = p.driver == K::Db2 ? "VALUES CURRENT SCHEMA"
+            const auto sql = (p.driver == K::Db2 || p.driver==K::Derby) ? "VALUES CURRENT SCHEMA"
                 : p.driver==K::HsqlDb ? "VALUES CURRENT_SCHEMA"
                 : isH2Family(p.driver) ? "SELECT CURRENT_SCHEMA" : "SELECT current_schema()";
             target.schema = checked(db, sql, cancel).rows.value(0).value(0).toString();
@@ -451,7 +452,11 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
         }
         if (hasGaussDatabaseNode(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver))
             target.database=requirePostgresJdbcDatabase(db,target.database,cancel,p.driver);
-        auto table = readJdbcTable(db,target,cancel,node.kind!="view",p.driver==K::HsqlDb);
+        auto table = readJdbcTable(db,target,cancel,node.kind!="view",p.driver==K::HsqlDb || p.driver==K::Derby);
+        if (p.driver==K::Derby && node.kind=="table" && !isSystemCatalogNode(p.driver,table.node)) {
+            table.node.key=derbyTableId(db,table.node,cancel);
+            if (table.node.key.isEmpty()) fail("无法确认 Derby 基表身份。");
+        }
         if (hasJdbcTableObjects(p.driver) && node.kind!="view") table.detailsLoaded=false;
         if (details && hasJdbcTableObjects(p.driver) && node.kind!="view")
             readTableDetails(db,p,table,cancel);
@@ -1118,6 +1123,9 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
             }
         }
     }
+    if (k==K::Derby && keyChanged && !existingPrimary.isEmpty() &&
+        before.node.tableProperties.value("derbyPkState").toString()!="E")
+        fail("请通过 Derby 原生 SQL 修改具有额外约束属性的主键。");
     if(keyChanged && !existingPrimary.isEmpty() && k!=K::CockroachDb && k!=K::KwDb && !oceanBaseReplaceKey){
         if(k==K::DuckDb)fail("DuckDB 支持添加主键。替换或删除已有主键需要重建表。");
         if (tiDbReplacePrimary) afterPrimaryChange << "ALTER TABLE " + table + " DROP PRIMARY KEY";
@@ -1206,6 +1214,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
         }
         if(renamed) {
             if(k==K::SQLServer)statements<<"EXEC sys.sp_rename @objname="+literal(table+"."+quoteIdentifier(old.name,k),k)+", @newname="+literal(now->name,k)+", @objtype=N'COLUMN'";
+            else if(k==K::Derby)statements<<"RENAME COLUMN "+table+"."+quoteIdentifier(old.name,k)+" TO "+column;
             else if(k==K::Firebird || k==K::HsqlDb)statements<<"ALTER TABLE "+table+" ALTER COLUMN "+quoteIdentifier(old.name,k)+
                 (k==K::HsqlDb ? " RENAME TO " : " TO ")+column;
             else statements<<"ALTER TABLE "+table+" RENAME COLUMN "+quoteIdentifier(old.name,k)+" TO "+column;
@@ -1260,6 +1269,8 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& bef
                 old.generatedExpression!=now->generatedExpression || old.collation!=now->collation)
                 fail("Redshift 的类型、默认值、空值或标识属性变更请使用原生 SQL。");
         } else if(usesJdbcCatalog(k) || usesVerifiedJdbcBaseTables(k)) {
+            if (k==K::Derby && (old.generatedExpression!=now->generatedExpression || old.collation!=now->collation || old.comment!=now->comment))
+                fail("Derby 字段编辑只接受引擎支持的类型、默认值和空值修改。");
             if ((usesPostgresTableDesignJdbc(k) || k==K::Db2) &&
                 (old.generatedExpression!=now->generatedExpression || old.collation!=now->collation))
                 fail("请通过 SQL 修改已有字段的生成表达式或排序规则");
@@ -1423,7 +1434,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
     TableDesignResult result;result.definition=before;bool transaction=false,commitAttempted=false;std::unique_ptr<Database> db;
     QString gbaseRecoverKey;
     bool gbaseKeyDropped=false;
-    const bool driverTransaction = (usesVerifiedJdbcBaseTables(p.driver) && p.driver!=K::XuguDb) || usesInformixObjectCatalog(p.driver) || p.driver==K::Firebird || p.driver==K::Db2 ||
+    const bool driverTransaction = p.driver==K::Derby || (usesVerifiedJdbcBaseTables(p.driver) && p.driver!=K::XuguDb) || usesInformixObjectCatalog(p.driver) || p.driver==K::Firebird || p.driver==K::Db2 ||
                                    usesPostgresTableDesignJdbc(p.driver) || hasGaussDatabaseNode(p.driver);
     auto transact = [&](TransactionAction action, const Cancellation& token) {
         if (hasGaussDatabaseNode(p.driver)) {
@@ -1454,7 +1465,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             }
         }
         if ((p.driver == K::Dolt || p.driver==K::Doltgres || p.driver == K::TdSql || p.driver == K::GoldenDb || p.driver == K::CustomMySql ||
-             hasGaussDatabaseNode(p.driver) || p.driver==K::Snowflake || p.driver==K::DatabricksSql || p.driver==K::HsqlDb || usesHiveFieldDdl(p.driver) || usesSparkObjectDialect(p.driver) || p.driver==K::Impala) && isSystemCatalogNode(p.driver,after.node))
+             hasGaussDatabaseNode(p.driver) || p.driver==K::Snowflake || p.driver==K::DatabricksSql || p.driver==K::HsqlDb || p.driver==K::Derby || usesHiveFieldDdl(p.driver) || usesSparkObjectDialect(p.driver) || p.driver==K::Impala) && isSystemCatalogNode(p.driver,after.node))
             fail("系统表仅供查看。");
         if (p.driver == K::TimescaleDb) {
             if (isSystemCatalogNode(p.driver,after.node)) fail("系统分块和目录仅供查看。");
@@ -1578,7 +1589,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             if (supported.rows.value(0).value(0).toString()!="on")
                 fail("替换现有主键需要启用 YugabyteDB 的原生表重写。可单独添加或删除显式主键。");
         }
-        if (usesSchemaOnlyJdbc(p.driver) || p.driver == K::DuckDb || p.driver==K::XuguDb)
+        if (usesSchemaOnlyJdbc(p.driver) || p.driver == K::DuckDb || p.driver==K::XuguDb || p.driver==K::Derby)
             applyQuerySchema(*db, p, after.node.schema, cancel);
         if (usesInformixObjectCatalog(p.driver)) {
             if (!informixLoggedDatabase(*db,before.node.database,cancel))
@@ -1609,6 +1620,8 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             if (p.driver!=K::XuguDb)
                 checked(*db,verifiedJdbcWriteLockSql(p.driver,tableQualifiedName(p,before.node),true),cancel);
         }
+        if (p.driver==K::Derby && before.exists)
+            checked(*db,"LOCK TABLE "+tableQualifiedName(p,before.node)+" IN EXCLUSIVE MODE",cancel);
         if (p.driver==K::Db2) {
             checked(*db,"SET CURRENT LOCK TIMEOUT 5",cancel);
             if (before.exists)
@@ -1621,7 +1634,7 @@ TableDesignResult applyTableChanges(const ConnectionProfile& p,const TableDefini
             const auto current=readTableDefinition(*db,p,before.node,cancel);
             if ((isTrinoFamily(p.driver) || p.driver==K::Dremio) && current.rawSql!=before.rawSql)
                 fail("原生表定义已变化，请重新读取。");
-            if (usesVerifiedJdbcBaseTables(p.driver) && current.node.key!=before.node.key)
+            if ((usesVerifiedJdbcBaseTables(p.driver) || p.driver==K::Derby) && current.node.key!=before.node.key)
                 fail("表身份已变化，请重新读取。");
             if (usesInformixObjectCatalog(p.driver) && current.node.key!=before.node.key)
                 fail("Informix 表身份或版本已变化，请重新读取。");

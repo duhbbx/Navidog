@@ -418,7 +418,7 @@ QString accounts::activeDatabase(Database &db, const ConnectionProfile &p, const
     case E::CnosDb: case E::IoTDb: case E::Tdengine: return p.database;
     case E::Oracle: case E::Spanner: case E::Hana: return p.database;
     case E::Databricks: return firstColumn(read(db,"SELECT current_catalog()",cancel)).value(0);
-    case E::Dremio: return {};
+    case E::Dremio: case E::Derby: return {};
     case E::Trino: return firstColumn(read(db,"SELECT current_catalog",cancel)).value(0);
     case E::SqlServer: return firstColumn(read(db, "SELECT DB_NAME()", cancel)).value(0);
     case E::H2: return firstColumn(read(db, "SELECT CURRENT_CATALOG", cancel)).value(0);
@@ -813,6 +813,20 @@ ServerAccountCatalog readServerAccounts(Database &db, const ConnectionProfile &p
             appendPrincipals(out, read(db, "SELECT name,storage,storage='users.xml' FROM system.roles ORDER BY name LIMIT 5001",cancel),P::Role);
         });
         break;
+    case E::Derby: {
+        const auto roles=read(db,"SELECT ROLEID FROM SYS.SYSROLES WHERE ISDEF='Y' "
+            "ORDER BY ROLEID FETCH FIRST 5001 ROWS ONLY",cancel);
+        for (const auto& row:roles.rows)
+            out.principals<<ServerPrincipal{row.value(0).toString(),{},P::Role,{},false};
+        readSection(out.notice,cancel,"本地 NATIVE 用户目录",[&] {
+            const auto users=read(db,"SELECT u.USERNAME,CAST(u.LASTMODIFIED AS VARCHAR(32)),"
+                "CASE WHEN u.USERNAME=CURRENT_USER OR u.USERNAME=s.AUTHORIZATIONID THEN 1 ELSE 0 END "
+                "FROM SYS.SYSUSERS u CROSS JOIN SYS.SYSSCHEMAS s WHERE s.SCHEMANAME='SYSIBM' "
+                "ORDER BY u.USERNAME FETCH FIRST 5001 ROWS ONLY",cancel);
+            appendPrincipals(out,users,P::User);
+        });
+        break;
+    }
     case E::HsqlDb: {
         const auto rows=read(db,"SELECT AUTHORIZATION_NAME,AUTHORIZATION_TYPE,AUTHORIZATION_NAME=CURRENT_USER "
             "FROM INFORMATION_SCHEMA.AUTHORIZATIONS ORDER BY AUTHORIZATION_NAME FETCH FIRST 5001 ROWS ONLY",cancel);
@@ -1218,6 +1232,23 @@ ServerAccountDetails readServerAccountDetails(Database &db, const ConnectionProf
                 " ORDER BY RDB$USER ROWS 5001", cancel), "成员");
         break;
     }
+    case E::Derby: {
+        appendRows(details,read(db,"SELECT ROLEID,GRANTOR FROM SYS.SYSROLES WHERE ISDEF='N' AND GRANTEE="+key+
+            " ORDER BY ROLEID FETCH FIRST 5001 ROWS ONLY",cancel),"所属角色");
+        if (principal.kind==P::Role)
+            appendRows(details,read(db,"SELECT GRANTEE,GRANTOR FROM SYS.SYSROLES WHERE ISDEF='N' AND ROLEID="+key+
+                " ORDER BY GRANTEE FETCH FIRST 5001 ROWS ONLY",cancel),"成员");
+        const auto grants=read(db,"SELECT s.SCHEMANAME,t.TABLENAME,p.GRANTOR,p.SELECTPRIV,p.INSERTPRIV,p.UPDATEPRIV,"
+            "p.DELETEPRIV,p.REFERENCESPRIV,p.TRIGGERPRIV FROM SYS.SYSTABLEPERMS p JOIN SYS.SYSTABLES t ON t.TABLEID=p.TABLEID "
+            "JOIN SYS.SYSSCHEMAS s ON s.SCHEMAID=t.SCHEMAID WHERE p.GRANTEE="+key+
+            " ORDER BY s.SCHEMANAME,t.TABLENAME FETCH FIRST 5001 ROWS ONLY",cancel);
+        const QStringList privileges{"SELECT","INSERT","UPDATE","DELETE","REFERENCES","TRIGGER"};
+        for (const auto& row:grants.rows) for (int i=0;i<privileges.size();++i)
+            if (row.value(3+i).toString().compare("Y",Qt::CaseInsensitive)==0)
+                details.permissions<<privileges[i]+" · "+row.value(0).toString()+"."+row.value(1).toString()+
+                    " · "+row.value(2).toString();
+        break;
+    }
     case E::HsqlDb:
         appendRows(details,read(db,"SELECT ROLE_NAME,IS_GRANTABLE FROM INFORMATION_SCHEMA.ROLE_AUTHORIZATION_DESCRIPTORS "
             "WHERE GRANTEE="+key+" AND ROLE_NAME<>'PUBLIC' ORDER BY ROLE_NAME FETCH FIRST 5001 ROWS ONLY",cancel),"所属角色");
@@ -1381,6 +1412,16 @@ QStringList serverAccountSchemas(Database &db, const ConnectionProfile &p, const
     case E::Cassandra:
         return firstColumn(read(db, "SELECT keyspace_name FROM system_schema.keyspaces", cancel));
     case E::Oracle: return firstColumn(read(db,"SELECT username FROM all_users WHERE ROWNUM<=5001 ORDER BY username",cancel));
+    case E::Derby: {
+        auto names=firstColumn(read(db,"SELECT SCHEMANAME FROM SYS.SYSSCHEMAS ORDER BY SCHEMANAME FETCH FIRST 5001 ROWS ONLY",cancel));
+        names.removeIf([&](const auto& name) {
+            CatalogNode scope;
+            scope.kind="schema";
+            scope.schema=name;
+            return isSystemCatalogNode(p.driver,scope);
+        });
+        return names;
+    }
     case E::HsqlDb: {
         auto names=firstColumn(read(db,"SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA "
             "ORDER BY SCHEMA_NAME FETCH FIRST 5001 ROWS ONLY",cancel));
@@ -1410,6 +1451,10 @@ QStringList serverAccountObjects(Database &db, const ConnectionProfile &p, S sco
         return names;
     }
     if (engine==E::Redis || !accountScopeUsesObject(scope)) return {};
+    if (engine==E::Derby && scope==S::Relation)
+        return firstColumn(read(db,"SELECT t.TABLENAME FROM SYS.SYSTABLES t JOIN SYS.SYSSCHEMAS s "
+            "ON s.SCHEMAID=t.SCHEMAID WHERE t.TABLETYPE IN ('T','V') AND s.SCHEMANAME="+literal(schema)+
+            " ORDER BY t.TABLENAME FETCH FIRST 5001 ROWS ONLY",cancel));
     if (engine==E::HsqlDb && scope==S::Relation)
         return firstColumn(read(db,"SELECT TABLE_NAME FROM INFORMATION_SCHEMA.SYSTEM_TABLES "
             "WHERE TABLE_SCHEM="+literal(schema)+" AND TABLE_TYPE IN ('TABLE','VIEW') "

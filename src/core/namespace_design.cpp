@@ -172,6 +172,8 @@ bool protectedSchema(DatabaseKind kind, const QString& name) {
     if (isCqlFamily(kind)) return isSystemKeyspace(name);
     if (kind == DatabaseKind::Db2) return upper.startsWith("SYS") || upper == "NULLID" || upper == "SQLJ";
     if (kind==DatabaseKind::Doltgres) return upper.startsWith("PG_") || upper=="INFORMATION_SCHEMA" || upper=="DOLT";
+    if (kind==DatabaseKind::Derby)
+        return upper=="APP" || upper.startsWith("SYS") || QStringList{"SQLJ","NULLID","SESSION"}.contains(upper);
     if (kind==DatabaseKind::HsqlDb) {
         CatalogNode node;
         node.kind="schema";
@@ -861,7 +863,10 @@ NamespaceOptions loadNamespaceOptions(const ConnectionProfile& p,NamespaceKind k
                 : p.driver == DatabaseKind::HsqlDb
                   ? "SELECT AUTHORIZATION_NAME FROM INFORMATION_SCHEMA.AUTHORIZATIONS "
                     "WHERE AUTHORIZATION_NAME NOT IN ('PUBLIC','_SYSTEM') ORDER BY AUTHORIZATION_NAME"
-                  : "SELECT USER_NAME FROM INFORMATION_SCHEMA.USERS ORDER BY USER_NAME";
+                  : p.driver == DatabaseKind::Derby
+                    ? "SELECT DISTINCT AUTHORIZATIONID FROM SYS.SYSSCHEMAS WHERE SCHEMANAME NOT LIKE 'SYS%' "
+                      "UNION VALUES CURRENT USER"
+                    : "SELECT USER_NAME FROM INFORMATION_SCHEMA.USERS ORDER BY USER_NAME";
             for (const auto& row : read(owners).rows) options.owners << row.value(0).toString();
         } else if (p.driver==DatabaseKind::Teradata) {
             for (const auto& row:read("SELECT DatabaseName FROM DBC.DatabasesVX WHERE DBKind IN ('D','U') ORDER BY DatabaseName").rows)

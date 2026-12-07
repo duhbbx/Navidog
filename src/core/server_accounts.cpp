@@ -26,6 +26,7 @@ AccountEngine accountEngine(DatabaseKind kind, AccountRealm realm) {
     case K::ClickHouse: return E::ClickHouse;
     case K::H2: case K::H2Legacy: return E::H2;
     case K::HsqlDb: return realm==AccountRealm::Database ? E::HsqlDb : E::None;
+    case K::Derby: return realm==AccountRealm::Database ? E::Derby : E::None;
     case K::Db2: return E::Db2;
     case K::Firebird: return E::Firebird;
     case K::Dremio: return realm==AccountRealm::Database ? E::Dremio : E::None;
@@ -72,6 +73,7 @@ QString accountEngineDescription(E engine) {
         return "管理 SQL Server 实例的登录、服务器角色和实例级权限。新建登录使用 SQL Server 身份验证。";
     case E::Oracle:
         return "管理当前服务或容器中的用户和角色。新用户连接数据库需要 CREATE SESSION。";
+    case E::Derby: return "在当前 Derby 数据库管理角色和对象授权。用户操作需要已启用的本地 NATIVE 认证。";
     case E::HsqlDb: return "管理 HyperSQL 当前数据库的用户、角色、成员和表权限。";
     case E::Dremio: return "管理 Dremio Enterprise 用户、角色和表授权。外部账号的登录密码由身份提供方管理。";
     case E::Trino: return "管理当前 Catalog 的角色和表授权。用户身份由外部认证服务管理。";
@@ -259,7 +261,7 @@ QVector<S> accountScopes(E engine, P kind) {
     case E::StarRocks: return {S::Membership, S::Schema, S::Relation};
     case E::ClickHouse: return {S::Membership, S::Server, S::Schema, S::Relation};
     case E::H2: return {S::Membership, S::Schema, S::Relation};
-    case E::HsqlDb: return {S::Membership,S::Relation};
+    case E::HsqlDb: case E::Derby: return {S::Membership,S::Relation};
     case E::Db2: return {S::Membership, S::Database, S::Schema, S::Relation};
     case E::Informix: return kind==P::User ? QVector<S>{S::Membership,S::Database,S::Relation} :
         QVector<S>{S::Membership,S::Relation};
@@ -292,6 +294,7 @@ QVector<S> accountScopes(E engine, P kind) {
 
 QStringList accountPrivileges(E engine, S scope) {
     if (engine==E::Dremio && scope==S::Relation) return {"SELECT","INSERT","UPDATE","DELETE","ALTER","TRUNCATE","DROP"};
+    if (engine==E::Derby && scope==S::Relation) return {"SELECT","INSERT","UPDATE","DELETE","REFERENCES","TRIGGER"};
     if (engine==E::Trino && (scope==S::Schema || scope==S::Relation))
         return {"SELECT","INSERT","UPDATE","DELETE"};
     if (scope == S::Membership)
@@ -438,7 +441,7 @@ QStringList accountPrivileges(E engine, S scope) {
 
 bool accountDelegationAvailable(E engine, S scope) {
     if (engine==E::Trino) return scope==S::Membership || scope==S::Schema || scope==S::Relation;
-    if (engine==E::Oscar || engine==E::XuguDb || engine==E::Redshift || engine==E::Dremio || engine==E::HsqlDb) return false;
+    if (engine==E::Oscar || engine==E::XuguDb || engine==E::Redshift || engine==E::Dremio || engine==E::HsqlDb || engine==E::Derby) return false;
     if (engine==E::Informix) return scope==S::Membership || scope==S::Relation;
     if (engine==E::Manticore || engine==E::Spanner || engine==E::Databend) return false;
     if (engine==E::Databricks) return false;

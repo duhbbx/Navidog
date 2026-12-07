@@ -403,7 +403,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
         usesPostgresCoordinator(target->driver) || target->driver==DatabaseKind::Doltgres || usesPostgresJdbcBindings(target->driver) ||
         target->driver == DatabaseKind::Oracle ||
         target->driver == DatabaseKind::DuckDb || target->driver == DatabaseKind::Firebird ||
-        target->driver == DatabaseKind::Db2 || target->driver == DatabaseKind::Dameng || target->driver==DatabaseKind::HsqlDb ||
+        target->driver == DatabaseKind::Db2 || target->driver == DatabaseKind::Dameng || target->driver==DatabaseKind::HsqlDb || target->driver==DatabaseKind::Derby ||
         target->driver == DatabaseKind::Teradata || target->driver == DatabaseKind::Vertica || target->driver == DatabaseKind::Exasol ||
         target->driver == DatabaseKind::GBase8a || target->driver == DatabaseKind::Phoenix ||
         target->driver == DatabaseKind::ClickHouse || target->driver == DatabaseKind::Dolt ||
@@ -419,6 +419,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
             : target->driver == DatabaseKind::Firebird ? (withData?"Firebird 数据库结构和数据":"Firebird 数据库结构")
             : target->driver == DatabaseKind::Db2 ? "Db2 Schema 结构"
             : target->driver == DatabaseKind::HsqlDb ? "HyperSQL Schema 结构"
+            : target->driver == DatabaseKind::Derby ? "Derby Schema 结构"
             : target->driver == DatabaseKind::Exasol ? "Exasol Schema 结构"
             : target->driver == DatabaseKind::Teradata ? "Teradata 数据库结构"
             : target->driver == DatabaseKind::GBase8a ? "GBase 8a 数据库结构"
@@ -465,6 +466,7 @@ void MainWindow::dumpDatabaseSql(const QString& id, const navidog::CatalogNode& 
                 if (profile.driver == DatabaseKind::Dameng) return navidog::exportDamengSchemaSql(profile, node, destination, task);
                 if (profile.driver == DatabaseKind::Db2) return navidog::exportDb2SchemaSql(profile, node, destination, task);
                 if (profile.driver == DatabaseKind::HsqlDb) return navidog::exportHsqlSchema(profile,node,destination,task);
+                if (profile.driver == DatabaseKind::Derby) return navidog::exportDerbySchema(profile,node,destination,task);
                 if (profile.driver == DatabaseKind::Dolt)
                     return navidog::exportDoltDatabaseSql(profile,node,destination,withData,task);
                 if (profile.driver == DatabaseKind::ClickHouse)

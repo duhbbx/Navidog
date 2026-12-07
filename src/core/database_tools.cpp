@@ -155,7 +155,7 @@ QString dataPredicate(const TableColumn& column, K driver, const DatabaseSearchR
                       isMySqlFamily(driver) ? "CHAR CHARACTER SET utf8mb4" :
                       (isAnalyticalMySql(driver) || driver==K::DatabricksSql || driver==K::Hive || usesSparkObjectDialect(driver) || driver==K::Impala) ? "STRING" : driver == K::ClickHouse ? "String" :
                       usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) ? "VARCHAR2(4000)" :
-                      driver == K::Db2 ? "VARCHAR(32672)" : driver==K::HsqlDb ? "VARCHAR(32768)" : isH2Family(driver) ? "VARCHAR" : "TEXT";
+                      (driver == K::Db2 || driver==K::Derby) ? "VARCHAR(32672)" : driver==K::HsqlDb ? "VARCHAR(32768)" : isH2Family(driver) ? "VARCHAR" : "TEXT";
     const bool lob = usesOracleSql(driver) &&
         (column.type.compare("CLOB", Qt::CaseInsensitive) == 0 ||
          column.type.compare("NCLOB", Qt::CaseInsensitive) == 0);
@@ -255,6 +255,8 @@ bool isSystemSchema(K driver, const QString& schema) {
         return root=="sys" || root=="information_schema";
     }
     if (isTrinoFamily(driver)) return name=="system" || name=="information_schema";
+    if (driver==K::Derby)
+        return name.startsWith("sys") || QStringList{"sqlj","nullid","session"}.contains(name);
     if (driver==K::HsqlDb)
         return QStringList{"information_schema","system_schema","system_lobs","definition_schema","session","sqlj"}.contains(name);
     return isH2Family(driver) && name=="information_schema";
@@ -415,7 +417,7 @@ bool supportsDatabaseEdit(DatabaseKind kind) {
 }
 
 bool supportsDatabaseSqlDump(DatabaseKind kind, bool schema, bool withData) {
-    if (kind==K::HsqlDb) return schema && !withData;
+    if (kind==K::HsqlDb || kind==K::Derby) return schema && !withData;
     if (kind==K::Tdengine || kind==K::IoTDb || kind==K::CnosDb || kind==K::Firebird) return !schema;
     if (kind==K::Neo4j || kind==K::Teradata || kind==K::GBase8a || hasOlapWorkbench(kind)) return !schema && !withData;
     if (isTrinoFamily(kind) || kind==K::Vertica || kind==K::Exasol || kind==K::Phoenix || kind==K::BigQuery || kind==K::Spanner || kind==K::SapHana) return schema && !withData;

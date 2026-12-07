@@ -1,5 +1,6 @@
 #include "navidog/informix.hpp"
 #include "../src/core/hsql_objects.hpp"
+#include "../src/core/derby_objects.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
 #include "navidog/node_actions.hpp"
@@ -51,6 +52,48 @@ CatalogNode viewNode(QString schema="main", QString name="view_owned") {
 class ViewTest final : public QObject {
     Q_OBJECT
 private slots:
+    void derbyReadsNativeViewIdentityAndMaintainsRestrictedMenus() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::Derby;
+        auto view=viewNode("APP","ORDERS_VIEW");
+        const QString id="5100aed4-0199-4e80-a4b2-9032810eb261";
+        ViewCatalog db;
+        db.answer=[&](const QString& sql) {
+            if (sql.contains("FROM SYS.SYSVIEWS")) return rows({{"CREATE VIEW APP.ORDERS_VIEW AS SELECT ID FROM APP.ORDERS",id,"APP"}});
+            return QueryResult{};
+        };
+        const auto source=readSourceDefinition(db,profile,view,cancellation());
+        QCOMPARE(source.node.key,id);
+        QCOMPARE(source.creationContext.value("derbyCompileSchema").toString(),QString("APP"));
+        const auto actions=nodeActions(view.kind,false,profile.driver);
+        QVERIFY(actions.contains(NodeAction::EditSource));
+        QVERIFY(actions.contains(NodeAction::DropSource));
+        QVERIFY(!actions.contains(NodeAction::DropCascade));
+        view.key="4100aed4-0199-4e80-a4b2-9032810eb261";
+        QVERIFY_EXCEPTION_THROWN(readSourceDefinition(db,profile,view,cancellation()),std::runtime_error);
+    }
+
+    void derbyUsesExactTableUuidAndNativeColumnOrder() {
+        ViewCatalog db;
+        const QString id="5100aed4-0199-4e80-a4b2-9032810eb262";
+        db.answer=[&](const QString& sql) {
+            if (sql.contains("FROM SYS.SYSTABLES") && sql.contains("TABLETYPE='T'")) return rows({{id}});
+            return QueryResult{};
+        };
+        CatalogNode table;
+        table.kind="table"; table.object="ORDERS"; table.schema="APP";
+        QCOMPARE(derbyTableId(db,table,cancellation()),id);
+        QCOMPARE(db.bindings,(QVector<QVariant>{"APP","ORDERS"}));
+        QVector<TableColumn> fields(2);
+        fields[0].name="ID";
+        fields[1].name="Group";
+        QCOMPARE(derbyColumnOrdinals("UNIQUE BTREE (2 DESC, 1)",fields,true),
+                 (QStringList{QString(R"sql("Group" DESC)sql"),QString(R"sql("ID")sql")}));
+        QVERIFY_EXCEPTION_THROWN(derbyColumnOrdinals("BTREE (3)",fields),std::runtime_error);
+        table.schema="SYS";
+        QCOMPARE(derbyTableId(db,table,cancellation()),QString{});
+    }
+
     void hsqlNativeScriptIsRestrictedToTheRequestedObject() {
         ViewCatalog db;
         db.answer=[](const QString& sql) {

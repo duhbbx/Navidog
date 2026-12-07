@@ -998,6 +998,10 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     if (n.kind=="column") return "DESCRIBE TABLE "+name;
     if (n.kind=="schema") return "SELECT * FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME="+dremioString(dremioPathParts(n.schema).join('.'));
   }
+  if (p.driver==DatabaseKind::Derby && n.kind=="table")
+    return "SELECT c.COLUMNNAME,c.COLUMNDATATYPE,c.COLUMNDEFAULT FROM SYS.SYSCOLUMNS c "
+      "JOIN SYS.SYSTABLES t ON t.TABLEID=c.REFERENCEID JOIN SYS.SYSSCHEMAS s ON s.SCHEMAID=t.SCHEMAID "
+      "WHERE s.SCHEMANAME="+sqlLiteral(n.schema,p)+" AND t.TABLENAME="+sqlLiteral(n.object,p)+" ORDER BY c.COLUMNNUMBER";
   if (p.driver==DatabaseKind::HsqlDb && n.kind=="table")
     return "SELECT COLUMN_NAME,DATA_TYPE,IS_NULLABLE,COLUMN_DEFAULT FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA="+
       sqlLiteral(n.schema,p)+" AND TABLE_NAME="+sqlLiteral(n.object,p)+" ORDER BY ORDINAL_POSITION";
@@ -1139,6 +1143,11 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
     if(isH2Family(p.driver) || p.driver==DatabaseKind::HsqlDb)
       return "SELECT VIEW_DEFINITION"+QString(p.driver==DatabaseKind::HsqlDb ? ",CHECK_OPTION" : "")+
         " FROM INFORMATION_SCHEMA.VIEWS WHERE TABLE_SCHEMA="+schema+" AND TABLE_NAME="+name;
+    if(p.driver==DatabaseKind::Derby)
+      return "SELECT v.VIEWDEFINITION,t.TABLEID,c.SCHEMANAME FROM SYS.SYSVIEWS v "
+        "JOIN SYS.SYSTABLES t ON t.TABLEID=v.TABLEID JOIN SYS.SYSSCHEMAS s ON s.SCHEMAID=t.SCHEMAID "
+        "LEFT JOIN SYS.SYSSCHEMAS c ON c.SCHEMAID=v.COMPILATIONSCHEMAID "
+        "WHERE s.SCHEMANAME="+schema+" AND t.TABLENAME="+name+" AND t.TABLETYPE='V'";
     if(p.driver==DatabaseKind::Db2)
       return "SELECT TEXT FROM SYSCAT.VIEWS WHERE VIEWSCHEMA="+schema+" AND VIEWNAME="+name;
     if(p.driver==DatabaseKind::Dameng)
@@ -1210,6 +1219,8 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
       return "SELECT name, USER_NAME(principal_id) AS owner FROM sys.schemas "
              "WHERE name = " +
              name + ";";
+    if (p.driver==DatabaseKind::Derby)
+      return "SELECT SCHEMANAME, AUTHORIZATIONID, SCHEMAID FROM SYS.SYSSCHEMAS WHERE SCHEMANAME="+name;
     if (p.driver == DatabaseKind::Db2)
       return "SELECT SCHEMANAME, OWNER, OWNERTYPE, CREATE_TIME, REMARKS FROM SYSCAT.SCHEMATA WHERE SCHEMANAME=" + name;
     if (isH2Family(p.driver) || p.driver==DatabaseKind::HsqlDb)

@@ -967,6 +967,7 @@ void MainWindow::callSource(SourcePane* pane, bool trace) {
         pane->profile.driver==navidog::DatabaseKind::Redshift || pane->profile.driver==navidog::DatabaseKind::Trino ||
         pane->profile.driver==navidog::DatabaseKind::Db2 ||
         (pane->profile.driver==navidog::DatabaseKind::Teradata && node.kind=="procedure") ||
+        pane->profile.driver==navidog::DatabaseKind::Derby ||
         pane->profile.driver==navidog::DatabaseKind::SQLServer ||
         navidog::usesTypedPgwireValues(pane->profile.driver) || navidog::usesPostgresJdbcBindings(pane->profile.driver) || navidog::supportsNativeMySqlRoutineCall(pane->profile.driver)) {
         if (auto target = databaseToolProfile(pane->profileId,node)) {

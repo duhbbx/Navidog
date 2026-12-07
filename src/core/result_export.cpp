@@ -95,6 +95,34 @@ QString oracleString(QString value) {
     return "'" + value + "'";
 }
 
+QString embeddedJdbcInsertValue(const QVariant& value,const QString& type,DatabaseKind driver) {
+    if (!value.isValid() || value.isNull()) return "NULL";
+    const auto spelling=type.simplified().toUpper();
+    const auto base=spelling.section('(',0,0).trimmed();
+    const auto scalar=value.toString();
+    if (base=="BOOLEAN" || value.userType()==QMetaType::Bool) {
+        const auto boolean=scalar.toUpper();
+        if (boolean=="TRUE" || boolean=="1") return "TRUE";
+        if (boolean=="FALSE" || boolean=="0") return "FALSE";
+        fail("无法还原布尔缓存值。");
+    }
+    static const QSet<QString> numbers{"TINYINT","SMALLINT","INTEGER","INT","BIGINT","DECIMAL","DEC","NUMERIC",
+        "DOUBLE","DOUBLE PRECISION","REAL","FLOAT"};
+    if (numbers.contains(base)) {
+        static const QRegularExpression numeric(R"(\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?\z)");
+        if (!numeric.match(scalar).hasMatch()) fail("无法精确还原数值缓存。");
+        return scalar;
+    }
+    if (QStringList{"DATE","TIME","TIMESTAMP","TIME WITH TIME ZONE","TIMESTAMP WITH TIME ZONE"}.contains(base)) {
+        static const QRegularExpression temporal(R"(\A(?:DATE|(?:TIME|TIMESTAMP)(?:\([0-9]{1,2}\))?(?: WITH TIME ZONE)?)\z)");
+        if (!temporal.match(spelling).hasMatch()) fail("无法验证日期时间字段类型。");
+        return "CAST("+literal(scalar,driver)+" AS "+spelling+")";
+    }
+    if (spelling.contains("ARRAY") || spelling.contains("OBJECT") || spelling.startsWith("ROW") ||
+        spelling=="XML") fail("SQL 导出需要能精确还原的标量字段。");
+    return literal(value,driver);
+}
+
 QString db2InsertValue(const QVariant& value, const QString& spelling) {
     constexpr auto driver = DatabaseKind::Db2;
     if (!value.isValid() || value.isNull()) return "NULL";
@@ -465,7 +493,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
         const bool clickhouse=kind==DatabaseKind::ClickHouse;
         const bool databend=kind==DatabaseKind::Databend;
         const bool olap=hasOlapWorkbench(kind);
-        const bool typed=kind==DatabaseKind::HsqlDb || isTrinoFamily(kind) || quest || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || usesInformixObjectCatalog(kind) || kind==DatabaseKind::Firebird || kind==DatabaseKind::KwDb || kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
+        const bool typed=kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || isTrinoFamily(kind) || quest || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || usesInformixObjectCatalog(kind) || kind==DatabaseKind::Firebird || kind==DatabaseKind::KwDb || kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) || isMySqlFamily(kind) || isCqlFamily(kind) ||
             kind==DatabaseKind::SQLServer || kind==DatabaseKind::Db2 || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql ||
             kind==DatabaseKind::Hive || usesTranswarpWarehouse(kind) || usesSparkObjectDialect(kind) || kind==DatabaseKind::Impala ||
             usesPostgresResultValues(kind) || kind==DatabaseKind::Phoenix || manticore || access || bigquery || spanner || clickhouse || databend || olap || kind==DatabaseKind::SapHana;
@@ -477,7 +505,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
             if (typed) {
                 const auto folded = manticore ? manticoreCreatedName(name) :
                     kind==DatabaseKind::SQLite || usesRemoteSqliteDialect(kind) ? QString::fromUtf8(name.toUtf8().toLower()) :
-                    usesPostgresResultValues(kind) || usesInformixObjectCatalog(kind) || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || kind==DatabaseKind::Firebird || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
+                    usesPostgresResultValues(kind) || usesInformixObjectCatalog(kind) || kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift || kind==DatabaseKind::Firebird || isCqlFamily(kind) || clickhouse || kind==DatabaseKind::Db2 || kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby || kind==DatabaseKind::Snowflake ? name : name.toCaseFolded();
                 if (name.isEmpty() || columnNames.contains(folded))
                     fail("SQL 导出需要不同的列名，请为结果中的重复列设置别名");
                 columnNames.insert(folded);
@@ -559,13 +587,8 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                     fields<<cnosDbLiteral(value,result.columnTypes.value(column));
                 } else if (kind==DatabaseKind::QuestDb) {
                     fields<<questDbInsertLiteral(value,result.columnTypes.value(column));
-                } else if (kind==DatabaseKind::HsqlDb) {
-                    const auto type=result.columnTypes.value(column).trimmed().toUpper();
-                    if (value.isValid() && !value.isNull() &&
-                        (type.contains("ARRAY") || type.contains("OBJECT") || type.startsWith("ROW") ||
-                         (value.userType()!=QMetaType::QByteArray && value.toString().contains(QChar::Null))))
-                        fail("HyperSQL SQL 导出需要能精确还原的标量字段。");
-                    fields<<literal(value,kind);
+                } else if (kind==DatabaseKind::HsqlDb || kind==DatabaseKind::Derby) {
+                    fields<<embeddedJdbcInsertValue(value,result.columnTypes.value(column),kind);
                 } else if (isH2Family(kind)) {
                     const auto type=result.columnTypes.value(column).trimmed().toUpper();
                     if (!value.isValid() || value.isNull()) fields<<"NULL";

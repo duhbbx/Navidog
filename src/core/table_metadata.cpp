@@ -1,5 +1,6 @@
 #include "navidog/kwdb.hpp"
 #include "table_design_internal.hpp"
+#include "derby_objects.hpp"
 #include "postgres_catalog_names.hpp"
 #include "navidog/goldendb.hpp"
 #include "navidog/trigger_design.hpp"
@@ -682,6 +683,8 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
         readFirebirdTableDetails(db,d,cancel);
     }else if(k==K::Db2){
         readDb2TableDetails(db,d,cancel);
+    }else if(k==K::Derby){
+        readDerbyTableDetails(db,p,d,cancel);
     }else if(isH2Family(k) || k==K::HsqlDb){
         h2AndHsqlDetails(db,k,d,cancel);
     }else if(mysql(k)){

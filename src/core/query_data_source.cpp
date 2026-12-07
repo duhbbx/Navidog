@@ -1,5 +1,6 @@
 #include "h2_objects.hpp"
 #include "hsql_objects.hpp"
+#include "derby_objects.hpp"
 #include <QCryptographicHash>
 #include "dremio.hpp"
 #include "navidog/informix.hpp"
@@ -253,7 +254,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
         if (databricks ? !databricksManagedTable(object) : !snowflakeWritableTable(object)) return {};
         return QueryDataSource{object.database,object.schema,object.object,relation.filter};
     }
-    if (profile.database.isEmpty() && kind!=K::HsqlDb && !isH2Family(kind) && !usesInformixObjectCatalog(kind) && kind != K::OceanBaseOracle && !usesVerifiedJdbcBaseTables(kind) && !usesSchemaOnlyJdbc(kind)) return {};
+    if (profile.database.isEmpty() && kind!=K::HsqlDb && kind!=K::Derby && !isH2Family(kind) && !usesInformixObjectCatalog(kind) && kind != K::OceanBaseOracle && !usesVerifiedJdbcBaseTables(kind) && !usesSchemaOnlyJdbc(kind)) return {};
     const bool qualified = relation.names.size() == 2;
     constexpr QueryLimits limits{3, 16384, 4096};
     bool foldLower = usesInformixObjectCatalog(kind) || kind==K::Redshift;
@@ -321,6 +322,11 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
         result = database.executeBound(QString("SELECT TABSCHEMA, TABNAME FROM SYSCAT.TABLES "
             "WHERE TABNAME=? AND TABSCHEMA NOT IN ('SESSION','SYSIBM','SYSCAT','SYSSTAT') AND TYPE='T' "
             "AND OWNERTYPE<>'S' AND TABSCHEMA=") + (qualified ? "?" : "CURRENT SCHEMA"), bindings, limits, cancel);
+    } else if (kind==K::Derby) {
+        if (!qualified) return {};
+        result=database.executeBound("SELECT s.SCHEMANAME,t.TABLENAME FROM SYS.SYSTABLES t "
+            "JOIN SYS.SYSSCHEMAS s ON s.SCHEMAID=t.SCHEMAID "
+            "WHERE t.TABLENAME=? AND s.SCHEMANAME=? AND t.TABLETYPE='T'",bindings,limits,cancel);
     } else if (kind==K::HsqlDb) {
         if (!qualified) return {};
         result=database.executeBound("SELECT TABLE_SCHEM,TABLE_NAME FROM INFORMATION_SCHEMA.SYSTEM_TABLES "
@@ -383,12 +389,13 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    return isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Dremio || isTrinoFamily(driver) || usesInformixObjectCatalog(driver) || usesVerifiedJdbcBaseTables(driver) || driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
+    return isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby || driver==DatabaseKind::Dremio || isTrinoFamily(driver) || usesInformixObjectCatalog(driver) || usesVerifiedJdbcBaseTables(driver) || driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || driver==DatabaseKind::Spanner || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Phoenix ||
         usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala;
 }
 QString queryEditTableIdentity(Database& database, const CatalogNode& node, const Cancellation& cancel,
                                  DatabaseKind driver) {
+    if (driver==DatabaseKind::Derby) return derbyTableId(database,node,cancel);
     if (driver==DatabaseKind::HsqlDb) {
         if (!hsqlWritableBaseTable(database,node,cancel)) return {};
         const auto current=database.execute("VALUES (DATABASE_NAME(),DATABASE(),CURRENT_CATALOG)",{2,16384,4096},cancel);
@@ -841,6 +848,11 @@ static std::shared_ptr<const EditableQuerySnapshot> editSnapshot(
     }
     node.tableProperties["queryEditIdentity"] = identity;
     auto schema = readTableDefinition(db, profile, node, cancel, false);
+    if (profile.driver==DatabaseKind::Derby) {
+        if (snapshot.truncated || schema.node.key!=identity ||
+            !std::all_of(schema.columns.cbegin(),schema.columns.cend(),jdbcEditableScalarColumn)) return {};
+        schema.node.tableProperties["derbyTransactional"]=true;
+    }
     if (profile.driver==DatabaseKind::HsqlDb) {
         if (snapshot.truncated || queryEditTableIdentity(db,node,cancel,profile.driver)!=identity ||
             !std::all_of(schema.columns.cbegin(),schema.columns.cend(),jdbcEditableScalarColumn)) return {};

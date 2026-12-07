@@ -1,5 +1,6 @@
 #include "h2_objects.hpp"
 #include "hsql_objects.hpp"
+#include "derby_objects.hpp"
 #include "dremio.hpp"
 #include "navidog/informix.hpp"
 #include "navidog/questdb.hpp"
@@ -46,12 +47,12 @@ namespace navidog {
 namespace {
 using K=DatabaseKind;
 bool usesDriverEditTransaction(K kind) {
-    return usesInformixObjectCatalog(kind) || usesVerifiedJdbcBaseTables(kind) || kind == K::Firebird || kind==K::HsqlDb || isH2Family(kind) || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a || kind==K::Phoenix || usesSchemaOnlyJdbc(kind) ||
+    return usesInformixObjectCatalog(kind) || usesVerifiedJdbcBaseTables(kind) || kind == K::Firebird || kind==K::HsqlDb || kind==K::Derby || isH2Family(kind) || kind == K::Db2 || kind==K::Spanner || kind==K::SapHana || kind==K::Vertica || kind==K::Teradata || kind==K::Exasol || kind==K::GBase8a || kind==K::Phoenix || usesSchemaOnlyJdbc(kind) ||
         usesPostgresJdbcBindings(kind) || kind == K::OceanBaseOracle || usesGaussWireCatalog(kind) ||
         usesPostgresCoordinator(kind) || kind==K::Snowflake || kind==K::DatabricksSql;
 }
 bool explicitNullsLast(K kind) {
-    return usesVerifiedJdbcBaseTables(kind) || kind == K::DuckDb || kind==K::HsqlDb || isH2Family(kind) || kind == K::Db2 || usesSchemaOnlyJdbc(kind) || usesPostgresJdbcBindings(kind);
+    return usesVerifiedJdbcBaseTables(kind) || kind == K::DuckDb || kind==K::HsqlDb || kind==K::Derby || isH2Family(kind) || kind == K::Db2 || usesSchemaOnlyJdbc(kind) || usesPostgresJdbcBindings(kind);
 }
 [[noreturn]] void fail(QString message){throw std::runtime_error(message.toStdString());}
 bool isNull(const QVariant& v){return !v.isValid() || v.isNull();}
@@ -1088,7 +1089,7 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
         pattern.append('%');
         const QString type = isMySqlFamily(kind) ? "CHAR" : usesOracleSql(kind) ? "VARCHAR2(4000)"
             : kind == K::SQLServer ? "NVARCHAR(MAX)" : kind == K::Firebird ? "VARCHAR(8191)"
-            : kind == K::Db2 ? "VARCHAR(32672)" : (kind == K::Dameng || usesVerifiedJdbcBaseTables(kind)) ? "VARCHAR(4000)"
+            : (kind == K::Db2 || kind==K::Derby) ? "VARCHAR(32672)" : (kind == K::Dameng || usesVerifiedJdbcBaseTables(kind)) ? "VARCHAR(4000)"
             : (kind==K::DatabricksSql || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala) ? "STRING" : kind==K::SapHana ? "NVARCHAR(5000)" : kind==K::HsqlDb ? "VARCHAR(32768)" : isH2Family(kind) || kind == K::Trino ? "VARCHAR" : "TEXT";
         return "CAST(" + column + " AS " + type + ") LIKE " + bind(args, pattern, kind) + " ESCAPE '!'";
     }
@@ -1255,6 +1256,11 @@ QString driverEditRestriction(Database& db, K kind, const CatalogNode& table, co
     }
     if (kind == K::Firebird)
         return firebirdEditRestriction(db, table.object, cancel);
+    if (kind==K::Derby) {
+        const auto current=derbyTableId(db,table,cancel);
+        return !current.isEmpty() && current==table.key ? QString{} :
+            QString("仅身份未变化的 Derby 用户基表支持编辑。");
+    }
     if (kind==K::HsqlDb)
         return hsqlWritableBaseTable(db,table,cancel) ? QString{} :
             QString("HyperSQL 只允许编辑本地持久的 MEMORY 或 CACHED 普通表。");
@@ -2157,6 +2163,8 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
                     definition.node.tableProperties["h2Transactional"]=true;
                 if (k==K::HsqlDb && restriction.isEmpty())
                     definition.node.tableProperties["hsqlTransactional"]=true;
+                if (k==K::Derby && restriction.isEmpty())
+                    definition.node.tableProperties["derbyTransactional"]=true;
                 if ((k==K::Snowflake || k==K::DatabricksSql) && restriction.isEmpty())
                     definition.node.tableProperties["queryEditIdentity"]=definition.node.key;
                 if ((k==K::Db2 || hasGaussDatabaseNode(k) || usesPostgresDatabaseCatalogJdbc(k) || k==K::HighGo || usesGaussWireCatalog(k) || usesPostgresCoordinator(k)) && restriction.isEmpty()) {
@@ -2168,7 +2176,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             if (usesInformixObjectCatalog(k) && node.kind=="table" &&
                 !std::all_of(definition.columns.cbegin(),definition.columns.cend(),informixScalarColumn))
                 restriction="Informix 数据编辑需要 JDBC 可无损读写的标量字段。";
-            if ((usesVerifiedJdbcBaseTables(k) || k==K::HsqlDb) && node.kind=="table" &&
+            if ((usesVerifiedJdbcBaseTables(k) || k==K::HsqlDb || k==K::Derby) && node.kind=="table" &&
                 (!std::all_of(definition.columns.cbegin(),definition.columns.cend(),jdbcEditableScalarColumn) ||
                  primaryKeyColumns(definition).isEmpty()))
                 restriction="数据编辑需要可无损读写的标量字段和完整主键。";
@@ -2470,7 +2478,7 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             sql += QString(" LIMIT %1 OFFSET %2").arg(request.pageSize+1).arg(request.offset);
         } else if (k == K::QuestDb) {
             sql += QString(" LIMIT %1,%2").arg(request.offset).arg(request.offset + request.pageSize + 1);
-        } else if (k == K::Db2 || k==K::HsqlDb || usesVerifiedJdbcBaseTables(k)) {
+        } else if (k == K::Db2 || k==K::HsqlDb || k==K::Derby || usesVerifiedJdbcBaseTables(k)) {
             if (!out.keyset && request.offset)
                 sql += QString(" OFFSET %1 ROWS").arg(request.offset);
             sql += QString(" FETCH FIRST %1 ROWS ONLY").arg(request.pageSize + 1);
@@ -2786,8 +2794,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             if (!std::all_of(schema.columns.cbegin(),schema.columns.cend(),gbaseScalarColumn))
                 fail("GBase 8a 数据编辑需要完整的标量字段快照。");
         }
-        if (p.driver==K::HsqlDb) connection.advanced.initialSql.clear();
-        if ((usesVerifiedJdbcBaseTables(p.driver) || p.driver==K::HsqlDb) &&
+        if (p.driver==K::HsqlDb || p.driver==K::Derby) connection.advanced.initialSql.clear();
+        if ((usesVerifiedJdbcBaseTables(p.driver) || p.driver==K::HsqlDb || p.driver==K::Derby) &&
             (!std::all_of(schema.columns.cbegin(),schema.columns.cend(),jdbcEditableScalarColumn) ||
              primaryKeyColumns(schema).isEmpty()))
             fail("数据编辑需要可无损读写的标量字段和完整主键。");
@@ -2888,6 +2896,8 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
             }
             if (p.driver==K::HsqlDb)
                 check(*db,"LOCK TABLE "+table+" WRITE",{},cancel);
+            if (p.driver==K::Derby)
+                check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE",{},cancel);
             if (p.driver==K::Db2 && !queryEditIdentity.isEmpty())
                 check(*db,"LOCK TABLE "+table+" IN EXCLUSIVE MODE",{},cancel);
             if (hasGaussDatabaseNode(p.driver)) {
@@ -2976,7 +2986,7 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                 })) fail("通过表数据页修改 Holodesk Rowkey 可能覆盖其他行。请先迁移键值。");
             const bool transwarp=usesTranswarpWarehouse(p.driver);
             for (const auto index:change.defaulted)
-                if ((!databricks && !transwarp && !isH2Family(p.driver) && p.driver!=K::HsqlDb && !usesVerifiedJdbcBaseTables(p.driver) && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol && p.driver!=K::GBase8a && p.driver!=K::Phoenix && p.driver!=K::KwDb && !usesInformixObjectCatalog(p.driver)) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
+                if ((!databricks && !transwarp && !isH2Family(p.driver) && p.driver!=K::HsqlDb && p.driver!=K::Derby && !usesVerifiedJdbcBaseTables(p.driver) && p.driver!=K::Spanner && p.driver!=K::Vertica && p.driver!=K::Teradata && p.driver!=K::Exasol && p.driver!=K::GBase8a && p.driver!=K::Phoenix && p.driver!=K::KwDb && !usesInformixObjectCatalog(p.driver)) || change.state!=DataRowState::Modified || !change.touched.contains(index) ||
                     schema.columns.value(index).defaultExpression.isEmpty())
                     fail("待提交行的默认值选项无效。");
             if (databricks)
@@ -3089,6 +3099,10 @@ DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinit
                     const auto key = primaryKeyColumns(schema).front();
                     fields << cols[key];
                     values << "DEFAULT";
+                }
+                if (fields.isEmpty() && p.driver==K::Derby) {
+                    fields<<cols.front();
+                    values<<"DEFAULT";
                 }
                 if (fields.isEmpty() && (usesVerifiedJdbcBaseTables(p.driver) || usesOracleSql(p.driver) || usesSchemaOnlyJdbc(p.driver) || p.driver == K::Db2 ||
                     (p.driver==K::Snowflake || p.driver==K::Spanner || p.driver==K::Vertica || p.driver==K::Teradata || p.driver==K::Exasol || p.driver==K::GBase8a || databricks))) {
