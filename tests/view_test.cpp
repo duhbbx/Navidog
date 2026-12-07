@@ -313,7 +313,7 @@ private slots:
                     return rows({{"calc","55","x integer",""},{"calc","56","x bigint",""}});
                 if (sql.startsWith("SELECT pg_catalog.pg_get_functiondef"))
                     return rows({{"CREATE OR REPLACE FUNCTION tenant.calc(x integer) RETURNS integer LANGUAGE sql AS $$ SELECT x; $$",
-                                  "47","x integer",false}});
+                                  "47","x integer","f"}});
                 if (sql.startsWith("SELECT pg_catalog.current_database"))
                     return rows({{"app","tenant","calc","f","sql",0,true,"SELECT x;"}});
                 if (sql.contains("WITH ORDINALITY"))

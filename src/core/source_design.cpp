@@ -1133,7 +1133,9 @@ SourceDefinition readSourceDefinition(Database& db,const ConnectionProfile& orig
             out.sql=row.value(0).toString();
             out.exists=true;
             out.creationContext["jdbcPostgresRevision"]=row.value(1).toString();
-            if (row.value(3).toBool()) out.creationContext["pgCallUnavailable"]="触发函数由所属触发器调用。";
+            const auto triggerReturn=row.value(3).toString();
+            if (QStringList{"t","true","1"}.contains(triggerReturn))
+                out.creationContext["pgCallUnavailable"]="触发函数由所属触发器调用。";
             readPostgresRoutineCall(db,syntax,out,cancel,true);
             return out;
         }
