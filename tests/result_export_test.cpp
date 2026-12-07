@@ -3509,6 +3509,37 @@ private slots:
         QVERIFY(actions.contains(NodeAction::TablePermissions));
     }
 
+    void customJdbcCachedSqlUsesReportedProduct() {
+        QueryResult result;
+        result.columns={"identifier","enabled","amount","payload","label"};
+        result.columnTypes={"int8","bool","numeric","bytea","text"};
+        result.rows={{"9007199254740995","t","12345678901234567890.000000123",QByteArray::fromHex("0001ff"),"O'Reilly\\a"}};
+        result.jdbcProduct="PostgreSQL";
+        for (const auto driver:{DatabaseKind::CustomJdbc,DatabaseKind::JdbcX}) {
+            QCOMPARE(cachedSqlDialect(driver,result),DatabaseKind::PostgreSQL);
+            QCOMPARE(exportResult(result,ResultExportFormat::Sql,driver,"a\"b"),
+                QByteArray("-- Navidog: cached result only; binary values preserved.\n"
+                    "INSERT INTO \"a\"\"b\" (\"identifier\", \"enabled\", \"amount\", \"payload\", \"label\") "
+                    "VALUES (9007199254740995, TRUE, 12345678901234567890.000000123, decode('0001ff','hex'), E'O''Reilly\\\\a');\n"));
+        }
+        result.jdbcProduct="H2";
+        result.columnTypes={"BIGINT","BOOLEAN","DECIMAL","VARBINARY","VARCHAR"};
+        result.rows[0][1]="TRUE";
+        QVERIFY(exportResult(result,ResultExportFormat::Sql,DatabaseKind::CustomJdbc,"T").contains(
+            "VALUES (9007199254740995, TRUE, 12345678901234567890.000000123, X'0001ff', 'O''Reilly\\a')"));
+        result.jdbcProduct="Microsoft SQL Server";
+        result.columnTypes[1]="BIT";
+        QVERIFY(exportResult(result,ResultExportFormat::Sql,DatabaseKind::JdbcX,"T").contains(
+            "VALUES (9007199254740995, 1, 12345678901234567890.000000123, 0x0001ff, N'O''Reilly\\a')"));
+        result.cellTruncated=true;
+        QVERIFY_EXCEPTION_THROWN(exportResult(result,ResultExportFormat::Sql,DatabaseKind::JdbcX,"T"),std::runtime_error);
+        result.cellTruncated=false;
+        result.jdbcProduct="Unidentified Gateway";
+        QCOMPARE(cachedSqlDialect(DatabaseKind::JdbcX,result),DatabaseKind::Unknown);
+        QVERIFY_EXCEPTION_THROWN(exportResult(result,ResultExportFormat::Sql,DatabaseKind::JdbcX,"T"),std::runtime_error);
+        QVERIFY(exportResult(result,ResultExportFormat::Json,DatabaseKind::JdbcX).contains("base64"));
+    }
+
     void interSystemsRelationIdentityAndScopedSql() {
         class InterSystemsCatalog final : public Database {
         public:

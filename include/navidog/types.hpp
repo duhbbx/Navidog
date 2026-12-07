@@ -127,6 +127,8 @@ struct QueryResult {
     QStringList columns;
     // Aligned with columns; empty entries mean the driver has no declared type.
     QStringList columnTypes;
+    // Reported by the actual JDBC session when a custom driver returns the result.
+    QString jdbcProduct;
     QVector<quint32> columnTableOids;
     QMap<QString,QString> postgresOutputSettings;
     QVector<QVector<QVariant>> rows;

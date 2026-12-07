@@ -1424,7 +1424,7 @@ void DataPane::exportData() {
         const auto path = navidog::ui::exportCachedResult(
             this, result, exportContext_, "表数据-" + node.object, driver_, node.object,
             driver_==navidog::DatabaseKind::IoTDb ? &page.schema :
-            (inceptor || driver_==navidog::DatabaseKind::CnosDb || driver_==navidog::DatabaseKind::Tdengine || driver_ == navidog::DatabaseKind::ClickHouse || driver_ == navidog::DatabaseKind::DuckDb || driver_==navidog::DatabaseKind::Databend || driver_ == navidog::DatabaseKind::SQLServer || driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || driver_==navidog::DatabaseKind::Hive || navidog::usesSparkObjectDialect(driver_) || driver_==navidog::DatabaseKind::Impala ||
+            (navidog::isGenericJdbc(driver_) || inceptor || driver_==navidog::DatabaseKind::CnosDb || driver_==navidog::DatabaseKind::Tdengine || driver_ == navidog::DatabaseKind::ClickHouse || driver_ == navidog::DatabaseKind::DuckDb || driver_==navidog::DatabaseKind::Databend || driver_ == navidog::DatabaseKind::SQLServer || driver_==navidog::DatabaseKind::Snowflake || driver_==navidog::DatabaseKind::DatabricksSql || driver_==navidog::DatabaseKind::Hive || navidog::usesSparkObjectDialect(driver_) || driver_==navidog::DatabaseKind::Impala ||
              navidog::usesTypedPgwireValues(driver_)) && node.kind == "table" ? &page.schema : nullptr);
         if (!path.isEmpty())
             emit statusChanged("已提交导出任务：" + path);

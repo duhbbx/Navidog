@@ -205,7 +205,14 @@ QString mysqlInsertValue(const QVariant& value, const QString& spelling, Databas
 QString postgresInsertValue(const QVariant& value, const QString& spelling) {
     constexpr auto kind = DatabaseKind::PostgreSQL;
     if (!value.isValid() || value.isNull()) return "NULL";
-    const auto type = spelling.trimmed().toLower().section('(', 0, 0).trimmed();
+    auto type = spelling.trimmed().toLower().section('(', 0, 0).trimmed();
+    // PostgreSQL JDBC reports native type aliases instead of format_type().
+    if (type=="int2") type="smallint";
+    else if (type=="int4") type="integer";
+    else if (type=="int8") type="bigint";
+    else if (type=="float4") type="real";
+    else if (type=="float8") type="double precision";
+    else if (type=="bool") type="boolean";
     static const QSet<QString> numeric{"smallint","integer","bigint","numeric","decimal","real","double precision","oid"};
     static const QRegularExpression digits(R"(\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\z)");
     if (numeric.contains(type)) {
@@ -249,7 +256,8 @@ QString duckDbInsertValue(const QVariant& value,const QString& spelling) {
 
 QString sqlServerInsertValue(const QVariant& value, const QString& spelling) {
     constexpr auto kind = DatabaseKind::SQLServer;
-    const auto type = spelling.trimmed().section('(', 0, 0).trimmed().toUpper();
+    auto type = spelling.trimmed().section('(', 0, 0).trimmed().toUpper();
+    if (type=="BOOLEAN") type="BIT";
     if (type == "ROWVERSION" || type == "TIMESTAMP")
         fail("SQL Server 自动生成 rowversion，请在导出 SQL 前从结果中移除此列。");
     if (!value.isValid() || value.isNull()) return "NULL";
@@ -482,6 +490,18 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                  const QString& schema = {}, bool header = true, bool postgresIdentity = false,
                  const QString& database = {}) {
     if (result.columns.isEmpty()) fail("结果没有可导出的列");
+    const bool customSql=format==ResultExportFormat::Sql && isGenericJdbc(kind);
+    if (customSql) {
+        kind=cachedSqlDialect(kind,result);
+        if (kind==DatabaseKind::Unknown)
+            fail("此 JDBC 结果没有已确认的 SQL 方言，请使用 CSV 或 JSON。");
+        if (result.columnTypes.size()!=result.columns.size() ||
+            std::any_of(result.columnTypes.cbegin(),result.columnTypes.cend(),[](const auto& type) {
+                return type.trimmed().isEmpty();
+            }))
+            fail("JDBC 结果未提供完整的列类型，请使用 CSV 或 JSON。");
+        if (result.cellTruncated) fail("含有截断单元格的 JDBC 缓存无法生成 SQL。");
+    }
     const auto check = [&] { if (context.cancel->load()) fail("导出已停止"); };
     const auto write = [&](const QByteArray& bytes) {
         check();
@@ -628,7 +648,7 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
                         fail("H2 缓存 SQL 导出需要标量列。复杂类型请使用原生 SCRIPT 导出。");
                     } else if (value.userType()!=QMetaType::QByteArray && value.toString().contains(QChar::Null)) {
                         fields<<"UTF8TOSTRING(X'"+QString::fromLatin1(value.toString().toUtf8().toHex())+"')";
-                    } else fields<<literal(value,kind);
+                    } else fields<<(customSql ? embeddedJdbcInsertValue(value,type,kind) : literal(value,kind));
                 } else if (kind==DatabaseKind::Dremio) {
                     fields<<dremioScalarSql(value,result.columnTypes.value(column));
                 } else if (isTrinoFamily(kind)) {
@@ -762,6 +782,16 @@ void writeResult(QIODevice& target, const QueryResult& result, ResultExportForma
 }
 }
 
+DatabaseKind cachedSqlDialect(DatabaseKind connectionKind,const QueryResult& result) {
+    if (!isGenericJdbc(connectionKind)) return connectionKind;
+    using K=DatabaseKind;
+    static const QMap<QString,K> products{
+        {"postgresql",K::PostgreSQL}, {"microsoft sql server",K::SQLServer},
+        {"h2",K::H2}, {"hsql database engine",K::HsqlDb}, {"apache derby",K::Derby},
+    };
+    return products.value(result.jdbcProduct.toLower(),K::Unknown);
+}
+
 QByteArray exportResult(const QueryResult& result, ResultExportFormat format, DatabaseKind kind,
                         const QString& tableName) {
     QByteArray bytes;
@@ -783,9 +813,15 @@ QByteArray exportInsertRows(const QueryResult& result, DatabaseKind kind, const 
 }
 
 TableInsertProjection projectTableInsert(const QueryResult& original, const TableDefinition& table, DatabaseKind kind) {
+    const bool custom=isGenericJdbc(kind);
+    if (custom) {
+        kind=cachedSqlDialect(kind,original);
+        if (kind==DatabaseKind::Unknown) fail("此 JDBC 结果没有已确认的 SQL 方言。");
+    }
     if (kind==DatabaseKind::Tdengine && table.engine=="SUPER_TABLE")
         fail("超级表的采样记录属于子表。请使用整表 SQL 转储恢复原有子表");
     TableInsertProjection output;
+    output.result.jdbcProduct=original.jdbcProduct;
     output.result.postgresOutputSettings = original.postgresOutputSettings;
     output.result.truncated = original.truncated;
     output.result.cellTruncated = original.cellTruncated;
@@ -795,12 +831,19 @@ TableInsertProjection projectTableInsert(const QueryResult& original, const Tabl
         const auto c = std::find_if(table.columns.cbegin(), table.columns.cend(),
             [&](const auto& column) { return column.name == name; });
         if (c == table.columns.cend()) fail("表数据缓存与字段定义不一致，请刷新后导出。");
-        if (kind==DatabaseKind::ClickHouse ? !clickHouseStoredField(*c) : !c->autoIncrement && !c->protectedReason.isEmpty()) continue;
+        if (kind==DatabaseKind::ClickHouse ? !clickHouseStoredField(*c) :
+            (!c->autoIncrement && !c->protectedReason.isEmpty()) ||
+                (custom && kind==DatabaseKind::SQLServer &&
+                    QStringList{"TIMESTAMP","ROWVERSION"}.contains(c->type.toUpper()))) continue;
+        if (custom && c->autoIncrement && kind==DatabaseKind::Derby)
+            fail("JDBC 目录无法确认目标表允许写入此标识列，请使用显式投影或 CSV 导出。");
         projected << i;
         output.result.columns << name;
-        output.result.columnTypes << ((usesPostgresResultValues(kind) || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Databend) ? original.columnTypes.value(i) : c->type);
+        output.result.columnTypes << ((custom || usesPostgresResultValues(kind) || kind==DatabaseKind::DuckDb ||
+            kind==DatabaseKind::Databend) ? original.columnTypes.value(i) : c->type);
         output.identityInsert |= c->autoIncrement &&
-            (kind == DatabaseKind::SQLServer || c->generation == "ALWAYS");
+            (kind == DatabaseKind::SQLServer || c->generation == "ALWAYS" ||
+                (custom && (kind==DatabaseKind::PostgreSQL || isH2Family(kind) || kind==DatabaseKind::HsqlDb)));
     }
     if (projected.isEmpty()) fail("结果没有可写入的字段。");
     output.result.rows.reserve(original.rows.size());
@@ -818,13 +861,14 @@ TableInsertProjection projectTableInsert(const QueryResult& original, const Tabl
 TaskResult exportResultFile(const QString& path, const QueryResult& result, ResultExportFormat format,
                             DatabaseKind kind, const QString& tableName, const TaskContext& context,
                             const QString& schema, bool identityInsert,const QString& database) {
+    const auto dialect=cachedSqlDialect(kind,result);
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) fail(file.errorString());
-    if (identityInsert && kind == DatabaseKind::SQLServer) {
+    if (identityInsert && dialect == DatabaseKind::SQLServer) {
         if (format != ResultExportFormat::Sql || tableName.trimmed().isEmpty())
             fail("标识列导出需要有效的目标表。");
-        const auto qualified = (schema.isEmpty() ? QString{} : quoteIdentifier(schema, kind) + '.') +
-                               quoteIdentifier(tableName, kind);
+        const auto qualified = (schema.isEmpty() ? QString{} : quoteIdentifier(schema, dialect) + '.') +
+                               quoteIdentifier(tableName, dialect);
         const auto writeSetting = [&](const QString& value) {
             const auto bytes = ("SET IDENTITY_INSERT " + qualified + " " + value + ";\n").toUtf8();
             if (file.write(bytes) != bytes.size()) fail(file.errorString());
@@ -833,7 +877,8 @@ TaskResult exportResultFile(const QString& path, const QueryResult& result, Resu
         writeResult(file, result, format, kind, tableName, context, schema);
         writeSetting("OFF");
     } else {
-        const bool postgresIdentity = identityInsert && (usesTypedPgwireValues(kind) || kind==DatabaseKind::Firebird) && kind!=DatabaseKind::Doltgres;
+        const bool postgresIdentity = identityInsert && (usesTypedPgwireValues(dialect) || dialect==DatabaseKind::Firebird ||
+            (isGenericJdbc(kind) && (isH2Family(dialect) || dialect==DatabaseKind::HsqlDb))) && dialect!=DatabaseKind::Doltgres;
         writeResult(file, result, format, kind, tableName, context, schema, true, postgresIdentity,database);
     }
     if (context.cancel->load()) fail("导出已停止");

@@ -150,8 +150,10 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
                            const ExportContext &context, const QString &purpose,
                            DatabaseKind kind, QString tableName, const TableDefinition *tableDefinition) {
   QString filter = "CSV (*.csv)";
+  const bool generic = isGenericJdbc(kind);
   const QString filters=kind==DatabaseKind::Phoenix ? "CSV (*.csv);;JSON (*.json);;SQL UPSERT (*.sql)"
-      : isRedisFamily(kind) ? "CSV (*.csv);;JSON (*.json)"
+      : isRedisFamily(kind) || (generic && cachedSqlDialect(kind,result)==DatabaseKind::Unknown)
+      ? "CSV (*.csv);;JSON (*.json)"
       : "CSV (*.csv);;JSON (*.json);;SQL INSERT (*.sql)";
   const auto path = chooseExportFile(parent, "导出当前缓存结果", context, purpose,
                                      filters, &filter);
@@ -193,6 +195,7 @@ QString exportCachedResult(QWidget *parent, const QueryResult &result,
   bool identityInsert = false;
   QueryResult exported = result;
   if (format == ResultExportFormat::Sql) {
+    if (generic) schema=context.schema;
     if (tableDefinition) {
       schema = kind==DatabaseKind::CnosDb || kind==DatabaseKind::Tdengine || kind==DatabaseKind::Impala || kind==DatabaseKind::ClickHouse || kind==DatabaseKind::Databend || hasOlapWorkbench(kind) || analyticalJdbcDatabaseScope(kind) ? tableDefinition->node.database : tableDefinition->node.schema;
       auto complete = projectTableInsert(result, *tableDefinition, kind);

@@ -345,6 +345,7 @@ public final class Bridge {
             int id = nextSession.getAndIncrement();
             response.data.writeInt(id);
             writeText(response.data, version);
+            writeText(response.data, cap(product, 128));
             sessions.put(id, new Session(connection, loaded.loader()));
         } catch (Exception | LinkageError error) {
             if (connection != null) try { connection.close(); } catch (SQLException ignored) {}

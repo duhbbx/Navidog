@@ -328,7 +328,7 @@ public:
             out << it.key() << it.value();
         out << quint8(spec.verification) << spec.expectedProduct;
         exchange(Operation::Open, data, (spec.connectTimeout + 5) * 1000, {}, [&](QDataStream& in) {
-            in >> session_ >> version_;
+            in >> session_ >> version_ >> product_;
             if (session_ <= 0 || version_.isEmpty())
                 fail("JDBC 辅助进程未返回有效的会话信息");
         });
@@ -583,6 +583,10 @@ private:
         QueryResult result;
         result.cancelled = !exchange(operation, data, readTimeout_ > 0 ? (readTimeout_ + 4) * 1000 : 0,
             token, [&](QDataStream& in) { readResult(in, result, limits.maxRows); });
+        if (genericJdbc_ && !result.cancelled) {
+            result.jdbcProduct=product_;
+            for (auto& part:result.moreResults) part.jdbcProduct=product_;
+        }
         if (!result.cancelled && !autoCommit_) {
             const auto tokens = sql::lex(source, dialect_);
             QString first;
@@ -779,7 +783,7 @@ private:
     sql::Dialect dialect_;
     int readTimeout_;
     qint32 session_ = 0;
-    QString version_;
+    QString version_, product_;
     const bool accessReadOnly_;
     bool supportsTransactions_;
     const bool cypher_, dameng_, yashan_, psm_, isolated_, db2_, hsql_;
