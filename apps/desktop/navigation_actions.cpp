@@ -22,6 +22,7 @@
 #include "components.hpp"
 #include "navidog/rabbitmq_commands.hpp"
 #include "navidog/artemis_commands.hpp"
+#include "navidog/service_bus_commands.hpp"
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
@@ -154,7 +155,8 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::RabbitMqCommands:
   case A::NatsCommands:
   case A::ArtemisCommands:
-  case A::SqsCommands: return Icon::Message;
+  case A::SqsCommands:
+  case A::ServiceBusCommands: return Icon::Message;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
   case A::VectorCommands:
@@ -906,6 +908,32 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       draft(Icon::Export,"发布消息",publish,true);
       added=commands->menuAction();
       added->setObjectName("contextKafkaCommands");
+      break;
+    }
+    case A::ServiceBusCommands: {
+      if (!navidog::serviceBusMessageWorkerAvailable()) break;
+      auto* commands=addIconMenu(menu,Icon::Message,"Service Bus 消息");
+      const auto draft=[&](Icon icon,const QString& label,QJsonObject request,bool publish=false) {
+        if (node.kind=="serviceBusQueue") request["queue"]=node.name;
+        if (node.kind=="serviceBusTopic") request["topic"]=node.name;
+        if (node.kind=="serviceBusSubscription") {
+          request["topic"]=node.schema.section('/',-1);
+          request["subscription"]=node.name;
+        }
+        auto* action=addIconAction(*commands,icon,label,this,[this,id,request] {
+          newQuery(QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Indented)),id);
+        });
+        action->setEnabled(!publish || !readOnly);
+      };
+      if (node.kind!="serviceBusTopic") {
+        draft(Icon::Views,"预览消息",{{"operation","peek"},{"fromSequence","0"},{"count",20}});
+        draft(Icon::Search,"按消息 ID 过滤",{{"operation","peek"},{"messageId",""},{"fromSequence","0"},{"count",100}});
+        draft(Icon::Query,"从序号跟踪消息",{{"operation","follow"},{"fromSequence","0"},{"seconds",10}});
+      }
+      if (node.kind!="serviceBusSubscription")
+        draft(Icon::Export,"发布消息",{{"operation","publish"},{"body",""},{"confirm",""}},true);
+      added=commands->menuAction();
+      added->setObjectName("contextServiceBusCommands");
       break;
     }
     case A::SqsCommands: {

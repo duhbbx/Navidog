@@ -1,4 +1,5 @@
 #include "navidog/sqs_commands.hpp"
+#include "navidog/service_bus_commands.hpp"
 #include "navidog/artemis_commands.hpp"
 #include "rabbitmq_stomp.hpp"
 #include "pulsar_websocket.hpp"
@@ -948,6 +949,23 @@ class HttpServiceDatabase final : public Database {
                 items = response.value(op).toArray();
                 next = response.value("nextPageToken").toString();
             } else items.append(readJson(path + "/" + resourceId(resource.section('/', -1)),cancel).object());
+        } else if (info_.kind==K::ServiceBus && (op=="peek" || op=="follow" || op=="publish")) {
+            const auto request=serviceBusMessageCommand(profile_,command,out.limits);
+            const bool topicTarget=request.value("Queue").toString().isEmpty();
+            const auto parts=profile_.database.split('/');
+            auto path="/subscriptions/"+resourceId(parts.value(0))+"/resourceGroups/"+resourceId(parts.value(1))+
+                "/providers/Microsoft.ServiceBus/namespaces/"+resourceId(parts.value(2));
+            if (topicTarget) {
+                path+="/topics/"+resourceId(request.value("Topic").toString());
+                const auto name=request.value("Subscription").toString();
+                if (!name.isEmpty()) path+="/subscriptions/"+resourceId(name);
+            } else path+="/queues/"+resourceId(request.value("Queue").toString());
+            const auto target=readJson(path+"?api-version=2024-01-01",cancel).object();
+            const auto name=topicTarget?(request.value("Subscription").toString().isEmpty()?
+               request.value("Topic"):request.value("Subscription")):request.value("Queue");
+            if (target.value("name")!=name) fail("Azure ARM 未确认指定的 Service Bus 资源。");
+            out.result=serviceBusMessageResult(profile_,request,out.limits,cancel);
+            return;
         } else if (info_.kind == K::ServiceBus &&
                    (op == "topics" || op == "queues" || (op == "subscriptions" && !topic.isEmpty()))) {
             const auto parts = profile_.database.split('/');
@@ -2212,6 +2230,7 @@ public:
                     node.detail=metadata.value("routingType").toString();
                 }
                 if (info_.kind==K::Sqs) node.kind="sqsQueue";
+                if (info_.kind==K::ServiceBus && parent.key=="queues") node.kind="serviceBusQueue";
                 node.expandable = false;
                 if (info_.kind == K::ServiceBus && parent.key == "topics" && parent.kind == "messageGroup") {
                     node.kind = "serviceBusTopic";

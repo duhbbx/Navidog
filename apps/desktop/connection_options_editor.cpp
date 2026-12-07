@@ -245,6 +245,9 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     input(http, "httpPassword", "密码", true);
     check(http, "saveHttpPassword", "保存密码");
     check(http, "httpBase64", "用 base64 编码传出查询");
+    input(advancedForm,"serviceBusToken","Service Bus 数据令牌",true)
+        ->setToolTip("使用面向 https://servicebus.azure.net/ 的 Entra 访问令牌。ARM 令牌用于目录。");
+    check(advancedForm,"saveServiceBusToken","记住数据令牌（本机加密）");
     auto* script = new PushButton("导出隧道脚本");
     script->setObjectName("exportHttpTunnelScript");
     buttonIcon(script, "file-code");
@@ -346,6 +349,8 @@ void ConnectionOptionsEditor::setProfile(const navidog::ConnectionProfile& p){
     check_["sshRunStartupCommand"]->setChecked(t.runStartupCommand);
     check_["useSsh"]->setChecked(t.enabled);text_["sshHost"]->setText(t.host);number_["sshPort"]->setValue(t.port);text_["sshUser"]->setText(t.user);select_["sshAuthentication"]->setCurrentIndex(int(t.authentication));text_["sshPassword"]->setText(t.password);text_["sshKey"]->setText(t.keyFile);text_["sshPassphrase"]->setText(t.passphrase);text_["knownHosts"]->setText(t.knownHostsFile);check_["saveSshPassword"]->setChecked(t.savePassword && navidog::hasRememberedSecrets(p));check_["saveSshPassphrase"]->setChecked(t.savePassphrase && navidog::hasRememberedSecrets(p));hostKey=t.hostKey;
     check_["useHttp"]->setChecked(h.enabled);text_["httpUrl"]->setText(h.url);check_["httpAuthentication"]->setChecked(h.authentication);text_["httpUser"]->setText(h.user);text_["httpPassword"]->setText(h.password);check_["saveHttpPassword"]->setChecked(h.savePassword && navidog::hasRememberedSecrets(p));check_["httpBase64"]->setChecked(h.base64);check_["useProxy"]->setChecked(h.proxyEnabled);text_["proxyHost"]->setText(h.proxyHost);number_["proxyPort"]->setValue(h.proxyPort);text_["proxyUser"]->setText(h.proxyUser);text_["proxyPassword"]->setText(h.proxyPassword);
+    text_["serviceBusToken"]->setText(p.driver==K::ServiceBus?h.password:QString{});
+    check_["saveServiceBusToken"]->setChecked(p.driver==K::ServiceBus && h.savePassword && navidog::hasRememberedSecrets(p));
     oracleAddress->setCurrentIndex(p.oracle.addressKind==navidog::OracleAddressKind::TNS?1:0);serviceName->setChecked(p.oracle.addressKind!=navidog::OracleAddressKind::SID);sid->setChecked(p.oracle.addressKind==navidog::OracleAddressKind::SID);oracleRole->setCurrentIndex(int(p.oracle.role));externalAuthentication->setChecked(p.oracle.externalAuthentication);text_["oracleClient"]->setText(p.oracle.clientDirectory);text_["oracleConfig"]->setText(p.oracle.configDirectory);savePassword->setChecked(p.savePassword && navidog::hasRememberedSecrets(p));notes_->setPlainText(p.notes);updateEnabled();
 }
 void ConnectionOptionsEditor::apply(navidog::ConnectionProfile& p)const {
@@ -398,6 +403,13 @@ void ConnectionOptionsEditor::apply(navidog::ConnectionProfile& p)const {
         }
     }
     auto& h=p.http;h.enabled=check_["useHttp"]->isChecked();h.url=text_["httpUrl"]->text().trimmed();h.authentication=check_["httpAuthentication"]->isChecked();h.user=text_["httpUser"]->text();h.password=text_["httpPassword"]->text();h.savePassword=check_["saveHttpPassword"]->isChecked();h.base64=check_["httpBase64"]->isChecked();h.proxyEnabled=check_["useProxy"]->isChecked();h.proxyHost=text_["proxyHost"]->text().trimmed();h.proxyPort=number_["proxyPort"]->value();h.proxyUser=text_["proxyUser"]->text();h.proxyPassword=text_["proxyPassword"]->text();
+    if (kind_==K::ServiceBus) {
+        // The existing auxiliary encrypted credential can carry the data-plane
+        // token without enabling an HTTP tunnel for the connection.
+        h={};
+        h.password=text_["serviceBusToken"]->text();
+        h.savePassword=check_["saveServiceBusToken"]->isChecked();
+    }
     p.oracle.addressKind=oracleAddress->currentIndex()==1?navidog::OracleAddressKind::TNS:sid->isChecked()?navidog::OracleAddressKind::SID:navidog::OracleAddressKind::ServiceName;p.oracle.role=navidog::OracleRole(oracleRole->currentIndex());p.oracle.externalAuthentication=externalAuthentication->isChecked();p.oracle.clientDirectory=text_["oracleClient"]->text().trimmed();p.oracle.configDirectory=text_["oracleConfig"]->text().trimmed();p.savePassword=savePassword->isChecked();p.notes=notes_->toPlainText();
 }
 void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
@@ -427,6 +439,9 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(advancedForm,rows_["tdWsLibrary"],kind==K::Tdengine);
     showRow(sessionForm,initialSql_,kind!=K::CnosDb);
     showRow(advancedForm,select_["kafkaSasl"],kind==K::Kafka);
+    showRow(advancedForm,text_["serviceBusToken"],kind==K::ServiceBus);
+    showRow(advancedForm,check_["saveServiceBusToken"],kind==K::ServiceBus);
+    check_["saveServiceBusToken"]->setEnabled(navidog::localSecretStoreAvailable());
     const auto manual=navidog::manualJdbcProfile(kind);
     showRow(advancedForm,text_["jdbcDriverClass"],manual);
     showRow(advancedForm,text_["jdbcConnectionUrl"],manual);

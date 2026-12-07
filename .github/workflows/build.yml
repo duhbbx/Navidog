@@ -172,6 +172,9 @@ jobs:
           $package = "dist/Navidog-Win$env:EDITION-x64"
           New-Item -ItemType Directory -Path $package -Force | Out-Null
           Copy-Item build/Release/navidog.exe $package
+          if (Test-Path 'build/navidog-servicebus-worker.exe') {
+            Copy-Item build/navidog-servicebus-worker.exe $package
+          }
           if (Test-Path 'build/jdbc/navidog-jdbc-bridge.jar') {
             New-Item -ItemType Directory -Path "$package/jdbc" -Force | Out-Null
             Copy-Item build/jdbc/navidog-jdbc-bridge.jar "$package/jdbc"

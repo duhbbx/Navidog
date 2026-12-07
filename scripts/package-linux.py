@@ -38,6 +38,9 @@ def portable(build_dir, package_dir, label):
         shutil.copy2(source_root / "resources/branding/navidog-256.png", app / "navidog.png")
         executable = build_dir / "navidog"
         shutil.copy2(executable, app / "bin/navidog")
+        service_bus_worker = build_dir / "navidog-servicebus-worker"
+        if service_bus_worker.is_file():
+            shutil.copy2(service_bus_worker, app / "bin" / service_bus_worker.name)
         jdbc = build_dir / "jdbc"
         if "NAVIDOG_WITH_JDBC:BOOL=ON" in (build_dir / "CMakeCache.txt").read_text():
             target = app / "lib/navidog/jdbc"

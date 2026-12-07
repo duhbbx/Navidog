@@ -257,7 +257,7 @@ inline QIcon objectIcon(const QString& kind, bool expandable = false) {
         {"rocketBrokers", Icon::Network}, {"rocketGroup", Icon::Users}, {"rocketGroups", Icon::Users},
         {"rocketTopic", Icon::Message}, {"rocketTopics", Icon::Message},
         {"rocketQueues", Icon::Sequence}, {"rocketOffsets", Icon::Sequence},
-        {"sqsQueue", Icon::Message}, {"artemisQueue", Icon::Message}, {"artemisAddress", Icon::Message},
+        {"serviceBusQueue", Icon::Message}, {"sqsQueue", Icon::Message}, {"artemisQueue", Icon::Message}, {"artemisAddress", Icon::Message},
         {"natsInfo", Icon::Info}, {"natsStream", Icon::Message}, {"natsConsumer", Icon::Message},
         {"rabbitQueue", Icon::Message}, {"rabbitQueues", Icon::Message}, {"rabbitBindings", Icon::Link},
         {"rabbitExchange", Icon::Compare}, {"rabbitExchanges", Icon::Compare},

@@ -17,6 +17,7 @@
 #include "navidog/nats_commands.hpp"
 #include "navidog/artemis_commands.hpp"
 #include "navidog/sqs_commands.hpp"
+#include "navidog/service_bus_commands.hpp"
 #include "../src/drivers/rabbitmq_stomp.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
@@ -271,6 +272,29 @@ private slots:
         const auto entry=QJsonDocument::fromJson(previewSql(profile,folders.nodes.last()).toUtf8()).object();
         QCOMPARE(entry.value("resource").toString(),"consumers");
         QCOMPARE(entry.value("vhost").toString(),"team/a");
+    }
+
+    void serviceBusMessageCommandsKeepManagementAndDataCredentialsSeparate() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::ServiceBus;
+        profile.host="management.azure.com";
+        profile.database="00000000-0000-0000-0000-000000000000/resource/fixture-servicebus";
+        profile.readOnly=true;
+        const auto read=serviceBusMessageCommand(profile,{{"operation","peek"},{"topic","events"},
+            {"subscription","fixture"},{"fromSequence","9007199254740993"},{"count",20}}, {5,4096,256});
+        QCOMPARE(read.value("Host").toString(),"fixture-servicebus.servicebus.windows.net");
+        QCOMPARE(read.value("FromSequence").toString(),"9007199254740993");
+        QCOMPARE(read.value("Count").toInt(),5);
+        QVERIFY(!read.contains("Token"));
+        QVERIFY_EXCEPTION_THROWN(serviceBusMessageCommand(profile,{{"operation","peek"},{"topic","events"},
+            {"fromSequence","0"}},{}),std::runtime_error);
+        const QJsonObject publish{{"operation","publish"},{"queue","jobs"},{"body_b64","AP8="},
+            {"confirm","jobs"},{"messageId","fixture-1"}};
+        QVERIFY_EXCEPTION_THROWN(serviceBusMessageCommand(profile,publish,{}),std::runtime_error);
+        profile.readOnly=false;
+        const auto write=serviceBusMessageCommand(profile,publish,{});
+        QCOMPARE(write.value("Body").toString(),"AP8=");
+        QCOMPARE(write.value("MessageID").toString(),"fixture-1");
     }
 
     void sqsRequestsUseTheConfiguredEndpointAndZeroVisibility() {

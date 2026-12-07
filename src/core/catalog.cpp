@@ -924,7 +924,7 @@ QString previewSql(const ConnectionProfile &p, const CatalogNode &node) {
   if (p.driver==DatabaseKind::Pulsar) return pulsarPreviewSql(node);
   if (isHttpMessageBrowser(p.driver) && !node.key.isEmpty()) {
     QJsonObject request{{"operation",node.key}};
-    if (node.kind=="messageResource" || node.kind=="artemisQueue" || node.kind=="artemisAddress" || node.kind=="sqsQueue") request["resource"]=node.object;
+    if (node.kind=="messageResource" || node.kind=="artemisQueue" || node.kind=="artemisAddress" || node.kind=="sqsQueue" || node.kind=="serviceBusQueue") request["resource"]=node.object;
     if (node.kind == "serviceBusTopic") request = {{"operation","subscriptions"},{"topic",node.object.section('/',-1)}};
     if (node.kind == "serviceBusSubscription") request = {{"operation","subscriptions"},{"topic",node.schema.section('/',-1)},{"resource",node.object}};
     return QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Compact));

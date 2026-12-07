@@ -164,28 +164,35 @@ if [[ -f "$obclient" && -n "$ob_root" ]]; then
     fi
   done
 fi
-nebula_enabled="$(sed -n 's/^NAVIDOG_WITH_NEBULA:BOOL=//p' "$build_dir/CMakeCache.txt")"
-nebula_go="$(sed -n 's/^NAVIDOG_GO_EXECUTABLE:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
-if [[ "$nebula_enabled" == ON && -x "$nebula_go" && -x "$build_dir/navidog-nebula-worker" ]]; then
-  helpers="$stage_dir/Contents/Helpers"
-  licenses="$stage_dir/Contents/Resources/licenses"
-  mkdir -p "$helpers"
-  ditto "$build_dir/navidog-nebula-worker" "$helpers/navidog-nebula-worker"
-  go_root="$("$nebula_go" env GOROOT)"
+go_executable="$(sed -n 's/^NAVIDOG_GO_EXECUTABLE:FILEPATH=//p' "$build_dir/CMakeCache.txt")"
+install_go_worker() {
+  local name="$1" sources="$2" label="$3"
+  [[ -x "$go_executable" && -x "$build_dir/$name" ]] || return 0
+  local helpers="$stage_dir/Contents/Helpers" licenses="$stage_dir/Contents/Resources/licenses"
+  mkdir -p "$helpers" "$licenses"
+  ditto "$build_dir/$name" "$helpers/$name"
+  local go_root go_license
+  go_root="$("$go_executable" env GOROOT)"
   go_license="$go_root/LICENSE"
   if [[ ! -f "$go_license" ]]; then go_license="$(dirname "$go_root")/LICENSE"; fi
-  ditto "$go_license" "$licenses/Nebula-Worker-Go-LICENSE"
+  ditto "$go_license" "$licenses/$label-Go-LICENSE"
   (
-    cd apps/tools/nebula_worker
-    GOTOOLCHAIN=local "$nebula_go" list -m -f '{{if .Dir}}{{.Path}} {{.Dir}}{{end}}' all |
+    cd "$sources"
+    GOTOOLCHAIN=local "$go_executable" list -m -f '{{if .Dir}}{{.Path}} {{.Dir}}{{end}}' all |
       while IFS=' ' read -r module root; do
-        if [[ "$module" == navidog.local/* || -z "$root" ]]; then continue; fi
-        name="${module//\//-}"
+        if [[ "$module" == navidog.local/* || "$module" == navidog/* || -z "$root" ]]; then continue; fi
+        local notice module_name="${module//\//-}"
         for notice in LICENSE NOTICE PATENTS; do
-          if [[ -f "$root/$notice" ]]; then ditto "$root/$notice" "$licenses/Nebula-Worker-$name-$notice"; fi
+          if [[ -f "$root/$notice" ]]; then ditto "$root/$notice" "$licenses/$label-$module_name-$notice"; fi
         done
       done
   )
+}
+if [[ "$(sed -n 's/^NAVIDOG_WITH_NEBULA:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
+  install_go_worker navidog-nebula-worker apps/tools/nebula_worker Nebula-Worker
+fi
+if [[ "$(sed -n 's/^NAVIDOG_WITH_SERVICEBUS_AMQP:BOOL=//p' "$build_dir/CMakeCache.txt")" == ON ]]; then
+  install_go_worker navidog-servicebus-worker apps/tools/servicebus_worker ServiceBus-Worker
 fi
 codesign --force --deep --sign - "$stage_dir"
 codesign --verify --deep --strict "$stage_dir"
