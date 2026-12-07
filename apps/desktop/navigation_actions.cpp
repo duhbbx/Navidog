@@ -21,6 +21,7 @@
 #include "redis_tools_dialog.hpp"
 #include "components.hpp"
 #include "navidog/rabbitmq_commands.hpp"
+#include "navidog/artemis_commands.hpp"
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
@@ -151,7 +152,8 @@ Icon nodeActionIcon(navidog::NodeAction action) {
   case A::PulsarCommands:
   case A::RocketMqCommands:
   case A::RabbitMqCommands:
-  case A::NatsCommands: return Icon::Message;
+  case A::NatsCommands:
+  case A::ArtemisCommands: return Icon::Message;
   case A::OpenQueryLibrary: return Icon::Folder;
   case A::NewQuery:
   case A::VectorCommands:
@@ -903,6 +905,28 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       draft(Icon::Export,"发布消息",publish,true);
       added=commands->menuAction();
       added->setObjectName("contextKafkaCommands");
+      break;
+    }
+    case A::ArtemisCommands: {
+      auto* commands=addIconMenu(menu,Icon::Message,"Artemis 消息");
+      const bool queue=node.kind=="artemisQueue";
+      const auto draft=[&](Icon icon,const QString& label,const QJsonObject& request,bool writes=false) {
+        auto* action=addIconAction(*commands,icon,label,this,[this,id,request] {
+          newQuery(QString::fromUtf8(QJsonDocument(request).toJson(QJsonDocument::Indented)),id);
+        });
+        action->setEnabled(!writes || !readOnly);
+      };
+      if (queue) {
+        draft(Icon::Views,"浏览队列消息",{{"operation","browse"},{"resource",node.object},{"page",1},{"count",25}});
+        draft(Icon::Search,"按用户消息 ID 查找",{{"operation","browse"},{"resource",node.object},{"messageId",""}});
+        draft(Icon::Users,"查看队列消费者",{{"operation","consumers"},{"resource",node.object}});
+      } else if (navidog::artemisSubscriptionAvailable())
+        draft(Icon::Query,"临时订阅组播消息",{{"operation","subscribe"},{"address",node.object},
+            {"confirm",""},{"seconds",5}},true);
+      draft(Icon::Export,queue?"发布到队列":"发布到地址",{{"operation","publish"},{"resource",node.object},
+            {"target",queue?"queue":"address"},{"confirm",""},{"body",""}},true);
+      added=commands->menuAction();
+      added->setObjectName("contextArtemisCommands");
       break;
     }
     case A::NatsCommands: {

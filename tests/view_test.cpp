@@ -15,6 +15,7 @@
 #include "navidog/rocketmq_commands.hpp"
 #include "navidog/rabbitmq_commands.hpp"
 #include "navidog/nats_commands.hpp"
+#include "navidog/artemis_commands.hpp"
 #include "../src/drivers/rabbitmq_stomp.hpp"
 #include "navidog/oscar.hpp"
 #include "navidog/sequence_design.hpp"
@@ -269,6 +270,24 @@ private slots:
         const auto entry=QJsonDocument::fromJson(previewSql(profile,folders.nodes.last()).toUtf8()).object();
         QCOMPARE(entry.value("resource").toString(),"consumers");
         QCOMPARE(entry.value("vhost").toString(),"team/a");
+    }
+
+    void artemisCommandsUseExactManagementTargets() {
+        const auto browse=parseArtemisCommand(true,{{"operation","browse"},{"resource","owned/jobs"},
+            {"messageId","ID:one'two"},{"page",2},{"count",20}}, {4,4096,256});
+        QCOMPARE(browse.page,2);
+        QCOMPARE(browse.count,4);
+        QCOMPARE(browse.filter,"AMQUserID = 'ID:one''two'");
+        QCOMPARE(artemisQueueMBean("0.0.0.0","a*","ANYCAST","queue,\"b?"),
+            QString("org.apache.activemq.artemis:broker=\"0.0.0.0\",component=addresses,address=\"a\\*\","
+                    "subcomponent=queues,routing-type=\"anycast\",queue=\"queue,\\\"b\\?\""));
+        const QJsonObject write{{"operation","publish"},{"resource","owned/jobs"},{"confirm","owned/jobs"},
+            {"body_b64","AP8="}};
+        QVERIFY(parseArtemisCommand(false,write,{}).binary);
+        QVERIFY_EXCEPTION_THROWN(parseArtemisCommand(true,write,{}),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(parseArtemisCommand(false,{{"operation","subscribe"},{"address","a::q"},{"confirm","a::q"}},{}),std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(parseArtemisCommand(false,{{"operation","publish"},{"resource","jobs"},{"confirm","jobs"},
+            {"body","fixture"},{"password","unexpected"}},{}),std::runtime_error);
     }
 
     void jetStreamCommandsPreserveSubjectsAndIntegerSequences() {

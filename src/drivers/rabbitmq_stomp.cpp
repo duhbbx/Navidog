@@ -45,7 +45,9 @@ QByteArray unescape(const QByteArray& value) {
     return result;
 }
 
-QByteArray headerValue(QByteArray value) {
+}
+
+QByteArray escapeStompHeader(QByteArray value) {
     value.replace("\\","\\\\");
     value.replace("\r","\\r");
     value.replace("\n","\\n");
@@ -53,14 +55,12 @@ QByteArray headerValue(QByteArray value) {
     return value;
 }
 
-}
-
 QByteArray rabbitMqStreamDestination(const QString& queue) {
     auto name=queue.toUtf8();
     // RabbitMQ's STOMP destination parser decodes uppercase %2F only.
     if (name.contains("%2F")) fail("此队列名称无法在 RabbitMQ STOMP 中无歧义地表示。");
     name.replace("/","%2F");
-    return "/amq/queue/"+headerValue(name);
+    return "/amq/queue/"+escapeStompHeader(name);
 }
 
 std::optional<StompFrame> takeStompFrame(QByteArray& buffer) {

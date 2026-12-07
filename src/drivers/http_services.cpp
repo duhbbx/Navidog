@@ -1,3 +1,5 @@
+#include "navidog/artemis_commands.hpp"
+#include "rabbitmq_stomp.hpp"
 #include "pulsar_websocket.hpp"
 #include "navidog/json_integer.hpp"
 #include "navidog/catalog.hpp"
@@ -678,6 +680,150 @@ class HttpServiceDatabase final : public Database {
         }
     }
 
+    QJsonValue artemisRequest(const QJsonObject& request,const Cancellation& cancel,
+                               QueryResult* delivery=nullptr) {
+        auto headers=headers_;
+        headers<<qMakePair(QByteArray("Content-Type"),QByteArray("application/json"));
+        auto body=QJsonDocument(request).toJson(QJsonDocument::Compact);
+        native::HttpResponse response;
+        try {
+            response=transport_.request("POST","/console/jolokia",body,headers,cancel,timeout_);
+        } catch (...) {
+            if (!delivery) throw;
+            body.fill(char(0));
+            delivery->executionUnknown=true;
+            delivery->error="Artemis 发布结果未知，请先核对目标。";
+            return {};
+        }
+        if (delivery) body.fill(char(0));
+        const auto document=QJsonDocument::fromJson(response.body);
+        const auto reply=document.object();
+        if (delivery && (response.cancelled || response.status>=500 ||
+            (response.status==200 && reply.value("status").toInt()!=200 &&
+             reply.value("status").toInt()!=401 && reply.value("status").toInt()!=403))) {
+            delivery->executionUnknown=true;
+            delivery->error="Artemis 发布结果未知，请先核对目标。";
+            return {};
+        }
+        if (response.cancelled) throw Interrupted{};
+        if (response.status!=200 || reply.value("status").toInt()!=200 || !reply.contains("value")) {
+            const auto status=response.status!=200?response.status:reply.value("status").toInt();
+            fail(QString("Artemis Jolokia 请求失败（%1），请检查资源和操作权限。").arg(status));
+        }
+        return reply.value("value");
+    }
+
+    QJsonValue artemisExec(const QString& mbean,const QString& method,const QJsonArray& args,
+                           const Cancellation& cancel,QueryResult* delivery=nullptr) {
+        return artemisRequest({{"type","exec"},{"mbean",mbean},{"operation",method},{"arguments",args}},cancel,delivery);
+    }
+
+    QJsonObject artemisList(bool queues,const QString& name,int page,int count,const Cancellation& cancel) {
+        QJsonObject filter;
+        if (!name.isEmpty()) filter={{"field","name"},{"operation","EQUALS"},{"value",name}};
+        const auto options=QString::fromUtf8(QJsonDocument(filter).toJson(QJsonDocument::Compact));
+        const QString method=queues?"listQueues(java.lang.String,int,int)":"listAddresses(java.lang.String,int,int)";
+        const auto response=artemisExec(artemisBrokerMBean(profile_.database),method,{options,page,count},cancel);
+        const auto data=QJsonDocument::fromJson(response.toString().toUtf8()).object();
+        if (!data.value("data").isArray()) fail("Artemis 目录响应格式无效。");
+        return data;
+    }
+
+    void artemisOperation(const QJsonObject& input,native::Collector& out,const Cancellation& cancel) {
+        using O=ArtemisCommand::Operation;
+        const auto command=parseArtemisCommand(profile_.readOnly,input,out.limits);
+        const auto operation=command.operation;
+        auto& result=out.result;
+        const bool addressTarget=operation==O::Addresses || operation==O::Subscribe ||
+            (operation==O::Publish && command.target=="address");
+        const bool list=operation==O::Queues || operation==O::Addresses;
+        const auto resource=operation==O::Subscribe?command.address:command.resource;
+        const auto page=artemisList(!addressTarget,resource,command.page,list?command.count:2,cancel);
+        const auto records=page.value("data").toArray();
+        const auto clip=[&](const QString& value) {
+            const auto count=qMax(1,out.limits.maxCellBytes/int(sizeof(QChar)));
+            result.cellTruncated|=value.size()>count;
+            return value.left(count);
+        };
+        if (list) {
+            result.columns=QStringList{"资源","信息","下一页"};
+            const auto next=jsonInteger(page.value("count"))>qint64(command.page)*command.count;
+            for (const auto& entry:records) {
+                if (cancel->load()) break;
+                const auto record=entry.toObject();
+                const auto name=record.value("name").toString();
+                if (name.isEmpty() || (!resource.isEmpty() && name!=resource)) continue;
+                if (!out.add({clip(name),documentText(out,record),next?QString::number(command.page+1):QString{}})) break;
+            }
+            result.truncated|=next;
+            return;
+        }
+        const auto record=records.isEmpty()?QJsonObject{}:records.first().toObject();
+        if (records.size()!=1 || record.value("name").toString()!=resource)
+            fail("找不到唯一匹配的 Artemis 目标，请刷新目录。");
+        const auto address=addressTarget?resource:record.value("address").toString();
+        const auto mbean=addressTarget?artemisAddressMBean(profile_.database,address):
+            artemisQueueMBean(profile_.database,address,record.value("routingType").toString(),resource);
+        if (operation==O::Subscribe) {
+            const auto routes=artemisRequest({{"type","read"},{"mbean",mbean},{"attribute","RoutingTypes"}},cancel).toArray();
+            if (routes.size()!=1 || routes.first().toString().compare("MULTICAST",Qt::CaseInsensitive)!=0)
+                fail("临时订阅仅适用于只允许 MULTICAST 的现有地址。");
+            // Refuse an exact queue-name conflict before subscribing by address.
+            if (!artemisList(true,resource,1,2,cancel).value("data").toArray().isEmpty())
+                fail("此地址与已有队列同名，请选择单独的组播地址。");
+            result=native::artemisSubscribe(transport_,profile_,command,out.limits,qMin(timeout_,15000),cancel);
+            return;
+        }
+        if (operation==O::Publish) {
+            if (address.contains("::") || resource.contains("::")) fail("目标名称包含保留的 FQQN 分隔符。");
+            if (cancel->load()) throw Interrupted{};
+            const auto reply=artemisExec(mbean,"sendMessage(java.util.Map,int,java.lang.String,boolean,java.lang.String,java.lang.String,boolean)",
+                {QJsonObject{},command.binary?4:3,command.body,command.durable,profile_.user,profile_.password,true},
+                cancel,&result);
+            if (result.executionUnknown) return;
+            const auto id=reply.toString();
+            if (id.isEmpty()) {
+                result.executionUnknown=true;
+                result.error="Artemis 未返回消息 ID，请先核对发布结果。";
+                return;
+            }
+            result.affectedRows=1;
+            result.columns=QStringList{"目标","消息 ID"};
+            out.add({clip(resource),clip(id)});
+            return;
+        }
+        if (operation==O::Consumers) {
+            const auto data=QJsonDocument::fromJson(artemisExec(mbean,"listConsumersAsJSON",{},cancel).toString().toUtf8());
+            if (!data.isArray()) fail("Artemis 消费者列表响应无效。");
+            result.columns=QStringList{"消费者","会话","客户端","状态与统计"};
+            for (const auto& value:data.array()) {
+                if (cancel->load()) break;
+                const auto record=value.toObject();
+                if (!out.add({clip(record.value("consumerID").toVariant().toString()),
+                    clip(record.value("sessionID").toVariant().toString()),clip(record.value("clientID").toString()),
+                    documentText(out,record)})) break;
+            }
+            return;
+        }
+        const auto pageSize=command.count;
+        const auto data=artemisExec(mbean,"browse(int,int,java.lang.String)",
+            {command.page,pageSize,command.filter},cancel);
+        if (!data.isArray()) fail("Artemis 消息列表响应无效。");
+        result.columns=QStringList{"消息 ID","用户消息 ID","类型","时间戳","正文","详情"};
+        const auto recordsPage=data.toArray();
+        for (const auto& entry:recordsPage) {
+            if (cancel->load()) break;
+            const auto message=entry.toObject();
+            const auto body=message.value("text").isString()?message.value("text"):message.value("body");
+            const auto text=body.isArray()?QString::fromUtf8(QJsonDocument(body.toArray()).toJson(QJsonDocument::Compact)):
+                body.toVariant().toString();
+            if (!out.add({message.value("messageID").toVariant().toString(),clip(message.value("userID").toString()),
+                message.value("type").toVariant().toString(),message.value("timestamp").toVariant().toString(),
+                clip(text),documentText(out,message)})) break;
+        }
+        result.truncated|=recordsPage.size()>=pageSize;
+    }
+
     void messageOperation(const QJsonObject &command, native::Collector &out, const Cancellation &cancel) {
         const auto op = command.value("operation").toString();
         const auto resource = command.value("resource").toString();
@@ -738,16 +884,9 @@ class HttpServiceDatabase final : public Database {
                 if (!response.value("nextLink").toString().isEmpty())
                     next = QString::number(qint64(qMax(0, command.value("offset").toInt())) + items.size());
             } else items.append(response);
-        } else if (info_.kind == K::Artemis && (op == "queues" || op == "addresses")) {
-            const auto broker = profile_.database.isEmpty() ? QString("0.0.0.0") : profile_.database;
-            static const QRegularExpression safeBroker("^[A-Za-z0-9_.-]{1,128}$");
-            if (!safeBroker.match(broker).hasMatch()) fail("Artemis Broker 名称无效");
-            const auto target = "/console/jolokia/read/" + QUrl::toPercentEncoding("org.apache.activemq.artemis:broker=\"" + broker + "\"") +
-                                (op == "queues" ? "/QueueNames" : "/AddressNames");
-            const auto response = readJson(target,cancel).object();
-            if (response.value("status").toInt() != 200 || !response.value("value").isArray()) fail("Artemis 管理接口未返回资源列表");
-            for (const auto &value : response.value("value").toArray())
-                if (resource.isEmpty() || value.toString() == resource) items.append(QJsonObject{{"name",value}});
+        } else if (info_.kind==K::Artemis) {
+            artemisOperation(command,out,cancel);
+            return;
         } else fail("此消息工作区支持资源列表和只读信息");
         out.result.columns = QStringList{"资源", "信息", "下一页"};
         for (int i = 0; i < items.size(); ++i) {
@@ -1549,6 +1688,10 @@ class HttpServiceDatabase final : public Database {
     }
 
     QString detect(const Cancellation &cancel) {
+        if (info_.kind==K::Artemis) {
+            return artemisRequest({{"type","read"},{"mbean",artemisBrokerMBean(profile_.database)},
+                {"attribute","Version"}},cancel).toString();
+        }
         if (isHttpMessageBrowser(info_.kind)) {
             native::Collector probe({1, 4096, 512});
             messageOperation(QJsonObject{{"operation", messageGroups().first().first}}, probe, cancel);
@@ -1614,6 +1757,15 @@ public:
     explicit HttpServiceDatabase(const ConnectionProfile &profile)
         : info_(*httpServiceInfo(profile.driver)), profile_(profile), transport_(profile), user_(profile.user),
           timeout_(1000 * profile.advanced.connectTimeout) {
+        if (info_.kind==K::Artemis) {
+            QUrl origin;
+            origin.setScheme(profile.tls?"https":"http");
+            auto host=profile.host;
+            if (host.startsWith('[') && host.endsWith(']')) host=host.mid(1,host.size()-2);
+            origin.setHost(host);
+            origin.setPort(profile.port);
+            headers_<<qMakePair(QByteArray("Origin"),origin.toEncoded());
+        }
         if (info_.kind == K::CosmosDb && !profile.password.isEmpty())
             headers_ << qMakePair(QByteArray("Authorization"), QUrl::toPercentEncoding("type=aad&ver=1.0&sig=" + profile.password));
         if (info_.auth == Auth::Basic && !user_.isEmpty())
@@ -1970,8 +2122,14 @@ public:
                 auto node = parent;
                 node.object = row.value(0).toString();
                 if (node.object.isEmpty()) continue;
-                node.name = node.object.section('/', -1);
+                node.name=info_.kind==K::Artemis?node.object:node.object.section('/',-1);
                 node.kind = "messageResource";
+                if (info_.kind==K::Artemis) {
+                    node.kind=parent.key=="queues"?"artemisQueue":"artemisAddress";
+                    const auto metadata=QJsonDocument::fromJson(row.value(1).toString().toUtf8()).object();
+                    node.schema=metadata.value("address").toString();
+                    node.detail=metadata.value("routingType").toString();
+                }
                 node.expandable = false;
                 if (info_.kind == K::ServiceBus && parent.key == "topics" && parent.kind == "messageGroup") {
                     node.kind = "serviceBusTopic";

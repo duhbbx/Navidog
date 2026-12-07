@@ -13,6 +13,7 @@ Navidog is a native database workbench built with C++ and Qt Widgets. Manage con
 
 [0.57.43 TiDB object operations and table constraints](docs/release-0.57.43.md)
 
+- [0.58.51 ActiveMQ Artemis queue browsing and messaging](docs/release-0.58.51.md)
 - [0.58.50 NATS JetStream publishing and message preview](docs/release-0.58.50.md)
 - [0.58.49 RabbitMQ consumers and messages](docs/release-0.58.49.md)
 - [0.58.48 Apache RocketMQ message workbench](docs/release-0.58.48.md)
