@@ -229,6 +229,298 @@ Rows query(Database& db, JdbcMetadata kind, const QString& schema, const QString
 }
 }
 
+bool genericJdbcTransactionalProduct(const QString& product) {
+    static const QStringList products{"PostgreSQL","Microsoft SQL Server","H2","HSQL Database Engine","Apache Derby"};
+    return products.contains(product,Qt::CaseInsensitive);
+}
+
+GenericJdbcNames readGenericJdbcNames(Database& db,const Cancellation& cancel) {
+    const auto rows=query(db,JdbcMetadata::GenericCapabilities,{}, {},1,cancel);
+    if (rows.result.cancelled || cancel->load() || rows.result.truncated || rows.result.cellTruncated ||
+        rows.result.rows.size()!=1)
+        throw std::runtime_error("无法读取通用 JDBC 连接的目录能力。");
+    const auto& row=rows.result.rows.front();
+    const auto get=[&](const char* name) { return rows.get(row,name).toString(); };
+    GenericJdbcNames names;
+    names.catalog=get("CURRENT_CATALOG");
+    names.currentSchema=get("CURRENT_SCHEMA");
+    names.quote=get("IDENTIFIER_QUOTE").trimmed();
+    names.separator=get("CATALOG_SEPARATOR");
+    names.product=get("PRODUCT_NAME");
+    names.catalogFirst=get("CATALOG_FIRST")!="false";
+    names.usesCatalog=get("CATALOGS_IN_DML")=="true";
+    names.usesSchema=get("SCHEMAS_IN_DML")=="true";
+    names.serializable=get("TRANSACTIONS")=="true" && get("SERIALIZABLE")=="true";
+    names.writable=get("DRIVER_READ_ONLY")=="false";
+    return names;
+}
+
+QString GenericJdbcNames::identifier(const QString& name) const {
+    static const QRegularExpression bare(R"(\A[A-Za-z_][A-Za-z0-9_]*\z)");
+    if (name.isEmpty() || name.size()>512 || name.contains(QChar::Null) ||
+        std::any_of(name.begin(),name.end(),[](QChar ch) { return ch.category()==QChar::Other_Control; }))
+        throw std::runtime_error("JDBC 标识符无效。");
+    if (quote.isEmpty() && bare.match(name).hasMatch()) return name;
+    const auto closing=quote=="[" ? QString("]") : quote;
+    if (quote!="\"" && quote!="`" && quote!="[")
+        throw std::runtime_error("JDBC 驱动未提供受支持的标识符引号。");
+    auto escaped=name;
+    escaped.replace(closing,closing+closing);
+    // Closing-delimiter doubling is interpreted differently on some JDBC backends.
+    // Backslashes are safe only when the product's quoting semantics are known.
+    if (escaped.contains('\\')) throw std::runtime_error("通用 JDBC 无法安全引用含反斜杠的标识符。");
+    return quote+escaped+closing;
+}
+
+QString GenericJdbcNames::relation(const CatalogNode& node) const {
+    if (node.database!=catalog)
+        throw std::runtime_error("JDBC 会话的 Catalog 已变化，请刷新目录。");
+    if (!usesSchema && node.schema!=currentSchema)
+        throw std::runtime_error("此 JDBC 驱动无法在语句中安全限定所选 Schema。");
+    if (usesSchema && node.schema.isEmpty() && !currentSchema.isEmpty())
+        throw std::runtime_error("无法通过 SQL 无歧义地访问此空 Schema。");
+    QString result=identifier(node.object);
+    if (usesSchema && !node.schema.isEmpty()) result=identifier(node.schema)+'.'+result;
+    if (usesCatalog && !catalog.isEmpty()) {
+        if (separator!="." && separator!=":")
+            throw std::runtime_error("JDBC 驱动提供了未知的 Catalog 分隔符。");
+        const auto quoted=identifier(catalog);
+        result=catalogFirst ? quoted+separator+result : result+separator+quoted;
+    }
+    return result;
+}
+
+namespace {
+using M=JdbcMetadata;
+
+bool genericJdbcScope(const Rows& rows,const QVector<QVariant>& row,const CatalogNode& parent,
+                      const char* catalog,const char* schema,const char* object=nullptr) {
+    return rows.get(row,catalog).toString()==parent.database &&
+        rows.get(row,schema).toString()==parent.schema &&
+        (!object || rows.get(row,object).toString()==parent.object);
+}
+
+void requireGenericMetadata(const Rows& rows,const Cancellation& cancel) {
+    if (rows.result.cancelled || cancel->load()) throw std::runtime_error("JDBC 元数据读取已停止。");
+    if (rows.result.truncated || rows.result.cellTruncated)
+        throw std::runtime_error("JDBC 元数据未完整返回，请缩小目录范围后重试。");
+}
+
+CatalogResult loadGenericJdbcCatalog(Database& db,const CatalogNode& parent,const Cancellation& cancel) {
+    CatalogResult out;
+    const auto append=[&](QString kind,QString name,QString detail={},bool expandable=true,QString comment={}) -> CatalogNode& {
+        auto node=parent;
+        node.kind=std::move(kind);
+        node.name=std::move(name);
+        node.detail=std::move(detail);
+        node.comment=std::move(comment);
+        node.expandable=expandable;
+        out.nodes<<std::move(node);
+        return out.nodes.last();
+    };
+    const auto load=[&](M kind) {
+        auto rows=query(db,kind,parent.schema,parent.object,10000,cancel);
+        out.cancelled=out.cancelled || rows.result.cancelled || cancel->load();
+        out.truncated=out.truncated || rows.result.truncated || rows.result.cellTruncated;
+        return rows;
+    };
+    const auto names=readGenericJdbcNames(db,cancel);
+    if (parent.kind=="connection") {
+        const auto all=load(M::GenericSchemas);
+        QSet<QString> present;
+        const auto scope=[&](const QString& schema) {
+            if (present.contains(schema)) return;
+            present.insert(schema);
+            auto& node=append("schema",schema.isEmpty()?QString("默认范围"):schema);
+            node.database=names.catalog;
+            node.schema=schema;
+        };
+        if (all.result.cellTruncated) return out;
+        for (const auto& row:all.result.rows)
+            if (all.get(row,"TABLE_CATALOG").isNull() || all.get(row,"TABLE_CATALOG").toString()==names.catalog)
+                scope(all.get(row,"TABLE_SCHEM").toString());
+        if (present.isEmpty()) scope(names.currentSchema);
+        return out;
+    }
+    if (parent.database!=names.catalog)
+        throw std::runtime_error("JDBC 会话的 Catalog 已变化，请刷新目录。");
+    if (parent.kind=="schema") {
+        append("tables","表");
+        append("views","视图");
+        append("materializedViews","物化视图");
+        append("functions","函数");
+        append("procedures","存储过程");
+    } else if (parent.kind=="tables" || parent.kind=="views" || parent.kind=="materializedViews") {
+        const auto records=load(M::GenericRelations);
+        if (records.result.cellTruncated) return out;
+        QSet<QString> seen;
+        for (const auto& row:records.result.rows) {
+            if (!genericJdbcScope(records,row,parent,"TABLE_CAT","TABLE_SCHEM")) continue;
+            const auto name=records.get(row,"TABLE_NAME").toString();
+            const auto type=records.get(row,"TABLE_TYPE").toString().toUpper();
+            const auto kind=type=="MATERIALIZED VIEW"?QString("materializedView"):tableType(type);
+            if (name.isEmpty() || seen.contains(name) || kind+"s"!=parent.kind) continue;
+            seen.insert(name);
+            auto& node=append(kind,name,type,true,records.get(row,"REMARKS").toString());
+            node.object=name;
+            if (kind=="table")
+                node.tableProperties["genericJdbcCanWrite"]=names.writable && names.serializable &&
+                    genericJdbcTransactionalProduct(names.product);
+        }
+    } else if (parent.kind=="table" || parent.kind=="view" || parent.kind=="materializedView") {
+        append("columns","字段").tableProperties["jdbcRelationKind"]=parent.kind;
+        if (parent.kind=="table") {
+            append("primaryKeys","主键");
+            append("indexes","索引");
+            append("foreignKeys","外键");
+        }
+    } else if (parent.kind=="columns") {
+        const auto records=load(M::GenericColumns);
+        if (records.result.cellTruncated) return out;
+        for (const auto& row:records.result.rows) {
+            if (!genericJdbcScope(records,row,parent,"TABLE_CAT","TABLE_SCHEM","TABLE_NAME")) continue;
+            const auto name=records.get(row,"COLUMN_NAME").toString();
+            if (name.isEmpty()) continue;
+            append("column",name,columnType(records,row),false,
+                   records.get(row,"REMARKS").toString());
+        }
+    } else if (parent.kind=="primaryKeys" || parent.kind=="indexes" || parent.kind=="foreignKeys") {
+        const bool primary=parent.kind=="primaryKeys", foreign=parent.kind=="foreignKeys";
+        const auto records=load(primary?M::GenericPrimaryKeys:foreign?M::GenericForeignKeys:M::GenericIndexes);
+        if (records.result.cellTruncated) return out;
+        QMap<QString,QMap<int,QString>> fields;
+        QMap<QString,QVariantMap> properties;
+        for (const auto& row:records.result.rows) {
+            if (!genericJdbcScope(records,row,parent,foreign?"FKTABLE_CAT":"TABLE_CAT",
+                    foreign?"FKTABLE_SCHEM":"TABLE_SCHEM",foreign?"FKTABLE_NAME":"TABLE_NAME")) continue;
+            auto key=records.get(row,primary?"PK_NAME":foreign?"FK_NAME":"INDEX_NAME").toString();
+            const auto field=records.get(row,foreign?"FKCOLUMN_NAME":"COLUMN_NAME").toString();
+            const auto position=records.get(row,primary || foreign?"KEY_SEQ":"ORDINAL_POSITION").toInt();
+            if (key.isEmpty() && primary) key="PRIMARY KEY";
+            if (key.isEmpty() && foreign && position>0) {
+                append("foreignKey",field,
+                    field+" → "+records.get(row,"PKTABLE_NAME").toString()+"."+records.get(row,"PKCOLUMN_NAME").toString(),false);
+                continue;
+            }
+            if (key.isEmpty() || field.isEmpty() || position<1) continue;
+            fields[key][position]=foreign ? field+" → "+records.get(row,"PKCOLUMN_NAME").toString() : field;
+            if (foreign) {
+                properties[key]["引用 Catalog"]=records.get(row,"PKTABLE_CAT");
+                properties[key]["引用 Schema"]=records.get(row,"PKTABLE_SCHEM");
+                properties[key]["引用表"]=records.get(row,"PKTABLE_NAME");
+            } else if (!primary) {
+                properties[key]["唯一"]=records.get(row,"NON_UNIQUE").toString()=="false"?"是":"否";
+                properties[key]["条件"]=records.get(row,"FILTER_CONDITION");
+            }
+        }
+        for (auto it=fields.cbegin();it!=fields.cend();++it)
+            append(primary?"primaryKey":foreign?"foreignKey":"index",it.key(),
+                QStringList(it.value().values()).join(", "),false).tableProperties=properties.value(it.key());
+    } else if (parent.kind=="functions" || parent.kind=="procedures") {
+        const bool function=parent.kind=="functions";
+        const auto records=load(function?M::GenericFunctions:M::GenericProcedures);
+        if (records.result.cellTruncated) return out;
+        for (const auto& row:records.result.rows) {
+            if (!genericJdbcScope(records,row,parent,function?"FUNCTION_CAT":"PROCEDURE_CAT",
+                                                   function?"FUNCTION_SCHEM":"PROCEDURE_SCHEM")) continue;
+            const auto name=records.get(row,function?"FUNCTION_NAME":"PROCEDURE_NAME").toString();
+            if (name.isEmpty()) continue;
+            const auto identity=records.get(row,"SPECIFIC_NAME").toString();
+            auto& node=append(function?"function":"procedure",name,identity,!identity.isEmpty(),records.get(row,"REMARKS").toString());
+            node.object=name;
+            node.key=identity;
+            node.tableProperties["jdbcFunction"]=function;
+        }
+    } else if (parent.kind=="function" || parent.kind=="procedure") {
+        if (!parent.key.isEmpty()) append("parameters","参数");
+    } else if (parent.kind=="parameters" && !parent.key.isEmpty()) {
+        const bool function=parent.tableProperties.value("jdbcFunction").toBool();
+        const auto records=load(function?M::GenericFunctionColumns:M::GenericProcedureColumns);
+        if (records.result.cellTruncated) return out;
+        for (const auto& row:records.result.rows) {
+            if (!genericJdbcScope(records,row,parent,function?"FUNCTION_CAT":"PROCEDURE_CAT",
+                    function?"FUNCTION_SCHEM":"PROCEDURE_SCHEM",function?"FUNCTION_NAME":"PROCEDURE_NAME") ||
+                records.get(row,"SPECIFIC_NAME").toString()!=parent.key) continue;
+            const auto position=records.get(row,"ORDINAL_POSITION").toInt();
+            auto name=records.get(row,"COLUMN_NAME").toString();
+            if (name.isEmpty()) name=position==0?QString("返回值"):QString("参数 %1").arg(position);
+            append("parameter",name,records.get(row,"TYPE_NAME").toString(),false);
+        }
+    }
+    return out;
+}
+}
+
+TableDefinition readGenericJdbcTable(Database& db,const CatalogNode& node,const Cancellation& cancel,bool details) {
+    const auto names=readGenericJdbcNames(db,cancel);
+    names.relation(node);
+    const auto relations=query(db,M::GenericRelations,node.schema,node.object,256,cancel);
+    requireGenericMetadata(relations,cancel);
+    int matches=0;
+    TableDefinition table;
+    table.node=node;
+    for (const auto& row:relations.result.rows) {
+        if (!genericJdbcScope(relations,row,node,"TABLE_CAT","TABLE_SCHEM","TABLE_NAME")) continue;
+        const auto type=relations.get(row,"TABLE_TYPE").toString().toUpper();
+        const auto kind=type=="MATERIALIZED VIEW"?QString("materializedView"):tableType(type);
+        if (kind!=node.kind) continue;
+        ++matches;
+        table.node.detail=type;
+        table.comment=relations.get(row,"REMARKS").toString();
+    }
+    if (matches!=1) throw std::runtime_error("无法精确唯一识别当前 JDBC 表或视图，请刷新目录。");
+    const auto columns=query(db,M::GenericColumns,node.schema,node.object,1024,cancel);
+    requireGenericMetadata(columns,cancel);
+    QMap<int,TableColumn> ordered;
+    QMap<int,int> sqlTypes;
+    QSet<QString> fieldNames;
+    for (const auto& row:columns.result.rows) {
+        if (!genericJdbcScope(columns,row,node,"TABLE_CAT","TABLE_SCHEM","TABLE_NAME")) continue;
+        TableColumn field;
+        field.name=field.originalName=columns.get(row,"COLUMN_NAME").toString();
+        field.type=columnType(columns,row);
+        field.defaultExpression=columns.get(row,"COLUMN_DEF").toString();
+        field.comment=columns.get(row,"REMARKS").toString();
+        field.nullable=columns.get(row,"NULLABLE").toInt()!=0;
+        field.autoIncrement=columns.get(row,"IS_AUTOINCREMENT").toString()=="YES";
+        if (field.autoIncrement || columns.get(row,"IS_GENERATEDCOLUMN").toString()=="YES")
+            field.protectedReason="JDBC 标识字段或生成字段。";
+        const auto position=columns.get(row,"ORDINAL_POSITION").toInt();
+        if (field.name.isEmpty() || position<1 || ordered.contains(position) || fieldNames.contains(field.name))
+            throw std::runtime_error("JDBC 字段名称或位置不完整。");
+        fieldNames.insert(field.name);
+        sqlTypes.insert(position,columns.get(row,"DATA_TYPE").toInt());
+        ordered.insert(position,std::move(field));
+    }
+    if (ordered.isEmpty()) throw std::runtime_error("未读取到 JDBC 字段。");
+    QVariantList types;
+    for (auto entry=ordered.cbegin();entry!=ordered.cend();++entry) {
+        table.columns<<entry.value();
+        types<<sqlTypes.value(entry.key());
+    }
+    table.node.tableProperties["jdbcColumnTypes"]=types;
+    table.exists=true;
+    if (node.kind=="table") {
+        const auto keys=query(db,M::GenericPrimaryKeys,node.schema,node.object,1024,cancel);
+        requireGenericMetadata(keys,cancel);
+        QSet<int> positions;
+        for (const auto& row:keys.result.rows) {
+            if (!genericJdbcScope(keys,row,node,"TABLE_CAT","TABLE_SCHEM","TABLE_NAME")) continue;
+            const auto name=keys.get(row,"COLUMN_NAME").toString();
+            const auto position=keys.get(row,"KEY_SEQ").toInt();
+            const auto field=std::find_if(table.columns.begin(),table.columns.end(),[&](const auto& col) { return col.name==name; });
+            if (field==table.columns.end() || field->primaryKey || position<1 || positions.contains(position))
+                throw std::runtime_error("JDBC 主键元数据不完整。");
+            positions.insert(position);
+            field->primaryKey=position;
+            field->nullable=false;
+            table.primaryKeyName=keys.get(row,"PK_NAME").toString();
+        }
+    }
+    table.detailsLoaded=details;
+    return table;
+}
+
 QString requirePostgresJdbcDatabase(Database& db,const QString& expected,const Cancellation& cancel,DatabaseKind kind) {
     const PostgresCatalogNames names(kind);
     const auto result=db.execute("SELECT "+names.builtin("current_database")+"()",{2,8192,1024},cancel);
@@ -252,6 +544,7 @@ void gaussTransaction(Database& db,TransactionAction action,const Cancellation& 
 }
 
 CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, const CatalogNode& parent, const Cancellation& cancel) {
+    if (isGenericJdbc(profile.driver)) return loadGenericJdbcCatalog(db,parent,cancel);
     if (isInterSystems(profile.driver)) {
         if (parent.kind=="connection") return loadInterSystemsNamespaces(profile,cancel);
         if (parent.kind=="database") return loadInterSystemsSchemas(db,profile,parent,cancel);

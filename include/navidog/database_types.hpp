@@ -163,6 +163,9 @@ constexpr bool usesSparkObjectDialect(DatabaseKind kind) {
 constexpr bool isHiveThrift(DatabaseKind kind) {
     return kind == DatabaseKind::Hive || kind == DatabaseKind::SparkSql;
 }
+constexpr bool isGenericJdbc(DatabaseKind kind) {
+    return kind == DatabaseKind::CustomJdbc || kind == DatabaseKind::JdbcX;
+}
 constexpr bool isManualJdbc(DatabaseKind kind) {
     switch (kind) {
     case DatabaseKind::CustomJdbc:

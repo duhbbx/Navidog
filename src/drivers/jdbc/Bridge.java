@@ -19,7 +19,7 @@ public final class Bridge {
     private static final int CANCEL = 0, OPEN = 1, CLOSE = 2, QUERY = 3, AUTO_COMMIT = 4;
     private static final int COMMIT = 5, ROLLBACK = 6, TABLES = 7, METADATA = 8, DAMENG_PLAN_TEXT = 9, IRIS_SOURCE = 10;
     private static final int DB2_SCHEMA_DDL = 11, DB2_DROP_SCHEMA = 12, ROUTINE_CALL = 13, YASHAN_DEBUG = 14,
-        DB2_TABLE_DDL = 15, SET_SCHEMA = 16;
+        DB2_TABLE_DDL = 15, SET_SCHEMA = 16, PAGE = 17, SERIALIZABLE = 18;
     private static final int OK = 0, ERROR = 1, DISCONNECTED = 2, CANCELLED = 3;
     private static final DataOutputStream output = new DataOutputStream(
         new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
@@ -168,12 +168,20 @@ public final class Bridge {
                                     }
                                 }
                             }
-                            case QUERY, DAMENG_PLAN_TEXT ->
-                                query(request, connection, data, response, operation == DAMENG_PLAN_TEXT);
+                            case QUERY, DAMENG_PLAN_TEXT, PAGE ->
+                                query(request, connection, data, response, operation == DAMENG_PLAN_TEXT, operation == PAGE);
                             case AUTO_COMMIT -> connection.setAutoCommit(data.readBoolean());
                             case COMMIT -> connection.commit();
                             case ROLLBACK -> connection.rollback();
                             case SET_SCHEMA -> connection.setSchema(readText(data));
+                            case SERIALIZABLE -> {
+                                if (!connection.getAutoCommit() || !connection.getMetaData().supportsTransactions() ||
+                                    !connection.getMetaData().supportsTransactionIsolationLevel(Connection.TRANSACTION_SERIALIZABLE))
+                                    throw new SQLException("JDBC 驱动未提供可串行化事务。");
+                                connection.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+                                if (connection.getTransactionIsolation() != Connection.TRANSACTION_SERIALIZABLE)
+                                    throw new SQLException("JDBC 驱动未确认事务隔离级别。");
+                            }
                             case TABLES -> tables(connection, response);
                             case METADATA -> metadata(request, connection, data, response);
                             case IRIS_SOURCE -> irisSource(request, connection, data, response);
@@ -696,7 +704,7 @@ public final class Bridge {
         if (kind == 6 || kind == 8) {
             request.checkCancelled();
             boolean catalog = kind == 8;
-            String current = catalog ? connection.getCatalog() : connection.getSchema();
+            String current = catalog ? optionalMetadata(connection::getCatalog) : optionalMetadata(connection::getSchema);
             String name = cap(current, Math.min(maxCell / 2, Math.max(0, (maxBytes - 210) / 2)));
             response.data.writeInt(1);
             response.data.writeInt(1);
@@ -719,8 +727,17 @@ public final class Bridge {
             finish(response, 0, 206, false, false);
             return;
         }
+        if (kind == 19) {
+            genericCapabilities(request, connection, metadata, maxBytes, maxCell, response);
+            return;
+        }
         var schemaPattern = exactPattern(metadata, schema);
         var objectPattern = exactPattern(metadata, object);
+        if (kind >= 20 && kind <= 29) {
+            genericMetadata(request, connection, metadata, kind, schema, schemaPattern, object, objectPattern,
+                maxRows, maxBytes, maxCell, response);
+            return;
+        }
         // null catalog selects the current database on engines without catalogs.
         try (ResultSet rows = switch (kind) {
             case 0 -> metadata.getSchemas();
@@ -745,6 +762,81 @@ public final class Bridge {
         }
     }
 
+    @FunctionalInterface
+    private interface MetadataItem { String read() throws SQLException; }
+
+    private static String optionalMetadata(MetadataItem field) throws SQLException {
+        try { return field.read(); }
+        catch (SQLFeatureNotSupportedException | AbstractMethodError unsupported) { return null; }
+    }
+
+    private static void genericCapabilities(Request request, Connection connection, DatabaseMetaData metadata,
+                                            int maxBytes, int maxCell, Bytes response) throws SQLException, IOException {
+        request.checkCancelled();
+        String[] names = {"CURRENT_CATALOG", "CURRENT_SCHEMA", "IDENTIFIER_QUOTE", "CATALOG_SEPARATOR", "CATALOG_FIRST",
+            "CATALOGS_IN_DML", "SCHEMAS_IN_DML", "SEARCH_ESCAPE", "PRODUCT_NAME", "PRODUCT_VERSION",
+            "TRANSACTIONS", "SERIALIZABLE", "DRIVER_READ_ONLY"};
+        String[] values = {
+            optionalMetadata(connection::getCatalog), optionalMetadata(connection::getSchema),
+            optionalMetadata(metadata::getIdentifierQuoteString), optionalMetadata(metadata::getCatalogSeparator),
+            optionalMetadata(() -> String.valueOf(metadata.isCatalogAtStart())),
+            optionalMetadata(() -> String.valueOf(metadata.supportsCatalogsInDataManipulation())),
+            optionalMetadata(() -> String.valueOf(metadata.supportsSchemasInDataManipulation())),
+            optionalMetadata(metadata::getSearchStringEscape), optionalMetadata(metadata::getDatabaseProductName),
+            optionalMetadata(metadata::getDatabaseProductVersion),
+            optionalMetadata(() -> String.valueOf(metadata.supportsTransactions())),
+            optionalMetadata(() -> String.valueOf(metadata.supportsTransactionIsolationLevel(Connection.TRANSACTION_SERIALIZABLE))),
+            optionalMetadata(() -> String.valueOf(connection.isReadOnly()))
+        };
+        long cached = 128;
+        for (int i = 0; i < names.length; ++i) {
+            cached += 48 + 2L * (names[i].length() + (values[i] == null ? 0 : values[i].length()));
+            if (values[i] != null && values[i].length() * 2L > maxCell) throw new IOException("JDBC 驱动元数据过长。");
+        }
+        if (cached > maxBytes) throw new IOException("JDBC 驱动元数据超过缓存上限。");
+        response.data.writeInt(1);
+        response.data.writeInt(names.length);
+        for (String name : names) {
+            writeText(response.data, name);
+            writeText(response.data, "VARCHAR");
+        }
+        response.data.writeInt(1);
+        for (String value : values) new Cell(value, null, false).write(response.data);
+        finish(response, 0, cached, false, false);
+    }
+
+    private static void genericMetadata(Request request, Connection connection, DatabaseMetaData metadata, int kind,
+                                        String schema, String schemaPattern, String object, String objectPattern,
+                                        int maxRows, int maxBytes, int maxCell, Bytes response) throws SQLException, IOException {
+        String catalog = optionalMetadata(connection::getCatalog);
+        try (ResultSet rows = switch (kind) {
+            case 20 -> {
+                ResultSet schemas;
+                try { schemas = metadata.getSchemas(catalog, null); }
+                catch (SQLFeatureNotSupportedException | AbstractMethodError unsupported) { schemas = metadata.getSchemas(); }
+                yield schemas;
+            }
+            case 21 -> metadata.getTables(catalog, schemaPattern, objectPattern,
+                new String[]{"TABLE", "BASE TABLE", "VIEW", "MATERIALIZED VIEW"});
+            case 22 -> metadata.getColumns(catalog, schemaPattern, objectPattern, null);
+            case 23 -> metadata.getPrimaryKeys(catalog, schema, object);
+            case 24 -> metadata.getIndexInfo(catalog, schema, object, false, false);
+            case 25 -> metadata.getImportedKeys(catalog, schema, object);
+            case 26 -> metadata.getFunctions(catalog, schemaPattern, objectPattern);
+            case 27 -> metadata.getProcedures(catalog, schemaPattern, objectPattern);
+            case 28 -> metadata.getFunctionColumns(catalog, schemaPattern, objectPattern, null);
+            case 29 -> metadata.getProcedureColumns(catalog, schemaPattern, objectPattern, null);
+            default -> throw new IOException("未知通用 JDBC 元数据请求。");
+        }) {
+            if (rows == null) throw new SQLFeatureNotSupportedException("驱动未提供该 JDBC 元数据。");
+            request.statement = rows.getStatement();
+            response.data.writeInt(1);
+            collect(request, rows, maxRows, maxBytes, maxCell).bytes().writeTo(response);
+        } finally {
+            request.statement = null;
+        }
+    }
+
     private static void tables(Connection connection, Bytes response) throws SQLException, IOException {
         List<String> names = new ArrayList<>();
         try (ResultSet rows = connection.getMetaData().getTables(
@@ -757,10 +849,12 @@ public final class Bridge {
     }
 
     private static void query(Request request, Connection connection, DataInputStream in,
-                              Bytes response, boolean explainText) throws SQLException, IOException {
+                              Bytes response, boolean explainText, boolean page) throws SQLException, IOException {
         String sql = readText(in);
         int maxRows = in.readInt(), maxBytes = in.readInt(), maxCell = in.readInt();
         int timeout = in.readInt(), parameterCount = in.readInt();
+        int offset = page ? in.readInt() : 0;
+        if (offset < 0 || offset > 1000000) throw new IOException("JDBC 分页位置超出上限。");
         if (maxRows < 1 || maxRows > 100000 || maxBytes < 128 || maxBytes > 48 * 1024 * 1024 ||
             maxCell < 1 || maxCell > 1048576 || parameterCount < 0 || parameterCount > 65535)
             throw new IOException("JDBC 结果限制或参数数量无效");
@@ -770,11 +864,32 @@ public final class Bridge {
             // GBase 8s cannot advance after closing its sole statement result.
             boolean singleResult = statementClass.startsWith("org.apache.hive.jdbc.") ||
                 statementClass.startsWith("org.neo4j.jdbc.") || statementClass.startsWith("com.gbasedbt.");
-            if (timeout > 0) statement.setQueryTimeout(timeout);
-            statement.setFetchSize(128);
+            if (page) {
+                final int fetchLimit = offset + maxRows + 1;
+                // Some vendor drivers expose the method but do not implement the hint.
+                try { statement.setMaxRows(fetchLimit); }
+                catch (SQLFeatureNotSupportedException | AbstractMethodError unsupported) {}
+                try { statement.setFetchSize(Math.min(maxRows, 128)); }
+                catch (SQLFeatureNotSupportedException | AbstractMethodError unsupported) {}
+                if (timeout > 0) {
+                    try { statement.setQueryTimeout(timeout); }
+                    catch (SQLFeatureNotSupportedException | AbstractMethodError unsupported) {}
+                }
+            } else {
+                if (timeout > 0) statement.setQueryTimeout(timeout);
+                statement.setFetchSize(128);
+            }
             if (statement instanceof PreparedStatement prepared)
                 for (int index = 1; index <= parameterCount; ++index) bind(prepared, in, index);
             request.checkCancelled();
+            if (page) {
+                try (ResultSet result = statement instanceof PreparedStatement prepared ?
+                    prepared.executeQuery() : statement.executeQuery(sql)) {
+                    response.data.writeInt(1);
+                    collect(request, result, maxRows, maxBytes, maxCell, offset).bytes().writeTo(response);
+                }
+                return;
+            }
             boolean hasRows;
             String command = sql.stripLeading().split("\\s+", 2)[0].toUpperCase(java.util.Locale.ROOT);
             boolean databricksWrite = statementClass.startsWith("com.databricks.") &&
@@ -1014,7 +1129,53 @@ public final class Bridge {
                 String text = readText(in);
                 statement.setCharacterStream(index, new StringReader(text), text.length());
             }
+            case 9 -> bindTyped(statement, in, index);
             default -> throw new IOException("无效 JDBC 参数类型");
+        }
+    }
+
+    private static void bindTyped(PreparedStatement statement, DataInputStream in, int index)
+        throws SQLException, IOException {
+        int type = in.readInt(), encoding = in.readUnsignedByte();
+        if (encoding == 0) {
+            statement.setNull(index, type);
+            return;
+        }
+        if (encoding == 2 && (type == Types.BINARY || type == Types.VARBINARY || type == Types.LONGVARBINARY)) {
+            statement.setBytes(index, readBytes(in));
+            return;
+        }
+        if (encoding != 1) throw new IOException("无效 JDBC 参数编码。");
+        String value = readText(in);
+        try {
+            switch (type) {
+                case Types.TINYINT, Types.SMALLINT, Types.INTEGER, Types.BIGINT ->
+                    statement.setObject(index, new BigDecimal(value), type);
+                case Types.DECIMAL, Types.NUMERIC -> statement.setBigDecimal(index, new BigDecimal(value));
+                case Types.FLOAT, Types.REAL, Types.DOUBLE -> {
+                    double numeric = Double.parseDouble(value);
+                    if (!Double.isFinite(numeric)) throw new IllegalArgumentException();
+                    statement.setObject(index, numeric, type);
+                }
+                case Types.BOOLEAN, Types.BIT -> {
+                    boolean flag = value.equalsIgnoreCase("true") || value.equalsIgnoreCase("t") || value.equals("1");
+                    if (!flag && !(value.equalsIgnoreCase("false") || value.equalsIgnoreCase("f") || value.equals("0")))
+                        throw new IllegalArgumentException();
+                    statement.setBoolean(index, flag);
+                }
+                case Types.DATE -> statement.setDate(index, java.sql.Date.valueOf(value));
+                case Types.TIME -> {
+                    if (value.indexOf('.') >= 0)
+                        statement.setObject(index, java.time.LocalTime.parse(value), Types.TIME);
+                    else statement.setTime(index, Time.valueOf(value));
+                }
+                case Types.TIMESTAMP -> statement.setTimestamp(index, Timestamp.valueOf(value.replace('T', ' ')));
+                case Types.CHAR, Types.VARCHAR, Types.LONGVARCHAR -> statement.setString(index, value);
+                case Types.NCHAR, Types.NVARCHAR, Types.LONGNVARCHAR -> statement.setNString(index, value);
+                default -> throw new IOException("不支持的 JDBC 标量参数类型。");
+            }
+        } catch (IllegalArgumentException invalid) {
+            throw new SQLException("JDBC 字段值与声明类型不匹配。");
         }
     }
 
@@ -1029,6 +1190,11 @@ public final class Bridge {
     }
 
     private static Part collect(Request request, ResultSet rows, int maxRows, int maxBytes, int maxCell)
+        throws SQLException, IOException {
+        return collect(request, rows, maxRows, maxBytes, maxCell, 0);
+    }
+
+    private static Part collect(Request request, ResultSet rows, int maxRows, int maxBytes, int maxCell, int offset)
         throws SQLException, IOException {
         ResultSetMetaData metadata = rows.getMetaData();
         int columns = metadata.getColumnCount();
@@ -1064,6 +1230,10 @@ public final class Bridge {
         boolean truncated = false, cellTruncated = false;
         while (rows.next()) {
             request.checkCancelled();
+            if (offset > 0) {
+                --offset;
+                continue;
+            }
             if (count >= maxRows || cached + 64 + columns * 48 > maxBytes) {
                 truncated = true;
                 break;

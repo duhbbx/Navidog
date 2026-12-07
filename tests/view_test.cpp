@@ -1,4 +1,5 @@
 #include "navidog/informix.hpp"
+#include "../src/core/jdbc_catalog.hpp"
 #include "../src/core/hsql_objects.hpp"
 #include "../src/core/derby_objects.hpp"
 #include "../src/core/ignite3_objects.hpp"
@@ -275,6 +276,68 @@ private slots:
         const auto entry=QJsonDocument::fromJson(previewSql(profile,folders.nodes.last()).toUtf8()).object();
         QCOMPARE(entry.value("resource").toString(),"consumers");
         QCOMPARE(entry.value("vhost").toString(),"team/a");
+    }
+
+    void genericJdbcMetadataUsesExactCatalogAndSchema() {
+        ConnectionProfile profile;
+        profile.driver=DatabaseKind::CustomJdbc;
+        ViewCatalog db;
+        db.metadata=[](JdbcMetadata kind,const QString& schema,const QString& object) {
+            using M=JdbcMetadata;
+            if (kind==M::GenericCapabilities)
+                return rows({{"app","tenant","\"",".","true","true","true","PostgreSQL","true","true","false"}},
+                    {"CURRENT_CATALOG","CURRENT_SCHEMA","IDENTIFIER_QUOTE","CATALOG_SEPARATOR","CATALOG_FIRST",
+                     "CATALOGS_IN_DML","SCHEMAS_IN_DML","PRODUCT_NAME","TRANSACTIONS","SERIALIZABLE","DRIVER_READ_ONLY"});
+            if (kind==M::GenericSchemas)
+                return rows({{"other","tenant"},{"app","tenant"},{"app","tenant"}},
+                    {"TABLE_CATALOG","TABLE_SCHEM"});
+            if (kind==M::GenericRelations && schema=="tenant")
+                return rows({{"other","tenant","Order","TABLE","other catalog"},
+                    {"app","archive","Order","TABLE","other schema"},
+                    {"app","tenant","Order","TABLE","owned table"},
+                    {"app","tenant","Other","VIEW","other relation"}},
+                    {"TABLE_CAT","TABLE_SCHEM","TABLE_NAME","TABLE_TYPE","REMARKS"});
+            if (kind==M::GenericColumns && schema=="tenant" && object=="Order")
+                return rows({{"app","archive","Order","wrong",4,"INTEGER",1,0},
+                    {"app","tenant","Order","label",12,"VARCHAR",2,1},
+                    {"app","tenant","Order","id",4,"INTEGER",1,0}},
+                    {"TABLE_CAT","TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","DATA_TYPE","TYPE_NAME","ORDINAL_POSITION","NULLABLE"});
+            if (kind==M::GenericPrimaryKeys && schema=="tenant" && object=="Order")
+                return rows({{"app","tenant","Order","id",1,"order_pk"}},
+                    {"TABLE_CAT","TABLE_SCHEM","TABLE_NAME","COLUMN_NAME","KEY_SEQ","PK_NAME"});
+            return QueryResult{};
+        };
+        const auto token=cancellation();
+        const auto root=loadJdbcCatalog(db,profile,{},token);
+        QCOMPARE(root.nodes.size(),1);
+        QCOMPARE(root.nodes.first().database,QString("app"));
+        auto scope=root.nodes.first();
+        scope.kind="tables";
+        const auto relations=loadJdbcCatalog(db,profile,scope,token);
+        QCOMPARE(relations.nodes.size(),1);
+        const auto relation=relations.nodes.first();
+        QCOMPARE(relation.object,QString("Order"));
+        const auto table=readGenericJdbcTable(db,relation,token);
+        QCOMPARE(table.columns.size(),2);
+        QCOMPARE(table.columns[0].name,QString("id"));
+        QCOMPARE(table.columns[0].primaryKey,1);
+        QCOMPARE(table.columns[1].name,QString("label"));
+        QCOMPARE(table.node.tableProperties.value("jdbcColumnTypes").toList(),QVariantList({4,12}));
+        const auto capabilities=readGenericJdbcNames(db,token);
+        QCOMPARE(capabilities.relation(relation),QString("\"app\".\"tenant\".\"Order\""));
+        QCOMPARE(capabilities.identifier("field\"with quote"),QString("\"field\"\"with quote\""));
+        auto other=relation;
+        other.database="other";
+        QVERIFY_EXCEPTION_THROWN(capabilities.relation(other),std::runtime_error);
+        const auto details=readCatalogObjectDetails(db,profile,relation,token);
+        QVERIFY2(details.error.isEmpty(),qPrintable(details.error));
+        QVERIFY(details.properties.contains({"字段数","2"}));
+        QVERIFY(nodeActions(relation,true,profile.driver).contains(NodeAction::Preview));
+        QVERIFY(!nodeActions(relation,true,profile.driver).contains(NodeAction::DropTable));
+        profile.driver=DatabaseKind::JdbcX;
+        QCOMPARE(loadJdbcCatalog(db,profile,scope,token).nodes.size(),1);
+        QVERIFY(supportsCachedSqlWhere(profile.driver));
+        QVERIFY(db.statements.isEmpty());
     }
 
     void salesforceQueriesUseTheDetectedApiAndTrustedLocators() {

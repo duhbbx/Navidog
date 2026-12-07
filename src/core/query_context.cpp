@@ -7,6 +7,21 @@
 namespace navidog {
 void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QString& schema,const Cancellation& token){
     if(schema.isEmpty())return;
+    if (isGenericJdbc(profile.driver)) {
+        if (schema.size()>512 || schema.contains(QChar::Null))
+            throw std::runtime_error("Schema 名称无效。");
+        auto current=db.jdbcMetadata(JdbcMetadata::CurrentSchema,{}, {},{1,4096,1024},token);
+        if (current.cancelled || token->load()) throw std::runtime_error("Schema 切换已停止。");
+        if (!current.error.isEmpty()) throw std::runtime_error(current.error.toStdString());
+        if (current.rows.value(0).value(0).toString()!=schema)
+            db.setQuerySchema(schema,token);
+        current=db.jdbcMetadata(JdbcMetadata::CurrentSchema,{}, {},{1,4096,1024},token);
+        if (current.cancelled || token->load()) throw std::runtime_error("Schema 切换已停止。");
+        if (current.truncated || current.cellTruncated || !current.error.isEmpty() ||
+            current.rows.value(0).value(0).toString()!=schema)
+            throw std::runtime_error("JDBC 未确认所选 Schema。请在查询中使用完整限定名。");
+        return;
+    }
     if (profile.driver==DatabaseKind::BigQuery) {
         db.setQuerySchema(schema,token);
         return;

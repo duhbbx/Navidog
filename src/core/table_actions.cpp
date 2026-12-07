@@ -712,6 +712,144 @@ QString pageSql(const ConnectionProfile& p,const CatalogNode& n,qint64 offset,
     if (p.driver==K::QuestDb) return sql + QString(" LIMIT %1,%2").arg(offset).arg(offset+250);
     return sql+" LIMIT 250 OFFSET "+QString::number(offset);
 }
+TableTaskResult runGenericJdbcTableTask(const ConnectionProfile& p,const TableTask& task,
+                                        const Cancellation& cancel,const TaskProgressCallback& progress) {
+    TableTaskResult out;
+    auto db=connectDatabase(p);
+    const auto names=readGenericJdbcNames(*db,cancel);
+    const auto table=readGenericJdbcTable(*db,task.node,cancel);
+    const auto target=names.relation(table.node);
+    if (cancel->load()) fail("操作已停止。");
+    if (task.action==A::CountRows) {
+        out.result=checked(*db,"SELECT COUNT(*) FROM "+target,cancel,{1,2048,128});
+        if (out.result.truncated || out.result.cellTruncated || out.result.rows.size()!=1 ||
+            out.result.rows.front().size()!=1)
+            fail("JDBC 未返回完整行数。");
+        bool valid=false;
+        out.rows=out.result.rows.front().front().toLongLong(&valid);
+        if (!valid || out.rows<0) fail("JDBC 返回无效行数。");
+        out.applied=true;
+        out.report=QString("共有 %1 行。").arg(out.rows);
+        return out;
+    }
+    if (task.action==A::ImportCsv) {
+        if (task.path.isEmpty() || task.maxRows<1 || !genericJdbcTableCanEdit(p,names,table))
+            fail("通用 JDBC 导入需要支持事务编辑的用户表和 CSV 文件。");
+        auto input=task;
+        input.maxRows=qMin(input.maxRows,1000);
+        const auto changes=readKeyedCsv(input,table,cancel);
+        if (changes.isEmpty()) fail("CSV 没有可导入的数据。");
+        if (progress) progress({0,changes.size(),TaskUnit::Rows,"正在校验并写入 JDBC 记录"});
+        const auto saved=writeGenericJdbcRows(*db,p,table,changes,cancel);
+        out.error=saved.error;
+        out.cancelled=saved.cancelled;
+        out.rolledBack=saved.rolledBack;
+        out.commitUnknown=saved.commitUnknown;
+        out.rows=saved.inserted;
+        out.applied=!out.cancelled && out.error.isEmpty() && out.rows==changes.size();
+        if (out.applied) out.report=QString("已导入 %1 行。").arg(out.rows);
+        return out;
+    }
+    if (task.action==A::DeleteRows) {
+        if (!genericJdbcTableCanEdit(p,names,table)) fail("清空需要支持事务编辑的用户表。");
+        bool begun=false, committing=false;
+        try {
+            db->setJdbcSerializable(cancel);
+            const auto started=db->transaction(TransactionAction::Begin,cancel);
+            if (started.cancelled || !started.error.isEmpty()) fail(started.error.isEmpty()?QString("操作已停止。"):started.error);
+            begun=true;
+            if (readGenericJdbcTable(*db,task.node,cancel).columns!=table.columns)
+                fail("JDBC 目标表结构已变化，请刷新后重试。");
+            const auto result=checked(*db,"DELETE FROM "+target,cancel,{1,2048,128});
+            if (!result.columns.isEmpty() || result.affectedRows<0 || !result.moreResults.isEmpty())
+                fail("JDBC 未确认清空影响的行数。");
+            if (cancel->load()) fail("操作已停止。");
+            committing=true;
+            const auto finished=db->transaction(TransactionAction::Commit,cancel);
+            if (finished.cancelled || !finished.error.isEmpty())
+                fail(finished.error.isEmpty()?QString("清空提交未确认。"):finished.error);
+            out.rows=result.affectedRows;
+            out.applied=true;
+            out.report=QString("已删除 %1 行。").arg(out.rows);
+        } catch (const std::exception& error) {
+            out.error=QString::fromUtf8(error.what());
+            out.cancelled=cancel->load();
+            if (begun) {
+                try {
+                    const auto rollback=db->transaction(TransactionAction::Rollback,cancellation());
+                    out.rolledBack=!committing && !rollback.cancelled && rollback.error.isEmpty();
+                } catch (const std::exception&) {}
+                out.commitUnknown=committing || !out.rolledBack;
+            }
+        }
+        return out;
+    }
+
+    if (task.path.isEmpty()) fail("请选择输出文件。");
+    // Generic JDBC URLs can refer to an embedded database even when their
+    // connection profile has no database file field. Never replace an existing file.
+    if (QFileInfo::exists(task.path)) fail("请选择新的输出文件名，避免覆盖 JDBC 驱动使用的文件。");
+    if (task.action==A::Dictionary) {
+        QSaveFile file(task.path);
+        if (!file.open(QIODevice::WriteOnly)) fail(file.errorString());
+        const auto escape=[](QString text) {
+            return text.replace("|","\\|").replace('\r',' ').replace('\n',' ');
+        };
+        const auto write=[&](const QString& text) {
+            if (cancel->load()) fail("操作已停止。");
+            const auto bytes=text.toUtf8();
+            if (file.write(bytes)!=bytes.size()) fail(file.errorString());
+        };
+        write("# "+escape(table.node.object)+"\n\n| 字段 | 类型 | 可空 | 主键顺序 | 默认值 | 注释 |\n"
+              "| --- | --- | --- | --- | --- | --- |\n");
+        for (const auto& column:table.columns)
+            write("| "+escape(column.name)+" | "+escape(column.type)+" | "+(column.nullable?"是":"否")+" | "+
+                QString::number(column.primaryKey)+" | "+escape(column.defaultExpression)+" | "+escape(column.comment)+" |\n");
+        if (cancel->load() || !file.commit()) fail(cancel->load()?QString("导出已停止。"):file.errorString());
+        out.applied=true;
+        out.report="已导出 JDBC 数据字典。";
+        return out;
+    }
+    if (task.action!=A::ExportCsv || task.maxRows<1) fail("通用 JDBC 数据工具请求无效。");
+    QStringList columns, declared;
+    for (const auto& column:table.columns) {
+        columns<<names.identifier(column.name);
+        declared<<column.name;
+    }
+    const int maxRows=qMin(task.maxRows,50000);
+    if (progress) progress({0,0,TaskUnit::Rows,"正在读取完整 JDBC 表数据"});
+    const auto page=db->executeJdbcPage("SELECT "+columns.join(", ")+" FROM "+target,{},0,
+        {maxRows+1,48*1024*1024,1024*1024},cancel);
+    if (page.cancelled || cancel->load()) fail("导出已停止。");
+    if (!page.error.isEmpty()) fail(page.error);
+    if (page.columns!=declared) fail("JDBC 表字段在导出期间发生变化。");
+    if (page.truncated || page.cellTruncated || page.rows.size()>maxRows)
+        fail("数据超过 JDBC 导出的行数或缓存上限，请缩小查询范围后导出。");
+    QSaveFile file(task.path);
+    if (!file.open(QIODevice::WriteOnly)) fail(file.errorString());
+    const auto write=[&](const QByteArray& bytes) {
+        if (cancel->load()) fail("导出已停止。");
+        if (file.write(bytes)!=bytes.size()) fail(file.errorString());
+    };
+    const auto csvLine=[&](const QVector<QVariant>& row) {
+        QByteArray record;
+        for (int i=0;i<row.size();++i) {
+            if (i) record+=',';
+            record+=csvValue(row[i]);
+        }
+        write(record+"\r\n");
+    };
+    QVector<QVariant> headings;
+    for (const auto& name:declared) headings<<name;
+    csvLine(headings);
+    for (const auto& row:page.rows) csvLine(row);
+    if (cancel->load() || !file.commit()) fail(cancel->load()?QString("导出已停止。"):file.errorString());
+    out.rows=page.rows.size();
+    out.applied=true;
+    out.report=QString("已导出 %1 行。").arg(out.rows);
+    return out;
+}
+
 }
 QString tableActionName(A a) {
     switch(a){case A::Rename:return "重命名表";case A::Drop:return "删除表";case A::DeleteRows:return "清空表";case A::Truncate:return "截断表";case A::CopyStructure:return "复制表（仅结构）";case A::CopyData:return "复制表（结构和数据）";case A::CountRows:return "获取行的总数";case A::Analyze:return "分析表";case A::Check:return "检查表";case A::Optimize:return "优化表";case A::Repair:return "修复表";case A::ExportCsv:return "导出向导";case A::ExportSql:return "转储 SQL 文件";case A::Dictionary:return "数据字典";case A::ImportCsv:return "导入向导";case A::GenerateData:return "数据生成";case A::GrantPrivileges:return "设置权限";case A::TablePrivileges:return "查看权限";case A::ReverseModel:return "逆向表到模型";case A::BuildBI:return "创建 BI 工作区";}return {};
@@ -722,6 +860,8 @@ bool tableActionRunsInBackground(A action) {
            action == A::GenerateData || action == A::Dictionary;
 }
 bool supportsTableAction(K k,A a) {
+    if (isGenericJdbc(k))
+        return a==A::CountRows || a==A::DeleteRows || a==A::ExportCsv || a==A::ImportCsv || a==A::Dictionary;
     if (isInterSystems(k))
         return a!=A::Repair && a!=A::Optimize && a!=A::BuildBI &&
             ((a!=A::Check && a!=A::Analyze) || k==K::Iris);
@@ -826,6 +966,10 @@ QString tableTaskSql(const ConnectionProfile& p,const TableTask& task) {
     if((task.node.kind!="table" && !(p.driver==K::IoTDb && !p.iotdbTable && task.node.kind=="iotdbDevice")) ||
         task.node.object.isEmpty())fail("请选择具体的表或设备");
     if(!supportsTableAction(p.driver,task.action))fail("此数据库尚未接通该操作");
+    if (isGenericJdbc(p.driver)) {
+        if (task.cascade || (p.readOnly && tableActionWrites(task.action))) fail("所选 JDBC 表不支持此操作。");
+        return {};
+    }
     if (isCqlFamily(p.driver) && (task.node.schema.isEmpty() || p.http.enabled ||
         isSystemKeyspace(task.node.schema) || task.node.tableProperties.value("indexStorageView").toBool()))
         fail("请选择 Cassandra 或 ScyllaDB 的普通用户表。");
@@ -1622,6 +1766,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
     try {
         auto sql=tableTaskSql(p,task);
         if (cancel->load()) fail("操作已停止");
+        if (isGenericJdbc(p.driver)) return runGenericJdbcTableTask(p,task,cancel,backgroundProgress);
         if (a==A::ExportSql && p.driver==K::CnosDb) {
             const auto error=exportCnosDbSql(p,task.node,task.path,{cancel,backgroundProgress},task.withData);
             if (!error.isEmpty()) fail(error);

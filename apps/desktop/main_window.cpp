@@ -1082,7 +1082,8 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 return;
             }
             if ((definition || node.kind=="accessSavedQuery") &&
-                (p.driver==navidog::DatabaseKind::Access || p.driver==navidog::DatabaseKind::Kylin || navidog::usesRemoteSqliteDialect(p.driver)) &&
+                (navidog::isGenericJdbc(p.driver) || p.driver==navidog::DatabaseKind::Access ||
+                 p.driver==navidog::DatabaseKind::Kylin || navidog::usesRemoteSqliteDialect(p.driver)) &&
                 navidog::supportsObjectProperties(p.driver,node.kind)) {
                 showObjectProperties(id,node);
                 return;

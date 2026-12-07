@@ -390,7 +390,7 @@ QVector<int> filterCachedDocuments(const QueryResult& result, const QString& fil
 }
 
 bool supportsCachedSqlWhere(DatabaseKind driver) {
-    if (isStreamingSql(driver) || isInterSystems(driver) || usesLocalSqlResultFilter(driver)) return true;
+    if (isStreamingSql(driver) || isInterSystems(driver) || isGenericJdbc(driver) || usesLocalSqlResultFilter(driver)) return true;
     if (supportsVectorService(driver) || isEtcd(driver) || driver==DatabaseKind::ZooKeeper || driver==DatabaseKind::Consul || driver==DatabaseKind::Nacos) return true;
     if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) return true;
     return isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby || driver==DatabaseKind::Dremio || isTrinoFamily(driver) || usesInformixObjectCatalog(driver) || driver==DatabaseKind::SunDb || driver==DatabaseKind::Oscar || driver==DatabaseKind::XuguDb || driver==DatabaseKind::Redshift || driver==DatabaseKind::Firebird || driver==DatabaseKind::KwDb || usesTimeSeriesHttpQuery(driver) || driver==DatabaseKind::CnosDb || driver==DatabaseKind::IoTDb || driver==DatabaseKind::QuestDb || driver==DatabaseKind::Tdengine || isGraphDatabase(driver) || driver==DatabaseKind::Phoenix || driver==DatabaseKind::SapHana || driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || driver==DatabaseKind::Kylin || driver==DatabaseKind::Db2 || isCqlFamily(driver) || isMySqlFamily(driver) || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer || (driver==DatabaseKind::DatabricksSql || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala) || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver);
@@ -402,7 +402,7 @@ QVector<int> filterCachedResult(const QueryResult& result, DatabaseKind driver, 
     if (result.cellTruncated) fail("结果中有截断的单元格，请重新读取完整字段后筛选");
     if (result.rows.size() > 50000) fail("离线 WHERE 最多筛选 50,000 个缓存行");
     if (isEtcd(driver) || driver==DatabaseKind::ZooKeeper || driver==DatabaseKind::Consul ||
-        driver==DatabaseKind::Nacos || usesLocalSqlResultFilter(driver))
+        driver==DatabaseKind::Nacos || isGenericJdbc(driver) || usesLocalSqlResultFilter(driver))
         return filterSQLiteRows(result, dataWhereExpression(DatabaseKind::SQLite, where), cancel);
     if (driver == DatabaseKind::SQLite || usesRemoteSqliteDialect(driver) || supportsVectorService(driver))
         return filterSQLiteRows(result, dataWhereExpression(driver, where), cancel);

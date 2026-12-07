@@ -896,6 +896,7 @@ public:
     TransactionState transactionState()const override{return database_->transactionState();}
     bool healthy()const override{return database_->healthy();}
     void setAutoCommit(bool value)override{database_->setAutoCommit(value);}
+    void setJdbcSerializable(const Cancellation& token) override { database_->setJdbcSerializable(token); }
     void setQuerySchema(const QString& schema,const Cancellation& token)override{database_->setQuerySchema(schema,token);}
     QueryResult transaction(TransactionAction action,const Cancellation& cancel)override{return database_->transaction(action,cancel);}
     CatalogResult nativeCatalog(const CatalogNode &node,const Cancellation &cancel) override {
@@ -904,6 +905,10 @@ public:
     CqlPage readCqlPage(const QString& query, const QVector<QVariant>& args, const QByteArray& state,
                         QueryLimits limits, const Cancellation& cancel) override {
         return database_->readCqlPage(query, args, state, limits, cancel);
+    }
+    QueryResult executeJdbcPage(const QString& sql,const QVector<QVariant>& args,int offset,QueryLimits limits,
+                                const Cancellation& cancel) override {
+        return database_->executeJdbcPage(sql,args,offset,limits,cancel);
     }
     QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,QueryLimits limits,const Cancellation& cancel)override{
         return database_->jdbcMetadata(kind,schema,object,limits,cancel);
@@ -961,6 +966,7 @@ public:
     TransactionState transactionState()const override{return database_->transactionState();}
     bool healthy()const override{return database_->healthy();}
     void setAutoCommit(bool value)override{database_->setAutoCommit(value);}
+    void setJdbcSerializable(const Cancellation& token) override { database_->setJdbcSerializable(token); }
     void setQuerySchema(const QString& schema,const Cancellation& token)override{database_->setQuerySchema(schema,token);}
     QueryResult transaction(TransactionAction action,const Cancellation& cancel)override{return database_->transaction(action,cancel);}
     CatalogResult nativeCatalog(const CatalogNode &node,const Cancellation &cancel) override {
@@ -969,6 +975,10 @@ public:
     CqlPage readCqlPage(const QString& query, const QVector<QVariant>& args, const QByteArray& state,
                         QueryLimits limits, const Cancellation& cancel) override {
         return database_->readCqlPage(query, args, state, limits, cancel);
+    }
+    QueryResult executeJdbcPage(const QString& sql,const QVector<QVariant>& args,int offset,QueryLimits limits,
+                                const Cancellation& cancel) override {
+        return database_->executeJdbcPage(sql,args,offset,limits,cancel);
     }
     QueryResult jdbcMetadata(JdbcMetadata kind,const QString& schema,const QString& object,QueryLimits limits,const Cancellation& cancel)override{
         return database_->jdbcMetadata(kind,schema,object,limits,cancel);

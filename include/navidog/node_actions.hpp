@@ -35,6 +35,22 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (supportsObjectProperties(driver, kind)) actions << A::ObjectProperties;
         return actions;
     };
+    if (isGenericJdbc(driver)) {
+        if (kind=="schema")
+            return {A::NewQuery,A::SearchDatabase,A::ObjectProperties,A::Refresh,A::CopyName};
+        if (kind=="table")
+            return {A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::ExportTable,
+                A::Dictionary,A::MaintainTable,A::Refresh,A::CopyName};
+        if (kind=="view" || kind=="materializedView")
+            return {A::Preview,A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
+        if (kind=="function" || kind=="procedure")
+            return {A::ObjectProperties,A::NewQuery,A::Refresh,A::CopyName};
+        if (QStringList{"column","primaryKey","index","foreignKey"}.contains(kind))
+            return {A::ObjectProperties,A::CopyName};
+        if (QStringList{"tables","views","materializedViews","columns","primaryKeys","indexes","foreignKeys",
+            "functions","procedures","parameters"}.contains(kind))
+            return {A::Refresh,A::CopyName};
+    }
     if (driver == DatabaseKind::MariaDB) {
         if (kind == "tablespaces") return {A::Refresh, A::CopyName};
         if (kind == "tablespace") return {A::ObjectProperties, A::CopyName};
@@ -911,6 +927,14 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
 }
 
 inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown){
+    if (isGenericJdbc(driver) && n.kind=="table") {
+        auto actions=nodeActions(n.kind,opened,driver);
+        if (n.tableProperties.value("genericJdbcCanWrite").toBool() && !isSystemCatalogNode(driver,n)) {
+            actions.insert(actions.indexOf(NodeAction::ExportTable),NodeAction::ImportTable);
+            actions.insert(actions.indexOf(NodeAction::MaintainTable),NodeAction::DeleteRows);
+        }
+        return actions;
+    }
     if (driver==DatabaseKind::Salesforce && n.kind=="salesforceObject" &&
         n.tableProperties.value("queryable").toBool())
         return {NodeAction::Preview,NodeAction::SalesforceQuery,NodeAction::Refresh,NodeAction::CopyName};

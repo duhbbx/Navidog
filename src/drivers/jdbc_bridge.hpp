@@ -22,6 +22,7 @@ struct JdbcConnectionSpec {
     QString expectedProduct, javaExecutable;
     QStringList vmOptions;
     int cancelGraceMs=3000;
+    bool genericJdbc=false;
 };
 
 bool bundledJdbcAvailable();

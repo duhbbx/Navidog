@@ -164,6 +164,17 @@ sql::Dialect connectionScriptDialect(const ConnectionProfile &profile) {
     const auto kind = profile.driver;
     if (kind == DatabaseKind::H2 || kind == DatabaseKind::H2Legacy)
         return scriptDialect(kind, compilerServerVersions(profile));
+    if (isGenericJdbc(kind)) {
+        const auto protocol = profile.jdbcConnectionUrl.trimmed().section(':', 1, 1).toLower();
+        if (protocol=="postgresql") return sql::Dialect::PostgreSQL;
+        if (protocol=="mysql" || protocol=="mariadb") return sql::Dialect::MySQL;
+        if (protocol=="sqlserver" || protocol=="jtds") return sql::Dialect::SQLServer;
+        if (protocol=="oracle" || protocol=="db2") return sql::Dialect::Oracle;
+        if (protocol=="h2") return sql::Dialect::H2;
+        if (protocol=="hsqldb") return sql::Dialect::HsqlDb;
+        if (protocol=="derby") return sql::Dialect::PostgreSQL;
+        if (protocol=="firebirdsql") return sql::Dialect::Firebird;
+    }
     return scriptDialect(kind);
 }
 

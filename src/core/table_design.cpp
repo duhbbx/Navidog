@@ -300,6 +300,7 @@ QString tableQualifiedName(const ConnectionProfile& p,const CatalogNode& n) {
     parts<<n.object;for(auto& part:parts)part=quoteIdentifier(part,p.driver);return parts.join('.');
 }
 TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,const CatalogNode& node,const Cancellation& cancel,bool details) {
+    if (isGenericJdbc(p.driver)) return readGenericJdbcTable(db,node,cancel,details);
     if (isInterSystems(p.driver)) return readInterSystemsTable(db,p,node,cancel,details);
     if (p.driver==K::Materialize) return readMaterializeTable(db,p,node,cancel,details);
     if (p.driver==K::RisingWave) return readRisingWaveTable(db,p,node,cancel,details);

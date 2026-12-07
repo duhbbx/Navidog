@@ -199,6 +199,11 @@ bool isOceanBaseSystemNamespace(const QString& name) {
 }
 
 bool isSystemSchema(K driver, const QString& schema) {
+    if (isGenericJdbc(driver)) {
+        const auto name=schema.toLower();
+        return name.startsWith("pg_") || QStringList{"information_schema","sys","syscat","sysfun",
+            "sysibm","sysibmadm","sysproc","sysstat","syscs_diag","syscs_util","sysibmadmin"}.contains(name);
+    }
     if (isInterSystems(driver)) return interSystemsSystemSchema(schema);
     if (driver==K::Ignite3) return QStringList{"SYSTEM","DEFINITION_SCHEMA","INFORMATION_SCHEMA"}.contains(schema);
     if (driver==K::Ignite2) return schema=="SYS" || schema=="INFORMATION_SCHEMA";

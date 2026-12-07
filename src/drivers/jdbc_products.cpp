@@ -51,6 +51,7 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
     if (isManualJdbc(p.driver)) {
         JdbcConnectionSpec spec;
         spec.isolatedProcess = true;
+        spec.genericJdbc = isGenericJdbc(p.driver);
         spec.driverJar = QFileInfo(p.jdbcDriverJar).absoluteFilePath();
         spec.driverClass = p.jdbcDriverClass;
         spec.url = p.jdbcConnectionUrl.trimmed();
@@ -61,7 +62,7 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
         }
         if(p.driver==DatabaseKind::Derby && spec.url.startsWith("jdbc:derby://",Qt::CaseInsensitive) && !spec.url.contains("retrieveMessageText=",Qt::CaseInsensitive))
             spec.properties["retrieveMessageText"]="false";
-        spec.scriptDialect = scriptDialect(p.driver);
+        spec.scriptDialect = connectionScriptDialect(p);
         spec.connectTimeout = p.advanced.connectTimeout;
         spec.readTimeout = p.advanced.readTimeout;
         spec.supportsTransactions = p.driver==DatabaseKind::H2Legacy || p.driver==DatabaseKind::XuguDb || p.driver==DatabaseKind::SunDb || p.driver==DatabaseKind::Oscar || p.driver==DatabaseKind::SapHana || p.driver==DatabaseKind::Redshift || p.driver==DatabaseKind::MogDb ||

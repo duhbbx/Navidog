@@ -1,10 +1,26 @@
 #pragma once
 
 #include "navidog/catalog.hpp"
+#include "navidog/data_edit.hpp"
 #include "navidog/metadata_cache.hpp"
 #include "navidog/table_design.hpp"
 
 namespace navidog {
+bool genericJdbcTransactionalProduct(const QString&);
+struct GenericJdbcNames {
+    QString catalog, currentSchema, quote, separator, product;
+    bool catalogFirst = true, usesCatalog = false, usesSchema = false;
+    bool serializable = false, writable = false;
+
+    QString identifier(const QString&) const;
+    QString relation(const CatalogNode&) const;
+};
+GenericJdbcNames readGenericJdbcNames(Database&, const Cancellation&);
+TableDefinition readGenericJdbcTable(Database&, const CatalogNode&, const Cancellation&, bool details = false);
+bool genericJdbcTableCanEdit(const ConnectionProfile&, const GenericJdbcNames&, const TableDefinition&);
+DataCommitResult writeGenericJdbcRows(Database&, const ConnectionProfile&, const TableDefinition&,
+                                      const QVector<DataRowChange>&, const Cancellation&);
+
 constexpr bool usesVerifiedJdbcBaseTables(DatabaseKind kind) {
     return kind==DatabaseKind::SunDb || kind==DatabaseKind::Oscar || kind==DatabaseKind::XuguDb || kind==DatabaseKind::Redshift;
 }

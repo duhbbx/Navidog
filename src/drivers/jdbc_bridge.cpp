@@ -22,7 +22,7 @@ namespace navidog {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema, Page, Serializable };
 
 [[noreturn]] void fail(const QString& message) {
     throw std::runtime_error(message.toStdString());
@@ -319,7 +319,7 @@ public:
           psm_(spec.driverClass=="csii.sundb.jdbc.SundbDriver" || spec.driverClass=="sunje.goldilocks.jdbc.GoldilocksDriver" ||
                spec.driverClass=="com.oscar.Driver"),
           isolated_(spec.isolatedProcess),
-          db2_(spec.driverClass=="com.ibm.db2.jcc.DB2Driver"), hsql_(spec.url.startsWith("jdbc:hsqldb:",Qt::CaseInsensitive)), cancelGraceMs_(spec.cancelGraceMs) {
+          db2_(spec.driverClass=="com.ibm.db2.jcc.DB2Driver"), hsql_(spec.url.startsWith("jdbc:hsqldb:",Qt::CaseInsensitive)), cancelGraceMs_(spec.cancelGraceMs), genericJdbc_(spec.genericJdbc) {
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
@@ -332,6 +332,16 @@ public:
             if (session_ <= 0 || version_.isEmpty())
                 fail("JDBC 辅助进程未返回有效的会话信息");
         });
+        if (genericJdbc_) {
+            // A generic driver supplies transaction capabilities through JDBC itself.
+            try {
+                const auto advertised=jdbcMetadata(JdbcMetadata::TransactionSupport,{}, {},{1,2048,128},cancellation());
+                supportsTransactions_=advertised.error.isEmpty() && !advertised.cancelled &&
+                    !advertised.truncated && advertised.rows.value(0).value(0).toString()=="true";
+            } catch (const std::exception&) {
+                if (!healthy()) throw;
+            }
+        }
     }
     ~JdbcDatabase() override {
         if (healthy()) {
@@ -341,12 +351,18 @@ public:
     }
     bool healthy() const override { return !broken_ && bridge_->healthy(); }
     QString serverVersion() override { return version_; }
+    void setJdbcSerializable(const Cancellation& token) override {
+        if (!genericJdbc_ || !supportsTransactions_ || !autoCommit_)
+            fail("无法为此 JDBC 会话启用可串行化事务。");
+        if (!exchange(Operation::Serializable,{},10000,token,[](QDataStream&) {}))
+            fail("JDBC 事务设置已停止。");
+    }
     void setQuerySchema(const QString& schema,const Cancellation& token) override {
         QByteArray data;
         QDataStream out(&data,QIODevice::WriteOnly);
         configure(out);
-        // Ignite JDBC strips the outer pair rather than decoding SQL identifier escapes.
-        out<<('"' + schema + '"');
+        // Ignite JDBC expects an SQL-style quoted name. Generic JDBC follows the JDBC name contract.
+        out<<(genericJdbc_ ? schema : '"' + schema + '"');
         if (!exchange(Operation::SetSchema,data,10000,token,[](QDataStream&) {}))
             fail("JDBC Schema 切换已取消。");
     }
@@ -389,6 +405,12 @@ public:
     QueryResult executeBound(const QString& query, const QVector<QVariant>& parameters,
                              QueryLimits limits, const Cancellation& token) override {
         return executeQuery(query, parameters, limits, token, Operation::Query);
+    }
+    QueryResult executeJdbcPage(const QString& sql, const QVector<QVariant>& args, int offset,
+                                QueryLimits limits, const Cancellation& token) override {
+        if (!genericJdbc_ || offset<0 || offset>1000000 || !sql.startsWith("SELECT "))
+            fail("此请求不支持通用 JDBC 分页。");
+        return executeQuery(sql,args,limits,token,Operation::Page,offset);
     }
     QueryResult executeJdbcCall(const QString& sql, const QVector<JdbcCallParameter>& args,
                                 QueryLimits limits, const Cancellation& token) override {
@@ -462,7 +484,7 @@ public:
 
 private:
     QueryResult executeQuery(const QString &query, const QVector<QVariant> &parameters,
-                             QueryLimits limits, const Cancellation &token, Operation operation) {
+                             QueryLimits limits, const Cancellation &token, Operation operation, int offset=0) {
         if (limits.maxRows < 1 || limits.maxRows > 100000 || limits.maxBytes < 128 ||
             limits.maxCellBytes < 1 || limits.maxCellBytes > 1048576)
             fail("JDBC 结果缓存限制无效");
@@ -523,8 +545,16 @@ private:
         }
         out << submitted << qint32(limits.maxRows) << qint32(qMin<qint64>(limits.maxBytes, 48 * 1024 * 1024))
             << qint32(limits.maxCellBytes) << qint32(readTimeout_) << quint32(parameters.size());
+        if (operation==Operation::Page) out<<qint32(offset);
         for (const auto& param : parameters) {
-            if (!param.isValid() || param.isNull()) {
+            if (param.userType()==qMetaTypeId<JdbcTypedParameter>()) {
+                if (!genericJdbc_) fail("带类型的绑定参数仅用于通用 JDBC。");
+                const auto typed=param.value<JdbcTypedParameter>();
+                out<<quint8(9)<<qint32(typed.type);
+                if (typed.value.isNull()) out<<quint8(0);
+                else if (typed.value.userType()==QMetaType::QByteArray) out<<quint8(2)<<typed.value.toByteArray();
+                else out<<quint8(1)<<typed.value.toString();
+            } else if (!param.isValid() || param.isNull()) {
                 out << quint8(0);
             } else if (param.userType() == qMetaTypeId<OracleInput>()) {
                 const auto input = param.value<OracleInput>();
@@ -750,8 +780,11 @@ private:
     int readTimeout_;
     qint32 session_ = 0;
     QString version_;
-    const bool accessReadOnly_, supportsTransactions_, cypher_, dameng_, yashan_, psm_, isolated_, db2_, hsql_;
+    const bool accessReadOnly_;
+    bool supportsTransactions_;
+    const bool cypher_, dameng_, yashan_, psm_, isolated_, db2_, hsql_;
     const int cancelGraceMs_;
+    const bool genericJdbc_;
     bool autoCommit_ = true, active_ = false, broken_ = false;
 };
 }

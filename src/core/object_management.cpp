@@ -884,6 +884,9 @@ QString catalogObjectTypeName(const QString& kind) {
     return names.value(kind, kind);
 }
 bool supportsObjectProperties(K driver, const QString& kind) {
+    if (isGenericJdbc(driver))
+        return QStringList{"schema","table","view","materializedView","column","primaryKey","index",
+            "foreignKey","function","procedure"}.contains(kind);
     if (driver==K::Materialize) return materializeSourceKind(kind) ||
         QStringList{"table","database","schema","builtin","column","index"}.contains(kind);
     if (driver==K::Ignite3 || driver==K::Ignite2)
@@ -1398,8 +1401,90 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     return sql;
 }
 
+namespace {
+CatalogObjectDetails genericJdbcObjectDetails(Database& db,const ConnectionProfile& profile,const CatalogNode& node,
+                                               const Cancellation& cancel) {
+    CatalogObjectDetails out;
+    try {
+        add(out.properties,"名称",node.name.isEmpty()?node.object:node.name);
+        add(out.properties,"对象类型",node.kind);
+        add(out.properties,"Catalog",node.database);
+        add(out.properties,"Schema",node.schema);
+        const auto names=readGenericJdbcNames(db,cancel);
+        if (node.database!=names.catalog) fail("JDBC 会话的 Catalog 已变化，请刷新目录。");
+        if (node.kind=="schema") {
+            add(out.properties,"数据库产品",names.product);
+            add(out.properties,"当前 Schema",names.currentSchema);
+            add(out.properties,"可串行化事务",names.serializable?"支持":"未报告");
+            return out;
+        }
+        if (routine(node.kind)) {
+            auto folder=node;
+            folder.kind=node.kind=="function"?"functions":"procedures";
+            folder.object.clear();
+            folder.key.clear();
+            const auto routines=loadJdbcCatalog(db,profile,folder,cancel);
+            if (routines.truncated || routines.cancelled) fail("JDBC 例程目录未完整返回。");
+            const auto found=std::find_if(routines.nodes.cbegin(),routines.nodes.cend(),[&](const auto& entry) {
+                return entry.kind==node.kind && entry.object==node.object && entry.key==node.key;
+            });
+            if (found==routines.nodes.cend()) fail("JDBC 例程已变化，请刷新目录。");
+            add(out.properties,"例程标识",found->key);
+            add(out.properties,"注释",found->comment);
+            if (node.key.isEmpty()) return out;
+            auto parameters=*found;
+            parameters.kind="parameters";
+            const auto directory=loadJdbcCatalog(db,profile,parameters,cancel);
+            if (directory.cancelled || directory.truncated) fail("JDBC 例程参数未完整返回。");
+            for (const auto& parameter:directory.nodes)
+                add(out.properties,parameter.name,parameter.detail);
+            return out;
+        }
+        auto relation=node;
+        const bool child=tableChild(node.kind);
+        if (child) relation.kind=node.tableProperties.value("jdbcRelationKind","table").toString();
+        const auto table=readGenericJdbcTable(db,relation,cancel);
+        if (!child) {
+            add(out.properties,"表类型",table.node.detail);
+            add(out.properties,"注释",table.comment);
+            add(out.properties,"字段数",QString::number(table.columns.size()));
+            add(out.properties,"主键",table.primaryKeyName);
+            for (const auto& field:table.columns) add(out.properties,field.name,field.type);
+            return out;
+        }
+        if (node.kind=="column") {
+            const auto found=std::find_if(table.columns.cbegin(),table.columns.cend(),[&](const auto& field) {
+                return field.name==node.name;
+            });
+            if (found==table.columns.cend()) fail("JDBC 字段已变化，请刷新目录。");
+            add(out.properties,"数据类型",found->type);
+            add(out.properties,"可空",found->nullable?"是":"否");
+            add(out.properties,"默认值",found->defaultExpression);
+            add(out.properties,"注释",found->comment);
+            return out;
+        }
+        auto folder=relation;
+        folder.kind=node.kind+"s";
+        const auto directory=loadJdbcCatalog(db,profile,folder,cancel);
+        if (directory.cancelled || directory.truncated) fail("JDBC 表对象目录未完整返回。");
+        const auto found=std::find_if(directory.nodes.cbegin(),directory.nodes.cend(),[&](const auto& entry) {
+            return entry.kind==node.kind && entry.name==node.name;
+        });
+        if (found==directory.nodes.cend()) fail("JDBC 表对象已变化，请刷新目录。");
+        add(out.properties,"关联字段",found->detail);
+        for (auto it=found->tableProperties.cbegin();it!=found->tableProperties.cend();++it)
+            add(out.properties,it.key(),it.value().toString());
+    } catch (const std::exception& error) {
+        out.cancelled=cancel->load();
+        if (!out.cancelled) out.error=QString::fromUtf8(error.what());
+    }
+    return out;
+}
+}
+
 CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProfile& original,
                                               const CatalogNode& node, const Cancellation& cancel) {
+    if (isGenericJdbc(original.driver)) return genericJdbcObjectDetails(db,original,node,cancel);
     if (original.driver==K::Materialize) {
         CatalogObjectDetails details;
         try {

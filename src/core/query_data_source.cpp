@@ -121,7 +121,7 @@ std::optional<Relation> simpleSelect(const QString& text, DatabaseKind kind, boo
             name.replace(QString(2, close), QString(close));
         }
         if (name.isEmpty() || (!ivoryDelimited && part.contains('\\')) || name.startsWith('#') ||
-            relation.names.size() == (kind==DatabaseKind::Dremio || (kind==DatabaseKind::IoTDb && !iotdbTable) ? 128 : (isTrinoFamily(kind) || kind==DatabaseKind::KwDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::BigQuery || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Materialize) ? 3 : 2))
+            relation.names.size() == (kind==DatabaseKind::Dremio || (kind==DatabaseKind::IoTDb && !iotdbTable) ? 128 : (isGenericJdbc(kind) || isTrinoFamily(kind) || kind==DatabaseKind::KwDb || kind==DatabaseKind::Snowflake || kind==DatabaseKind::DatabricksSql || kind==DatabaseKind::BigQuery || kind==DatabaseKind::DuckDb || kind==DatabaseKind::Materialize) ? 3 : 2))
             return {};
         relation.names << name;
         relation.identifiers << identifier;
@@ -402,7 +402,7 @@ std::optional<QueryDataSource> catalogTable(Database& database, const Connection
 }
 
 bool supportsCachedQueryEditing(DatabaseKind driver) {
-    if (isStreamingSql(driver) || isInterSystems(driver)) return true;
+    if (isGenericJdbc(driver) || isStreamingSql(driver) || isInterSystems(driver)) return true;
     if (driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Ignite2) return true;
     return isH2Family(driver) || driver==DatabaseKind::HsqlDb || driver==DatabaseKind::Derby || driver==DatabaseKind::Dremio || isTrinoFamily(driver) || usesInformixObjectCatalog(driver) || usesVerifiedJdbcBaseTables(driver) || driver == DatabaseKind::Firebird || driver == DatabaseKind::KwDb || driver == DatabaseKind::CnosDb || driver == DatabaseKind::IoTDb || driver == DatabaseKind::Tdengine || driver == DatabaseKind::QuestDb || driver == DatabaseKind::SQLite || driver == DatabaseKind::DuckDb || isMySqlFamily(driver) || usesPostgresResultValues(driver) || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Db2 || driver==DatabaseKind::Access || driver==DatabaseKind::ManticoreSearch || driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana || driver==DatabaseKind::Vertica || driver==DatabaseKind::Teradata || driver==DatabaseKind::Exasol || driver==DatabaseKind::GBase8a || driver==DatabaseKind::Phoenix ||
@@ -994,6 +994,40 @@ std::optional<QueryDataSource> queryDataSource(Database& database, const Connect
         const auto relation = simpleSelect(text, kind,profile.iotdbTable);
         if (!relation)
             return {};
+        if (isGenericJdbc(kind)) {
+            // Only a fully qualified SELECT * produced from the same catalog rules
+            // can attach an editable snapshot to an arbitrary query result.
+            const auto names=readGenericJdbcNames(database,cancel);
+            if (!snapshot || !relation->filter.isEmpty() || snapshot->truncated || snapshot->cellTruncated ||
+                snapshot->cancelled || !snapshot->error.isEmpty() || !snapshot->moreResults.isEmpty()) return {};
+            CatalogNode node;
+            node.kind="table";
+            node.name=node.object=relation->names.last();
+            node.database=names.catalog;
+            node.schema=names.currentSchema;
+            const auto size=relation->names.size();
+            if (names.usesSchema && size>=2)
+                node.schema=relation->names.value(names.usesCatalog && !names.catalogFirst && size==3?0:size-2);
+            if (names.usesCatalog && !names.catalogFirst && size>=2) {
+                node.object=node.name=relation->names.value(size-2);
+                if (relation->names.last()!=names.catalog) return {};
+            }
+            if (relation->identifiers.join('.')!=names.relation(node)) return {};
+            auto table=readGenericJdbcTable(database,node,cancel);
+            if (!genericJdbcTableCanEdit(profile,names,table)) return {};
+            QStringList fields;
+            for (const auto& field:table.columns) fields<<field.name;
+            if (snapshot->columns!=fields) return {};
+            const auto keys=primaryKeyColumns(table);
+            for (const auto& row:snapshot->rows) {
+                if (row.size()!=fields.size()) return {};
+                for (const auto key:keys)
+                    if (row[key].isNull()) return {};
+            }
+            QueryDataSource source{node.database,node.schema,node.object,{}};
+            source.editableSnapshot=std::make_shared<const EditableQuerySnapshot>(EditableQuerySnapshot{std::move(table),{}});
+            return source;
+        }
         if (isInterSystems(kind)) {
             if (relation->names.size()>2) return {};
             CatalogNode node;

@@ -66,7 +66,7 @@ QString bind(QVector<QVariant>& args,const QVariant& value,K k) {
     args << value;
     if (k == K::ClickHouse)
         return QString("{ndg_b%1:String}").arg(args.size());
-    if (k == K::SQLServer || k==K::Access || k==K::BigQuery || isTrinoFamily(k) || usesTranswarpWarehouse(k) || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
+    if (isGenericJdbc(k) || k == K::SQLServer || k==K::Access || k==K::BigQuery || isTrinoFamily(k) || usesTranswarpWarehouse(k) || k==K::Hive || usesSparkObjectDialect(k) || k==K::Impala || (usesDriverEditTransaction(k) && !usesNativePostgres(k)))
         return "?";
     return ((usesNativePostgres(k) || isStreamingSql(k) || k == K::DuckDb || k == K::QuestDb || k==K::KwDb) ? "$" :k==K::Oracle?":":"?")+QString::number(args.size());
 }
@@ -1066,6 +1066,16 @@ QString filterPredicate(const QString& column, const TableColumn& info, DataFilt
     case DataFilter::IsNotNull: return column + " IS NOT NULL";
     case DataFilter::Contains:
     case DataFilter::StartsWith: {
+        if (isGenericJdbc(kind)) {
+            const auto type=info.type.section('(',0,0).simplified().toUpper();
+            if (!QStringList{"CHAR","NCHAR","VARCHAR","VARCHAR2","NVARCHAR","NVARCHAR2","CHARACTER",
+                "CHARACTER VARYING","LONGVARCHAR","TEXT","CLOB","NCLOB"}.contains(type))
+                fail("通用 JDBC 的包含和开头筛选适用于字符字段。");
+            auto pattern=value.toString().replace("!", "!!").replace("%", "!%").replace("_", "!_");
+            if (condition==DataFilter::Contains) pattern.prepend('%');
+            pattern.append('%');
+            return column+" LIKE "+bind(args,pattern,kind)+" ESCAPE '!'";
+        }
         if (hasOlapWorkbench(kind)) {
             const auto text=olapString(value.toString());
             return "INSTR(CAST("+column+" AS STRING), "+text+")"+
@@ -1448,8 +1458,228 @@ QString dataWhereExpression(DatabaseKind kind, const QString& input, bool iotdbT
     return expression;
 }
 
+namespace {
+QStringList genericJdbcColumns(const GenericJdbcNames& names,const TableDefinition& table) {
+    QStringList columns;
+    for (const auto& field:table.columns) columns<<names.identifier(field.name);
+    return columns;
+}
+
+bool comparableJdbcColumn(int type) {
+    // java.sql.Types. Keep the common scalar types that round-trip through typed binding.
+    switch (type) {
+    case -16: case -15: case -9: case -7: case -6: case -5:
+    case -4: case -3: case -2: case -1: case 1: case 2: case 3:
+    case 4: case 5: case 6: case 7: case 8: case 12: case 16:
+    case 91: case 92: case 93:
+        return true;
+    default:
+        return false;
+    }
+}
+
+QVariant jdbcTypedValue(const QVariant& value,int jdbcType) {
+    if (!comparableJdbcColumn(jdbcType)) fail("不能精确绑定此 JDBC 字段类型。");
+    if (isNull(value)) return QVariant::fromValue(JdbcTypedParameter{jdbcType,{}});
+    if (jdbcType==-2 || jdbcType==-3 || jdbcType==-4) {
+        if (value.userType()!=QMetaType::QByteArray) fail("JDBC 二进制字段需要字节值。");
+    } else if (value.userType()==QMetaType::QByteArray) fail("需要 JDBC 标量字段值。");
+    return QVariant::fromValue(JdbcTypedParameter{jdbcType,value});
+}
+
+QVariant typedJdbcComparison(const TableDefinition& table,int column,const QVariant& value) {
+    return jdbcTypedValue(value,table.node.tableProperties.value("jdbcColumnTypes").toList().value(column).toInt());
+}
+
+}
+
+bool genericJdbcTableCanEdit(const ConnectionProfile& profile,const GenericJdbcNames& names,const TableDefinition& table) {
+    if (profile.readOnly || !names.writable || !names.serializable || table.node.kind!="table" ||
+        isSystemCatalogNode(profile.driver,table.node) || primaryKeyColumns(table).isEmpty() || table.columns.size()>128)
+        return false;
+    // JDBC advertises connection transactions, not per-relation rollback. These
+    // products report transactional user tables through the catalog types we allow.
+    if (!genericJdbcTransactionalProduct(names.product)) return false;
+    const auto types=table.node.tableProperties.value("jdbcColumnTypes").toList();
+    return types.size()==table.columns.size() && std::all_of(types.cbegin(),types.cend(),[](const auto& type) {
+        return comparableJdbcColumn(type.toInt());
+    });
+}
+
+namespace {
+void readGenericJdbcPage(Database& db,const ConnectionProfile& p,const DataPageRequest& request,
+                         DataPageResult& out,const Cancellation& cancel) {
+    const auto names=readGenericJdbcNames(db,cancel);
+    const auto& table=out.schema;
+    const auto columns=genericJdbcColumns(names,table);
+    auto keys=primaryKeyColumns(table);
+    QVector<QVariant> args;
+    QStringList predicates;
+    const auto addFilter=[&](int column,DataFilter op,const QVariant& value) {
+        if (column<0 || column>=columns.size()) fail("请选择有效字段。");
+        const bool text=op==DataFilter::Contains || op==DataFilter::StartsWith;
+        const bool noValue=op==DataFilter::IsNull || op==DataFilter::IsNotNull;
+        auto expression=filterPredicate(columns[column],table.columns[column],op,
+            text || noValue ? value : typedJdbcComparison(table,column,value),args,p.driver);
+        if (text && names.product.compare("Microsoft SQL Server",Qt::CaseInsensitive)==0)
+            args.last()=args.last().toString().replace("[","![");
+        predicates<<std::move(expression);
+    };
+    if (!request.filterExpression.isEmpty()) {
+        auto dialect=p.driver;
+        if (names.quote=="`") dialect=K::MySQL;
+        else if (names.quote=="[" || names.product.compare("Microsoft SQL Server",Qt::CaseInsensitive)==0) dialect=K::SQLServer;
+        else if (names.product.compare("PostgreSQL",Qt::CaseInsensitive)==0) dialect=K::PostgreSQL;
+        predicates<<"("+dataWhereExpression(dialect,request.filterExpression)+")";
+    } else if (!request.filters.isEmpty()) {
+        if (request.filters.size()>maxDataFilterTerms) fail("筛选条件数量超出上限。");
+        for (const auto& filter:request.filters) addFilter(dataColumn(table,filter.column),filter.operation,filter.value);
+    } else if (request.filter!=DataFilter::None) {
+        addFilter(request.filterColumn,request.filter,request.filterValue);
+    }
+    QStringList ordering;
+    const auto types=table.node.tableProperties.value("jdbcColumnTypes").toList();
+    if (keys.isEmpty() && request.order.isEmpty() && request.sortColumn<0) {
+        for (int column=0;column<types.size();++column)
+            if (comparableJdbcColumn(types[column].toInt())) keys<<column;
+    }
+    for (const auto& [column,descending]:resolveOrder(table,request,keys)) {
+        if (!comparableJdbcColumn(types.value(column).toInt()))
+            fail("请选择可排序的 JDBC 标量字段。");
+        ordering<<columns[column]+(descending?" DESC":" ASC");
+    }
+    if (request.offset>1000000) fail("JDBC 分页位置超过 100 万行，请缩小筛选范围。");
+    if (request.offset>0 && ordering.isEmpty()) fail("请选择排序字段后继续分页。");
+    auto sql="SELECT "+columns.join(", ")+" FROM "+names.relation(table.node);
+    if (!predicates.isEmpty()) sql+=" WHERE ("+predicates.join(request.matchAny?" OR ":" AND ")+")";
+    if (!ordering.isEmpty()) sql+=" ORDER BY "+ordering.join(", ");
+    out.result=db.executeJdbcPage(sql,args,int(request.offset),{request.pageSize+1},cancel);
+    if (out.result.cancelled || cancel->load()) {
+        out.cancelled=true;
+        return;
+    }
+    if (!out.result.error.isEmpty()) fail(out.result.error);
+    if (out.result.columns.size()!=table.columns.size() ||
+        !std::equal(out.result.columns.cbegin(),out.result.columns.cend(),table.columns.cbegin(),
+            [](const auto& label,const auto& field) { return label==field.name; }))
+        fail("JDBC 查询返回字段与表目录不一致，请重新加载。");
+    out.hasMore=out.result.rows.size()>request.pageSize && !ordering.isEmpty() && request.offset+request.pageSize<=1000000;
+    if (out.result.rows.size()>request.pageSize) out.result.rows.removeLast();
+    out.versions.resize(out.result.rows.size());
+    const auto primary=primaryKeyColumns(table);
+    const bool keysAvailable=std::all_of(out.result.rows.cbegin(),out.result.rows.cend(),[&](const auto& row) {
+        return std::none_of(primary.cbegin(),primary.cend(),[&](int column) { return isNull(row.value(column)); });
+    });
+    out.editable=genericJdbcTableCanEdit(p,names,table) && keysAvailable &&
+        !p.http.enabled && !out.result.cellTruncated && !out.result.truncated;
+    if (!out.editable) {
+        if (out.result.truncated || out.result.cellTruncated)
+            out.readOnlyReason="当前页有截断，请缩小每页行数或筛选范围。";
+        else if (ordering.isEmpty()) out.readOnlyReason="请选择排序字段以继续分页。";
+        else out.readOnlyReason="通用 JDBC 编辑需要具备完整主键和已知事务能力的用户表。";
+    }
+}
+
+}
+
+DataCommitResult writeGenericJdbcRows(Database& database,const ConnectionProfile& p,const TableDefinition& snapshot,
+                                      const QVector<DataRowChange>& changes,const Cancellation& cancel) {
+    DataCommitResult result;
+    bool active=false, committing=false;
+    try {
+        if (cancel->load()) { result.cancelled=true; return result; }
+        if (changes.isEmpty() || changes.size()>1000 || p.http.enabled) fail("JDBC 数据提交范围无效。");
+        const auto names=readGenericJdbcNames(database,cancel);
+        if (!genericJdbcTableCanEdit(p,names,snapshot)) fail("所选 JDBC 对象不满足事务编辑条件。");
+        database.setJdbcSerializable(cancel);
+        const auto begin=database.transaction(TransactionAction::Begin,cancel);
+        if (begin.cancelled || !begin.error.isEmpty()) fail(begin.error.isEmpty()?QString("操作已停止。"):begin.error);
+        active=true;
+        const auto table=readGenericJdbcTable(database,snapshot.node,cancel);
+        if (table.columns!=snapshot.columns || table.node.tableProperties.value("jdbcColumnTypes")!=
+            snapshot.node.tableProperties.value("jdbcColumnTypes"))
+            fail("JDBC 表结构已变化，请刷新后重新编辑。");
+        const auto fields=genericJdbcColumns(names,table);
+        const auto target=names.relation(table.node);
+        const auto keys=primaryKeyColumns(table);
+        for (const auto& change:changes) {
+            if (cancel->load()) fail("操作已停止。");
+            const bool insert=change.state==DataRowState::Inserted;
+            const bool update=change.state==DataRowState::Modified;
+            const bool remove=change.state==DataRowState::Deleted;
+            if (!insert && !update && !remove) continue;
+            if ((insert || update) && change.values.size()!=fields.size()) fail("JDBC 编辑字段数量不一致。");
+            if (!insert && change.original.size()!=fields.size()) fail("缺少 JDBC 原始行快照。");
+            QStringList where;
+            QVector<QVariant> keyArgs;
+            if (!insert) {
+                for (const auto key:keys) {
+                    const auto value=change.original[key];
+                    if (isNull(value)) fail("JDBC 原始主键包含 NULL。");
+                    where<<fields[key]+" = ?";
+                    keyArgs<<typedJdbcComparison(table,key,value);
+                }
+                const auto verify=database.executeJdbcPage("SELECT "+fields.join(", ")+" FROM "+target+
+                    " WHERE "+where.join(" AND "),keyArgs,0,{2},cancel);
+                if (verify.cancelled || cancel->load()) fail("操作已停止。");
+                if (!verify.error.isEmpty()) fail(verify.error);
+                if (verify.truncated || verify.cellTruncated || verify.rows.size()!=1 ||
+                    verify.rows.front()!=change.original)
+                    fail("原记录已发生变化，请重新加载后核对。");
+            }
+            QStringList namesToWrite, values, assignments;
+            QVector<QVariant> args;
+            if (!remove) {
+                for (int column=0;column<fields.size();++column) {
+                    const auto& field=table.columns[column];
+                    if (!change.touched.contains(column) && !change.defaulted.contains(column)) continue;
+                    if (!field.protectedReason.isEmpty()) fail("JDBC 生成字段不可直接写入。");
+                    if (change.defaulted.contains(column) && insert) continue;
+                    namesToWrite<<fields[column];
+                    const bool useDefault=change.defaulted.contains(column);
+                    values<<(useDefault?"DEFAULT":"?");
+                    assignments<<fields[column]+" = "+values.last();
+                    if (!useDefault) args<<typedJdbcComparison(table,column,change.values[column]);
+                }
+                if (namesToWrite.isEmpty()) {
+                    if (update) continue;
+                    fail("新增 JDBC 记录至少需要指定一个字段。");
+                }
+            }
+            QString sql;
+            if (insert) sql="INSERT INTO "+target+" ("+namesToWrite.join(", ")+") VALUES ("+values.join(", ")+")";
+            else if (update) sql="UPDATE "+target+" SET "+assignments.join(", ")+" WHERE "+where.join(" AND ");
+            else sql="DELETE FROM "+target+" WHERE "+where.join(" AND ");
+            args+=keyArgs;
+            const auto written=check(database,sql,args,cancel);
+            if (!written.columns.isEmpty() || !written.moreResults.isEmpty() || written.affectedRows!=1)
+                fail("JDBC 驱动未确认恰好写入一行，本批修改已停止。");
+            if (insert) ++result.inserted;
+            else if (update) ++result.updated;
+            else ++result.deleted;
+        }
+        if (cancel->load()) fail("操作已停止。");
+        committing=true;
+        const auto committed=database.transaction(TransactionAction::Commit,cancel);
+        if (committed.cancelled || !committed.error.isEmpty()) fail(committed.error.isEmpty()?QString("提交确认已停止。"):committed.error);
+        active=false;
+    } catch (const std::exception& e) {
+        result.error=QString::fromUtf8(e.what());
+        result.cancelled=cancel->load();
+        result.inserted=result.updated=result.deleted=0;
+        if (active) {
+            try {
+                const auto rolledBack=database.transaction(TransactionAction::Rollback,cancellation());
+                result.rolledBack=!committing && !rolledBack.cancelled && rolledBack.error.isEmpty();
+            } catch (const std::exception&) {}
+            result.commitUnknown=committing || !result.rolledBack;
+        }
+    }
+    return result;
+}
+
 bool supportsDataEditing(DatabaseKind kind) {
-    return kind == K::KwDb || kind == K::SQLite || kind == K::DuckDb || kind==K::Access || kind==K::ManticoreSearch || kind==K::BigQuery || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala || usesNativePostgres(kind) ||
+    return isGenericJdbc(kind) || kind == K::KwDb || kind == K::SQLite || kind == K::DuckDb || kind==K::Access || kind==K::ManticoreSearch || kind==K::BigQuery || usesTranswarpWarehouse(kind) || kind==K::Hive || usesSparkObjectDialect(kind) || kind==K::Impala || usesNativePostgres(kind) ||
         isMySqlFamily(kind) || kind == K::Oracle || kind == K::SQLServer || usesDriverEditTransaction(kind);
 }
 
@@ -1949,7 +2179,7 @@ std::optional<EditableQuerySnapshot> trinoEditableQuerySnapshot(Database& db,
 }
 
 bool supportsDataBrowsing(DatabaseKind kind) {
-    if (isStreamingSql(kind)) return true;
+    if (isGenericJdbc(kind) || isStreamingSql(kind)) return true;
     return supportsDataEditing(kind) || kind==K::Dremio || kind==K::CnosDb || kind==K::IoTDb || kind==K::Tdengine || kind==K::QuestDb || hasAnalyticalJdbcWorkbench(kind) || hasOlapWorkbench(kind) || kind==K::Databend || kind==K::Kylin || kind==K::Hive || kind == K::ClickHouse || isTrinoFamily(kind) || isCqlFamily(kind);
 }
 QString bindDataColumn(QVector<QVariant>& bindings, const QVariant& value, DatabaseKind driver, const TableColumn& column) {
@@ -2290,6 +2520,10 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
         }
         out.request.refreshSchema = false;
         out.schema = cached.schema;
+        if (isGenericJdbc(k)) {
+            readGenericJdbcPage(*db,p,request,out,cancel);
+            return out;
+        }
         if (k==K::BigQuery) {
             db->setQuerySchema(out.schema.node.schema,cancel);
             QVector<QVariant> bindings;
@@ -2741,6 +2975,18 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
     return out;
 }
 DataCommitResult commitDataChanges(const ConnectionProfile& p,const TableDefinition& schema,const QVector<DataRowChange>& changes,const Cancellation& cancel) {
+    if (isGenericJdbc(p.driver)) {
+        try {
+            if (cancel->load()) { DataCommitResult out; out.cancelled=true; return out; }
+            auto db=connectDatabase(p);
+            return writeGenericJdbcRows(*db,p,schema,changes,cancel);
+        } catch (const std::exception& error) {
+            DataCommitResult out;
+            out.cancelled=cancel->load();
+            if (!out.cancelled) out.error=QString::fromUtf8(error.what());
+            return out;
+        }
+    }
     if (isStreamingSql(p.driver)) {
         DataCommitResult result;
         try {
