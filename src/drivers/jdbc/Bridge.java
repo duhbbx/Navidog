@@ -991,49 +991,22 @@ public final class Bridge {
                     else statement.setObject(index, value, type);
                 }
             }
-            request.checkCancelled();
-            boolean hasRows = statement.execute();
+            boolean trace = in.readBoolean();
             List<Part> parts = new ArrayList<>();
+            int traceBudget = trace ? Math.min(1024 * 1024, maxBytes / 4) : 0;
             long affected = 0;
-            int remaining = maxBytes;
-            List<CallOutput> scalars = new ArrayList<>();
-            for (CallOutput arg : outputs) {
-                request.checkCancelled();
-                if (arg.type() == Types.REF_CURSOR) {
-                    if (parts.size() >= 63) throw new SQLException("游标数量超过结果集上限");
-                    Object value = statement.getObject(arg.index());
-                    if (value == null) continue;
-                    if (!(value instanceof ResultSet rows)) throw new SQLException("驱动返回了无效的游标");
-                    try (rows) {
-                        Part result = collect(request, rows, maxRows, remaining, maxCell);
-                        remaining -= result.cachedBytes();
-                        parts.add(result);
-                    }
-                } else scalars.add(arg);
+            SQLException callError = null;
+            try {
+                affected = executeRoutine(request, statement, outputs, parts, maxRows, maxBytes - traceBudget, maxCell);
+            } catch (SQLException error) {
+                if (!trace || (error.getSQLState() != null && error.getSQLState().startsWith("08"))) throw error;
+                callError = error;
             }
-            if (!scalars.isEmpty()) {
-                Part scalar = scalarOutputs(statement, scalars, maxCell, remaining);
-                remaining -= scalar.cachedBytes();
-                parts.add(0, scalar);
-            }
-            for (int index = 0; index < 64 && parts.size() < 63; ++index) {
+            if (trace) {
                 request.checkCancelled();
-                if (hasRows) {
-                    try (ResultSet rows = statement.getResultSet()) {
-                        Part result = collect(request, rows, maxRows, remaining, maxCell);
-                        remaining -= result.cachedBytes();
-                        parts.add(result);
-                    }
-                } else {
-                    int changed = statement.getUpdateCount();
-                    if (changed < 0) break;
-                    affected += changed;
-                }
-                try {
-                    hasRows = statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT);
-                } catch (SQLFeatureNotSupportedException unsupported) {
-                    break;
-                }
+                parts.add(routineWarnings(request, statement, Math.min(500, maxRows), traceBudget, maxCell));
+                writeText(response.data, callError == null ? "" :
+                    cap(Objects.requireNonNullElse(callError.getMessage(), callError.getClass().getSimpleName()), 8192));
             }
             response.data.writeInt(Math.max(1, parts.size()));
             if (parts.isEmpty()) updateCount(affected).bytes().writeTo(response);
@@ -1041,6 +1014,81 @@ public final class Bridge {
         } finally {
             request.statement = null;
         }
+    }
+
+    private static long executeRoutine(Request request, CallableStatement statement, List<CallOutput> outputs,
+                                       List<Part> parts, int maxRows, int remaining, int maxCell)
+        throws SQLException, IOException {
+        request.checkCancelled();
+        boolean hasRows = statement.execute();
+        long affected = 0;
+        List<CallOutput> scalars = new ArrayList<>();
+        for (CallOutput arg : outputs) {
+            request.checkCancelled();
+            if (arg.type() == Types.REF_CURSOR) {
+                if (parts.size() >= 63) throw new SQLException("游标数量超过结果集上限");
+                Object value = statement.getObject(arg.index());
+                if (value == null) continue;
+                if (!(value instanceof ResultSet rows)) throw new SQLException("驱动返回了无效的游标");
+                try (rows) {
+                    Part result = collect(request, rows, maxRows, remaining, maxCell);
+                    remaining -= result.cachedBytes();
+                    parts.add(result);
+                }
+            } else scalars.add(arg);
+        }
+        if (!scalars.isEmpty()) {
+            Part scalar = scalarOutputs(statement, scalars, maxCell, remaining);
+            remaining -= scalar.cachedBytes();
+            parts.add(0, scalar);
+        }
+        for (int index = 0; index < 64 && parts.size() < 63; ++index) {
+            request.checkCancelled();
+            if (hasRows) {
+                try (ResultSet rows = statement.getResultSet()) {
+                    Part result = collect(request, rows, maxRows, remaining, maxCell);
+                    remaining -= result.cachedBytes();
+                    parts.add(result);
+                }
+            } else {
+                int changed = statement.getUpdateCount();
+                if (changed < 0) break;
+                affected += changed;
+            }
+            try {
+                hasRows = statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT);
+            } catch (SQLFeatureNotSupportedException unsupported) {
+                break;
+            }
+        }
+        return affected;
+    }
+
+    private static Part routineWarnings(Request request, CallableStatement statement, int maxLines,
+                                        int budget, int maxCell) throws SQLException, IOException {
+        var messages = new ArrayList<Cell>();
+        int cached = 64;
+        boolean clipped = false, truncated = false;
+        // Xugu JDBC exposes the SEND_MSG and warning packets through this statement's warning chain.
+        for (SQLWarning warning = statement.getWarnings(); warning != null; warning = warning.getNextWarning()) {
+            request.checkCancelled();
+            var value = boundedText(warning.getMessage(), Math.max(1, Math.min(8192, maxCell) / 2));
+            if (messages.size() == maxLines || cached + 64 + value.size() > budget) {
+                truncated = true;
+                break;
+            }
+            messages.add(value);
+            clipped |= value.clipped();
+            cached += 64 + value.size();
+        }
+        Bytes result = new Bytes();
+        result.data.writeInt(1);
+        writeText(result.data, "会话跟踪");
+        writeText(result.data, "VARCHAR");
+        result.data.writeInt(messages.size());
+        for (Cell message : messages) message.write(result.data);
+        finish(result, 0, cached, truncated, clipped);
+        return new Part(result, cached);
     }
 
     private static Part scalarOutputs(CallableStatement statement, List<CallOutput> outputs,

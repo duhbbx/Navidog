@@ -316,6 +316,7 @@ public:
           cypher_(spec.driverClass=="org.neo4j.jdbc.Neo4jDriver"),
           dameng_(spec.driverClass=="dm.jdbc.driver.DmDriver"),
           yashan_(spec.driverClass=="com.yashandb.jdbc.Driver"),
+          xugu_(spec.driverClass=="com.xugu.cloudjdbc.Driver"),
           psm_(spec.driverClass=="csii.sundb.jdbc.SundbDriver" || spec.driverClass=="sunje.goldilocks.jdbc.GoldilocksDriver" ||
                spec.driverClass=="com.oscar.Driver"),
           isolated_(spec.isolatedProcess),
@@ -413,8 +414,11 @@ public:
         return executeQuery(sql,args,limits,token,Operation::Page,offset);
     }
     QueryResult executeJdbcCall(const QString& sql, const QVector<JdbcCallParameter>& args,
-                                QueryLimits limits, const Cancellation& token) override {
-        if ((!dameng_ && !yashan_ && !db2_ && !psm_) || !autoCommit_) fail("例程调用需要独立的 JDBC 会话。");
+                                QueryLimits limits, const Cancellation& token, bool collectWarnings) override {
+        if ((!dameng_ && !yashan_ && !db2_ && !psm_ && !xugu_) || !autoCommit_)
+            fail("例程调用需要独立的 JDBC 会话。");
+        if (collectWarnings && (!xugu_ || !isolated_))
+            fail("虚谷会话跟踪需要独立的 JDBC 会话。");
         if (sql.isEmpty() || sql.size() > 65536 || sql.contains(QChar::Null) || args.size() > 256 ||
             limits.maxRows < 1 || limits.maxRows > 100000 || limits.maxBytes < 128 ||
             limits.maxCellBytes < 1 || limits.maxCellBytes > 1048576)
@@ -435,9 +439,13 @@ public:
             }
             if (data.size() > maxFrame - 9) fail("例程参数超过大小上限。");
         }
+        out << collectWarnings;
         QueryResult result;
         result.cancelled = !exchange(Operation::RoutineCall, data, readTimeout_ > 0 ? (readTimeout_ + 4) * 1000 : 0,
-            token, [&](QDataStream& in) { readResult(in, result, limits.maxRows); });
+            token, [&](QDataStream& in) {
+                if (collectWarnings) in >> result.error;
+                readResult(in, result, limits.maxRows);
+            });
         return result;
     }
     JdbcDebugState jdbcDebug(const JdbcDebugRequest& request, const Cancellation& token) override {
@@ -786,7 +794,7 @@ private:
     QString version_, product_;
     const bool accessReadOnly_;
     bool supportsTransactions_;
-    const bool cypher_, dameng_, yashan_, psm_, isolated_, db2_, hsql_;
+    const bool cypher_, dameng_, yashan_, xugu_, psm_, isolated_, db2_, hsql_;
     const int cancelGraceMs_;
     const bool genericJdbc_;
     bool autoCommit_ = true, active_ = false, broken_ = false;

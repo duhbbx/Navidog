@@ -139,7 +139,7 @@ QString logName(K k, const QString &schema = {}) {
 QString castText(K k, const QString &name) {
     if (k == K::SQLServer)
         return "CONVERT(nvarchar(max), " + name + ")";
-    if (usesOracleSql(k) || k == K::SunDb)
+    if (usesOracleSql(k) || supportsJdbcRoutineTrace(k))
         return "TO_CHAR(" + name + ")";
     if (isMySqlFamily(k))
         return "CAST(" + name + " AS CHAR)";
@@ -243,6 +243,8 @@ DebugCapabilities debugCapabilities(K k, const QString &version) {
         c.summary = "使用 SPL 原生 TRACE 输出变量、调用和错误。文件由数据库服务器写入，可下载后在此查看。";
     } else if (k == K::SunDb) {
         c.summary = "使用 DBMS_OUTPUT 记录例程输出。在跟踪调用中查看同一数据库会话的输出。";
+    } else if (k == K::XuguDb) {
+        c.summary = "使用 DBMS_OUTPUT.PUT_LINE 记录变量，通过 JDBC 查看同一次调用的输出和诊断消息。";
     } else
         c.summary = databaseKindName(k) +
                     " 没有 Navidog "
@@ -721,7 +723,10 @@ QString debugOutputSql(K kind, const QStringList &variables,
             if (v.startsWith('@'))
                 fail("SPL 变量不能以 @ 开头");
             lines << "TRACE " + lit(v + "=", kind) + ";\nTRACE " + v + ";";
-        } else if (usesOracleSql(kind) || kind == K::SunDb)
+        } else if (kind == K::XuguDb)
+            lines << "DBMS_OUTPUT.PUT_LINE(" + lit(v + "=", kind) +
+                " || COALESCE(" + castText(kind, v) + ", 'NULL'));";
+        else if (usesOracleSql(kind) || kind == K::SunDb)
             lines << "DBMS_OUTPUT.PUT_LINE(" + lit(v + "=", kind) + " || " +
                          castText(kind, v) + ");";
         else if (usesPostgresCompatibleSql(kind))

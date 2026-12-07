@@ -418,8 +418,11 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
     const bool derby=profile.driver==DatabaseKind::Derby;
     if ((!trino && !derby && !usesSchemaOnlyJdbc(profile.driver) && !db2 && !teradata && !redshift && profile.driver!=DatabaseKind::SunDb && profile.driver!=DatabaseKind::Oscar && profile.driver!=DatabaseKind::XuguDb) || profile.readOnly || profile.http.enabled)
         fail("执行例程需要可写的 JDBC 连接。");
-    if (trace && profile.driver != DatabaseKind::SunDb)
-        fail("此 JDBC 连接不支持 SUNDB 会话跟踪。");
+    if (trace && !supportsJdbcRoutineTrace(profile.driver))
+        fail("此 JDBC 连接不支持例程会话跟踪。");
+    if (trace && profile.driver == DatabaseKind::XuguDb &&
+        (definition.node.key.isEmpty() || isSystemCatalogNode(profile.driver,definition.node)))
+        fail("请重新读取具有明确对象 ID 的虚谷用户例程。");
     const auto call = jdbcRoutineCall(profile.driver, definition, args);
     auto connection = trino ? scopeDatabase(profile,definition.node) : profile;
     connection.advanced.initialSql.clear();
@@ -427,7 +430,7 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
     const auto db = trace ? connectDebugDatabase(connection) : connectDatabase(connection);
     if (!teradata) applyQuerySchema(*db, connection, definition.node.schema, cancel);
     const auto current = readSourceDefinition(*db, profile, definition.node, cancel);
-    if (trace && current.sql != definition.sql)
+    if (trace && (current.sql != definition.sql || current.node.key != definition.node.key))
         fail("例程定义已变化，请重新读取后跟踪调用。");
     if (cancel->load()) {
         QueryResult result;
@@ -451,9 +454,9 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
         for (const auto& parameter : call.parameters) bound << parameter.value;
         return db->executeBound(call.sql,bound,{5000,16 * 1024 * 1024,1024 * 1024},cancel);
     }
-    if (trace)
+    if (trace && profile.driver == DatabaseKind::SunDb)
         return executeSunDbRoutineTrace(*db, call, cancel);
-    return db->executeJdbcCall(call.sql, call.parameters, {5000,16 * 1024 * 1024,1024 * 1024}, cancel);
+    return db->executeJdbcCall(call.sql, call.parameters, {5000,16 * 1024 * 1024,1024 * 1024}, cancel, trace);
 }
 
 bool supportsNativeMySqlRoutineCall(DatabaseKind kind) {

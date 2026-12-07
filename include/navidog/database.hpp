@@ -74,7 +74,8 @@ public:
         throw std::runtime_error("此驱动没有通用 JDBC 分页接口");
     }
     virtual QueryResult executeJdbcCall(const QString&, const QVector<JdbcCallParameter>&, QueryLimits,
-                                        const Cancellation&) {
+                                        const Cancellation&, bool collectWarnings = false) {
+        Q_UNUSED(collectWarnings);
         throw std::runtime_error("此驱动没有 JDBC 例程调用接口");
     }
     virtual JdbcDebugState jdbcDebug(const JdbcDebugRequest&, const Cancellation&) {

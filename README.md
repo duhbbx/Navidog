@@ -13,6 +13,7 @@ Navidog is a native database workbench built with C++ and Qt Widgets. Manage con
 
 [0.57.43 TiDB object operations and table constraints](docs/release-0.57.43.md)
 
+- [0.58.75 XuguDB routine output tracing](docs/release-0.58.75.md)
 - [0.58.74 Edit OSCAR materialized view queries](docs/release-0.58.74.md)
 - [0.58.73 SUNDB routine output tracing](docs/release-0.58.73.md)
 - [0.58.72 SPL tracing for Informix and GBase 8s](docs/release-0.58.72.md)

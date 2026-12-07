@@ -169,7 +169,7 @@ DebugPane::DebugPane(SqlEditor *source, QWidget *parent)
     connect(splStartButton_, &QToolButton::clicked, this, &DebugPane::insertSplTraceStart);
     connect(splStopButton_, &QToolButton::clicked, this, [this] { insertSplTraceSql("TRACE OFF;\n"); });
     connect(splCallButton_, &QToolButton::clicked, this, [this] {
-        if (profile_.driver == navidog::DatabaseKind::SunDb)
+        if (navidog::supportsJdbcRoutineTrace(profile_.driver))
             emit traceCallRequested();
         else
             openCallQuery();
@@ -536,8 +536,8 @@ void DebugPane::setContext(const navidog::ConnectionProfile &profile,
     code_->setDiagnosticContext(profile.driver);
     code_->setPlainText(routineBody(definition, profile.driver));
     const bool splTrace = navidog::supportsSplFileTrace(profile.driver);
-    const bool sundb = profile.driver == navidog::DatabaseKind::SunDb;
-    source_->setDebugAssistanceEnabled(!splTrace || navidog::canTraceSplDefinition(definition), splTrace, sundb);
+    const bool jdbcTrace = navidog::supportsJdbcRoutineTrace(profile.driver);
+    source_->setDebugAssistanceEnabled(!splTrace || navidog::canTraceSplDefinition(definition), splTrace, jdbcTrace);
     if (splTrace)
         status_->setText(navidog::canTraceSplDefinition(definition) ? "SPL 追踪就绪" : "请读取原生 SPL 例程定义");
     capability_->setText(navidog::debugLevelName(capabilities_.level) + " · " +
@@ -556,7 +556,7 @@ void DebugPane::activate(const navidog::ConnectionProfile &profile,
         panels_->setCurrentWidget(splTraceOutput_);
         return;
     }
-    if (profile.driver == navidog::DatabaseKind::SunDb) {
+    if (navidog::supportsJdbcRoutineTrace(profile.driver)) {
         emit activated();
         collapse_->setChecked(true);
         panels_->setCurrentWidget(output_);
@@ -630,8 +630,8 @@ void DebugPane::updateControls() {
     mysqlCopyButton_->setVisible(chooseTestCopy);
     mysqlCopyButton_->setEnabled(!busy && !controller_->active());
     const bool spl = navidog::supportsSplFileTrace(profile_.driver);
-    const bool sundb = profile_.driver == navidog::DatabaseKind::SunDb;
-    keymap_->setVisible(!spl && !sundb);
+    const bool jdbcTrace = navidog::supportsJdbcRoutineTrace(profile_.driver);
+    keymap_->setVisible(!spl && !jdbcTrace);
     const bool loadedSpl = spl && navidog::canTraceSplDefinition(definition_);
     const bool writableSpl = loadedSpl && !profile_.readOnly && !profile_.http.enabled &&
         !definition_.creationContext.value("readOnlyDefinition").toBool();
@@ -640,19 +640,21 @@ void DebugPane::updateControls() {
         button->setVisible(visible);
     };
     for (auto *button : {logButton_, createLogButton_, selectionButton_})
-        showControl(button, !spl && !sundb);
+        showControl(button, !spl && !jdbcTrace);
     showControl(outputButton_, !spl || loadedSpl);
     outputButton_->setText(spl ? "插入变量追踪" : "插入调试输出");
-    outputButton_->setEnabled(!spl || writableSpl);
+    outputButton_->setEnabled((!spl && !jdbcTrace) || writableSpl ||
+        (jdbcTrace && !profile_.readOnly && !profile_.http.enabled &&
+         !definition_.creationContext.value("readOnlyDefinition").toBool()));
     for (auto *button : {splStartButton_, splStopButton_, splOpenButton_})
         showControl(button, spl);
-    showControl(splCallButton_, spl || sundb);
-    splCallButton_->setText(sundb ? "跟踪例程调用" : "生成调用 SQL");
+    showControl(splCallButton_, spl || jdbcTrace);
+    splCallButton_->setText(jdbcTrace ? "跟踪例程调用" : "生成调用 SQL");
     splStartButton_->setEnabled(writableSpl);
     splStopButton_->setEnabled(writableSpl);
-    const bool callableSunDb = sundb && definition_.exists &&
+    const bool callableJdbcTrace = jdbcTrace && definition_.exists &&
         !profile_.readOnly && !profile_.http.enabled;
-    splCallButton_->setEnabled((loadedSpl || callableSunDb) &&
+    splCallButton_->setEnabled((loadedSpl || callableJdbcTrace) &&
         source_->toPlainText() == definition_.sql);
     code_->setVisible(native);
     code_->setProperty("debugWatchUnavailable", mysqlCopy);
@@ -660,11 +662,11 @@ void DebugPane::updateControls() {
     bpView_->setColumnHidden(4, mysqlCopy);
     for (int i = 0; i < 5; ++i)
         panels_->setTabVisible(i, native && (!mysqlCopy || (i != 2 && i != 3)));
-    panels_->setTabVisible(7, !spl && !sundb);
+    panels_->setTabVisible(7, !spl && !jdbcTrace);
     panels_->setTabVisible(panels_->indexOf(splTraceOutput_), spl);
     if (!native && panels_->currentIndex() < 5) {
         if (spl) panels_->setCurrentWidget(splTraceOutput_);
-        else if (sundb) panels_->setCurrentWidget(output_);
+        else if (jdbcTrace) panels_->setCurrentWidget(output_);
         else panels_->setCurrentIndex(7);
     }
     startButton_->setText(paused ? "继续" : "启动调试");
@@ -1510,7 +1512,7 @@ void DebugPane::showGuide() {
         "① 在测试例程的可执行语句区插入追踪开始，可按需插入变量追踪和结束语句。\n\n"
         "② 核对并保存例程，生成调用 SQL，填入测试参数后执行。\n\n"
         "③ 从数据库服务器取回日志，在此打开、选择和复制。测试结束后移除追踪语句。"
-        : profile_.driver == navidog::DatabaseKind::SunDb ?
+        : navidog::supportsJdbcRoutineTrace(profile_.driver) ?
         "① 在测试例程中插入变量输出并保存。\n\n"
         "② 点击“跟踪例程调用”，填入参数后执行。\n\n"
         "③ 在调用结果的“会话跟踪”页查看这次执行记录的输出。"

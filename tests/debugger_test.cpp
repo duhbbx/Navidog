@@ -75,7 +75,8 @@ class SunDbTraceDatabase final : public Database {
         throw std::runtime_error("trace must use JDBC callable statements");
     }
     QueryResult executeJdbcCall(const QString& sql, const QVector<JdbcCallParameter>& parameters,
-                                QueryLimits limits, const Cancellation&) override {
+                                QueryLimits limits, const Cancellation&, bool collectWarnings) override {
+        if (collectWarnings) throw std::runtime_error("SUNDB uses its output package");
         calls << sql;
         if (sql == "{? = CALL \"PUBLIC\".\"TRACE_FN\"()}") {
             if (parameters.size() != 1 || !parameters.front().output)
